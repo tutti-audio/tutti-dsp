@@ -786,8 +786,8 @@ fn after_a_moving_offset_the_wave_is_at_the_control_again() {
     );
 }
 
-/// `locate(x)` puts the LFO where running to `x` cycles does, and leaves the depth's ramp where it
-/// was: a tremolo located mid-ramp is one that ran there before the ramp began.
+/// Once its glide of 10 ms is over, `locate(x)` has put the LFO where running to `x` cycles does,
+/// and it leaves the depth's controls where they were.
 #[test]
 fn locate_puts_the_wave_at_a_position_and_leaves_the_depth() {
     // 750 Hz at 48 kHz is 64 frames a cycle, so 208 frames are 3.25 cycles exactly.
@@ -813,8 +813,116 @@ fn locate_puts_the_wave_at_a_position_and_leaves_the_depth() {
     let mut run = fresh();
     play(&mut run, &noise(208, 1));
     run.retarget(&controls(750.0, 0.9));
+    // 480 frames of glide.
+    let glide = noise(480, 3);
+    play(&mut located, &glide);
+    play(&mut run, &glide);
     assert_eq!(
         bits(&play(&mut located, &next)),
         bits(&play(&mut run, &next))
     );
+}
+
+/// The largest step from one frame to the next of the gain, over 100 ms of a tremolo of `wave` at
+/// 5 Hz and full depth that is located half a cycle and more away every `every` frames. `drive`
+/// is a depth offset of every frame.
+fn largest_step(wave: LfoWave, every: Option<usize>, drive: f64) -> f64 {
+    let mut t = tremolo(ChannelCount::MONO, wave, &controls(5.0, 1.0));
+    let mut y = Vec::new();
+    for block in 0..100 {
+        if let Some(every) = every
+            && block % every == 0
+            && block > 0
+        {
+            t.locate(block as f64 * 0.37 + 0.5);
+        }
+        let zeros = [0.0f64; 48];
+        let depths = [drive; 48];
+        let signals = TremoloSignals {
+            rate: Modulation {
+                law: Offset::Octaves,
+                frames: &zeros,
+            },
+            depth: Modulation {
+                law: Offset::Linear,
+                frames: &depths,
+            },
+        };
+        let mut out = [0.0f64; 48];
+        let ones = [1.0f64; 48];
+        let mut b = Block::new(Planes::mono(&ones), PlanesMut::mono(&mut out)).unwrap();
+        t.process(signals, &mut b).unwrap();
+        y.extend_from_slice(&out);
+    }
+    y.windows(2).fold(0.0, |m, w| m.max((w[1] - w[0]).abs()))
+}
+
+/// A locate does not step the gain: whatever the moment, a glide in flight included, the largest
+/// step is the wave's own and `|depth| / n` more, `n` the 480 frames of the glide.
+#[test]
+fn a_locate_moves_the_gain_no_faster_than_the_stated_bound() {
+    for wave in [LfoWave::Sine, LfoWave::Triangle] {
+        for drive in [0.0, -0.2] {
+            let still = largest_step(wave, None, drive);
+            for every in [3, 7, 25] {
+                let located = largest_step(wave, Some(every), drive);
+                assert!(
+                    located <= still + 1.0 / 480.0 + 1e-12,
+                    "{wave:?} {every} {drive}: {located} against {still}"
+                );
+                assert!(located > still, "the locates were heard");
+            }
+        }
+    }
+}
+
+/// During the glide the gain is that of the new wave and the old position's distance from it,
+/// falling in a line over 480 frames; the depth's ramp runs as it did. `jump_to_target` ends it.
+#[test]
+fn the_glide_falls_in_a_line_from_where_the_wave_was() {
+    // 100 Hz is 480 frames a cycle: 120 frames in, the sine is at its peak.
+    let fresh = || tremolo(ChannelCount::MONO, LfoWave::Sine, &controls(100.0, 1.0));
+    let play = |t: &mut Tremolo, frames: usize| {
+        let w = ChannelCount::MONO;
+        render(w, w, &vec![1.0f64; frames], frames, |_, b| {
+            t.still(b).unwrap()
+        })
+    };
+    let mut t = fresh();
+    play(&mut t, 120);
+    // To the trough: the offset is 1 - -1.
+    t.locate(0.75);
+    let y = play(&mut t, 600);
+    for (n, &y) in y.iter().enumerate() {
+        let wave = (TAU * (0.75 + n as f64 / 480.0)).sin();
+        let offset = 2.0 * (1.0 - (n + 1) as f64 / 480.0).max(0.0);
+        let u = (wave + offset).clamp(-1.0, 1.0);
+        assert!((y - (1.0 - (1.0 - u) / 2.0)).abs() < 1e-9, "frame {n}: {y}");
+    }
+    let mut jumped = fresh();
+    play(&mut jumped, 120);
+    jumped.locate(0.75);
+    jumped.jump_to_target();
+    assert!(play(&mut jumped, 1)[0].abs() < 1e-12);
+}
+
+/// `advance` moves a glide as the frames do.
+#[test]
+fn advance_moves_a_glide_as_processing_does() {
+    let start = || {
+        let mut t = tremolo(ChannelCount::MONO, LfoWave::Sine, &controls(100.0, 1.0));
+        t.locate(0.25);
+        t
+    };
+    let play = |t: &mut Tremolo, frames: usize| {
+        let w = ChannelCount::MONO;
+        render(w, w, &vec![1.0f64; frames], frames, |_, b| {
+            t.still(b).unwrap()
+        })
+    };
+    let mut ran = start();
+    play(&mut ran, 200);
+    let mut advanced = start();
+    advanced.advance(Samples::new(200));
+    assert_eq!(bits(&play(&mut advanced, 400)), bits(&play(&mut ran, 400)));
 }

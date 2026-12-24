@@ -575,8 +575,8 @@ fn after_a_moving_offset_the_wave_is_at_the_control_again() {
     );
 }
 
-/// `locate(x)` puts the LFO where running to `x` cycles does, and leaves the depth's ramp where it
-/// was.
+/// Once its glide of 10 ms is over, `locate(x)` has put the LFO where running to `x` cycles does,
+/// and it leaves the depth's controls where they were.
 #[test]
 fn locate_puts_the_sweep_at_a_position_and_leaves_the_depth() {
     // 750 Hz at 48 kHz is 64 frames a cycle, so 208 frames are 3.25 cycles exactly.
@@ -588,7 +588,42 @@ fn locate_puts_the_sweep_at_a_position_and_leaves_the_depth() {
     let mut run = fresh();
     gains(&mut run, 208);
     run.retarget(&controls(750.0, 0.9));
+    // 480 frames of glide.
+    gains(&mut located, 480);
+    gains(&mut run, 480);
     let (got, want) = (gains(&mut located, 500), gains(&mut run, 500));
     assert_eq!(bits(&got.0), bits(&want.0));
     assert_eq!(bits(&got.1), bits(&want.1));
+}
+
+/// A locate does not step either gain: the largest step is the sweep's own and `pi |depth| / (2 n)`
+/// more, `n` the 480 frames of the glide, though the position asked for is across the field.
+#[test]
+fn a_locate_moves_the_gains_no_faster_than_the_stated_bound() {
+    let largest = |every: Option<usize>| {
+        let mut p = pan(LfoWave::Sine, &controls(5.0, 1.0));
+        let (mut left, mut right) = (Vec::new(), Vec::new());
+        for block in 0..100 {
+            if let Some(every) = every
+                && block % every == 0
+                && block > 0
+            {
+                p.locate(block as f64 * 0.37 + 0.5);
+            }
+            let (l, r) = gains(&mut p, 48);
+            left.extend(l);
+            right.extend(r);
+        }
+        let step = |y: &[f64]| y.windows(2).fold(0.0f64, |m, w| m.max((w[1] - w[0]).abs()));
+        step(&left).max(step(&right))
+    };
+    let still = largest(None);
+    for every in [3, 7, 25] {
+        let located = largest(Some(every));
+        assert!(
+            located <= still + core::f64::consts::PI / 960.0,
+            "{every}: {located} against {still}"
+        );
+        assert!(located > still, "the locates were heard");
+    }
 }

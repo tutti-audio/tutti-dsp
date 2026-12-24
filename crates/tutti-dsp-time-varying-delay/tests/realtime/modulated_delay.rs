@@ -45,6 +45,7 @@ fn a_modulated_delay_runs_in_every_read_mode_without_allocating() {
                 };
                 let _ = delay.tail_at(&sweep, TAIL_FLOOR);
                 delay.retarget(&sweep);
+                delay.locate(f64::from(round) * 0.3);
                 let mut block = Block::new(
                     Planes::new(&input, ChannelCount::STEREO).unwrap(),
                     PlanesMut::new(&mut output, ChannelCount::STEREO).unwrap(),

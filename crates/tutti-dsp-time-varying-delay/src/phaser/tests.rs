@@ -2,6 +2,7 @@ use tutti_units::Phase;
 
 use super::*;
 use crate::PhaserLayoutError;
+use tutti_buffers::{Planes, PlanesMut};
 use tutti_dsp_fixtures::{channel, dtft, dtft_magnitude, impulse, noise, render};
 use tutti_dsp_section::FirstOrder;
 
@@ -652,4 +653,100 @@ fn locate_puts_the_sweep_at_a_position_and_keeps_the_states_and_the_spread() {
     let bits = |y: &[f64]| y.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
     assert_eq!(bits(&got), bits(&want));
     assert_ne!(bits(&got[..500]), bits(&got[500..]), "the channel spread");
+}
+
+/// The largest step of a sine through a phaser of four stages sweeping the whole default range at
+/// 1 Hz, located half a cycle and more away every `every` blocks, and the input's largest step.
+fn largest_step(every: Option<usize>, hz: f64, feedback: f64) -> (f64, f64) {
+    let mut phaser = Phaser::<f64>::new(
+        &PhaserLayout::new(
+            ChannelCount::MONO,
+            RATE,
+            core::num::NonZeroUsize::new(4).unwrap(),
+            SweepRange::DEFAULT,
+            Samples::new(16),
+        )
+        .unwrap(),
+        &PhaserControls {
+            rate: Hz::new(1.0),
+            depth: tutti_units::Normalized::new(1.0).unwrap(),
+            feedback: tutti_units::Feedback::new(feedback).unwrap(),
+        },
+    );
+    let x = tutti_dsp_fixtures::sine(48_000, Hz::new(hz), RATE);
+    let mut y = vec![0.0; x.len()];
+    for (block, (x, y)) in x.chunks(48).zip(y.chunks_mut(48)).enumerate() {
+        if let Some(every) = every
+            && block % every == 0
+            && block > 10
+        {
+            phaser.locate(block as f64 * 0.37 + 0.5);
+        }
+        let mut b = Block::new(Planes::mono(x), PlanesMut::mono(y)).unwrap();
+        phaser.process(&mut b).unwrap();
+    }
+    let step = |y: &[f64]| y.windows(2).fold(0.0f64, |m, w| m.max((w[1] - w[0]).abs()));
+    (step(&y[4_800..]), step(&x))
+}
+
+/// A locate does not step the output: the largest step is within 5% of what the sweep makes by
+/// itself, at low and high frequencies and feedback up to 0.9, whenever the locates come.
+#[test]
+fn a_locate_steps_the_output_no_further_than_the_sweep_does() {
+    for hz in [100.0, 1_000.0, 5_000.0] {
+        for feedback in [0.0, 0.5, 0.9] {
+            let (still, _) = largest_step(None, hz, feedback);
+            for every in [3, 25] {
+                let (located, _) = largest_step(Some(every), hz, feedback);
+                assert!(
+                    located <= 1.05 * still,
+                    "{hz} Hz, feedback {feedback}, every {every}: {located} over {still}"
+                );
+            }
+        }
+    }
+}
+
+/// After the 50 ms of glide the sweep is that of the new position, exactly: with the states of
+/// both silenced, a phaser that glided there and one that jumped give the same bits, and during
+/// the glide they do not.
+#[test]
+fn after_the_glide_the_sweep_is_at_the_new_position() {
+    let fresh = || {
+        Phaser::<f64>::new(
+            &PhaserLayout::new(
+                ChannelCount::STEREO,
+                RATE,
+                core::num::NonZeroUsize::new(4).unwrap(),
+                SweepRange::DEFAULT,
+                Samples::new(16),
+            )
+            .unwrap()
+            .with_spread(Phase::new(0.25).unwrap()),
+            &PhaserControls::DEFAULT,
+        )
+    };
+    let play = |phaser: &mut Phaser<f64>, frames: usize| {
+        let x = noise(frames, 4).repeat(2);
+        let mut y = vec![0.0; x.len()];
+        let w = ChannelCount::STEREO;
+        let mut b = Block::new(
+            Planes::new(&x, w).unwrap(),
+            PlanesMut::new(&mut y, w).unwrap(),
+        )
+        .unwrap();
+        phaser.process(&mut b).unwrap();
+        y
+    };
+    let bits = |y: &[f64]| y.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
+    let mut glided = fresh();
+    play(&mut glided, 500);
+    let mut jumped = glided.clone();
+    glided.locate(0.6);
+    jumped.locate(0.6);
+    jumped.jump_to_target();
+    assert_ne!(play(&mut glided, 2_400), play(&mut jumped, 2_400));
+    glided.reset();
+    jumped.reset();
+    assert_eq!(bits(&play(&mut glided, 500)), bits(&play(&mut jumped, 500)));
 }

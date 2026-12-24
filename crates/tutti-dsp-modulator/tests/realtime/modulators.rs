@@ -62,6 +62,7 @@ fn a_tremolo_runs_without_allocating() {
             });
             let rate = offsets(round, Offset::Octaves);
             let depth = offsets(round, Offset::Linear);
+            tremolo.locate(f64::from(round) * 0.3);
             tremolo
                 .process(
                     TremoloSignals { rate, depth },
@@ -93,6 +94,7 @@ fn an_auto_pan_runs_without_allocating() {
             });
             let rate = offsets(round, Offset::Octaves);
             let depth = offsets(round, Offset::Linear);
+            pan.locate(f64::from(round) * 0.3);
             pan.process(
                 AutoPanSignals { rate, depth },
                 &mut block(&input, &mut output),

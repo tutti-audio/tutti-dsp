@@ -4,7 +4,7 @@ use tutti_dsp_oscillator::LfoWave;
 use tutti_dsp_spatial::{PanLaw, pan_gains};
 use tutti_units::{Bipolar, Db, Hz, Latency, Pan, SampleRate, Samples, Tail};
 
-use crate::lfo_depth::LfoDepth;
+use crate::lfo_depth::{LfoDepth, glided};
 
 /// The per-frame offsets an [`AutoPan`] adds to its controls, in the audio's float. A control that
 /// nothing drives takes a signal of zeros, which leaves the control's value as it is, bit for bit.
@@ -121,7 +121,8 @@ impl AutoPan {
         self.swing.retarget(controls.rate, controls.depth);
     }
 
-    /// Moves the depth to its target at once, skipping the ramp.
+    /// Moves the depth to its target at once, skipping the ramp, and ends the glide of a
+    /// [`locate`](Self::locate).
     pub fn jump_to_target(&mut self) {
         self.swing.jump_to_target();
     }
@@ -130,6 +131,13 @@ impl AutoPan {
     /// [`Lfo::locate`](tutti_dsp_oscillator::Lfo::locate) does, to lock the auto-pan to a position
     /// in a song. The rate and the depth, with its ramp, are left as they are. A `cycles` that is
     /// not finite is ignored.
+    ///
+    /// **It does not click.** The wave `u` that sets the position glides to the new one: what it
+    /// was is kept as an offset from the new wave, which falls in a line to 0 over `n` frames, the
+    /// larger of the effect's `steps` and 10 ms. From one frame to the next a gain then moves at
+    /// most `pi |d| / (2 n)` (`d` the depth) more than the wave itself moves it, so a sample steps
+    /// at most that times the input's peak further. After `n` frames the output is that of the new
+    /// position, exactly. [`jump_to_target`](Self::jump_to_target) goes there at once.
     pub fn locate(&mut self, cycles: f64) {
         self.swing.locate(cycles);
     }
@@ -199,12 +207,16 @@ impl AutoPan {
             return Ok(());
         }
         let depth = self.swing.depth.block(frames);
+        let glide = self.swing.glide.block(frames);
         for c in 0..2 {
             // Each channel walks the same frames from the same phase.
             let mut lfo = self.swing.lfo;
             let y = output.plane_mut(c);
             for (i, (y, &x)) in y.iter_mut().zip(input.plane(c)).enumerate() {
-                let (left, right) = gains_of(depth.value_at(i), lfo.value().get());
+                let (left, right) = gains_of(
+                    depth.value_at(i),
+                    glided(lfo.value().get(), glide.value_at(i)),
+                );
                 lfo.advance(Samples::new(1));
                 *y = x * F::from_design(if c == 0 { left } else { right });
             }

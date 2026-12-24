@@ -36,6 +36,7 @@ fn a_phaser_runs_without_allocating() {
             };
             let _ = phaser.tail_at(&controls, TAIL_FLOOR);
             phaser.retarget(&controls);
+            phaser.locate(f64::from(round) * 0.3);
             let mut block = Block::new(
                 Planes::new(&input, ChannelCount::STEREO).unwrap(),
                 PlanesMut::new(&mut output, ChannelCount::STEREO).unwrap(),

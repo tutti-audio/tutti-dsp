@@ -3,7 +3,7 @@ use tutti_dsp_interpolation::Modulation;
 use tutti_dsp_oscillator::LfoWave;
 use tutti_units::{Bipolar, Db, Hz, Latency, SampleRate, Samples, Tail};
 
-use crate::lfo_depth::LfoDepth;
+use crate::lfo_depth::{LfoDepth, glided};
 
 /// The per-frame offsets a [`Tremolo`] adds to its controls, in the audio's float. A control that
 /// nothing drives takes a signal of zeros, which leaves the control's value as it is, bit for bit.
@@ -132,7 +132,8 @@ impl Tremolo {
         self.swing.retarget(controls.rate, controls.depth);
     }
 
-    /// Moves the depth to its target at once, skipping the ramp.
+    /// Moves the depth to its target at once, skipping the ramp, and ends the glide of a
+    /// [`locate`](Self::locate).
     pub fn jump_to_target(&mut self) {
         self.swing.jump_to_target();
     }
@@ -141,6 +142,13 @@ impl Tremolo {
     /// [`Lfo::locate`](tutti_dsp_oscillator::Lfo::locate) does, to lock the tremolo to a position
     /// in a song. The rate and the depth, with its ramp, are left as they are. A `cycles` that is
     /// not finite is ignored.
+    ///
+    /// **It does not click.** The wave `u` that sets the gain glides to the new position: what it
+    /// was is kept as an offset from the new wave, which falls in a line to 0 over `n` frames, the
+    /// larger of the tremolo's `steps` and 10 ms. From one frame to the next the gain then moves at
+    /// most `|d| / n` (`d` the depth) more than the wave itself moves it, so a sample steps at most
+    /// that times the input's peak further. After `n` frames the output is that of the new
+    /// position, exactly. [`jump_to_target`](Self::jump_to_target) goes there at once.
     pub fn locate(&mut self, cycles: f64) {
         self.swing.locate(cycles);
     }
@@ -211,13 +219,14 @@ impl Tremolo {
             return Ok(());
         }
         let depth = self.swing.depth.block(frames);
+        let glide = self.swing.glide.block(frames);
         for c in 0..self.width.count() {
             // Every channel walks the same frames from the same phase.
             let mut lfo = self.swing.lfo;
             let y = output.plane_mut(c);
             for (i, (y, &x)) in y.iter_mut().zip(input.plane(c)).enumerate() {
                 let d = depth.value_at(i);
-                let gain = gain_of(d, lfo.value().get());
+                let gain = gain_of(d, glided(lfo.value().get(), glide.value_at(i)));
                 lfo.advance(Samples::new(1));
                 *y = x * F::from_design(gain);
             }

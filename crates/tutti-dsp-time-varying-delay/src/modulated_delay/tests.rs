@@ -1731,3 +1731,92 @@ fn locate_puts_the_sweep_at_a_position_and_keeps_the_lines_and_the_spread() {
     assert_eq!(bits(&got), bits(&want));
     assert_ne!(bits(&got[..500]), bits(&got[500..]), "the channel spread");
 }
+
+/// The largest step of a 997 Hz sine through a sweep of 1 ms either side of 3 ms at 3 Hz, located
+/// half a cycle and more away every `every` blocks, and the input's largest step. `drive` is a
+/// centre offset in seconds of every frame.
+fn largest_step(every: Option<usize>, drive: f64) -> (f64, f64) {
+    let line = DelayTime::new(Seconds::new(0.01)).unwrap();
+    let layout = ModulatedDelayLayout::new(ChannelCount::MONO, RATE, line, Samples::new(16));
+    let mut delay = ModulatedDelay::<f64>::new(&layout, &sweep(0.003, 0.001, 3.0, 0.0));
+    let x = tutti_dsp_fixtures::sine(9_600, Hz::new(997.0), RATE);
+    let mut y = vec![0.0; x.len()];
+    for (block, (x, y)) in x.chunks(48).zip(y.chunks_mut(48)).enumerate() {
+        if let Some(every) = every
+            && block % every == 0
+            && block > 10
+        {
+            delay.locate(block as f64 * 0.37 + 0.5);
+        }
+        let zeros = [0.0f64; 48];
+        let centre = [drive; 48];
+        let still = Modulation {
+            law: Offset::Linear,
+            frames: &zeros,
+        };
+        let signals = ModulatedDelaySignals {
+            centre: Modulation {
+                law: Offset::Linear,
+                frames: &centre,
+            },
+            depth: still,
+            rate: still,
+            feedback: still,
+        };
+        let mut b = Block::new(Planes::mono(x), PlanesMut::mono(y)).unwrap();
+        delay.process(signals, &mut b).unwrap();
+    }
+    let step = |y: &[f64]| y.windows(2).fold(0.0f64, |m, w| m.max((w[1] - w[0]).abs()));
+    // Past the longest delay, where the line is full.
+    (step(&y[480..]), step(&x))
+}
+
+/// A locate does not jump the read: it moves over the line at no more than `DELAY_SLEW` frames a
+/// frame on top of the sweep, so with a linear read the output steps at most
+/// `1 + DELAY_SLEW + s` times the input's largest step, `s = 2 pi 3 48 / 48000` the sweep's speed.
+#[test]
+fn a_locate_moves_the_read_no_faster_than_the_stated_bound() {
+    let sweep_speed = core::f64::consts::TAU * 3.0 * 48.0 / 48_000.0;
+    for drive in [0.0, 0.0005] {
+        let (still, input) = largest_step(None, drive);
+        let bound = (1.0 + tutti_dsp_delay_line::DELAY_SLEW + sweep_speed) * input;
+        for every in [3, 7, 50] {
+            let (located, _) = largest_step(Some(every), drive);
+            assert!(
+                located <= bound,
+                "{every} {drive}: {located} over {bound}, {still} without"
+            );
+        }
+    }
+}
+
+/// After the glide the delay is that of the new position, exactly, in each channel: 2 of offset on
+/// 48 frames of depth is at most 768 frames.
+#[test]
+fn after_the_glide_the_delay_is_at_the_new_position() {
+    let swung = sweep(0.002, 0.001, 750.0, 0.0);
+    let fresh = || fresh_delay(ChannelCount::STEREO, 0.01, quarter(), &swung);
+    let fill: Vec<f64> = noise(208, 1).repeat(2);
+    let glide: Vec<f64> = noise(768, 3).repeat(2);
+    let next: Vec<f64> = noise(500, 2).repeat(2);
+
+    let mut located = fresh();
+    run(&mut located, &fill, 208);
+    located.locate(3.5);
+    let mut aligned = fresh();
+    run(&mut aligned, &fill, 208);
+    aligned.locate(3.5);
+    aligned.jump_to_target();
+
+    // Same lines, the same position, reached by a glide and at once.
+    let during = (
+        run(&mut located, &glide, 768),
+        run(&mut aligned, &glide, 768),
+    );
+    assert_ne!(during.0, during.1);
+    let bits = |y: &[f64]| y.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
+    assert_eq!(
+        bits(&run(&mut located, &next, 500)),
+        bits(&run(&mut aligned, &next, 500))
+    );
+}

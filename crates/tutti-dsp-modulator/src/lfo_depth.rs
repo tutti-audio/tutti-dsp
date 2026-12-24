@@ -4,9 +4,12 @@
 use tutti_buffers::Float;
 use tutti_dsp_interpolation::{Modulation, Ramp};
 use tutti_dsp_oscillator::{Lfo, LfoWave};
-use tutti_units::{Bipolar, Hz, SampleRate, Samples};
+use tutti_units::{Bipolar, Hz, Real, SampleRate, Samples};
 
 use crate::per_frame::{CHUNK, LastOffset};
+
+/// The shortest glide of a [`locate`](LfoDepth::locate), in seconds.
+const GLIDE: f64 = 0.01;
 
 /// `rate` in the LFO's domain: at most half the sample rate either way.
 fn domain(rate: Hz, sample_rate: SampleRate) -> Hz {
@@ -22,6 +25,15 @@ pub(crate) struct LfoDepth {
     rate: Hz,
     pub(crate) lfo: Lfo,
     pub(crate) depth: Ramp<f64>,
+    /// What is added to the wave after a `locate`: it falls in a line to 0 over `glide_frames`.
+    pub(crate) glide: Ramp<f64>,
+    glide_frames: Samples,
+}
+
+/// The wave `u` moved by the `glide` of the frame, in `-1..=1`.
+#[inline]
+pub(crate) fn glided(u: f64, glide: f64) -> f64 {
+    (u + glide).clamp(-1.0, 1.0)
 }
 
 impl LfoDepth {
@@ -40,6 +52,12 @@ impl LfoDepth {
             rate: start,
             lfo: Lfo::new(wave, start, sample_rate),
             depth: Ramp::new(depth.get()).with_steps(steps),
+            glide: Ramp::new(0.0),
+            glide_frames: Samples::new(
+                steps
+                    .get()
+                    .max(<f64 as Real>::round(GLIDE * sample_rate.get()) as usize),
+            ),
         };
         this.retarget(rate, depth);
         this.jump_to_target();
@@ -56,9 +74,10 @@ impl LfoDepth {
         self.depth.retarget(depth.get());
     }
 
-    /// Moves the depth to its target at once.
+    /// Moves the depth to its target at once, and ends a glide in flight.
     pub(crate) fn jump_to_target(&mut self) {
         self.depth.jump_to_target();
+        self.glide.jump_to_target();
     }
 
     /// Moves the LFO and the depth ramp on by `frames` frames, as `frames` frames of processing
@@ -66,6 +85,7 @@ impl LfoDepth {
     pub(crate) fn advance(&mut self, frames: Samples) {
         self.lfo.advance(frames);
         self.depth.advance(frames);
+        self.glide.advance(frames);
     }
 
     /// Runs `frames` frames with each frame's rate and depth moved by its offsets: `swing(d, u)` of
@@ -82,6 +102,7 @@ impl LfoDepth {
     ) {
         let n = frames.get();
         let ramp = self.depth.block(frames);
+        let glide = self.glide.block(frames);
         let base = self.rate.get();
         let mut lfo = self.lfo;
         let mut last = LastOffset::new();
@@ -94,7 +115,7 @@ impl LfoDepth {
                     lfo.retarget(Hz::new(rate.apply(base, i)), self.sample_rate);
                 }
                 let d = Bipolar::clamped(depth.apply(ramp.value_at(i), i)).get();
-                *out = swing(d, lfo.value().get());
+                *out = swing(d, glided(lfo.value().get(), glide.value_at(i)));
                 lfo.advance(Samples::new(1));
             }
             apply(start, chunk);
@@ -104,12 +125,21 @@ impl LfoDepth {
         self.lfo = lfo;
     }
 
-    /// Puts the LFO back at the start of its wave; the depth keeps its target.
+    /// Puts the LFO at `cycles`; the wave that is read glides there from where it was. A `cycles`
+    /// that is not finite is ignored.
     pub(crate) fn locate(&mut self, cycles: f64) {
+        if !cycles.is_finite() {
+            return;
+        }
+        let was = glided(self.lfo.value().get(), self.glide.now());
         self.lfo.locate(cycles);
+        self.glide = Ramp::new(was - self.lfo.value().get());
+        self.glide.retarget_in(0.0, self.glide_frames);
     }
 
+    /// Puts the LFO back at the start of its wave at once; the depth keeps its target.
     pub(crate) fn restart(&mut self) {
         self.lfo.restart();
+        self.glide = Ramp::new(0.0);
     }
 }

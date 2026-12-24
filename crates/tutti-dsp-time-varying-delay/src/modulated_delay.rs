@@ -6,7 +6,7 @@ use tutti_dsp_delay_line::{
 };
 use tutti_dsp_interpolation::{Modulation, Position, Ramp, Steps};
 use tutti_dsp_oscillator::{Lfo, LfoWave};
-use tutti_units::{Db, Feedback, Hz, Latency, ReadPosition, SampleRate, Samples, Tail};
+use tutti_units::{Db, Feedback, Hz, Latency, ReadPosition, Real, SampleRate, Samples, Tail};
 
 use crate::{ModulatedDelayLayout, Sweep};
 
@@ -18,6 +18,9 @@ const SPREAD: usize = 3;
 /// frame order, and each channel then takes them. A channel depends on no other, so the order over
 /// channels and chunks changes no bit.
 const CHUNK: usize = 64;
+
+/// The shortest glide of a [`locate`](ModulatedDelay::locate), in seconds.
+const GLIDE: f64 = 0.01;
 
 /// The controls of one frame of the per-frame path.
 #[derive(Clone, Copy)]
@@ -143,6 +146,12 @@ pub struct ModulatedDelay<F> {
     mode: InterpolationMode,
     lines: Box<[DelayLine<F>]>,
     lfos: Box<[Lfo]>,
+    /// What is added to each channel's wave after a `locate`: it falls in a line to 0.
+    glides: Box<[Ramp<f64>]>,
+    /// The shortest glide, in frames.
+    glide_frames: Samples,
+    /// The depth of the last frame run, in frames.
+    last_depth: f64,
     /// The cycles each channel's LFO is ahead of the one before it.
     spread: f64,
     /// The rate of the controls, which the LFOs run at between the frames that move it by an
@@ -181,6 +190,14 @@ impl<F: Float> ModulatedDelay<F> {
             sample_rate,
             mode: layout.interpolation(),
             lfos: (0..width.count()).map(|_| lfo).collect(),
+            glides: (0..width.count()).map(|_| Ramp::new(0.0)).collect(),
+            glide_frames: Samples::new(
+                layout
+                    .steps()
+                    .get()
+                    .max(<f64 as Real>::round(GLIDE * sample_rate.get()) as usize),
+            ),
+            last_depth: 0.0,
             spread: layout.spread().get(),
             lines: (0..width.count()).map(|_| line.clone()).collect(),
             rate,
@@ -250,11 +267,15 @@ impl<F: Float> ModulatedDelay<F> {
     }
 
     /// Moves the centre, the depth and the feedback to their targets immediately, skipping the
-    /// transition. Call it after the first `retarget` so the effect starts at its settings.
+    /// transition, and ends the glide of a [`locate`](Self::locate). Call it after the first `retarget` so the effect starts at its settings.
     pub fn jump_to_target(&mut self) {
         self.centre.jump_to_target();
         self.depth.jump_to_target();
         self.feedback.jump_to_target();
+        for glide in &mut self.glides {
+            glide.jump_to_target();
+        }
+        self.last_depth = self.depth.target();
     }
 
     /// Whether every line is [at rest](DelayLine::is_at_rest): silent input gives exactly 0 out for ever,
@@ -278,12 +299,35 @@ impl<F: Float> ModulatedDelay<F> {
     /// Sets the LFOs to `cycles` cycles since the start, channel `c` its spread of `c` times the
     /// layout's ahead, as [`Lfo::locate`](tutti_dsp_oscillator::Lfo::locate) does, to lock the
     /// effect to a position in a song. The lines and the ramps are left as they are, which
-    /// [`advance`](Self::advance) does not do. The delay
-    /// steps to its value at the new phase at once, which a sweep with depth can sound as a click. A `cycles` that is not finite is ignored.
+    /// [`advance`](Self::advance) does not do. A `cycles` that is not finite is ignored.
     /// Allocates nothing.
+    ///
+    /// **It does not click.** The delay does not jump: the wave that sweeps it glides to the new
+    /// position, kept as an offset from the new wave that falls in a line to 0 over `n` frames. `n`
+    /// is the longest of the layout's `steps`, 10 ms, and what keeps the delay moving, on top of
+    /// the sweep's own motion, at no more than [`DELAY_SLEW`] frames a frame: `e d / DELAY_SLEW`,
+    /// with `e <= 2` the offset and `d` the depth in frames (of the ramp, and of the last frame
+    /// run; [offsets](ModulatedDelaySignals) that deepen the sweep during the glide raise the speed
+    /// in proportion). So the read passes over the line as a moving centre does, a pitch bend, and
+    /// with a linear read and no feedback a sample steps at most `1 + DELAY_SLEW + s` times the
+    /// input's largest step, `s` the sweep's own speed. After `n` frames the delay is that of the
+    /// new position, exactly. [`jump_to_target`](Self::jump_to_target) goes there at once.
     pub fn locate(&mut self, cycles: f64) {
-        for (c, lfo) in self.lfos.iter_mut().enumerate() {
+        if !cycles.is_finite() {
+            return;
+        }
+        let depth = self
+            .depth
+            .now()
+            .max(self.depth.target())
+            .max(self.last_depth);
+        for (c, (lfo, glide)) in self.lfos.iter_mut().zip(&mut self.glides).enumerate() {
+            let was = glided(lfo.value().get(), glide.now());
             lfo.locate(cycles + c as f64 * self.spread);
+            let offset = was - lfo.value().get();
+            let frames = <f64 as Real>::ceil(offset.abs() * depth / DELAY_SLEW) as usize;
+            *glide = Ramp::new(offset);
+            glide.retarget_in(0.0, Samples::new(frames.max(self.glide_frames.get())));
         }
     }
 
@@ -307,6 +351,10 @@ impl<F: Float> ModulatedDelay<F> {
         self.centre.advance(frames);
         self.depth.advance(frames);
         self.feedback.advance(frames);
+        for glide in &mut self.glides {
+            glide.advance(frames);
+        }
+        self.last_depth = self.depth.now();
         self.reset();
     }
 
@@ -532,15 +580,20 @@ impl<F: Float> ModulatedDelay<F> {
         let depth = self.depth.block(frames);
         let feedback = self.feedback.block(frames);
         let mode = self.mode;
-        for (c, (line, lfo)) in self.lines.iter_mut().zip(&mut self.lfos).enumerate() {
+        let channels = self.lines.iter_mut().zip(&mut self.lfos);
+        for (c, ((line, lfo), glide)) in channels.zip(&mut self.glides).enumerate() {
             let x = input.plane(c);
             let y = output.plane_mut(c);
+            let glide = glide.block(frames);
             for (i, (y, &x)) in y.iter_mut().zip(x).enumerate() {
-                let excursion = depth.value_at(i) * lfo.value().get();
+                let excursion = depth.value_at(i) * glided(lfo.value().get(), glide.value_at(i));
                 lfo.advance(Samples::new(1));
                 let delay = centre.value_at(i).get().saturating_add_frames(excursion);
                 *y = line.tick(x, delay, feedback.value_at(i), mode);
             }
+        }
+        if let Some(last) = frames.get().checked_sub(1) {
+            self.last_depth = depth.value_at(last);
         }
     }
 
@@ -613,14 +666,18 @@ impl<F: Float> ModulatedDelay<F> {
                 );
                 greatest = greatest.max(Feedback::clamped(frame.feedback.into()).get());
             }
-            for (c, (line, lfo)) in self.lines.iter_mut().zip(&mut self.lfos).enumerate() {
+            let channels = self.lines.iter_mut().zip(&mut self.lfos);
+            for (c, ((line, lfo), glide)) in channels.zip(&self.glides).enumerate() {
+                // The glide moves on once the block is run: read it ahead on a copy.
+                let glide = glide.clone().block(frames);
                 let x = &input.plane(c)[start..start + chunk.len()];
                 let y = &mut output.plane_mut(c)[start..start + chunk.len()];
-                for ((y, &x), frame) in y.iter_mut().zip(x).zip(chunk.iter()) {
+                for (i, ((y, &x), frame)) in y.iter_mut().zip(x).zip(chunk.iter()).enumerate() {
                     if let Some(rate) = frame.rate {
                         lfo.retarget(rate, sample_rate);
                     }
-                    let excursion = frame.depth * lfo.value().get();
+                    let glide = glide.value_at(start + i);
+                    let excursion = frame.depth * glided(lfo.value().get(), glide);
                     lfo.advance(Samples::new(1));
                     let delay = frame.centre.saturating_add_frames(excursion);
                     *y = line.tick(x, delay, frame.feedback, mode);
@@ -630,6 +687,12 @@ impl<F: Float> ModulatedDelay<F> {
         // Back to the control's step: `advance` and the loop with no signal run at it.
         for lfo in &mut self.lfos {
             lfo.retarget(self.rate, sample_rate);
+        }
+        for glide in &mut self.glides {
+            glide.advance(frames);
+        }
+        if let Some(last) = n.checked_sub(1) {
+            self.last_depth = chunk[last % CHUNK].depth;
         }
         self.driven_gain = Some(greatest);
     }
@@ -694,6 +757,12 @@ pub(crate) fn moved_centre<F: Float>(
     let moved = signal.apply(seconds, i);
     at.saturating_add_frames((moved - seconds) * hz)
         .min(capacity)
+}
+
+/// The wave `u` moved by the `glide` of the frame, in `-1..=1`.
+#[inline]
+pub(crate) fn glided(u: f64, glide: f64) -> f64 {
+    (u + glide).clamp(-1.0, 1.0)
 }
 
 /// `rate` in the LFO's domain: at most half the sample rate either way.

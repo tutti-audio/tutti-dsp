@@ -6,9 +6,12 @@ use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
 use tutti_dsp_interpolation::Ramp;
 use tutti_dsp_oscillator::{Lfo, LfoWave};
 use tutti_dsp_section::{OrthogonalAllPass, OrthogonalAllPassState, Section};
-use tutti_units::{Db, Feedback, Hz, Latency, Normalized, SampleRate, Samples, Tail};
+use tutti_units::{Db, Feedback, Hz, Latency, Normalized, Real, SampleRate, Samples, Tail};
 
 use crate::PhaserLayout;
+
+/// The shortest glide of a [`locate`](Phaser::locate), in seconds.
+const GLIDE: f64 = 0.05;
 
 /// The band of frequencies a [`Phaser`]'s all-pass filters sweep across, from `min` (the low end of
 /// the sweep) to `max` (the high end).
@@ -272,6 +275,11 @@ pub struct Phaser<F> {
     range: SweepRange,
     stages: NonZeroUsize,
     lfos: Box<[Lfo]>,
+    /// What is added to the natural logarithm of each channel's break frequency after a `locate`:
+    /// it falls in a line to 0.
+    glides: Box<[Ramp<f64>]>,
+    /// The glide, in frames.
+    glide_frames: Samples,
     /// The cycles each channel's LFO is ahead of the one before it.
     spread: f64,
     /// The word of every stage, channel-major: `states[c * stages + s]`.
@@ -280,6 +288,22 @@ pub struct Phaser<F> {
     last: Box<[F]>,
     depth: Ramp<f64>,
     feedback: Ramp<F>,
+}
+
+/// The break frequency of the wave `u` at the depth `depth`, over `range`.
+#[inline]
+fn swept(range: SweepRange, u: f64, depth: f64) -> f64 {
+    let (min, max) = (range.min.get(), range.max.get());
+    min + (max - min) * (u * 0.5 + 0.5) * depth
+}
+
+/// `frequency` moved by the `glide` of the frame, in the range; a glide of 0 leaves its bits.
+#[inline]
+fn glided(range: SweepRange, frequency: f64, glide: f64) -> f64 {
+    if glide == 0.0 {
+        return frequency;
+    }
+    (frequency * <f64 as Real>::exp(glide)).clamp(range.min.get(), range.max.get())
 }
 
 impl<F: Float> Phaser<F> {
@@ -301,6 +325,13 @@ impl<F: Float> Phaser<F> {
             range: layout.range(),
             stages,
             lfos: (0..width.count()).map(|_| lfo).collect(),
+            glides: (0..width.count()).map(|_| Ramp::new(0.0)).collect(),
+            glide_frames: Samples::new(
+                layout
+                    .steps()
+                    .get()
+                    .max(<f64 as Real>::round(GLIDE * layout.sample_rate().get()) as usize),
+            ),
             spread: layout.spread().get(),
             states: vec![OrthogonalAllPassState::default(); width.count() * stages.get()]
                 .into_boxed_slice(),
@@ -363,11 +394,15 @@ impl<F: Float> Phaser<F> {
         self.feedback.retarget(F::from_unit(controls.feedback));
     }
 
-    /// Moves the depth and the feedback to their targets immediately, skipping the transition. Call
+    /// Moves the depth and the feedback to their targets immediately, skipping the transition, and
+    /// ends the glide of a [`locate`](Self::locate). Call
     /// it after the first `retarget` so the phaser starts at its settings.
     pub fn jump_to_target(&mut self) {
         self.depth.jump_to_target();
         self.feedback.jump_to_target();
+        for glide in &mut self.glides {
+            glide.jump_to_target();
+        }
     }
 
     /// Silences every chain and its feedback. The controls keep their targets and the LFOs their
@@ -392,12 +427,36 @@ impl<F: Float> Phaser<F> {
     /// Sets the LFOs to `cycles` cycles since the start, channel `c` its spread of `c` times the
     /// layout's ahead, as [`Lfo::locate`](tutti_dsp_oscillator::Lfo::locate) does, to lock the
     /// phaser to a position in a song. The all-pass states, the feedback and the ramps are left as they are, which
-    /// [`advance`](Self::advance) does not do. The break
-    /// frequency steps to its value at the new phase at once. A `cycles` that is not finite is ignored.
+    /// [`advance`](Self::advance) does not do. A `cycles` that is not finite is ignored.
     /// Allocates nothing.
+    ///
+    /// **It does not click.** The break frequency does not jump: it glides to the new position of
+    /// the sweep. The ratio of the old frequency to the new is kept as an offset of its logarithm,
+    /// which falls in a line to 0 over `n` frames, the larger of the layout's `steps` and 50 ms,
+    /// so on top of the sweep's own motion the break frequency moves at most
+    /// `v = ln(max / min) / n` nepers a frame (`min..max` the [`SweepRange`]). A first-order
+    /// all-pass turns its phase by at most 1 radian a neper of its break frequency, so the glide
+    /// bends a sine's phase by at most `stages * v` radians a frame: 0.008 for four stages over
+    /// the default range at 48 kHz, under a 100 Hz sine's own 0.013. The largest sample step of a
+    /// sine after a locate stays within 5% of the largest the sweep makes without one (measured
+    /// from 100 Hz to 5 kHz at feedback up to 0.9). After `n` frames the sweep is that of the new
+    /// position, exactly; what the states took up on the way rings out as the chain's ring does.
+    /// [`jump_to_target`](Self::jump_to_target) goes there at once.
     pub fn locate(&mut self, cycles: f64) {
-        for (c, lfo) in self.lfos.iter_mut().enumerate() {
+        if !cycles.is_finite() {
+            return;
+        }
+        let depth = self.depth.now();
+        for (c, (lfo, glide)) in self.lfos.iter_mut().zip(&mut self.glides).enumerate() {
+            let was = glided(
+                self.range,
+                swept(self.range, lfo.value().get(), depth),
+                glide.now(),
+            );
             lfo.locate(cycles + c as f64 * self.spread);
+            let new = swept(self.range, lfo.value().get(), depth);
+            *glide = Ramp::new(<f64 as Real>::ln(was / new));
+            glide.retarget_in(0.0, self.glide_frames);
         }
     }
 
@@ -420,6 +479,9 @@ impl<F: Float> Phaser<F> {
         }
         self.depth.advance(frames);
         self.feedback.advance(frames);
+        for glide in &mut self.glides {
+            glide.advance(frames);
+        }
         self.reset();
     }
 
@@ -495,18 +557,19 @@ impl<F: Float> Phaser<F> {
         let (input, mut output) = block.split();
         let depth = self.depth.block(frames);
         let feedback = self.feedback.block(frames);
-        let span = self.range.max.get() - self.range.min.get();
+        let range = self.range;
         let stages = self.stages.get();
         for c in 0..width.count() {
             let x = input.plane(c);
             let y = output.plane_mut(c);
             let chain = &mut self.states[c * stages..(c + 1) * stages];
             let lfo = &mut self.lfos[c];
+            let glide = self.glides[c].block(frames);
             let mut last = self.last[c];
             for (i, (y, &x)) in y.iter_mut().zip(x).enumerate() {
-                let sweep = lfo.value().get() * 0.5 + 0.5;
+                let frequency = swept(range, lfo.value().get(), depth.value_at(i));
+                let frequency = glided(range, frequency, glide.value_at(i));
                 lfo.advance(Samples::new(1));
-                let frequency = self.range.min.get() + span * sweep * depth.value_at(i);
                 // The frequency is inside the range the phaser was built to, which is above 0 Hz and
                 // below Nyquist, so the design exists.
                 let stage = OrthogonalAllPass::new(Hz::new(frequency), self.sample_rate)
