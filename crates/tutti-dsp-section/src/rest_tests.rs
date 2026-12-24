@@ -3,7 +3,7 @@
 
 use crate::{
     Cascade, FirstOrder, OnePole, OnePoleState, OrthogonalAllPass, Parallel, SecondOrder, Section,
-    Svf, SvfCoefficients, negligible,
+    Svf, SvfCoefficients, TptFirstOrder, negligible,
 };
 use tutti_units::{Db, Hz, Q, Real, SampleRate, Tail};
 
@@ -58,6 +58,11 @@ fn every_shape<F: Real>() {
     let rate = SampleRate::HZ_48000;
     for fc in [200.0, 1_000.0, 9_000.0] {
         let fc = Hz::new(fc);
+        check(
+            "tpt first order",
+            &TptFirstOrder::<F>::lowpass(fc, rate).unwrap(),
+            level::<F>(),
+        );
         for q in [0.5, 2.0, 12.0] {
             let q = Q::new(q).unwrap();
             let svf = |design: Svf<F>| SvfCoefficients::from(design);

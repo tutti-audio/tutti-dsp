@@ -18,7 +18,7 @@ use crate::design::{DesignError, clamp_cutoff, half_gain, prewarp, unit_delay};
 /// design is `-a1` and is inside the unit circle for every design here, so every blend of two
 /// designs ([`Lerp`]) is stable as a frozen filter. A section whose coefficients move every few
 /// frames is not guaranteed stable in the direct form: a modulated filter uses
-/// [`SvfCoefficients`](crate::SvfCoefficients).
+/// [`TptFirstOrder`](crate::TptFirstOrder), or [`SvfCoefficients`](crate::SvfCoefficients).
 ///
 /// # Examples
 ///

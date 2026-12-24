@@ -7,12 +7,18 @@
 //! filters one sample frame. A response is a constructor on the section it is a special case of:
 //!
 //! - [`FirstOrder`]: the lowpass, highpass, allpass, DC blocker and shelves.
+//! - [`TptFirstOrder`]: the lowpass, highpass, allpass and shelves in topology-preserving form,
+//!   bounded while its coefficients move every frame.
 //! - [`SecondOrder`]: the Cookbook's lowpass, highpass, bandpass, notch, allpass, peaking and
 //!   shelving filters, and the two-pole resonator.
 //! - [`Svf`] and [`SvfCoefficients`]: the trapezoidal state-variable filter, with the same
 //!   responses, for a low cutoff and a fast sweep.
 //! - [`OrthogonalAllPass`] and [`OrthogonalAllPassState`]: the first-order all-pass in its normalized
 //!   (orthogonal) form, lossless at every frame, so a swept all-pass chain cannot gain energy.
+//! - [`pinking`]: the filter that makes white noise pink, 3 dB down an octave, from first-order
+//!   sections.
+//! - [`q_from_bandwidth`] and [`q_from_cutoff_gain`]: the `Q` of a design from its bandwidth in
+//!   octaves, and from the gain it has at its cutoff.
 //! - [`OnePole`] and [`OnePoleState`]: the smoother. It is its own type, not a [`FirstOrder`]: its
 //!   coefficient is `0 <= c <= 1`, so it is monotone and never overshoots, its state carries the
 //!   rounding of each step, its step ignores a NaN target, and it stores `1 - c` at the precision
@@ -32,7 +38,8 @@
 //! A filter whose coefficients are modulated (a retarget every few frames) or whose `Q` is high
 //! uses [`SvfCoefficients`]: every blend of two stable sets ([`Lerp`](tutti_dsp_interpolation::Lerp))
 //! is stable as a frozen filter, but a direct-form [`FirstOrder`] or [`SecondOrder`] whose
-//! coefficients move every few frames can still diverge.
+//! coefficients move every few frames can still diverge. The first-order section that may move every
+//! frame is [`TptFirstOrder`].
 //!
 //! A cutoff or `Q` driven by a signal is [`ModulatedSvf`]: a [`Filter`] over a state-variable
 //! response with a per-frame offset of each, read every [`ModulatedSvf::STRIDE`] frames.
@@ -125,6 +132,7 @@ mod modulated_svf;
 mod negligible;
 mod one_pole;
 mod orthogonal_all_pass;
+mod pink;
 mod pole;
 #[cfg(test)]
 mod rest_tests;
@@ -139,12 +147,13 @@ mod states;
 mod svf;
 #[cfg(test)]
 mod testing;
+mod tpt_first_order;
 
 pub use cascade::{Cascade, cascade_tail};
 pub use decay::Decay;
 pub use design::{
     DesignError, MAX_CUTOFF_OF_RATE, MAX_GAIN, MAX_Q, MIN_CUTOFF, MIN_Q, clamp_cutoff, clamp_gain,
-    cutoff_range, prewarp, prewarp_clamped,
+    cutoff_range, prewarp, prewarp_clamped, q_from_bandwidth, q_from_cutoff_gain,
 };
 pub use filter::Filter;
 pub use first_order::{FirstOrder, FirstOrderState};
@@ -152,6 +161,7 @@ pub use modulated_svf::{ModulatedSvf, ModulatedSvfSignals};
 pub use negligible::negligible;
 pub use one_pole::{OnePole, OnePoleState};
 pub use orthogonal_all_pass::{OrthogonalAllPass, OrthogonalAllPassState};
+pub use pink::{PINKING_SECTIONS, pinking};
 pub use pole::Pole;
 pub use ring::{ring, ring_summed};
 pub use second_order::{SecondOrder, SecondOrderState};
@@ -160,6 +170,7 @@ pub use series::{Parallel, Series};
 pub use series_filter::SeriesFilter;
 pub use states::SectionStates;
 pub use svf::{IntegratorGain, Svf, SvfCoefficients, SvfControls, SvfParts, SvfShape, SvfState};
+pub use tpt_first_order::{TptFirstOrder, TptFirstOrderState};
 
 // The README's examples are compiled as tests.
 #[cfg(doctest)]

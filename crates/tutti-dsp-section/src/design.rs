@@ -1,6 +1,6 @@
 use core::ops::RangeInclusive;
 use num_complex::Complex64;
-use tutti_units::{Db, Hz, Q, Real, SampleRate};
+use tutti_units::{Cents, Db, Hz, Q, Real, SampleRate};
 
 // What every design function shares: the refusal of an argument that cannot design a section,
 // the prewarped frequency, and the evaluation of a response on the unit circle.
@@ -29,6 +29,9 @@ pub enum DesignError {
     /// takes either way ([`MAX_GAIN`], or less for a design that says so).
     #[error("the gain {0:?} is not finite or is beyond the largest the design takes either way")]
     Gain(Db),
+    /// A bandwidth is not finite and above 0.
+    #[error("the bandwidth {0:?} is not finite and above 0")]
+    Bandwidth(Cents),
     /// The radius of a resonator's poles is not in `0..1`: at 1 or beyond the filter is not
     /// stable.
     #[error("the radius {0} is not in 0 up to, and not including, 1")]
@@ -246,6 +249,70 @@ pub fn prewarp(frequency: Hz, rate: SampleRate) -> Result<f64, DesignError> {
     Ok(<f64 as Real>::tan(
         core::f64::consts::PI * frequency.get() / rate.get(),
     ))
+}
+
+/// Returns the `Q` of the second-order design whose band is `bandwidth` wide about `centre`:
+/// the digital form of Robert Bristow-Johnson's Audio EQ Cookbook,
+///
+/// ```text
+/// 1 / Q = 2 sinh( ln(2) / 2 * BW * w0 / sin(w0) ),  w0 = 2 pi centre / rate
+/// ```
+///
+/// with `BW` the bandwidth in octaves (an octave is 1200 cents), measured between the -3 dB
+/// frequencies of a band-pass or notch and between the half-gain (`gain / 2` dB) frequencies of a
+/// peaking filter. The factor `w0 / sin(w0)` is the Cookbook's compensation of the bilinear
+/// transform's squeezing of the frequency axis: far under the sample rate the band edges land on
+/// their octaves, and near Nyquist they are approximate. A band so wide that `Q` is under the
+/// smallest float is the smallest `Q`.
+///
+/// # Errors
+///
+/// [`DesignError::Cutoff`] for a centre that is not above 0 Hz and below the Nyquist frequency,
+/// and [`DesignError::Bandwidth`] for a bandwidth that is not finite and above 0.
+///
+/// # Examples
+///
+/// ```
+/// use tutti_dsp_section::q_from_bandwidth;
+/// use tutti_units::{Cents, Hz, SampleRate};
+///
+/// // An octave far under the rate: `1 / (2 sinh(ln 2 / 2)) = sqrt 2`.
+/// let q = q_from_bandwidth(Cents::new(1_200.0), Hz::new(10.0), SampleRate::HZ_48000).unwrap();
+/// assert!((q.get() - 2.0f64.sqrt()).abs() < 1e-5);
+/// ```
+pub fn q_from_bandwidth(bandwidth: Cents, centre: Hz, rate: SampleRate) -> Result<Q, DesignError> {
+    let w0 = omega(centre, rate)?;
+    let octaves = bandwidth.get() / 1_200.0;
+    if !(octaves.is_finite() && octaves > 0.0) {
+        return Err(DesignError::Bandwidth(bandwidth));
+    }
+    let x = 0.5 * core::f64::consts::LN_2 * octaves * w0 / <f64 as Real>::sin(w0);
+    Ok(Q::clamped(0.5 / <f64 as Real>::sinh(x)))
+}
+
+/// Returns the `Q` of the second-order lowpass or highpass whose gain at its cutoff is `gain`:
+/// `Q = 10^(gain / 20)`, since the analog prototype `1 / (s^2 + s / Q + 1)` has the modulus `Q` at
+/// `s = j`, and the bilinear transform with the cutoff prewarped keeps it. It is a resonance
+/// stated in decibels: 0 dB is `Q = 1`, and -3 dB about the Butterworth `Q`.
+///
+/// # Errors
+///
+/// [`DesignError::Gain`] for a gain that is not finite or is beyond [`MAX_GAIN`] either way.
+///
+/// # Examples
+///
+/// ```
+/// use tutti_dsp_section::q_from_cutoff_gain;
+/// use tutti_units::Db;
+///
+/// assert_eq!(q_from_cutoff_gain(Db::new(20.0)).unwrap().get(), 10.0);
+/// ```
+pub fn q_from_cutoff_gain(gain: Db) -> Result<Q, DesignError> {
+    if gain.get().is_finite() && gain.get().abs() <= MAX_GAIN.get() {
+        Ok(Q::clamped(gain.to_amplitude().get()))
+    } else {
+        Err(DesignError::Gain(gain))
+    }
 }
 
 /// The amplitude `A = 10^(gain / 40)` of the Cookbook's shelves and peaking filter: the square

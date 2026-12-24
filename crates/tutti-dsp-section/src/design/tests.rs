@@ -1,4 +1,6 @@
 use super::*;
+use crate::testing::Polar;
+use crate::{FirstOrder, SecondOrder, Svf};
 use core::f64::consts::PI;
 
 const RATES: [SampleRate; 6] = [
@@ -137,5 +139,91 @@ fn a_clamped_gain_is_inside_the_range_and_nan_is_zero() {
     for g in [-200.0, -6.0, 0.0, 12.5, 200.0] {
         assert_eq!(clamp_gain(Db::new(g)), Db::new(g));
         assert!(half_gain(clamp_gain(Db::new(g))).is_ok());
+    }
+}
+
+/// The Cookbook's `1 / Q = 2 sinh(ln 2 / 2 * BW * w0 / sin w0)`: far under the rate `w0 / sin w0`
+/// is 1, so one octave is `sqrt 2` and two are `2 / 3`; at a quarter of the rate it is `pi / 2`.
+#[test]
+fn the_q_of_a_bandwidth_is_the_cookbooks() {
+    let rate = SampleRate::HZ_48000;
+    let q = |cents: f64, centre: f64| {
+        q_from_bandwidth(Cents::new(cents), Hz::new(centre), rate)
+            .unwrap()
+            .get()
+    };
+    assert!((q(1_200.0, 1.0) - core::f64::consts::SQRT_2).abs() < 1e-7);
+    assert!((q(2_400.0, 1.0) - 2.0 / 3.0).abs() < 1e-7);
+    let x = 0.5 * core::f64::consts::LN_2 * core::f64::consts::FRAC_PI_2;
+    let quarter = 0.5 / <f64 as Real>::sinh(x);
+    assert!((q(1_200.0, 12_000.0) - quarter).abs() < 1e-12);
+    for bad in [0.0, -1.0, f64::INFINITY, f64::NAN] {
+        assert!(q_from_bandwidth(Cents::new(bad), Hz::new(100.0), rate).is_err());
+    }
+    assert!(q_from_bandwidth(Cents::new(100.0), Hz::new(24_000.0), rate).is_err());
+}
+
+/// The band edges a `Q` from a bandwidth gives: a band-pass is 3 dB down half the bandwidth
+/// either side of its centre, and a peaking filter is there at half its gain in decibels.
+#[test]
+fn a_bandwidth_lands_on_the_band_edges() {
+    let rate = SampleRate::HZ_48000;
+    let centre = 200.0;
+    for octaves in [0.5, 1.0, 2.0] {
+        let q = q_from_bandwidth(Cents::new(1_200.0 * octaves), Hz::new(centre), rate).unwrap();
+        let band = SecondOrder::<f64>::bandpass(Hz::new(centre), q, rate).unwrap();
+        let bell = SecondOrder::<f64>::peaking(Hz::new(centre), q, Db::new(12.0), rate).unwrap();
+        for side in [-0.5, 0.5] {
+            let edge = Hz::new(centre * <f64 as Real>::exp2(side * octaves));
+            let db = |s: &SecondOrder<f64>| {
+                20.0 * <f64 as Real>::log10(s.response(edge, rate).modulus())
+            };
+            assert!(
+                (db(&band) + 3.0103).abs() < 0.02,
+                "{octaves}: {}",
+                db(&band)
+            );
+            assert!((db(&bell) - 6.0).abs() < 0.1, "{octaves}: {}", db(&bell));
+        }
+    }
+}
+
+#[test]
+fn a_resonance_in_decibels_is_the_gain_at_the_cutoff() {
+    let rate = SampleRate::HZ_48000;
+    for db in [-6.0, 0.0, 6.0, 24.0, 40.0] {
+        let q = q_from_cutoff_gain(Db::new(db)).unwrap();
+        for fc in [50.0, 1_000.0, 15_000.0] {
+            let lowpass = SecondOrder::<f64>::lowpass(Hz::new(fc), q, rate).unwrap();
+            let got = 20.0 * <f64 as Real>::log10(lowpass.response(Hz::new(fc), rate).modulus());
+            assert!((got - db).abs() < 1e-7, "{db} dB at {fc}: {got}");
+        }
+    }
+    assert!(q_from_cutoff_gain(Db::new(f64::NAN)).is_err());
+    assert!(q_from_cutoff_gain(Db::new(201.0)).is_err());
+}
+
+/// The band-pass and notch with 6 dB an octave on each side are the second-order designs of `Q`
+/// one half, two coincident real poles: the band-pass is the first-order lowpass and highpass in
+/// cascade, and the notch is the mean of the input and two first-order allpasses of it.
+#[test]
+fn a_q_of_one_half_is_the_first_order_band_pass_and_notch() {
+    let rate = SampleRate::HZ_48000;
+    let half = Q::new(0.5).unwrap();
+    for fc in [100.0, 2_000.0, 15_000.0] {
+        let fc = Hz::new(fc);
+        let band = Svf::<f64>::bandpass_constant_skirt_gain(fc, half, rate).unwrap();
+        let notch = Svf::<f64>::notch(fc, half, rate).unwrap();
+        let low = FirstOrder::<f64>::lowpass(fc, rate).unwrap();
+        let high = FirstOrder::<f64>::highpass(fc, rate).unwrap();
+        let all = FirstOrder::<f64>::allpass(fc, rate).unwrap();
+        for f in [0.0, 30.0, 100.0, 2_000.0, 9_000.0, 23_000.0] {
+            let f = Hz::new(f);
+            let cascade = low.response(f, rate) * high.response(f, rate);
+            let a = all.response(f, rate);
+            let mean = (a * a + 1.0) * 0.5;
+            assert!((band.response(f, rate) - cascade).modulus() < 1e-9);
+            assert!((notch.response(f, rate) - mean).modulus() < 1e-9);
+        }
     }
 }
