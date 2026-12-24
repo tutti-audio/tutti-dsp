@@ -120,7 +120,7 @@ pub enum EnvelopePace {
 ///
 /// # Serde
 ///
-/// With the `serde` feature the stages save as their times, sustain, curves and pace. The
+/// With the `serde` feature the stages save as their times, levels, curves and paces. The
 /// [`EnvelopeDesign`] they turn into at a rate is not saved: it is made again with
 /// [`EnvelopeDesign::new`].
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -135,16 +135,18 @@ pub struct EnvelopeStages {
     attack_curve: Law,
     decay_curve: EnvelopeCurve,
     release_curve: EnvelopeCurve,
-    pace: EnvelopePace,
+    start: Normalized,
+    decay_pace: EnvelopePace,
+    release_pace: EnvelopePace,
 }
 
 impl EnvelopeStages {
     /// Creates the stages of an ADSR envelope: the `attack` and `decay` times, the `sustain` level
     /// (a fraction of the peak, 0 to 1) and the `release` time.
     ///
-    /// There is no delay and no hold, the attack, decay and release are straight lines in amplitude, and decay and
-    /// release times measure a fall across the whole scale ([`EnvelopePace::FullScale`]). The
-    /// other methods change those.
+    /// There is no delay and no hold, the attack starts from silence, the attack, decay and release
+    /// are straight lines in amplitude, and decay and release times measure a fall across the whole
+    /// scale ([`EnvelopePace::FullScale`]). The other methods change those.
     #[must_use]
     pub const fn new(
         attack: Seconds,
@@ -162,7 +164,9 @@ impl EnvelopeStages {
             attack_curve: Law::Linear,
             decay_curve: EnvelopeCurve::LINEAR,
             release_curve: EnvelopeCurve::LINEAR,
-            pace: EnvelopePace::FullScale,
+            start: Normalized::MIN,
+            decay_pace: EnvelopePace::FullScale,
+            release_pace: EnvelopePace::FullScale,
         }
     }
 
@@ -202,10 +206,25 @@ impl EnvelopeStages {
         self
     }
 
-    /// What the decay and release times measure.
+    /// The level an attack from silence starts at, a fraction of the peak. It rises from there to
+    /// unity over the whole attack time, so at 1 the level stays at unity for the attack time.
     #[must_use]
-    pub const fn with_pace(mut self, pace: EnvelopePace) -> Self {
-        self.pace = pace;
+    pub const fn with_start(mut self, start: Normalized) -> Self {
+        self.start = start;
+        self
+    }
+
+    /// What the decay time measures.
+    #[must_use]
+    pub const fn with_decay_pace(mut self, pace: EnvelopePace) -> Self {
+        self.decay_pace = pace;
+        self
+    }
+
+    /// What the release time measures.
+    #[must_use]
+    pub const fn with_release_pace(mut self, pace: EnvelopePace) -> Self {
+        self.release_pace = pace;
         self
     }
 }
@@ -414,10 +433,12 @@ struct Fall {
     depth: Option<Db>,
     /// The law of an amplitude fall; unused with a `depth`.
     law: Law,
+    /// What the time measures.
+    pace: EnvelopePace,
 }
 
 impl Fall {
-    fn new(time: Seconds, curve: EnvelopeCurve, rate: SampleRate) -> Self {
+    fn new(time: Seconds, curve: EnvelopeCurve, pace: EnvelopePace, rate: SampleRate) -> Self {
         let (depth, law) = match curve.shape {
             Shape::Amplitude(law) => (None, law),
             Shape::Db(depth) => (Some(depth), Law::Linear),
@@ -426,6 +447,7 @@ impl Fall {
             frames: exact_frames(time, rate),
             depth,
             law,
+            pace,
         }
     }
 
@@ -436,7 +458,7 @@ impl Fall {
     }
 
     /// The leg of `stage` from `from` down to `to`, where `to` is at or above the floor.
-    fn leg(&self, stage: EnvelopeStage, from: f64, to: f64, pace: EnvelopePace) -> EnvelopeLeg {
+    fn leg(&self, stage: EnvelopeStage, from: f64, to: f64) -> EnvelopeLeg {
         let hold = |level| EnvelopeLeg::hold(stage, level, 0.0);
         let (span, whole) = match self.depth {
             None => (from - to, 1.0),
@@ -450,7 +472,7 @@ impl Fall {
         if span <= 0.0 || self.frames < NO_FRAME {
             return hold(to);
         }
-        let (frames, per_frame) = match pace {
+        let (frames, per_frame) = match self.pace {
             EnvelopePace::FullScale => (span / whole * self.frames, whole / self.frames),
             EnvelopePace::Stage => (self.frames, span / self.frames),
         };
@@ -489,7 +511,8 @@ impl Fall {
 /// # Stages
 ///
 /// An envelope is delay, attack, hold, decay, sustain and release ([`EnvelopeStage`]), then
-/// idle. The delay holds silence, the attack rises to unity, the hold stays at unity, the
+/// idle. The delay holds silence, the attack rises to unity (from the start level of
+/// [`EnvelopeStages::with_start`], where it starts from silence), the hold stays at unity, the
 /// decay falls from unity to the sustain level, the sustain holds, and the release falls to
 /// silence from wherever the level is when the key goes up. A retrigger attacks from the
 /// current level.
@@ -504,12 +527,14 @@ impl Fall {
 /// frames or its end levels: those are a straight line's. A dB-linear fall ends at its floor, `depth` below unity,
 /// and the level then goes to the stage's own level: silence after a release.
 ///
-/// [`EnvelopePace`] says what a decay or release time means. At
+/// [`EnvelopePace`] says what a decay or release time means, each with its own
+/// ([`EnvelopeStages::with_decay_pace`], [`EnvelopeStages::with_release_pace`]). At
 /// [`FullScale`](EnvelopePace::FullScale) the time is what a fall over the whole scale takes
 /// (unity to silence, or `depth` dB), so a fall from a lower level, or to a sustain level,
 /// takes proportionally less. At [`Stage`](EnvelopePace::Stage) the stage takes the time,
-/// whatever level it starts from and ends at. An attack is always at the full-scale pace, so
-/// a retrigger from a high level takes less than the attack time.
+/// whatever level it starts from and ends at. An attack is at the full-scale pace of the way
+/// from the start level to unity, so a retrigger from above the start level takes less than the
+/// attack time; an attack from the start level or below it takes all of it.
 ///
 /// A time is kept exactly, as a count of frames that may be fractional: a stage ends where its
 /// time ends, between two frames if need be, and the next begins from there. A stage of zero
@@ -537,7 +562,8 @@ pub struct EnvelopeDesign {
     decay: Fall,
     release: Fall,
     sustain: f64,
-    pace: EnvelopePace,
+    /// The level an attack from silence starts at.
+    start: f64,
     /// The longest release `with_release_within` allows, in frames, which no offset passes.
     release_cap: f64,
 }
@@ -552,10 +578,15 @@ impl EnvelopeDesign {
             attack: exact_frames(stages.attack, rate),
             attack_law: stages.attack_curve,
             hold: exact_frames(stages.hold, rate),
-            decay: Fall::new(stages.decay, stages.decay_curve, rate),
-            release: Fall::new(stages.release, stages.release_curve, rate),
+            decay: Fall::new(stages.decay, stages.decay_curve, stages.decay_pace, rate),
+            release: Fall::new(
+                stages.release,
+                stages.release_curve,
+                stages.release_pace,
+                rate,
+            ),
             sustain: stages.sustain.get(),
-            pace: stages.pace,
+            start: stages.start.get(),
             release_cap: f64::INFINITY,
         }
     }
@@ -579,7 +610,9 @@ impl EnvelopeDesign {
         loop {
             let leg = match stage {
                 EnvelopeStage::Delay => EnvelopeLeg::hold(stage, 0.0, self.delay),
-                EnvelopeStage::Attack => self.attack_leg(level),
+                EnvelopeStage::Attack => {
+                    self.attack_leg(if level == 0.0 { self.start } else { level })
+                }
                 EnvelopeStage::Hold => EnvelopeLeg::hold(stage, 1.0, self.hold),
                 EnvelopeStage::Decay => self.decay_leg(),
                 EnvelopeStage::Sustain => EnvelopeLeg::hold(stage, self.sustain, f64::INFINITY),
@@ -635,7 +668,7 @@ impl EnvelopeDesign {
                 if from <= to {
                     EnvelopeLeg::hold(EnvelopeStage::Decay, to, 0.0)
                 } else {
-                    self.decay.leg(EnvelopeStage::Decay, from, to, self.pace)
+                    self.decay.leg(EnvelopeStage::Decay, from, to)
                 }
             }
         }
@@ -643,7 +676,15 @@ impl EnvelopeDesign {
 
     fn attack_leg(&self, from: f64) -> EnvelopeLeg {
         let span = 1.0 - from;
-        if span <= 0.0 || self.attack < NO_FRAME {
+        // A rise from the start level or below it takes the whole time; one from above it takes
+        // its share of the way from the start level to unity.
+        let from_start = from <= self.start;
+        let frames = if from_start {
+            self.attack
+        } else {
+            span / (1.0 - self.start) * self.attack
+        };
+        if self.attack < NO_FRAME || (span <= 0.0 && !from_start) {
             return EnvelopeLeg::hold(EnvelopeStage::Attack, 1.0, 0.0);
         }
         EnvelopeLeg {
@@ -652,20 +693,24 @@ impl EnvelopeDesign {
             end: 1.0,
             motion: match self.attack_law {
                 Law::Linear => Motion::Linear {
-                    per_frame: 1.0 / self.attack,
+                    per_frame: if from_start {
+                        span / self.attack
+                    } else {
+                        (1.0 - self.start) / self.attack
+                    },
                 },
                 law => Motion::Curved {
                     law,
-                    per_frame: 1.0 / (span * self.attack),
+                    per_frame: 1.0 / frames,
                 },
             },
-            frames: span * self.attack,
+            frames,
         }
     }
 
     fn decay_leg(&self) -> EnvelopeLeg {
         let to = self.sustain.max(self.decay.floor());
-        let leg = self.decay.leg(EnvelopeStage::Decay, 1.0, to, self.pace);
+        let leg = self.decay.leg(EnvelopeStage::Decay, 1.0, to);
         if leg.frames == 0.0 {
             return EnvelopeLeg::hold(EnvelopeStage::Decay, self.sustain, 0.0);
         }
@@ -677,8 +722,7 @@ impl EnvelopeDesign {
         if from <= to {
             return EnvelopeLeg::hold(EnvelopeStage::Release, 0.0, 0.0);
         }
-        self.release
-            .leg(EnvelopeStage::Release, from, to, self.pace)
+        self.release.leg(EnvelopeStage::Release, from, to)
     }
 }
 
@@ -940,11 +984,9 @@ impl Envelope {
             EnvelopeStage::Delay => old.delay != new.delay,
             EnvelopeStage::Attack => old.attack != new.attack || old.attack_law != new.attack_law,
             EnvelopeStage::Hold => old.hold != new.hold,
-            EnvelopeStage::Decay => {
-                old.decay != new.decay || old.sustain != new.sustain || old.pace != new.pace
-            }
+            EnvelopeStage::Decay => old.decay != new.decay || old.sustain != new.sustain,
             EnvelopeStage::Sustain => old.sustain != new.sustain,
-            EnvelopeStage::Release => old.release != new.release || old.pace != new.pace,
+            EnvelopeStage::Release => old.release != new.release,
             EnvelopeStage::Idle => false,
         };
         if !changed {
@@ -1035,7 +1077,12 @@ impl Envelope {
                 return;
             }
             let mut leg = design.moving_leg(stage, level);
-            if design.pace == EnvelopePace::Stage && stage != EnvelopeStage::Attack {
+            let pace = match stage {
+                EnvelopeStage::Decay => Some(design.decay.pace),
+                EnvelopeStage::Release => Some(design.release.pace),
+                _ => None,
+            };
+            if pace == Some(EnvelopePace::Stage) {
                 leg = leg.shortened(1.0 - way);
             }
             (leg, 0.0)

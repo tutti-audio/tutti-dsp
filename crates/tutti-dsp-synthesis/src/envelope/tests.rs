@@ -74,7 +74,8 @@ fn a_stage_takes_its_authored_frames_at_the_stage_pace_for_both_curves() {
     for curve in [EnvelopeCurve::LINEAR, db_linear(60.0)] {
         let stages = stages()
             .with_decay_curve(curve)
-            .with_pace(EnvelopePace::Stage);
+            .with_decay_pace(EnvelopePace::Stage)
+            .with_release_pace(EnvelopePace::Stage);
         let mut envelope = runner(&stages);
         assert_eq!(frame_of(&mut envelope, EnvelopeStage::Attack), 240);
         assert_eq!(frame_of(&mut envelope, EnvelopeStage::Hold), 480);
@@ -201,7 +202,9 @@ fn the_closed_form_is_the_recurrence_within_its_bound_at_f32() {
 /// A retrigger from the mid-release level attacks from it and takes the rest of the scale.
 #[test]
 fn a_release_and_a_retrigger_start_from_the_current_level() {
-    let stages = stages().with_pace(EnvelopePace::Stage);
+    let stages = stages()
+        .with_decay_pace(EnvelopePace::Stage)
+        .with_release_pace(EnvelopePace::Stage);
     let mut envelope = runner(&stages);
     envelope.advance(frames(240 + 150));
     let level = 150.0 / 480.0;
@@ -246,7 +249,8 @@ fn a_quick_release_ends_within_its_time() {
 #[test]
 fn a_quick_release_never_slows_a_shorter_release() {
     let stages = EnvelopeStages::new(secs(0.0), secs(0.0), normalized(1.0), secs(100.0))
-        .with_pace(EnvelopePace::Stage);
+        .with_decay_pace(EnvelopePace::Stage)
+        .with_release_pace(EnvelopePace::Stage);
     let mut envelope = runner(&stages);
     envelope.release();
     envelope.release_within(secs(480.0));
@@ -295,7 +299,9 @@ fn a_time_under_a_trillionth_of_a_frame_is_a_zero_length_stage() {
 /// formulas, to the rounding of a product.
 #[test]
 fn a_linear_curve_is_the_straight_line_of_its_formula() {
-    let stages = stages().with_pace(EnvelopePace::Stage);
+    let stages = stages()
+        .with_decay_pace(EnvelopePace::Stage)
+        .with_release_pace(EnvelopePace::Stage);
     let design = EnvelopeDesign::new(&stages, rate());
     let attack = design.enter(EnvelopeStage::Attack, amplitude(0.25));
     assert_eq!(
@@ -357,7 +363,9 @@ fn a_db_linear_curve_follows_the_decibel_formula_at_full_scale() {
 /// level is not there yet.
 #[test]
 fn each_stage_reaches_its_level_in_its_stated_time() {
-    let stages = stages().with_pace(EnvelopePace::Stage);
+    let stages = stages()
+        .with_decay_pace(EnvelopePace::Stage)
+        .with_release_pace(EnvelopePace::Stage);
     let mut envelope = runner(&stages);
     envelope.advance(frames(240 + 480 - 1));
     assert_eq!(envelope.stage(), EnvelopeStage::Attack);
@@ -396,7 +404,9 @@ fn each_stage_reaches_its_level_in_its_stated_time() {
 /// the level before it, from the middle of a release, a decay and the sustain.
 #[test]
 fn a_retrigger_continues_from_the_level_it_interrupts() {
-    let stages = stages().with_pace(EnvelopePace::Stage);
+    let stages = stages()
+        .with_decay_pace(EnvelopePace::Stage)
+        .with_release_pace(EnvelopePace::Stage);
     for advance in [240 + 480 + 192 + 100, 240 + 480 + 192 + 960 + 10] {
         let mut envelope = runner(&stages);
         envelope.advance(frames(advance));
@@ -574,7 +584,7 @@ fn the_linear_law_is_the_straight_line_to_the_bit() {
 #[test]
 fn a_curve_leaves_stage_times_and_end_levels_unchanged() {
     for pace in [EnvelopePace::FullScale, EnvelopePace::Stage] {
-        let base = stages().with_pace(pace);
+        let base = stages().with_decay_pace(pace).with_release_pace(pace);
         let line = design_of(&base);
         for law in laws() {
             let curved = base
@@ -659,7 +669,8 @@ fn a_sweep_of_curved_stages_stays_finite_and_in_range() {
     for law in laws() {
         for pace in [EnvelopePace::FullScale, EnvelopePace::Stage] {
             let stages = stages()
-                .with_pace(pace)
+                .with_decay_pace(pace)
+                .with_release_pace(pace)
                 .with_attack_curve(law)
                 .with_decay_curve(EnvelopeCurve::shaped(law))
                 .with_release_curve(EnvelopeCurve::shaped(law));
@@ -749,7 +760,8 @@ fn every_shape(base: EnvelopeStages) -> Vec<EnvelopeStages> {
     for pace in [EnvelopePace::FullScale, EnvelopePace::Stage] {
         for &(law, curve) in &curves {
             out.push(
-                base.with_pace(pace)
+                base.with_decay_pace(pace)
+                    .with_release_pace(pace)
                     .with_attack_curve(law)
                     .with_decay_curve(curve)
                     .with_release_curve(curve),
@@ -836,7 +848,8 @@ fn advance_is_running_bit_for_bit_over_a_million_frames() {
     for scale in [700_000.0, 120_000.3] {
         for curve in [EnvelopeCurve::LINEAR, db_linear(60.0)] {
             let stages = fractional(scale)
-                .with_pace(EnvelopePace::Stage)
+                .with_decay_pace(EnvelopePace::Stage)
+                .with_release_pace(EnvelopePace::Stage)
                 .with_decay_curve(curve)
                 .with_release_curve(curve);
             for from in in_every_stage(&stages) {
@@ -1093,7 +1106,9 @@ fn a_retarget_mid_stage_never_jumps() {
         with(480.0, 960.0, 0.9, 1440.0, 400.0),
         with(480.0, 960.0, 0.05, 1440.0, 400.0),
         with(480.0, 0.0, 1.0, 1440.0, 400.0),
-        with(960.0, 1920.0, 0.7, 2880.0, 400.0).with_pace(EnvelopePace::Stage),
+        with(960.0, 1920.0, 0.7, 2880.0, 400.0)
+            .with_decay_pace(EnvelopePace::Stage)
+            .with_release_pace(EnvelopePace::Stage),
     ];
     // Frames into each stage: delay, attack, hold, decay, sustain, release.
     let points = [
@@ -1192,7 +1207,8 @@ fn a_rewritten_stage_takes_the_figures_of_its_rule() {
                 .with_release_curve(EnvelopeCurve::shaped(Law::PowerIn(
                     Exponent::new(2.0).unwrap(),
                 )))
-                .with_pace(EnvelopePace::Stage),
+                .with_decay_pace(EnvelopePace::Stage)
+                .with_release_pace(EnvelopePace::Stage),
         )
     };
     let mut envelope = Envelope::new(paced(1_000.0));
@@ -1267,7 +1283,8 @@ fn a_restarted_stage_keeps_its_share_of_a_new_time() {
         design(
             &adsr_of(r)
                 .with_release_curve(EnvelopeCurve::shaped(law))
-                .with_pace(EnvelopePace::Stage),
+                .with_decay_pace(EnvelopePace::Stage)
+                .with_release_pace(EnvelopePace::Stage),
         )
     };
     let square = Law::PowerIn(Exponent::new(2.0).unwrap());
@@ -1300,4 +1317,81 @@ fn an_offset_does_not_lengthen_a_release_past_its_cap() {
     let out = script.run(&mut envelope, 2_000..2_400);
     close(out[25], 0.25);
     assert!(out[51..].iter().all(|&y| y == 0.0), "{}", out[51]);
+}
+
+/// An attack from silence starts at the start level and rises to unity over the whole attack time:
+/// `s + (1 - s) n / A` at frame `n`, and at a start of 1 the level stays at unity for the time.
+/// The delay is silent.
+#[test]
+fn an_attack_from_silence_starts_at_the_start_level() {
+    for start in [0.0, 0.25, 0.8, 1.0] {
+        for law in [Law::Linear, Law::PowerIn(Exponent::new(2.0).unwrap())] {
+            let stages = EnvelopeStages::new(secs(480.0), secs(960.0), normalized(0.5), secs(1.0))
+                .with_delay(secs(240.0))
+                .with_attack_curve(law)
+                .with_start(normalized(start));
+            let mut envelope = runner(&stages);
+            assert_eq!(envelope.level(), Amplitude::SILENT);
+            assert_eq!(frame_of(&mut envelope, EnvelopeStage::Attack), 240);
+            for n in 0..480 {
+                let way = law.eval_in(f64::from(n) / 480.0);
+                let want = start + (1.0 - start) * way;
+                let got = envelope.level().get();
+                assert!(
+                    (got - want).abs() < 1e-12,
+                    "{start} {law:?} at {n}: {got}, not {want}"
+                );
+                envelope.advance(frames(1));
+            }
+            assert_eq!(envelope.stage(), EnvelopeStage::Decay, "{start}");
+            assert_eq!(envelope.level(), Amplitude::UNITY);
+        }
+    }
+}
+
+/// From above the start level a retrigger takes the share of the way from the start level to unity
+/// that is left, and from below it the whole attack time; neither jumps.
+#[test]
+fn a_retrigger_takes_its_share_of_the_way_from_the_start_level() {
+    let stages = EnvelopeStages::new(secs(480.0), secs(960.0), normalized(0.75), secs(960.0))
+        .with_start(normalized(0.5));
+    // From 0.75, halfway from the start level to unity.
+    let mut envelope = runner(&stages);
+    envelope.advance(frames(2_000));
+    assert_eq!(envelope.level(), amplitude(0.75));
+    envelope.retrigger();
+    assert_eq!(envelope.level(), amplitude(0.75));
+    assert_eq!(frame_of(&mut envelope, EnvelopeStage::Decay), 240);
+    // From 0.25, below the start level, after a quarter of the release from 0.5.
+    let below = EnvelopeStages::new(secs(480.0), secs(960.0), normalized(0.5), secs(960.0))
+        .with_start(normalized(0.5));
+    let mut envelope = runner(&below);
+    envelope.advance(frames(2_000));
+    envelope.release();
+    envelope.advance(frames(240));
+    assert_eq!(envelope.level(), amplitude(0.25));
+    envelope.retrigger();
+    assert_eq!(envelope.level(), amplitude(0.25));
+    envelope.advance(frames(240));
+    assert!((envelope.level().get() - 0.625).abs() < 1e-12);
+    assert_eq!(frame_of(&mut envelope, EnvelopeStage::Decay), 240);
+}
+
+/// The decay and the release each measure their time their own way: a fall to half of full scale
+/// takes half its time at the full-scale pace and all of it at the stage pace.
+#[test]
+fn the_decay_and_the_release_keep_their_own_paces() {
+    use EnvelopePace::{FullScale, Stage};
+    for (decay_pace, decay, release_pace, release) in
+        [(FullScale, 480, Stage, 1440), (Stage, 960, FullScale, 720)]
+    {
+        let stages = EnvelopeStages::new(secs(480.0), secs(960.0), normalized(0.5), secs(1440.0))
+            .with_decay_pace(decay_pace)
+            .with_release_pace(release_pace);
+        let mut envelope = runner(&stages);
+        frame_of(&mut envelope, EnvelopeStage::Decay);
+        assert_eq!(frame_of(&mut envelope, EnvelopeStage::Sustain), decay);
+        envelope.release();
+        assert_eq!(frame_of(&mut envelope, EnvelopeStage::Idle), release);
+    }
 }

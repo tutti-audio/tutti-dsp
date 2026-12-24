@@ -356,7 +356,8 @@ fn an_envelope_round_trips_with_its_curves_and_pace() {
     .with_attack_curve(Law::PowerIn(Exponent::new(3.0).unwrap()))
     .with_decay_curve(curves[3])
     .with_release_curve(curves[4])
-    .with_pace(EnvelopePace::Stage);
+    .with_decay_pace(EnvelopePace::Stage)
+    .with_release_pace(EnvelopePace::Stage);
     assert_eq!(round_trip(&stages), stages);
 }
 
@@ -371,7 +372,7 @@ fn an_envelope_curve_refuses_a_depth_that_is_no_fall() {
     assert!(read(r#"{"Other":1.0}"#).is_err());
     // A law inside is read through its own types: an exponent of zero.
     assert!(read(r#"{"Amplitude":{"PowerIn":0.0}}"#).is_err());
-    let stages = r#"{"delay":0.0,"attack":0.01,"hold":0.0,"decay":0.3,"sustain":SUSTAIN,"release":0.5,"attack_curve":"Linear","decay_curve":{"Amplitude":"Linear"},"release_curve":{"Db":DEPTH},"pace":"FullScale"}"#;
+    let stages = r#"{"delay":0.0,"attack":0.01,"hold":0.0,"decay":0.3,"sustain":SUSTAIN,"release":0.5,"attack_curve":"Linear","decay_curve":{"Amplitude":"Linear"},"release_curve":{"Db":DEPTH},"start":0.0,"decay_pace":"FullScale","release_pace":"Stage"}"#;
     let with = |sustain: &str, depth: &str| {
         serde_json::from_str::<EnvelopeStages>(
             &stages.replace("SUSTAIN", sustain).replace("DEPTH", depth),
