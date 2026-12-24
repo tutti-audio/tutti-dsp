@@ -52,7 +52,8 @@ impl Default for LowestPitch {
     }
 }
 
-/// The highest pitch a [`BowedString`](crate::BowedString) is built for: finite and at least 1 Hz.
+/// The highest pitch a [`BowedString`](crate::BowedString) or a [`ConicalBore`](crate::ConicalBore) is
+/// built for: finite and at least 1 Hz.
 ///
 /// With the [`LowestPitch`] it is the string's pitch range. A pitch above it moves to it, and it
 /// chooses how far the string is oversampled. [`new`](Self::new) refuses anything else and never

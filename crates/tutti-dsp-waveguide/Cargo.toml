@@ -3,7 +3,7 @@ name = "tutti-dsp-waveguide"
 version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true
-description = "Strings and winds as digital waveguides: the Karplus-Strong string with its all-pass tuning, the two-rail waveguide string, a bowed string with a friction table, a single-reed clarinet, a jet-drive flute and a lip-reed brass"
+description = "Strings and winds as digital waveguides: the Karplus-Strong string with its all-pass tuning, the two-rail waveguide string, a bowed string with a friction table, a single-reed clarinet, a jet-drive flute, a lip-reed brass and a conical bore"
 license.workspace = true
 repository.workspace = true
 readme = "README.md"
@@ -20,10 +20,11 @@ all-features = true
 rustdoc-args = ["--cfg", "docsrs"]
 
 [features]
-# `Serialize` and `Deserialize` of the string, clarinet, flute and brass controls, the bow and reed tables, and the
-# range-checked values they hold. Off by default, and it enables no `std`.
+# `Serialize` and `Deserialize` of the string, clarinet, flute, brass and cone controls, the bow and reed
+# tables, and the range-checked values they hold. Off by default, and it enables no `std`.
 serde = ["dep:serde", "tutti-units/serde"]
-# `JetRatio`, `LipDamping` and `ReflectionPole` as the values of a `tutti_param::Param`, so each can be a
+# `ApexRatio`, `JetRatio`, `LipDamping`, `RadiationLoss` and
+# `ReflectionPole` as the values of a `tutti_param::Param`, so each can be a
 # control another thread writes. Off by default, and it enables no `std`.
 param = ["dep:tutti-param"]
 

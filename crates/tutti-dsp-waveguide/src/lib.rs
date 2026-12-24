@@ -1,5 +1,5 @@
 //! String and wind models: the Karplus-Strong plucked string, a two-wave digital waveguide string,
-//! a bowed string, a clarinet, a flute and a brass instrument, tuned to a given pitch.
+//! a bowed string, a clarinet, a flute, a brass instrument and a conical bore, tuned to a given pitch.
 //!
 //! Based on Julius O. Smith, *Physical Audio Signal Processing* ("Digital Waveguide Models"),
 //! cited as *PASP* and found at <https://ccrma.stanford.edu/~jos/pasp/>, and on Jaffe and Smith,
@@ -24,8 +24,11 @@
 //! - [`Brass`] is a brass instrument as one delay loop with a low-pass reflection at the bell and a
 //!   lip-reed valve at the mouthpiece: a mass on a spring whose opening passes a Bernoulli flow
 //!   (Fletcher 1993; Adachi and Sato 1996). The lips' tension picks the harmonic.
-//! - [`LowestPitch`] sizes the lines of all of them, [`HighestPitch`] ends a bowed string's range
-//!   and so chooses how far it is oversampled, and [`StringTuning`] is how a loop of one period is
+//! - [`ConicalBore`] is a truncated cone as one delay loop in parallel with the inertance of its
+//!   missing apex (Benade 1988) and the compliance of a reed: all the harmonics of its pitch, and
+//!   the octave as its second register, for a reed of the caller's.
+//! - [`LowestPitch`] sizes the lines of all of them, [`HighestPitch`] ends a conical bore's range and a
+//!   bowed string's, for which it chooses how far it is oversampled, and [`StringTuning`] is how a loop of one period is
 //!   split into whole frames of delay and a first-order all-pass.
 //!
 //! The strings are [`DelayLine`](tutti_dsp_delay_line::DelayLine)s and an
@@ -38,8 +41,8 @@
 //! the string's lowest and the highest its tuning designs (`fs / 6` for a [`KarplusStrong`] and
 //! `fs / 8` for a [`WaveguideString`] and a [`BowedString`]). The loop of a [`Clarinet`] inverts the
 //! wave once per trip, so the trip is half a period (the loop's phase is a half turn at the
-//! fundamental) and its highest pitch is `fs / 6`; the highest of a [`Flute`] is `fs / 8`, as is that of a [`Brass`] bore. The
-//! `tail` of a clarinet, a flute or a brass is `Tail::Unknown` while it is blown.
+//! fundamental) and its highest pitch is `fs / 6`; the highest of a [`Flute`] is `fs / 8`, as is that of a [`Brass`] bore and a
+//! [`ConicalBore`]. The `tail` of a clarinet, a flute, a brass is `Tail::Unknown` while it is blown.
 //!
 //! [`Tail`](tutti_units::Tail) is how long a processor keeps producing output after its input has
 //! gone silent; a `tail` here may be longer than the true ring-out but never shorter, and
@@ -69,8 +72,9 @@
 //!
 //! # Features
 //!
-//! - `serde` (off by default): `Serialize` and `Deserialize` of the string, clarinet, flute and brass controls, the bow and reed tables, and the range-checked values they hold. It enables no `std`.
-//! - `param` (off by default): `JetRatio`, `LipDamping` and `ReflectionPole` are each a `tutti_param::ParamValue`, so each can be a `tutti_param::Param`. It enables no `std`.
+//! - `serde` (off by default): `Serialize` and `Deserialize` of the string, clarinet, flute, brass, and cone controls, the bow and reed tables, and the range-checked values they hold. It enables no `std`.
+//! - `param` (off by default): `ApexRatio`, `JetRatio`, `LipDamping`,
+//!   `RadiationLoss` and `ReflectionPole` are each a `tutti_param::ParamValue`, so each can be a `tutti_param::Param`. It enables no `std`.
 //!
 //! # Examples
 //!
@@ -108,6 +112,7 @@ static ALLOCATOR: assert_no_alloc::AllocDisabler = assert_no_alloc::AllocDisable
 mod bowed_string;
 mod brass;
 mod clarinet;
+mod conical_bore;
 mod decimator;
 mod dynamics;
 mod flute;
@@ -129,6 +134,7 @@ mod waveguide_string;
 pub use bowed_string::{BowTable, BowedControls, BowedString, CaptureVelocity};
 pub use brass::{Brass, BrassControls, LipDamping};
 pub use clarinet::{Clarinet, ClarinetControls, ReedClosure, ReedSlope, ReedTable, ReflectionPole};
+pub use conical_bore::{ApexRatio, ConeControls, ConicalBore, RadiationLoss};
 pub use dynamics::DynamicsBandwidth;
 pub use flute::{Flute, FluteControls, JetRatio};
 pub use karplus_strong::{KarplusStrong, KarplusStrongControls};

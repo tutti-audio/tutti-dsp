@@ -4,9 +4,10 @@ use serde::Deserialize;
 use tutti_units::{Hz, Normalized, Seconds};
 
 use crate::{
-    BowTable, BowedControls, BrassControls, CaptureVelocity, ClarinetControls, DecayStretch,
-    DynamicsBandwidth, FluteControls, HighestPitch, Inharmonicity, JetRatio, KarplusStrongControls,
-    LipDamping, LowestPitch, ReedClosure, ReedSlope, ReedTable, ReflectionPole, WaveguideControls,
+    ApexRatio, BowTable, BowedControls, BrassControls, CaptureVelocity, ClarinetControls,
+    ConeControls, DecayStretch, DynamicsBandwidth, FluteControls, HighestPitch, Inharmonicity,
+    JetRatio, KarplusStrongControls, LipDamping, LowestPitch, RadiationLoss, ReedClosure,
+    ReedSlope, ReedTable, ReflectionPole, WaveguideControls,
 };
 
 fn round_trip<T>(value: &T) -> T
@@ -220,4 +221,29 @@ fn the_brass_controls_round_trip_and_refuse_a_damping_outside_its_range() {
     assert!(refused::<BrassControls>(
         r#"{"frequency":87.0,"lip":240.0,"reflection":-0.5}"#
     ));
+}
+
+#[test]
+fn the_cone_controls_round_trip_and_refuse_a_value_outside_its_range() {
+    let apex = ApexRatio::new(0.4).unwrap();
+    let loss = RadiationLoss::new(0.05).unwrap();
+    assert_eq!(round_trip(&apex), apex);
+    assert_eq!(round_trip(&loss), loss);
+    for json in ["0.1", "0.5", "null"] {
+        assert!(refused::<ApexRatio>(json), "{json}");
+    }
+    for json in ["0.0", "0.2", "\"0.05\""] {
+        assert!(refused::<RadiationLoss>(json), "{json}");
+    }
+    let cone = ConeControls {
+        frequency: Hz::new(87.0),
+        apex,
+        loss,
+    };
+    assert_eq!(round_trip(&cone), cone);
+    assert!(refused::<ConeControls>(
+        r#"{"frequency":87.0,"apex":0.9,"loss":0.03}"#
+    ));
+    // A field left out is not defaulted.
+    assert!(refused::<ConeControls>(r#"{"frequency":87.0,"apex":0.3}"#));
 }
