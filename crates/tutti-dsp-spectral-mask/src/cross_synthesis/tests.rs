@@ -574,3 +574,35 @@ fn a_lifter_is_at_least_one() {
         invalid: &[0],
     });
 }
+
+/// The output is exactly silent after the tail, past the frame the last input frame comes out at,
+/// and some place sounds past a tail a hop shorter, under gains that differ from bin to bin.
+#[test]
+fn the_tail_covers_the_ring_out_and_a_hop_less_does_not() {
+    let carrier = noise(8 * WINDOW, 7);
+    let modulator = two_pole(&noise(8 * WINDOW, 8), 0.99, 1.0);
+    let mut longest = 0;
+    for offset in 0..HOP {
+        let mut synth = synthesizer(30);
+        let tail = synth.tail().samples().unwrap().get();
+        assert_eq!(tail, WINDOW - 1);
+        let last = 2_048 + offset;
+        let mut input = vec![0.0; 8 * WINDOW];
+        input[..=last].copy_from_slice(&carrier[..=last]);
+        input[last] = 4.0;
+        let end = last + synth.latency().get().get();
+        let out = run(&mut synth, &input, &modulator, 700);
+        assert!(
+            out[end + tail + 1..].iter().all(|&v| v == 0.0),
+            "the output sounds past the tail at offset {offset}"
+        );
+        let sounding = out[end + 1..=end + tail]
+            .iter()
+            .rposition(|v| v.abs() > 1e-9);
+        longest = longest.max(sounding.map_or(0, |at| at + 1));
+    }
+    assert!(
+        longest > WINDOW - 1 - HOP,
+        "the longest ring-out is {longest}"
+    );
+}

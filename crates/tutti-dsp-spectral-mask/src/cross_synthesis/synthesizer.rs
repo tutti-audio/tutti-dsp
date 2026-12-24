@@ -5,7 +5,7 @@ use core::fmt;
 use tutti_buffers::{BlockMismatch, ChannelCount, Float, Planes, PlanesMut, StreamCounts};
 use tutti_dsp_stft::{ColaGeometry, FftFloat, Stft};
 use tutti_spectrum::{Bin, Complex, GridViewMut, Spectrum, SpectrumMut};
-use tutti_units::{Latency, Samples};
+use tutti_units::{Latency, Samples, Tail};
 
 use super::{CrossSynthesisError, EnvelopeTransfer, Lifter};
 
@@ -123,6 +123,19 @@ impl<F: Float + FftFloat> CrossSynthesizer<F> {
     #[must_use]
     pub fn latency(&self) -> Latency {
         self.stft.latency()
+    }
+
+    /// The ring-out: the frames the output can still sound past the frame that the last input
+    /// frame comes out at, [`latency`](Self::latency) frames after it, and it is silent from then
+    /// on. It is the transform's ([`Stft::tail`]), a window less one frame.
+    ///
+    /// The gains scale the bins of the carrier's frame and nothing else, so a frame of silence
+    /// comes out as silence whatever the modulator holds, and no state is kept across frames. A
+    /// gain that differs from bin to bin does spread the carrier's sound over its whole window,
+    /// which is what the figure covers.
+    #[must_use]
+    pub fn tail(&self) -> Tail {
+        self.stft.tail()
     }
 
     /// Back to silence: the stream starts again, with [`latency`](Self::latency) frames of
