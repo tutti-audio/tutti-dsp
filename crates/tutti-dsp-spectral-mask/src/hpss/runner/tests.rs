@@ -655,3 +655,120 @@ fn both_parts_come_from_one_processor() {
         }
     }
 }
+
+/// A runner with room for 33 frames along time, at a window of `time` of them.
+fn roomy(time: usize, part: Part) -> Hpss<f64> {
+    let mut hpss = runner(config(9, MaskRule::default()), part).with_longest_time(kernel(33));
+    hpss.set_time(kernel(time));
+    hpss
+}
+
+/// A tone that comes and goes, with clicks: what the two median windows mask differently.
+fn mixed_signal(len: usize) -> Vec<f64> {
+    let rate = SampleRate::new(48_000.0).unwrap();
+    let mut x = sine(len, Hz::new(20.3 * 48_000.0 / WINDOW as f64), rate);
+    for (n, x) in x.iter_mut().enumerate() {
+        *x *= if (n / 1_500) % 2 == 0 { 0.5 } else { 0.05 };
+        if n % 977 == 0 {
+            *x += 0.5;
+        }
+    }
+    x
+}
+
+/// The latency is that of the longest window along time, whatever window is in force: a click
+/// lands there, and a short window on a long ring is that window's separation, later by the
+/// lookahead it does not use.
+#[test]
+fn the_latency_is_the_longest_windows_and_the_window_is_what_is_in_force() {
+    let input = mixed_signal(12_000);
+    let mut short = runner(config(9, MaskRule::default()), Part::Harmonic);
+    let mut long = roomy(9, Part::Harmonic);
+    assert_eq!(long.longest_time(), kernel(33));
+    assert_eq!(long.config().time, kernel(9));
+    assert_eq!(long.latency().get().get(), WINDOW + 16 * HOP);
+    assert_eq!(short.latency().get().get(), WINDOW + 4 * HOP);
+    let by = (16 - 4) * HOP;
+    let want = delayed(&run(&mut short, &input, 700), by);
+    let got = run(&mut long, &input, 700);
+    // Past the window of the stream's start, where the overlap-add is still filling.
+    assert_all_within(
+        &got,
+        &want,
+        by + short.latency().get().get() + WINDOW,
+        1e-12,
+    );
+    long.set_time(kernel(65));
+    assert_eq!(long.config().time, kernel(33), "no longer than the ring");
+    assert_eq!(long.latency().get().get(), WINDOW + 16 * HOP);
+}
+
+/// Changing the window along time on a running processor is a fade of the synthesis window: the
+/// output is the old window's to the frame it was changed at, the new window's from one window
+/// after the frames already made, bit for bit, and between them it steps no more than either,
+/// and a little for the fade.
+#[test]
+fn a_change_of_the_time_window_fades_within_one_window() {
+    let input = mixed_signal(24_000);
+    let (before, after) = (33, 3);
+    let at = 12_000;
+    for part in [Part::Harmonic, Part::Percussive] {
+        let old = run(&mut roomy(before, part), &input, 500);
+        let new = run(&mut roomy(after, part), &input, 500);
+        let mut switched = roomy(before, part);
+        let mut got = run(&mut switched, &input[..at], 500);
+        switched.set_time(kernel(after));
+        got.extend(run(&mut switched, &input[at..], 500));
+        assert_eq!(got[..at], old[..at], "{part:?}");
+        assert_eq!(got[at + WINDOW..], new[at + WINDOW..], "{part:?}");
+        let differ = (at..at + 4_000)
+            .map(|n| (old[n] - new[n]).abs())
+            .fold(0.0, f64::max);
+        assert!(differ > 1e-2, "{part:?}: the two windows mask alike");
+        let step = |y: &[f64]| {
+            y[at - 1..at + 2 * WINDOW]
+                .windows(2)
+                .fold(0.0f64, |m, w| m.max((w[1] - w[0]).abs()))
+        };
+        let bound = step(&old).max(step(&new)) + differ * 4.0 / WINDOW as f64;
+        assert!(step(&got) <= bound, "{part:?}: {} over {bound}", step(&got));
+    }
+}
+
+/// Toggling the window every few frames never steps the output further than the fade allows.
+#[test]
+fn toggling_the_time_window_does_not_click() {
+    // A tone that fades in and out: no step of its own is more than its slope.
+    let rate = SampleRate::new(48_000.0).unwrap();
+    let mut input = sine(24_000, Hz::new(20.3 * 48_000.0 / WINDOW as f64), rate);
+    for (n, x) in input.iter_mut().enumerate() {
+        *x *= 0.275 - 0.225 * (core::f64::consts::TAU * n as f64 / 3_000.0).cos();
+    }
+    let step = |y: &[f64]| y.windows(2).fold(0.0f64, |m, w| m.max((w[1] - w[0]).abs()));
+    for part in [Part::Harmonic, Part::Percussive] {
+        let still = step(&run(&mut roomy(33, part), &input, 500)).max(step(&run(
+            &mut roomy(3, part),
+            &input,
+            500,
+        )));
+        let mut hpss = roomy(33, part);
+        let mut got = Vec::new();
+        for (i, chunk) in input.chunks(HOP + 1).enumerate() {
+            hpss.set_time(kernel(if i % 2 == 0 { 3 } else { 33 }));
+            got.extend(run(&mut hpss, chunk, 500));
+        }
+        let heard = |y: &[f64]| y.iter().map(|x| x * x).sum::<f64>();
+        let steady = heard(&run(&mut roomy(33, part), &input, 500)).min(heard(&run(
+            &mut roomy(3, part),
+            &input,
+            500,
+        )));
+        assert!(
+            heard(&got) >= 0.5 * steady,
+            "{part:?}: the toggling lost the signal"
+        );
+        // Either window's output peaks at the input's half.
+        let bound = still + 0.5 * 4.0 / WINDOW as f64;
+        assert!(step(&got) <= bound, "{part:?}: {} over {bound}", step(&got));
+    }
+}

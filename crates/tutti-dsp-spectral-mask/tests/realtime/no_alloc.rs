@@ -453,3 +453,37 @@ mod cross_synthesizer {
         assert!(total.is_finite() && total > 0.0);
     }
 }
+
+/// The window of the median along time changes on a running processor without allocating.
+#[cfg(feature = "stft")]
+#[test]
+fn a_change_of_the_time_window_runs_without_allocating() {
+    use tutti_buffers::{ChannelCount, Planes, PlanesMut};
+    use tutti_dsp_spectral_mask::{Hpss, HpssConfig, KernelLength, Part};
+    use tutti_dsp_stft::{ColaGeometry, HopSize, StftGeometry, WindowLength};
+    use tutti_units::{SampleRate, Samples};
+
+    let geometry = StftGeometry::new(
+        SampleRate::HZ_48000,
+        WindowLength::new(Samples::new(512)).unwrap(),
+        HopSize::new(Samples::new(128)).unwrap(),
+    );
+    let mut hpss = Hpss::<f32>::new(
+        ChannelCount::MONO,
+        ColaGeometry::try_from(geometry).unwrap(),
+        HpssConfig::default(),
+        Part::Percussive,
+    )
+    .with_longest_time(KernelLength::new(33).unwrap());
+    let input = [0.25f32; 700];
+    let mut output = [0.0f32; 700];
+    assert_no_alloc(|| {
+        for round in 0..50 {
+            hpss.set_time(KernelLength::new(2 * (round % 24) + 1).unwrap());
+            hpss.process(Planes::mono(&input), PlanesMut::mono(&mut output))
+                .unwrap();
+            let _ = (hpss.latency(), hpss.longest_time());
+        }
+    });
+    assert!(output.iter().all(|y| y.is_finite()));
+}

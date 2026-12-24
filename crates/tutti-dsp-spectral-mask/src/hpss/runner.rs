@@ -31,16 +31,29 @@ pub enum Part {
 ///
 /// It runs in the hook of an [`Stft`], as [`PhaseVocoder`](tutti_dsp_stft::PhaseVocoder) does.
 /// Each frame's magnitude (the sum over the channels, so one mask serves them all and a stereo
-/// image survives) goes into a ring of [`HpssConfig::time`] frames. The median along time runs
-/// over that ring, centred on the frame `time.half()` hops back, because the centre of a median
-/// needs the frames after it; the median along frequency runs over the centre frame's bins; the
+/// image survives) goes into a ring of [`longest_time`](Self::longest_time) frames. The median
+/// along time runs over the [`HpssConfig::time`] frames of that ring centred on the frame
+/// `longest_time.half()` hops back, because the centre of a median needs the frames after it; the
+/// median along frequency runs over the centre frame's bins; the
 /// masks of [`HpssConfig::rule`] scale the centre frame's complex spectrum, and that goes to the
 /// synthesis. A run of the processor over the whole of a signal, with the first and last
 /// `time.half()` frames taken as silence, is the separation [`hpss_masks`](super::hpss_masks)
 /// makes with a median window that is never cut short.
 ///
 /// The output is the input `latency` frames late: the transform's window, and the median's
-/// lookahead of `time.half()` hops. Harmonic plus percussive (under a soft rule) is the input, so
+/// lookahead of `longest_time.half()` hops.
+///
+/// **Changing the time window.** [`set_time`](Self::set_time) changes the window of the median
+/// along time on a live processor, up to the [`longest_time`](Self::longest_time) fixed at
+/// construction ([`with_longest_time`](Self::with_longest_time); the window it is built with,
+/// unless a longer one is asked for). The centre frame and so the latency stay where they are,
+/// whatever the window: a node is told the latency once. The change is the mask's alone and takes
+/// effect at the next analysis frame, so the overlap-add fades from the old window's frames to
+/// the new one's by the synthesis window: within one [window](tutti_dsp_stft::StftGeometry::length) of output
+/// after the frames already made, the output is, bit for bit, that of a processor which had the
+/// new window all along.
+/// A short window on a long ring costs the ring's latency; a processor that will never change it
+/// keeps the ring as long as its window. Harmonic plus percussive (under a soft rule) is the input, so
 /// the two halves of [`Part::HarmonicAndPercussive`], or two processors on one geometry, one for
 /// each part, sum to the delayed input.
 ///
@@ -113,8 +126,66 @@ impl<F: Float + FftFloat> Hpss<F> {
         };
         Self {
             stft: Stft::with_outputs(width, outputs, geometry),
-            state: State::new(width.count(), bins, config, part),
+            state: State::new(width.count(), bins, config, part, config.time),
         }
+    }
+
+    /// The processor with room for a window along time of up to `longest` frames, for
+    /// [`set_time`](Self::set_time): its latency is that of `longest`, whatever window is in force.
+    /// A `longest` shorter than the window in force is that window. Allocates, and the stream
+    /// starts again: call it when building.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_buffers::ChannelCount;
+    /// use tutti_dsp_spectral_mask::{Hpss, HpssConfig, KernelLength, Part};
+    /// use tutti_dsp_stft::{ColaGeometry, HopSize, StftGeometry, WindowLength};
+    /// use tutti_units::{SampleRate, Samples};
+    ///
+    /// let geometry = StftGeometry::new(
+    ///     SampleRate::HZ_48000,
+    ///     WindowLength::new(Samples::new(512)).unwrap(),
+    ///     HopSize::new(Samples::new(128)).unwrap(),
+    /// );
+    /// let mut hpss = Hpss::<f32>::new(
+    ///     ChannelCount::MONO,
+    ///     ColaGeometry::try_from(geometry).unwrap(),
+    ///     HpssConfig::default(),
+    ///     Part::Harmonic,
+    /// )
+    /// .with_longest_time(KernelLength::new(33).unwrap());
+    /// let latency = hpss.latency();
+    /// assert_eq!(latency.get(), Samples::new(512 + 16 * 128));
+    /// hpss.set_time(KernelLength::new(5).unwrap());
+    /// assert_eq!(hpss.latency(), latency);
+    /// ```
+    #[must_use]
+    pub fn with_longest_time(mut self, longest: KernelLength) -> Self {
+        let longest = longest.max(self.state.config.time);
+        self.state = State::new(
+            self.state.channels,
+            self.state.bins,
+            self.state.config,
+            self.state.part,
+            longest,
+        );
+        self.stft.reset();
+        self
+    }
+
+    /// The longest window along time [`set_time`](Self::set_time) takes, which sets the
+    /// [`latency`](Self::latency).
+    #[must_use]
+    pub fn longest_time(&self) -> KernelLength {
+        self.state.longest
+    }
+
+    /// Takes `length` as the window of the median along time from the next analysis frame on, or
+    /// the [`longest_time`](Self::longest_time) if it is longer. The ring of past frames and the
+    /// latency stay. Allocates nothing.
+    pub fn set_time(&mut self, length: KernelLength) {
+        self.state.config.time = length.min(self.state.longest);
     }
 
     /// The channels of every block the processor takes, and of every part it writes.
@@ -131,7 +202,8 @@ impl<F: Float + FftFloat> Hpss<F> {
     }
 
     /// The settings in force: those the processor was built with, as
-    /// [`set_rule`](Self::set_rule) and [`set_frequency`](Self::set_frequency) have changed them.
+    /// [`set_rule`](Self::set_rule), [`set_frequency`](Self::set_frequency) and
+    /// [`set_time`](Self::set_time) have changed them.
     #[must_use]
     pub fn config(&self) -> HpssConfig {
         self.state.config
@@ -145,9 +217,6 @@ impl<F: Float + FftFloat> Hpss<F> {
 
     /// Takes `length` as the window of the median along frequency from the next analysis frame
     /// on. The ring of past frames stays. Allocates nothing.
-    ///
-    /// The window of the median along time ([`HpssConfig::time`]) is fixed when the processor is
-    /// built: it sets the [`latency`](Self::latency).
     pub fn set_frequency(&mut self, length: KernelLength) {
         self.state.config.frequency = length;
     }
@@ -159,7 +228,7 @@ impl<F: Float + FftFloat> Hpss<F> {
     }
 
     /// The frames from an input impulse to its output: the transform's window plus the median
-    /// along time's lookahead, `time.half()` hops.
+    /// along time's lookahead, `longest_time.half()` hops. No setter changes it.
     ///
     /// # Panics
     ///
@@ -168,7 +237,7 @@ impl<F: Float + FftFloat> Hpss<F> {
     #[must_use]
     pub fn latency(&self) -> Latency {
         let hop = self.stft.geometry().hop().get();
-        let lookahead = self.state.config.time.half() * hop;
+        let lookahead = self.state.longest.half() * hop;
         Latency::new(Samples::new(self.stft.latency().get().get() + lookahead))
             .expect("a window and the median's lookahead are far under 2^32 frames, as the transform's memory holds them")
     }
@@ -178,7 +247,7 @@ impl<F: Float + FftFloat> Hpss<F> {
     /// on. It is the transform's ([`Stft::tail`]), a window less one frame.
     ///
     /// The median along time reads the frames around the centre frame to choose its mask, and the
-    /// centre frame's own spectrum is what is written, `time.half()` hops late, which the latency
+    /// centre frame's own spectrum is what is written, `longest_time.half()` hops late, which the latency
     /// counts. So a centre frame of silence comes out as silence whatever the ring holds, and the
     /// medians add no length. A mask that differs from bin to bin does spread the centre frame's
     /// sound over its whole window, which is what the figure covers.
@@ -254,18 +323,19 @@ impl<F: Float + FftFloat> Hpss<F> {
     }
 
     /// The output frames [`finish`](Self::finish) gives now: the frames a window of silence
-    /// completes, and the `time.half()` hops of the median's lookahead after them. After `n` input
-    /// frames since the start or a [`reset`](Self::reset) that is `window + hop - n % hop +
-    /// time.half() * hop`: at least [`latency`](Self::latency), the window and the lookahead.
+    /// completes, and the `longest_time.half()` hops of the median's lookahead after them. After
+    /// `n` input frames since the start or a [`reset`](Self::reset) that is
+    /// `window + hop - n % hop + longest_time.half() * hop`: at least [`latency`](Self::latency),
+    /// the window and the lookahead.
     #[must_use]
     pub fn finish_len(&self) -> Samples {
         let hop = self.stft.geometry().hop().get();
-        Samples::new(self.stft.finish_len().get() + self.state.config.time.half() * hop)
+        Samples::new(self.stft.finish_len().get() + self.state.longest.half() * hop)
     }
 
     /// Feeds silence after the last input frame and writes the output it completes into
     /// `output`, as far as `output` reaches: the last window of the input comes out, and the
-    /// last `time.half()` frames of the ring go through the median with the frames after them
+    /// last `longest_time.half()` frames of the ring go through the median with the frames after them
     /// read as silence, as the frames before the stream's start are.
     ///
     /// Call it once the last input frame has been taken ([`consumed`](StreamCounts::consumed) has
@@ -307,7 +377,9 @@ struct State<F> {
     part: Part,
     channels: usize,
     bins: usize,
-    /// The ring of the last `time.get()` frames' magnitudes, `bins` each.
+    /// The longest window along time, which the ring holds.
+    longest: KernelLength,
+    /// The ring of the last `longest.get()` frames' magnitudes, `bins` each.
     magnitudes: Vec<F>,
     /// The same frames' spectra, `channels * bins` each.
     spectra: Vec<Complex<F>>,
@@ -320,14 +392,21 @@ struct State<F> {
 }
 
 impl<F: Float + FftFloat> State<F> {
-    fn new(channels: usize, bins: usize, config: HpssConfig, part: Part) -> Self {
-        let frames = config.time.get();
+    fn new(
+        channels: usize,
+        bins: usize,
+        config: HpssConfig,
+        part: Part,
+        longest: KernelLength,
+    ) -> Self {
+        let frames = longest.get();
         let zero = Complex::new(F::ZERO, F::ZERO);
         Self {
             config,
             part,
             channels,
             bins,
+            longest,
             magnitudes: vec![F::ZERO; frames * bins],
             spectra: vec![zero; frames * channels * bins],
             head: 0,
@@ -366,7 +445,7 @@ impl<F: Float + FftFloat> State<F> {
             self.reset();
             return false;
         }
-        let (frames, bins, channels) = (self.config.time.get(), self.bins, self.channels);
+        let (frames, bins, channels) = (self.longest.get(), self.bins, self.channels);
         let slot = self.head;
         self.head = (slot + 1) % frames;
         let stored = &mut self.spectra[slot * channels * bins..][..channels * bins];
@@ -386,21 +465,24 @@ impl<F: Float + FftFloat> State<F> {
 
     /// Replaces the frame just stored by the masked centre frame of the ring.
     fn mask(&mut self, mut spectra: GridViewMut<'_, Complex<F>, Bin>) {
-        let (frames, bins, channels) = (self.config.time.get(), self.bins, self.channels);
+        let (frames, bins, channels) = (self.longest.get(), self.bins, self.channels);
         // The frame `half` hops before the newest is the middle of the ring: the oldest is at
         // `head`.
-        let centre = (self.head + self.config.time.half()) % frames;
+        let centre = (self.head + self.longest.half()) % frames;
+        // The first slot of the window along time, the centre in its middle.
+        let time = self.config.time;
+        let first = (centre + frames - time.half()) % frames;
         median_across_bins(
             &self.magnitudes[centre * bins..][..bins],
             self.config.frequency,
             &mut self.scratch,
             &mut self.percussive,
         );
-        let window = &mut self.scratch[..frames];
+        let window = &mut self.scratch[..time.get()];
         let centre_spectra = &self.spectra[centre * channels * bins..][..channels * bins];
         for bin in 0..bins {
-            for (slot, frame) in window.iter_mut().zip(self.magnitudes.chunks_exact(bins)) {
-                *slot = frame[bin];
+            for (i, slot) in window.iter_mut().enumerate() {
+                *slot = self.magnitudes[(first + i) % frames * bins + bin];
             }
             let harmonic: f64 = median_of(window).into();
             let (h, p) = mask_pair(harmonic, self.percussive[bin].into(), self.config.rule);
