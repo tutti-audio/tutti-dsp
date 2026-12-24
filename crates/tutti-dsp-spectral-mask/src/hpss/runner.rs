@@ -11,7 +11,8 @@ use super::{
     HpssConfig, KernelLength, MaskRule, mask_pair, median_across_bins, median_of, residual_share,
 };
 
-/// Which part of the signal the processor writes.
+/// Which part of the signal the processor writes: one part, on the channels of the input, or the
+/// harmonic and the percussive side by side.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Part {
     /// The harmonic part: what is steady along time.
@@ -20,6 +21,10 @@ pub enum Part {
     Percussive,
     /// What a binary rule with a margin above 1 assigns to neither; silence under any other rule.
     Residual,
+    /// Both of the first two, from one analysis and one pass of the medians: the output has twice
+    /// the channels of the input, the harmonic part on the first half and the percussive part on
+    /// the second.
+    HarmonicAndPercussive,
 }
 
 /// The harmonic/percussive separation of a stream, written as one [`Part`] of it.
@@ -36,7 +41,8 @@ pub enum Part {
 ///
 /// The output is the input `latency` frames late: the transform's window, and the median's
 /// lookahead of `time.half()` hops. Harmonic plus percussive (under a soft rule) is the input, so
-/// two processors on one geometry, one for each part, sum to the delayed input.
+/// the two halves of [`Part::HarmonicAndPercussive`], or two processors on one geometry, one for
+/// each part, sum to the delayed input.
 ///
 /// Built on the control side: the rings and the scratch are sized there and nothing after
 /// allocates.
@@ -87,6 +93,11 @@ impl<F: Float + FftFloat> fmt::Debug for Hpss<F> {
 
 impl<F: Float + FftFloat> Hpss<F> {
     /// A processor of `width` channels on `geometry` that writes `part` of the signal.
+    ///
+    /// # Panics
+    ///
+    /// If `part` is [`Part::HarmonicAndPercussive`] and twice `width` is past what a
+    /// [`ChannelCount`] holds.
     #[must_use]
     pub fn new(
         width: ChannelCount,
@@ -95,16 +106,28 @@ impl<F: Float + FftFloat> Hpss<F> {
         part: Part,
     ) -> Self {
         let bins = geometry.geometry().bins().get();
+        let outputs = match part {
+            Part::Harmonic | Part::Percussive | Part::Residual => width,
+            Part::HarmonicAndPercussive => ChannelCount::try_from(2 * width.count())
+                .expect("twice the width is a channel count"),
+        };
         Self {
-            stft: Stft::new(width, geometry),
+            stft: Stft::with_outputs(width, outputs, geometry),
             state: State::new(width.count(), bins, config, part),
         }
     }
 
-    /// The channels of every block the processor takes and writes.
+    /// The channels of every block the processor takes, and of every part it writes.
     #[must_use]
     pub fn width(&self) -> ChannelCount {
         self.stft.width()
+    }
+
+    /// The channels of every block the processor writes: [`width`](Self::width), or twice it for
+    /// [`Part::HarmonicAndPercussive`].
+    #[must_use]
+    pub fn output_width(&self) -> ChannelCount {
+        self.stft.output_width()
     }
 
     /// The settings in force: those the processor was built with, as
@@ -190,8 +213,9 @@ impl<F: Float + FftFloat> Hpss<F> {
     ///
     /// # Errors
     ///
-    /// [`BlockMismatch::Input`] or [`BlockMismatch::Output`] when `input` or `output` is not
-    /// [`width`](Self::width) channels. Nothing is processed then.
+    /// [`BlockMismatch::Input`] when `input` is not [`width`](Self::width) channels and
+    /// [`BlockMismatch::Output`] when `output` is not [`output_width`](Self::output_width).
+    /// Nothing is processed then.
     pub fn process(
         &mut self,
         input: Planes<'_, F>,
@@ -252,8 +276,8 @@ impl<F: Float + FftFloat> Hpss<F> {
     ///
     /// # Errors
     ///
-    /// [`BlockMismatch::Output`] when `output` is not [`width`](Self::width) channels. Nothing is
-    /// processed then.
+    /// [`BlockMismatch::Output`] when `output` is not [`output_width`](Self::output_width)
+    /// channels. Nothing is processed then.
     pub fn finish(&mut self, mut output: PlanesMut<'_, F>) -> Result<Samples, BlockMismatch> {
         let wanted = self.finish_len().get().min(output.frames().get());
         let state = &mut self.state;
@@ -325,13 +349,18 @@ impl<F: Float + FftFloat> State<F> {
     fn step(&mut self, mut spectra: GridViewMut<'_, Complex<F>, Bin>) {
         if self.push(spectra.as_mut_slice()) {
             self.mask(spectra);
+        } else if self.part == Part::HarmonicAndPercussive {
+            // A frame that is passed on goes to both parts, as two processors would pass it.
+            let inputs = self.channels * self.bins;
+            spectra.as_mut_slice().copy_within(..inputs, inputs);
         }
     }
 
     /// Stores one analysis frame in the ring, and whether it was stored: a frame with a non-finite
     /// value is not, and clears the ring, so it passes on as it is and nothing after it leans on
-    /// it.
-    fn push(&mut self, spectra: &[Complex<F>]) -> bool {
+    /// it. `rows` starts with the input's channels; rows past them are not read.
+    fn push(&mut self, rows: &[Complex<F>]) -> bool {
+        let spectra = &rows[..self.channels * self.bins];
         let finite = spectra.iter().all(|c| c.re.is_finite() && c.im.is_finite());
         if !finite {
             self.reset();
@@ -375,16 +404,23 @@ impl<F: Float + FftFloat> State<F> {
             }
             let harmonic: f64 = median_of(window).into();
             let (h, p) = mask_pair(harmonic, self.percussive[bin].into(), self.config.rule);
-            let gain = match self.part {
-                Part::Harmonic => h,
-                Part::Percussive => p,
-                Part::Residual => residual_share(h, p),
+            // The gain of the first `channels` rows, and of the rows after them when both
+            // parts are written.
+            let (gain, second) = match self.part {
+                Part::Harmonic => (h, None),
+                Part::Percussive => (p, None),
+                Part::Residual => (residual_share(h, p), None),
+                Part::HarmonicAndPercussive => (h, Some(p)),
             };
-            let gain = F::from_design(gain);
-            for c in 0..channels {
-                let value = centre_spectra[c * bins + bin];
-                spectra.as_mut_slice()[c * bins + bin] =
-                    Complex::new(value.re * gain, value.im * gain);
+            let rows = spectra.as_mut_slice();
+            for (first_row, gain) in [(0, Some(gain)), (channels, second)] {
+                let Some(gain) = gain else { continue };
+                let gain = F::from_design(gain);
+                for c in 0..channels {
+                    let value = centre_spectra[c * bins + bin];
+                    rows[(first_row + c) * bins + bin] =
+                        Complex::new(value.re * gain, value.im * gain);
+                }
             }
         }
     }

@@ -108,36 +108,44 @@ mod hpss {
             MaskRule::default(),
             MaskRule::Binary(Margin::new(2.0).unwrap()),
         ];
-        let mut processors: Vec<Hpss<F>> = [Part::Harmonic, Part::Percussive, Part::Residual]
-            .into_iter()
-            .zip(rules.into_iter().cycle())
-            .map(|(part, rule)| {
-                let config = HpssConfig::new(
-                    KernelLength::new(9).unwrap(),
-                    KernelLength::new(17).unwrap(),
-                    rule,
-                );
-                Hpss::new(width, geometry(), config, part)
-            })
-            .collect();
+        let mut processors: Vec<Hpss<F>> = [
+            Part::Harmonic,
+            Part::Percussive,
+            Part::Residual,
+            Part::HarmonicAndPercussive,
+        ]
+        .into_iter()
+        .zip(rules.into_iter().cycle())
+        .map(|(part, rule)| {
+            let config = HpssConfig::new(
+                KernelLength::new(9).unwrap(),
+                KernelLength::new(17).unwrap(),
+                rule,
+            );
+            Hpss::new(width, geometry(), config, part)
+        })
+        .collect();
         let mut input: Vec<F> = (0..channels)
             .flat_map(|c| noise(frames, 60 + c as u64))
             .map(convert)
             .collect();
         // A block with a non-finite sample in it.
         input[3] = convert(f64::NAN);
-        let mut output = vec![convert(0.0); channels * frames];
+        // Room for both parts.
+        let mut output = vec![convert(0.0); 2 * channels * frames];
         let mut total = 0usize;
         let mut finished = 0usize;
         // Longer than a frame's bins: the widest window a change can ask for.
         let longest = KernelLength::new(2_001).unwrap();
         assert_no_alloc(|| {
             for processor in &mut processors {
+                let outputs = processor.output_width();
+                let output = &mut output[..outputs.count() * frames];
                 for round in 0..24 {
                     let planes = Planes::new(&input, width).unwrap();
                     let _ = processor.input_needed(Samples::new(frames));
                     let counts = processor
-                        .process(planes, PlanesMut::new(&mut output, width).unwrap())
+                        .process(planes, PlanesMut::new(output, outputs).unwrap())
                         .unwrap();
                     total += counts.produced.get();
                     if round == 6 {
@@ -157,13 +165,13 @@ mod hpss {
                     .unwrap();
                 let finish = processor.finish_len().get().min(frames);
                 let written = processor
-                    .finish(PlanesMut::new(&mut output, width).unwrap())
+                    .finish(PlanesMut::new(output, outputs).unwrap())
                     .unwrap();
                 finished += written.get().min(finish);
                 processor.reset();
             }
         });
-        assert_eq!(total, 3 * 24 * frames);
+        assert_eq!(total, 4 * 24 * frames);
         assert!(finished > 0);
     }
 

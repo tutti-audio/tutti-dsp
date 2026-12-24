@@ -572,3 +572,86 @@ fn a_rule_and_a_frequency_window_changed_while_the_stream_runs_apply() {
         assert_ne!(second[2 * WINDOW..], kept[4_096 + 2 * WINDOW..]);
     }
 }
+
+/// Runs `input` (one plane of `width` channels after another) through `hpss` in blocks of `block`
+/// frames and then to the end, and returns the output planes.
+fn run_planes(hpss: &mut Hpss<f64>, input: &[f64], block: usize) -> Vec<Vec<f64>> {
+    let (width, outputs) = (hpss.width(), hpss.output_width());
+    let frames = input.len() / width.count();
+    let mut planes = vec![Vec::new(); outputs.count()];
+    let mut at = 0;
+    while at < frames {
+        let n = block.min(frames - at);
+        let part: Vec<f64> = input
+            .chunks(frames)
+            .flat_map(|plane| plane[at..at + n].iter().copied())
+            .collect();
+        let mut out = vec![f64::NAN; outputs.count() * n];
+        let counts = hpss
+            .process(
+                Planes::new(&part, width).unwrap(),
+                PlanesMut::new(&mut out, outputs).unwrap(),
+            )
+            .unwrap();
+        assert_eq!(counts.produced.get(), n);
+        for (plane, chunk) in planes.iter_mut().zip(out.chunks(n)) {
+            plane.extend_from_slice(chunk);
+        }
+        at += n;
+    }
+    let left = hpss.finish_len().get();
+    let mut out = vec![f64::NAN; outputs.count() * left];
+    let written = hpss
+        .finish(PlanesMut::new(&mut out, outputs).unwrap())
+        .unwrap();
+    assert_eq!(written.get(), left);
+    for (plane, chunk) in planes.iter_mut().zip(out.chunks(left)) {
+        plane.extend_from_slice(chunk);
+    }
+    planes
+}
+
+/// One processor writes both parts: the sine of the left channel and the click of the right come
+/// out in their own halves, the halves sum to the delayed input, and each half is what a processor
+/// of that part writes, through a non-finite frame and to the last sample.
+#[test]
+fn both_parts_come_from_one_processor() {
+    let frames = 8_192;
+    let rate = SampleRate::new(48_000.0).unwrap();
+    let mut input = sine(frames, Hz::new(1_500.0), rate);
+    input.resize(2 * frames, 0.0);
+    input[frames + 5_000] = 1.0;
+    let config = config(17, MaskRule::Soft(Power::WIENER));
+    let of = |part| Hpss::<f64>::new(ChannelCount::STEREO, geometry(), config, part);
+    let mut both = of(Part::HarmonicAndPercussive);
+    assert_eq!(both.output_width(), ChannelCount::from_count(4));
+    let out = run_planes(&mut both, &input, 700);
+
+    let latency = both.latency().get().get();
+    for (c, plane) in input.chunks(frames).enumerate() {
+        for n in 0..frames {
+            let sum = out[c][n + latency] + out[2 + c][n + latency];
+            assert!((sum - plane[n]).abs() <= 1e-9, "channel {c} frame {n}");
+        }
+    }
+    let energy = |x: &[f64]| x.iter().map(|v| v * v).sum::<f64>();
+    let steady = 2_048..4_096;
+    assert!(energy(&out[2][steady.clone()]) < 0.01 * energy(&out[0][steady]));
+    let click = 5_000 + latency;
+    assert!(out[3][click] > 0.5 && out[1][click].abs() < 0.5);
+
+    input[3_000] = f64::NAN;
+    let mut both = of(Part::HarmonicAndPercussive);
+    let out = run_planes(&mut both, &input, 700);
+    for (first, part) in [(0, Part::Harmonic), (2, Part::Percussive)] {
+        let alone = run_planes(&mut of(part), &input, 700);
+        for c in 0..2 {
+            let bits = |x: &[f64]| x.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
+            assert_eq!(
+                bits(&out[first + c]),
+                bits(&alone[c]),
+                "{part:?} channel {c}"
+            );
+        }
+    }
+}
