@@ -1,0 +1,23 @@
+[package]
+name = "tutti-dsp-sample"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+description = "Reading a stored sample at a fractional position that moves by a rate, with loops"
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+keywords = ["audio", "dsp", "sampler", "resampling", "no_std"]
+categories = ["multimedia::audio", "no-std"]
+exclude.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# The `Unit` derive of the range-checked `ReadRate`.
+tutti-units.workspace = true
+
+[dev-dependencies]
+# `check_range_contract`, the check of a range-checked type.
+tutti-test-support.workspace = true

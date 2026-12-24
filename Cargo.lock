@@ -1095,6 +1095,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "tutti-dsp-sample"
+version = "0.1.0"
+dependencies = [
+ "tutti-test-support",
+ "tutti-units",
+]
+
+[[package]]
 name = "tutti-dsp-section"
 version = "0.1.0"
 dependencies = [
