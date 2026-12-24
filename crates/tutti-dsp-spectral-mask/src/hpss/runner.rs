@@ -7,7 +7,9 @@ use tutti_dsp_stft::{ColaGeometry, FftFloat, Stft};
 use tutti_spectrum::{Bin, Complex, GridViewMut};
 use tutti_units::{Latency, Samples, Tail};
 
-use super::{HpssConfig, mask_pair, median_across_bins, median_of, residual_share};
+use super::{
+    HpssConfig, KernelLength, MaskRule, mask_pair, median_across_bins, median_of, residual_share,
+};
 
 /// Which part of the signal the processor writes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -105,10 +107,26 @@ impl<F: Float + FftFloat> Hpss<F> {
         self.stft.width()
     }
 
-    /// The settings the processor was built with.
+    /// The settings in force: those the processor was built with, as
+    /// [`set_rule`](Self::set_rule) and [`set_frequency`](Self::set_frequency) have changed them.
     #[must_use]
     pub fn config(&self) -> HpssConfig {
         self.state.config
+    }
+
+    /// Takes `rule` as the mask rule from the next analysis frame on. The ring of past frames
+    /// stays. Allocates nothing.
+    pub fn set_rule(&mut self, rule: MaskRule) {
+        self.state.config.rule = rule;
+    }
+
+    /// Takes `length` as the window of the median along frequency from the next analysis frame
+    /// on. The ring of past frames stays. Allocates nothing.
+    ///
+    /// The window of the median along time ([`HpssConfig::time`]) is fixed when the processor is
+    /// built: it sets the [`latency`](Self::latency).
+    pub fn set_frequency(&mut self, length: KernelLength) {
+        self.state.config.frequency = length;
     }
 
     /// The part of the signal the processor writes.
@@ -290,7 +308,9 @@ impl<F: Float + FftFloat> State<F> {
             spectra: vec![zero; frames * channels * bins],
             head: 0,
             percussive: vec![F::ZERO; bins],
-            scratch: vec![F::ZERO; frames.max(config.frequency.get())],
+            // A median reads at most every frame of the ring, or every bin of a frame, whatever
+            // the window along frequency is changed to.
+            scratch: vec![F::ZERO; frames.max(bins)],
         }
     }
 

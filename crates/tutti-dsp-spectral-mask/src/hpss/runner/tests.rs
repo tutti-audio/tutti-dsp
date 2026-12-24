@@ -549,3 +549,26 @@ fn the_tail_covers_the_ring_out_and_a_hop_less_does_not() {
         "the longest ring-out is {longest}"
     );
 }
+
+/// The rule and the window along frequency changed while the stream runs apply from the next
+/// frames, over the ring as it is: from a window on, the output is that of a processor built with
+/// them, for a shorter and a longer window than the one it was built with.
+#[test]
+fn a_rule_and_a_frequency_window_changed_while_the_stream_runs_apply() {
+    let input = noise(8_192, 31);
+    let binary = MaskRule::Binary(Margin::new(1.5).unwrap());
+    let built = config(9, MaskRule::Soft(Power::WIENER));
+    for length in [3, 101] {
+        let changed = HpssConfig::new(built.time, kernel(length), binary);
+        let mut running = runner(built, Part::Harmonic);
+        run(&mut running, &input[..4_096], 700);
+        running.set_rule(binary);
+        running.set_frequency(kernel(length));
+        assert_eq!(running.config(), changed);
+        let second = run(&mut running, &input[4_096..], 700);
+        let want = run(&mut runner(changed, Part::Harmonic), &input, 700);
+        let kept = run(&mut runner(built, Part::Harmonic), &input, 700);
+        assert_eq!(second[2 * WINDOW..], want[4_096 + 2 * WINDOW..]);
+        assert_ne!(second[2 * WINDOW..], kept[4_096 + 2 * WINDOW..]);
+    }
+}

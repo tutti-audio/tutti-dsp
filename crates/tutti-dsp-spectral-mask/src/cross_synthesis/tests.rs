@@ -606,3 +606,40 @@ fn the_tail_covers_the_ring_out_and_a_hop_less_does_not() {
         "the longest ring-out is {longest}"
     );
 }
+
+/// A lifter changed on a transfer gives the gains of one built with it; a cutoff that reaches half
+/// the size is refused and the one in force stays.
+#[test]
+fn a_new_lifter_applies_and_a_long_one_is_refused() {
+    let carrier: Vec<f64> = noise(BINS, 4).iter().map(|x| x.abs() + 0.01).collect();
+    let modulator: Vec<f64> = noise(BINS, 5).iter().map(|x| x.abs() + 0.01).collect();
+    let mut changed = transfer(8);
+    let before = gains_of(&mut changed, &carrier, &modulator);
+    changed.set_lifter(Lifter::new(40).unwrap()).unwrap();
+    let after = gains_of(&mut changed, &carrier, &modulator);
+    assert_ne!(after, before);
+    assert_eq!(after, gains_of(&mut transfer(40), &carrier, &modulator));
+    assert_eq!(
+        changed.set_lifter(Lifter::new(WINDOW / 2).unwrap()),
+        Err(CrossSynthesisError::Lifter {
+            lifter: WINDOW / 2,
+            size: WINDOW,
+        })
+    );
+    assert_eq!(changed.lifter(), Lifter::new(40).unwrap());
+    assert_eq!(gains_of(&mut changed, &carrier, &modulator), after);
+}
+
+/// A synthesizer whose lifter is changed while it runs is, from a window on, one built with it.
+#[test]
+fn a_lifter_changed_while_the_stream_runs_applies_from_the_next_frames() {
+    let (carrier, modulator) = (noise(8_192, 11), noise(8_192, 12));
+    let mut running = synthesizer(8);
+    run(&mut running, &carrier[..4_096], &modulator[..4_096], 700);
+    running.set_lifter(Lifter::new(40).unwrap()).unwrap();
+    let second = run(&mut running, &carrier[4_096..], &modulator[4_096..], 700);
+    let want = run(&mut synthesizer(40), &carrier, &modulator, 700);
+    let kept = run(&mut synthesizer(8), &carrier, &modulator, 700);
+    assert_eq!(second[2 * WINDOW..], want[4_096 + 2 * WINDOW..]);
+    assert_ne!(second[2 * WINDOW..], kept[4_096 + 2 * WINDOW..]);
+}

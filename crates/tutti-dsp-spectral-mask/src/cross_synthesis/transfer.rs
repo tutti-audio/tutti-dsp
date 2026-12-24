@@ -62,6 +62,17 @@ pub enum CrossSynthesisError {
     },
 }
 
+/// The cutoff keeps quefrencies `0..=n_c` and `size - n_c..size`, which must not meet.
+fn check_lifter(lifter: Lifter, size: usize) -> Result<(), CrossSynthesisError> {
+    if lifter.get() >= size / 2 {
+        return Err(CrossSynthesisError::Lifter {
+            lifter: lifter.get(),
+            size,
+        });
+    }
+    Ok(())
+}
+
 /// The gain of each bin of a carrier frame that replaces the carrier's spectral envelope by a
 /// modulator's: `E_m / E_c`, where `E` is the cepstrally smoothed magnitude of the frame.
 ///
@@ -143,12 +154,7 @@ impl<F: FftFloat> EnvelopeTransfer<F> {
         let Some(cepstrum_size) = CepstrumSize::new(size).filter(|_| bins >= 3) else {
             return Err(CrossSynthesisError::Size { bins });
         };
-        if lifter.get() >= size / 2 {
-            return Err(CrossSynthesisError::Lifter {
-                lifter: lifter.get(),
-                size,
-            });
-        }
+        check_lifter(lifter, size)?;
         let mut planner = RealFftPlanner::<F>::new();
         let forward = planner.plan_fft_forward(size);
         let inverse = planner.plan_fft_inverse(size);
@@ -180,6 +186,19 @@ impl<F: FftFloat> EnvelopeTransfer<F> {
     #[must_use]
     pub fn lifter(&self) -> Lifter {
         self.lifter
+    }
+
+    /// Takes `lifter` as the quefrency cutoff of the envelopes from the next call on. Allocates
+    /// nothing.
+    ///
+    /// # Errors
+    ///
+    /// [`CrossSynthesisError::Lifter`] when the cutoff is not under half the transform size.
+    /// Nothing changes then.
+    pub fn set_lifter(&mut self, lifter: Lifter) -> Result<(), CrossSynthesisError> {
+        check_lifter(lifter, self.size)?;
+        self.lifter = lifter;
+        Ok(())
     }
 
     /// Writes to `gains` the gain `E_m / E_c` of each bin, from the carrier's magnitudes and the

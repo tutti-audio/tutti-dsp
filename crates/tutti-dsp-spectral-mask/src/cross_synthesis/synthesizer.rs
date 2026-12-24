@@ -119,6 +119,17 @@ impl<F: Float + FftFloat> CrossSynthesizer<F> {
         &self.state.transfer
     }
 
+    /// Takes `lifter` as the envelope cutoff from the next analysis frame on
+    /// ([`EnvelopeTransfer::set_lifter`]). Allocates nothing.
+    ///
+    /// # Errors
+    ///
+    /// [`CrossSynthesisError::Lifter`] when the cutoff is not under half the window. Nothing
+    /// changes then.
+    pub fn set_lifter(&mut self, lifter: Lifter) -> Result<(), CrossSynthesisError> {
+        self.state.transfer.set_lifter(lifter)
+    }
+
     /// The frames from an input impulse to its output: the transform's window.
     #[must_use]
     pub fn latency(&self) -> Latency {

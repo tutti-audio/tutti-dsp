@@ -129,6 +129,8 @@ mod hpss {
         let mut output = vec![convert(0.0); channels * frames];
         let mut total = 0usize;
         let mut finished = 0usize;
+        // Longer than a frame's bins: the widest window a change can ask for.
+        let longest = KernelLength::new(2_001).unwrap();
         assert_no_alloc(|| {
             for processor in &mut processors {
                 for round in 0..24 {
@@ -138,6 +140,14 @@ mod hpss {
                         .process(planes, PlanesMut::new(&mut output, width).unwrap())
                         .unwrap();
                     total += counts.produced.get();
+                    if round == 6 {
+                        processor.set_rule(MaskRule::Binary(Margin::NONE));
+                        processor.set_frequency(KernelLength::ONE);
+                    }
+                    if round == 9 {
+                        processor.set_rule(MaskRule::default());
+                        processor.set_frequency(longest);
+                    }
                     if round == 12 {
                         processor.reset();
                     }
@@ -377,6 +387,10 @@ mod cross_synthesizer {
                     )
                     .unwrap();
                 total += counts.produced.get();
+                if round == 8 {
+                    let _ = synth.set_lifter(Lifter::new(60).unwrap());
+                    let _ = synth.set_lifter(Lifter::new(600).unwrap());
+                }
                 if round == 16 {
                     synth.reset();
                 }
