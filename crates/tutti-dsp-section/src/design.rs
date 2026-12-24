@@ -1,6 +1,6 @@
 use core::ops::RangeInclusive;
 use num_complex::Complex64;
-use tutti_units::{Cents, Db, Hz, Q, Real, SampleRate};
+use tutti_units::{Db, Hz, Octaves, Q, Real, SampleRate};
 
 // What every design function shares: the refusal of an argument that cannot design a section,
 // the prewarped frequency, and the evaluation of a response on the unit circle.
@@ -31,7 +31,7 @@ pub enum DesignError {
     Gain(Db),
     /// A bandwidth is not finite and above 0.
     #[error("the bandwidth {0:?} is not finite and above 0")]
-    Bandwidth(Cents),
+    Bandwidth(Octaves),
     /// The radius of a resonator's poles is not in `0..1`: at 1 or beyond the filter is not
     /// stable.
     #[error("the radius {0} is not in 0 up to, and not including, 1")]
@@ -258,7 +258,7 @@ pub fn prewarp(frequency: Hz, rate: SampleRate) -> Result<f64, DesignError> {
 /// 1 / Q = 2 sinh( ln(2) / 2 * BW * w0 / sin(w0) ),  w0 = 2 pi centre / rate
 /// ```
 ///
-/// with `BW` the bandwidth in octaves (an octave is 1200 cents), measured between the -3 dB
+/// with `BW` the bandwidth in octaves, measured between the -3 dB
 /// frequencies of a band-pass or notch and between the half-gain (`gain / 2` dB) frequencies of a
 /// peaking filter. The factor `w0 / sin(w0)` is the Cookbook's compensation of the bilinear
 /// transform's squeezing of the frequency axis: far under the sample rate the band edges land on
@@ -274,15 +274,19 @@ pub fn prewarp(frequency: Hz, rate: SampleRate) -> Result<f64, DesignError> {
 ///
 /// ```
 /// use tutti_dsp_section::q_from_bandwidth;
-/// use tutti_units::{Cents, Hz, SampleRate};
+/// use tutti_units::{Hz, Octaves, SampleRate};
 ///
 /// // An octave far under the rate: `1 / (2 sinh(ln 2 / 2)) = sqrt 2`.
-/// let q = q_from_bandwidth(Cents::new(1_200.0), Hz::new(10.0), SampleRate::HZ_48000).unwrap();
+/// let q = q_from_bandwidth(Octaves::new(1.0), Hz::new(10.0), SampleRate::HZ_48000).unwrap();
 /// assert!((q.get() - 2.0f64.sqrt()).abs() < 1e-5);
 /// ```
-pub fn q_from_bandwidth(bandwidth: Cents, centre: Hz, rate: SampleRate) -> Result<Q, DesignError> {
+pub fn q_from_bandwidth(
+    bandwidth: Octaves,
+    centre: Hz,
+    rate: SampleRate,
+) -> Result<Q, DesignError> {
     let w0 = omega(centre, rate)?;
-    let octaves = bandwidth.get() / 1_200.0;
+    let octaves = bandwidth.get();
     if !(octaves.is_finite() && octaves > 0.0) {
         return Err(DesignError::Bandwidth(bandwidth));
     }

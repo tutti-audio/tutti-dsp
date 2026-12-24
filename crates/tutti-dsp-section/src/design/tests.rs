@@ -147,20 +147,20 @@ fn a_clamped_gain_is_inside_the_range_and_nan_is_zero() {
 #[test]
 fn the_q_of_a_bandwidth_is_the_cookbooks() {
     let rate = SampleRate::HZ_48000;
-    let q = |cents: f64, centre: f64| {
-        q_from_bandwidth(Cents::new(cents), Hz::new(centre), rate)
+    let q = |octaves: f64, centre: f64| {
+        q_from_bandwidth(Octaves::new(octaves), Hz::new(centre), rate)
             .unwrap()
             .get()
     };
-    assert!((q(1_200.0, 1.0) - core::f64::consts::SQRT_2).abs() < 1e-7);
-    assert!((q(2_400.0, 1.0) - 2.0 / 3.0).abs() < 1e-7);
+    assert!((q(1.0, 1.0) - core::f64::consts::SQRT_2).abs() < 1e-7);
+    assert!((q(2.0, 1.0) - 2.0 / 3.0).abs() < 1e-7);
     let x = 0.5 * core::f64::consts::LN_2 * core::f64::consts::FRAC_PI_2;
     let quarter = 0.5 / <f64 as Real>::sinh(x);
-    assert!((q(1_200.0, 12_000.0) - quarter).abs() < 1e-12);
+    assert!((q(1.0, 12_000.0) - quarter).abs() < 1e-12);
     for bad in [0.0, -1.0, f64::INFINITY, f64::NAN] {
-        assert!(q_from_bandwidth(Cents::new(bad), Hz::new(100.0), rate).is_err());
+        assert!(q_from_bandwidth(Octaves::new(bad), Hz::new(100.0), rate).is_err());
     }
-    assert!(q_from_bandwidth(Cents::new(100.0), Hz::new(24_000.0), rate).is_err());
+    assert!(q_from_bandwidth(Octaves::new(0.1), Hz::new(24_000.0), rate).is_err());
 }
 
 /// The band edges a `Q` from a bandwidth gives: a band-pass is 3 dB down half the bandwidth
@@ -170,7 +170,7 @@ fn a_bandwidth_lands_on_the_band_edges() {
     let rate = SampleRate::HZ_48000;
     let centre = 200.0;
     for octaves in [0.5, 1.0, 2.0] {
-        let q = q_from_bandwidth(Cents::new(1_200.0 * octaves), Hz::new(centre), rate).unwrap();
+        let q = q_from_bandwidth(Octaves::new(octaves), Hz::new(centre), rate).unwrap();
         let band = SecondOrder::<f64>::bandpass(Hz::new(centre), q, rate).unwrap();
         let bell = SecondOrder::<f64>::peaking(Hz::new(centre), q, Db::new(12.0), rate).unwrap();
         for side in [-0.5, 0.5] {
