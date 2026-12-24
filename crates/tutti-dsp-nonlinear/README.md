@@ -33,11 +33,12 @@ assert!((output[0] - 1.5f32.tanh()).abs() < 1e-6);
 
 A control that is not a finite number is refused when it is given (`NonFiniteControl`). The tube stage and the diode clipper run through the subnormals in `f32`; wrap the render in `flush_denormals::with_no_denormals` where that matters.
 
-The crate is `no_std` (with `alloc`), has no `unsafe`, builds for `wasm32-unknown-unknown`, and depends on [`tutti-units`](https://github.com/tutti-audio/tutti-units), [`tutti-buffers`](https://github.com/tutti-audio/tutti-buffers), `tutti-dsp-interpolation` (the ramps), `tutti-dsp-section` (the coupling DC blocker and the decay of a pole), `tutti-dsp-fir` (the oversampling factor an antialiasing order is counted at) `tutti-dsp-lti` (the tail floor) and `libm` (`cbrt`). `tutti-units` and `tutti-buffers` are git dependencies pinned by revision until they are on crates.io.
+The crate is `no_std` (with `alloc`), has no `unsafe`, builds for `wasm32-unknown-unknown`, and depends on [`tutti-units`](https://github.com/tutti-audio/tutti-units), [`tutti-buffers`](https://github.com/tutti-audio/tutti-buffers), `tutti-dsp-interpolation` (the ramps), `tutti-dsp-section` (the coupling DC blocker and the decay of a pole), `tutti-dsp-fir` (the oversampling factor an antialiasing order is counted at) `tutti-dsp-lti` (the tail floor) and `libm` (`cbrt`), and behind `param` on `tutti-param`. `tutti-units` and `tutti-buffers` are git dependencies pinned by revision until they are on crates.io.
 
 ## Features
 
 - `serde` (off by default): `Serialize` and `Deserialize` of the curves and shapes, the controls, the material and the range-checked values. It enables no `std`.
+- `param` (off by default): `ClipperDrive`, `TubeDrive` and `HysteresisDrive` are each a `tutti_param::ParamValue` that holds the drive's decibels, so each can be a `tutti_param::Param`. It enables no `std`.
 
 ## Minimum Rust version
 

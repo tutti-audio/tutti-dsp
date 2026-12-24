@@ -46,6 +46,7 @@
 //! # Features
 //!
 //! - `serde` (off by default): `Serialize` and `Deserialize` of the curves and shapes, the controls, the material and the range-checked values. It enables no `std`.
+//! - `param` (off by default): `ClipperDrive`, `TubeDrive` and `HysteresisDrive` are each a `tutti_param::ParamValue` that holds the drive's decibels, so each can be a `tutti_param::Param`. It enables no `std`.
 //!
 //! # Examples
 //!
@@ -84,6 +85,7 @@ extern crate alloc;
 mod chebyshev;
 mod curve;
 mod diode_clipper;
+mod drive_units;
 mod error;
 mod hysteresis;
 #[cfg(all(test, feature = "serde"))]

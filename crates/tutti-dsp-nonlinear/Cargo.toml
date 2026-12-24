@@ -23,6 +23,9 @@ rustdoc-args = ["--cfg", "docsrs"]
 # `Serialize` and `Deserialize` of the curves and shapes, the controls, the material and the
 # range-checked values. Off by default, and it enables no `std`.
 serde = ["dep:serde", "tutti-units/serde"]
+# `ClipperDrive`, `TubeDrive` and `HysteresisDrive` as the values of a `tutti_param::Param`, so a
+# drive can be a control another thread writes. Off by default, and it enables no `std`.
+param = ["dep:tutti-param"]
 
 [dependencies]
 # `Drive`, `Db`, `Hz`, `Normalized`, `SampleRate`, `Samples`, `Latency`, `Tail` and `Real`: the
@@ -44,6 +47,8 @@ tutti-dsp-lti.workspace = true
 libm.workspace = true
 # `Serialize` and `Deserialize`, behind the `serde` feature.
 serde = { workspace = true, optional = true }
+# `ParamValue`, behind the `param` feature.
+tutti-param = { workspace = true, optional = true }
 
 [dev-dependencies]
 # The `serde` feature's round trip.
