@@ -7,7 +7,7 @@ use tutti_units::{
     Bpm, Db, Feedback, Latency, ReadPosition, SampleRate, SampleSpan, Samples, Seconds, Tail,
 };
 
-use crate::ring_out::echo_train_to_input;
+use crate::ring_out::{echo_train_to_input, echo_train_to_input_moving};
 use crate::stable_pair;
 use crate::{
     ChannelTimes, DELAY_SLEW, DelayControls, DelayLayout, DelayLine, DelaySync, FeedbackRouting,
@@ -117,6 +117,10 @@ pub struct Delay<F> {
     cross: Ramp<F>,
     /// The steps a feedback ramp takes.
     steps: Samples,
+    /// Whether the last call that ran a frame had a signal that was not zero.
+    driving: bool,
+    /// The greatest gain per pass a driven frame has run since the lines were last silent.
+    driven_gain: Option<f64>,
 }
 
 impl<F: Float> Delay<F> {
@@ -147,6 +151,8 @@ impl<F: Float> Delay<F> {
             feedback: Ramp::new(F::ZERO),
             cross: Ramp::new(F::ZERO),
             steps,
+            driving: false,
+            driven_gain: None,
         }
     }
 
@@ -169,12 +175,15 @@ impl<F: Float> Delay<F> {
         self.lines.iter().all(DelayLine::is_at_rest)
     }
 
-    /// Silences every line. The ramps keep their targets.
+    /// Silences every line. The ramps keep their targets, and [`tail`](Self::tail) no longer counts
+    /// what earlier signals fed the lines.
     pub fn reset(&mut self) {
         for line in &mut self.lines {
             line.reset();
         }
         self.taps.fill(F::ZERO);
+        self.driving = false;
+        self.driven_gain = None;
     }
 
     /// Moves the ramps of the times, the feedback and the cross-feedback on by `frames` frames, as
@@ -332,28 +341,41 @@ impl<F: Float> Delay<F> {
 
     /// How long the delay rings after its input stops, until it is `floor` down, for the controls
     /// it was last given. The result may be longer than the true ring-out but never shorter, and is
-    /// at most [`DelayLayout::tail`] at the same `floor`. `tutti-dsp-lti`'s `TAIL_FLOOR`
+    /// at most a finite [`DelayLayout::tail`] at the same `floor`. `tutti-dsp-lti`'s `TAIL_FLOOR`
     /// is the usual `floor`.
     ///
-    /// `floor` is read against the peak of the input, whatever the input: one of a single sign adds every
-    /// echo, so the figure is the passes after which the echoes still to come sum to the floor (see
-    /// [`echo_train_to_input`]), a pass keeping `feedback + cross_feedback` of
-    /// what it carries.
+    /// `floor` is read against the peak of the input, whatever the input: one of a single sign adds
+    /// every echo, so the figure is the passes after which the echoes still to come sum to the floor
+    /// (see [`echo_train_to_input`]), a pass keeping `g = feedback + cross_feedback` of what it
+    /// carries (a routing's rows sum to at most 1 in magnitude, and [`stable_pair`] bounds the pair
+    /// to [`Feedback::MAX_STABLE`] where it is read).
     ///
-    /// A pass round the loop takes at most the longest channel's delay and scales by at most
-    /// `feedback + cross_feedback` (a routing's rows sum to at most 1 in magnitude), the pair bounded
-    /// as [`stable_pair`] bounds it where it is read. The figure is the first echo and the
-    /// passes to fall to the floor, each as long as the delay and the spread of its read, taken at
-    /// the larger of the loop gain and of the longest delay over the ramps where they are and where
-    /// they go: a ramp in flight has each of its two feedbacks between its own ends, so the larger end
-    /// of each bounds the pair.
+    /// A pass takes at most the longest channel's delay and the spread of its read. The figure is the
+    /// first echo and the passes to the floor, each that long, at the longer of the delay and the
+    /// larger of the gain over the ramps where they are and where they go: a ramp in flight has each
+    /// of its two feedbacks between its own ends.
     ///
-    /// A [`Synced`](DelaySync::Synced) delay is the longest the line holds: the tempo moves between
-    /// blocks without a control moving, so a figure taken at one would be stale at the next. A time
-    /// or feedback that a [`DelaySignals`] drives is not known here, and the figure is for the times as
-    /// they are once they stop moving: a time still moving is covered in length, not in level.
+    /// **A delay time that moves** (a time ramp on its way, or [`Synced`](DelaySync::Synced), whose
+    /// tempo moves the times between blocks without a control moving) has no frequency response, so
+    /// the figure is [`echo_train_to_input_moving`]'s: the same for a nearest or a linear read, and
+    /// for a read with negative weights longer, or [`Tail::Unknown`] where the sum of its weights'
+    /// magnitudes times `g` is 1 or more. A synced figure is for the longest delay the line holds.
+    ///
+    /// **With [signals](DelaySignals).** While the last call that ran a frame had one that was not
+    /// zero, what the next frames are moved by is not known, so the figure is the most any signal
+    /// reaches: the longest line, `g` at [`Feedback::MAX_STABLE`] and a moving time, which is
+    /// [`DelayLayout::tail`]'s figure, [`Tail::Unknown`] for a read with negative weights. Every
+    /// delay is clamped into the line and the pair of feedbacks into the stable range whatever the
+    /// signals say, so for a nearest or a linear read the echoes of more than `n` passes add to at
+    /// most `g^n / (1 - g)` of the input's peak: the level is covered as well as the length. Once
+    /// the signals are zero again, what the lines carry was fed round at up to the greatest `g` the
+    /// signals reached, and until the lines are silent ([`reset`](Self::reset) or at rest) the passes
+    /// are counted at that `g` if it is the larger.
     #[must_use]
     pub fn tail(&self, floor: Db) -> Tail {
+        if self.driving {
+            return self.driven_ceiling(floor);
+        }
         self.ring(
             floor,
             self.sync,
@@ -389,6 +411,9 @@ impl<F: Float> Delay<F> {
     /// ```
     #[must_use]
     pub fn tail_at(&self, controls: &DelayControls, floor: Db) -> Tail {
+        if self.driving {
+            return self.driven_ceiling(floor);
+        }
         let cross = if self.routing.is_none() {
             F::ZERO
         } else {
@@ -400,6 +425,18 @@ impl<F: Float> Delay<F> {
             |c| self.target_of(c, controls),
             F::from_unit(controls.feedback),
             cross,
+        )
+    }
+
+    /// The tail while signals move the time or the feedback: the longest line at the highest gain,
+    /// moving.
+    fn driven_ceiling(&self, floor: Db) -> Tail {
+        echo_train_to_input_moving(
+            (self.end.frames().get() + self.interpolation.spread()) as f64,
+            2,
+            self.interpolation.taps(),
+            Feedback::MAX_STABLE.get(),
+            floor,
         )
     }
 
@@ -433,14 +470,20 @@ impl<F: Float> Delay<F> {
         } else {
             whole.get()
         };
-        let gain = Feedback::clamped(feedback.get() + cross.get());
-        Tail::Finite(echo_train_to_input(
-            (frames + self.interpolation.spread()) as f64,
-            2,
-            self.interpolation.taps(),
-            gain.get(),
-            floor,
-        ))
+        let gain = Feedback::clamped(feedback.get() + cross.get()).get();
+        let gain = self
+            .driven_gain
+            .map_or(gain, |driven| f64::max(gain, driven));
+        let moving = sync == DelaySync::Synced
+            || self.driven_gain.is_some()
+            || (0..self.lines.len()).any(|c| self.time[c].now().get() != time_to(c));
+        let trip = (frames + self.interpolation.spread()) as f64;
+        let taps = self.interpolation.taps();
+        if moving {
+            echo_train_to_input_moving(trip, 2, taps, gain, floor)
+        } else {
+            Tail::Finite(echo_train_to_input(trip, 2, taps, gain, floor))
+        }
     }
 
     /// Runs the block's input through the delay into its output, frame `i` at the ramps' step
@@ -501,6 +544,13 @@ impl<F: Float> Delay<F> {
         // and the loop reads no signal. The choice is made for the whole call, and the bits do not
         // depend on it, so where the stream is cut changes nothing.
         let at_zero = signals.feedback.is_zero(frames) && (!free || signals.time.is_zero(frames));
+        if n > 0 {
+            // Lines at rest carry nothing of an earlier call.
+            if self.driven_gain.is_some() && self.is_at_rest() {
+                self.driven_gain = None;
+            }
+            self.driving = !at_zero;
+        }
         if at_zero && !moving {
             // Nothing moves and nothing is driven: every control is a constant of the loop.
             let (fb, cf) = bounded(feedback.target().into(), cross.target().into());
@@ -523,6 +573,7 @@ impl<F: Float> Delay<F> {
             // The design of a frame is a pure function of the ramped values and the frame's offset,
             // so the last one is kept and a frame that repeats it costs a compare and no law.
             let mut last_gain: Option<([u64; 3], (F, F))> = None;
+            let mut greatest = self.driven_gain.unwrap_or(0.0);
             let gain = |i: usize| -> (F, F) {
                 let (ramped, cross) = (feedback.value_at(i).into(), cross.value_at(i).into());
                 let offset = signals.feedback.offset(i);
@@ -533,6 +584,7 @@ impl<F: Float> Delay<F> {
                     return pair;
                 }
                 let pair = bounded(signals.feedback.apply(ramped, i), cross);
+                greatest = greatest.max(pair.0.into() + pair.1.into());
                 last_gain = Some((key, pair));
                 pair
             };
@@ -561,6 +613,9 @@ impl<F: Float> Delay<F> {
                 at
             };
             self.run(&xs[..w], &mut ys[..w], coupled, gain, delay_at);
+            if n > 0 {
+                self.driven_gain = Some(greatest);
+            }
         }
         for line in &mut self.lines {
             if !line.is_finite() {

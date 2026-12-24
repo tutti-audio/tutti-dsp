@@ -1585,6 +1585,74 @@ fn a_floor_at_full_scale_still_counts_the_echoes_and_the_layout_is_a_ceiling_at_
     }
 }
 
+/// A quiet delay whose feedback signal raises the gain to 0.99: the echoes are at that gain's level,
+/// not the control's, and the figure covers them while the signal runs and after it has gone back
+/// to zero, until the lines are silent.
+#[test]
+fn the_tail_covers_the_level_a_feedback_signal_drives() {
+    let layout = mono(InterpolationMode::Linear);
+    let rate = rate_8_khz();
+    let c = controls(0.000_5, 0.1, 0.0);
+    let quiet = frames_of(Rig::at_rest(&layout, &c, rate).delay.tail(TAIL_FLOOR));
+    let ceiling = layout.tail(rate, TAIL_FLOOR);
+    // A step fills the loop to 1 / (1 - 0.99) of its peak.
+    let filled = 4_000;
+    let tail = frames_of(ceiling);
+    let mut x = vec![1.0f32; filled];
+    x.resize(filled + tail + 100, 0.0);
+    let offset = vec![0.89f32; x.len()];
+
+    let mut rig = Rig::at_rest(&layout, &c, rate);
+    let out = rig.run_in(&[x.clone()], [None, Some(&offset)], 512);
+    assert_eq!(rig.delay.tail(TAIL_FLOOR), ceiling, "driven");
+    assert_eq!(rig.delay.tail_at(&c, TAIL_FLOOR), ceiling, "driven");
+    assert!(out[0][filled - 1] > 50.0, "the signal drives the level");
+    assert_tail_covers("driven", &x[..filled], tail, TAIL_FLOOR, &[&out[0]]);
+    assert!(
+        out[0][filled + quiet..].iter().any(|y| y.abs() > 1e-3),
+        "the control's own figure is short of the driven echoes"
+    );
+
+    // The signal back at zero: what is in the line was fed at 0.99.
+    let mut rig = Rig::at_rest(&layout, &c, rate);
+    rig.run_in(&[x[..filled].to_vec()], [None, Some(&offset)], 512);
+    let silence = vec![0.0f32; tail + 100];
+    let first = rig.run_in(&[silence[..8].to_vec()], [None, None], 8);
+    let after = frames_of(rig.delay.tail(TAIL_FLOOR));
+    assert!(after > 10 * quiet, "{after} against {quiet}");
+    let rest = rig.run_in(&[silence], [None, None], 512);
+    let out: Vec<f32> = vec![0.0; filled]
+        .into_iter()
+        .chain(first[0].iter().copied())
+        .chain(rest[0].iter().copied())
+        .collect();
+    assert_tail_covers("signal gone", &x[..filled], after, TAIL_FLOOR, &[&out]);
+    // Silent lines forget it.
+    rig.delay.reset();
+    assert_eq!(frames_of(rig.delay.tail(TAIL_FLOOR)), quiet);
+}
+
+/// A cubic read that moves where its weights' sum times the gain is 1 or more has no bound: while a
+/// signal drives the delay, and while a time ramp is on its way, the figure is unknown. At rest on
+/// its controls it has one again.
+#[test]
+fn a_moving_cubic_delay_at_a_high_gain_has_no_figure() {
+    let layout = mono(InterpolationMode::CubicHermite);
+    let rate = rate_8_khz();
+    let c = controls(0.01, 0.9, 0.0);
+    let mut rig = Rig::at_rest(&layout, &c, rate);
+    assert!(matches!(rig.delay.tail(TAIL_FLOOR), Tail::Finite(_)));
+
+    rig.retarget(&controls(0.02, 0.9, 0.0));
+    assert_eq!(rig.delay.tail(TAIL_FLOOR), Tail::Unknown, "a time ramp");
+    rig.delay.jump_to_target();
+    assert!(matches!(rig.delay.tail(TAIL_FLOOR), Tail::Finite(_)));
+
+    let offset = vec![0.001f32; 64];
+    rig.run_in(&[vec![0.0; 64]], [Some(&offset), None], 64);
+    assert_eq!(rig.delay.tail(TAIL_FLOOR), Tail::Unknown, "a time signal");
+}
+
 /// A note too long for the line is the longest the line holds, not a wrap past it.
 #[test]
 fn a_note_longer_than_the_line_reads_as_the_longest() {

@@ -3,6 +3,7 @@ use crate::{ChannelTimesError, NoteTimesError};
 use tutti_buffers::MAX_CHANNELS;
 use tutti_dsp_lti::TAIL_FLOOR;
 use tutti_music::NoteValue;
+use tutti_units::Samples;
 use tutti_units::{Amplitude, Gain};
 
 fn max_delay(seconds: f64) -> DelayTime {
@@ -296,21 +297,20 @@ fn the_default_controls_are_no_delay_and_no_feedback() {
 }
 
 /// The layout's ceiling is the loop at the stable gain through the longest line, to the trips after
-/// which an input of one sign adds under the floor: for a cubic read a frame more on each trip and
-/// more trips, as its negative weights make its passes sum to more.
+/// which an input of one sign adds under the floor. It holds whatever the controls and signals do,
+/// the time moving included: a moving cubic read may keep 5/4 of the peak a pass, 1.24 times it at
+/// a feedback of 0.99, so no length is claimed for a cubic layout.
 #[test]
 fn the_layout_tail_is_the_ceiling_over_every_control() {
     let rate = SampleRate::new(8_000.0).unwrap();
-    let tail = |mode| match DelayLayout::new(ChannelCount::MONO, max_delay(1.0))
-        .with_interpolation(mode)
-        .tail(rate, TAIL_FLOOR)
-    {
-        Tail::Finite(n) => n.get(),
-        other => panic!("{other:?}"),
+    let tail = |mode| {
+        DelayLayout::new(ChannelCount::MONO, max_delay(1.0))
+            .with_interpolation(mode)
+            .tail(rate, TAIL_FLOOR)
     };
     // ceil(ln(1e-3 (1 - 0.99)) / ln 0.99) = 1146 trips and the first echo, each the line and its spread.
-    assert_eq!(tail(InterpolationMode::Linear), 1_147 * 8_002);
-    let cubic = tail(InterpolationMode::CubicHermite);
-    assert!(cubic > 1_147 * 8_003, "{cubic}");
-    assert!(cubic < 1_600 * 8_003, "{cubic}");
+    let want = Tail::Finite(Samples::new(1_147 * 8_002));
+    assert_eq!(tail(InterpolationMode::Linear), want);
+    assert_eq!(tail(InterpolationMode::Nearest), want);
+    assert_eq!(tail(InterpolationMode::CubicHermite), Tail::Unknown);
 }
