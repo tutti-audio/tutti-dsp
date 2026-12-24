@@ -59,7 +59,7 @@ tutti-dsp is a set of crates in levels. Dependencies go one way: a crate depends
 
 Every dependency is declared once, in the root `[workspace.dependencies]`. `tutti-units`, `tutti-buffers` and `tutti-spectrum` are git dependencies pinned by full revision until they are on crates.io, and crates.io refuses a crate with a git dependency, so these crates are published after them (release-plz publishes in dependency order).
 
-Every crate but `tutti-dsp-pitch` is `no_std` (with `alloc` where a crate says so) and builds for `x86_64-unknown-none`; `tutti-dsp-pitch` needs `std` because its difference function is taken through the FFT, and so do `tutti-dsp-analysis`, `tutti-dsp-stft`, `tutti-dsp-fir`, `tutti-dsp-synthesis`, `tutti-dsp-reverb` and `tutti-dsp-spatial` with their `fft` feature, and `tutti-dsp-spectral-mask` with its `stft` feature. Every crate builds for `wasm32-unknown-unknown`. CI checks both targets.
+Every crate but `tutti-dsp-pitch` is `no_std` (with `alloc` where a crate says so) and builds for `x86_64-unknown-none`; `tutti-dsp-pitch` needs `std` because its difference function is taken through the FFT, and so do `tutti-dsp-analysis`, `tutti-dsp-stft`, `tutti-dsp-fir`, `tutti-dsp-synthesis`, `tutti-dsp-reverb` and `tutti-dsp-spatial` with their `fft` feature, and `tutti-dsp-spectral-mask` with its `stft` feature. With those features and `param` off, each of the `no_std` crates also builds for `thumbv7em-none-eabihf`, a target with no 64-bit atomics; `param` needs them, through `tutti-param`. Every crate builds for `wasm32-unknown-unknown`. CI checks the three targets.
 
 ## Testing
 
