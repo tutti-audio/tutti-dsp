@@ -29,6 +29,12 @@ use crate::tuning::{Interpolator, LowestPitch, linear_weight, period};
 #[cfg_attr(feature = "serde", unit(Serde))]
 pub struct JetRatio(f64);
 
+/// A jet ratio is a param in its own number: a write outside the range, or a NaN, is refused.
+#[cfg(feature = "param")]
+impl tutti_param::ParamValue for JetRatio {
+    type Encoding = tutti_param::ByUnit;
+}
+
 /// The controls of a [`Flute`], taken once per block: the pitch, the jet, the bore's loss and the
 /// noise of the breath.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -350,13 +356,22 @@ impl<F: Real> Flute<F> {
         }
     }
 
-    /// Silences the bore and the jet and starts the breath's noise again. The controls are kept.
+    /// Silences the bore and the jet. The controls are kept, and so is the breath's place in its
+    /// noise ([`restart`](Self::restart) goes back to its start). Frames of no pressure draw no
+    /// noise, so a flute reset while [at rest](Self::is_at_rest) gives, bit for bit, what it would
+    /// have given without the reset.
     pub fn reset(&mut self) {
         self.blowing = false;
         self.bore.reset();
         self.jet.reset();
         self.interpolator.reset();
         self.reflect_state = FirstOrderState::default();
+    }
+
+    /// Starts the breath's noise again from its first sample. The bore and the jet keep their
+    /// contents: [`reset`](Self::reset) silences them, and a flute that has had both gives what a
+    /// new one at these controls gives.
+    pub fn restart(&mut self) {
         self.breath.restart();
     }
 
@@ -389,15 +404,16 @@ impl<F: Real> Flute<F> {
         arriving - reflected
     }
 
-    /// Runs the mouth pressures in `block` through the flute in place, and resets it if a NaN or an
-    /// infinity reached the bore: the block that wrote it is passed on, and the next one starts
-    /// from silence.
+    /// Runs the mouth pressures in `block` through the flute in place, and resets and restarts it
+    /// if a NaN or an infinity reached the bore: the block that wrote it is passed on, and the next
+    /// one starts from silence with the noise of a first breath.
     pub fn process(&mut self, block: &mut [F]) {
         for p in &mut *block {
             *p = self.tick(*p);
         }
         if !self.is_finite() {
             self.reset();
+            self.restart();
         }
     }
 }

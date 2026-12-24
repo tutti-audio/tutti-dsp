@@ -209,6 +209,84 @@ fn a_flute_comes_to_rest_after_the_breath_stops() {
     });
 }
 
+/// A reset at a block's end of a flute at rest changes nothing that follows, so a render that
+/// resets there and one whose cut passes over the rest are the same bit for bit. The second note
+/// draws the noise after the first's, not the first's again, and `restart` with `reset` is a new
+/// flute.
+#[test]
+fn a_reset_keeps_the_breaths_place_in_its_noise() {
+    let c = FluteControls {
+        noise: Normalized::new(0.3).unwrap(),
+        ..FluteControls::DEFAULT
+    };
+    let bits = |y: &[f32]| y.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
+    flush_denormals::with_no_denormals(|| {
+        let new = || {
+            let mut f = Flute::<f32>::new(LowestPitch::DEFAULT, SampleRate::HZ_48000);
+            f.retarget(&c);
+            f
+        };
+        let note = vec![0.7f32; 2_000];
+        let rest = {
+            let mut f = new();
+            f.process(&mut note.clone());
+            frames_to_rest(&mut f, |f, x| f.process(x), Flute::is_at_rest, 480, 960_000)
+                .expect("the flute comes to rest")
+        };
+        let mut signal = note.clone();
+        signal.resize(note.len() + rest, 0.0);
+        let cut = signal.len();
+        signal.extend_from_slice(&note);
+
+        // One cut at the end of the rest, where the flute is reset.
+        let mut reset = signal.clone();
+        let mut f = new();
+        let (before, after) = reset.split_at_mut(cut);
+        f.process(before);
+        assert!(f.is_at_rest());
+        f.reset();
+        f.process(after);
+        // No cut there, and no reset.
+        let mut run_on = signal.clone();
+        new().process(&mut run_on);
+        assert_eq!(bits(&reset), bits(&run_on));
+
+        let mut first = note.clone();
+        new().process(&mut first);
+        assert_ne!(bits(&reset[cut..]), bits(&first));
+        f.reset();
+        f.restart();
+        let mut again = note.clone();
+        f.process(&mut again);
+        assert_eq!(bits(&again), bits(&first));
+    });
+}
+
+/// A `Param` of the jet ratio and of the reflection pole holds its number: a clone reads what was
+/// stored, and a write outside the range is refused.
+#[cfg(feature = "param")]
+#[test]
+fn the_jet_and_the_reflection_are_param_values_with_their_own_ranges() {
+    use tutti_param::{Param, ParamValue};
+
+    fn check<P: ParamValue + core::fmt::Debug>(start: P, next: P, edge: f64, past: f64) {
+        let control = Param::new(start);
+        let reader = control.clone();
+        control.store(next);
+        assert_eq!(reader.load(), next);
+        assert_eq!(P::checked_from_cell(next.to_cell()), Some(next));
+        assert!(P::checked_from_cell(edge).is_some());
+        assert_eq!(P::checked_from_cell(past), None);
+        assert_eq!(P::checked_from_cell(f64::NAN), None);
+        assert_eq!(P::from_cell(past).to_cell(), edge);
+    }
+
+    let jet = |v| JetRatio::new(v).unwrap();
+    check(jet(0.5), jet(0.25), 1.0, 1.5);
+    let pole = |v| ReflectionPole::new(v).unwrap();
+    check(pole(-0.5), pole(-0.7), -0.99, -1.0);
+}
+
 /// A NaN or an infinity in the pressure does not latch: the flute is reset after the block, and
 /// the next one, noise and all, is a fresh flute's bit for bit.
 #[test]

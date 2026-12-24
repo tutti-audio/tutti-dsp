@@ -1253,6 +1253,7 @@ dependencies = [
  "tutti-dsp-lti",
  "tutti-dsp-noise",
  "tutti-dsp-section",
+ "tutti-param",
  "tutti-test-support",
  "tutti-units",
 ]

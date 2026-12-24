@@ -26,11 +26,12 @@ string.process(&mut block);
 assert!(block[1_000..].iter().any(|&y| y != 0.0));
 ```
 
-The crate is `no_std`, has no `unsafe`, builds for `wasm32-unknown-unknown`, and depends on [`tutti-units`](https://github.com/tutti-audio/tutti-units), `tutti-dsp-delay-line` (the lines and the all-pass), `tutti-dsp-interpolation`, `tutti-dsp-section` (the loss filter), `tutti-dsp-noise` (a flute's breath) and `tutti-dsp-lti` (the tail floor). The tutti crates outside this repository are git dependencies pinned by revision until they are on crates.io.
+The crate is `no_std`, has no `unsafe`, builds for `wasm32-unknown-unknown`, and depends on [`tutti-units`](https://github.com/tutti-audio/tutti-units), `tutti-dsp-delay-line` (the lines and the all-pass), `tutti-dsp-interpolation`, `tutti-dsp-section` (the loss filter), `tutti-dsp-noise` (a flute's breath) and `tutti-dsp-lti` (the tail floor), and behind `param` on `tutti-param`. The tutti crates outside this repository are git dependencies pinned by revision until they are on crates.io.
 
 ## Features
 
 - `serde` (off by default): `Serialize` and `Deserialize` of the string, clarinet and flute controls, the bow and reed tables, and the range-checked values they hold. It enables no `std`.
+- `param` (off by default): `JetRatio` and `ReflectionPole` are each a `tutti_param::ParamValue`, so each can be a `tutti_param::Param`. It enables no `std`.
 
 ## Minimum Rust version
 

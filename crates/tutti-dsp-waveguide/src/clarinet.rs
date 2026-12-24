@@ -55,6 +55,12 @@ pub struct ReedSlope(f64);
 #[cfg_attr(feature = "serde", unit(Serde))]
 pub struct ReflectionPole(f64);
 
+/// A reflection pole is a param in its own number: a write outside the range, or a NaN, is refused.
+#[cfg(feature = "param")]
+impl tutti_param::ParamValue for ReflectionPole {
+    type Encoding = tutti_param::ByUnit;
+}
+
 /// The reed table `rho(h)` of a clarinet: the reflection coefficient the reed gives the wave
 /// returning down the bore, as a function of `h = Pm / 2 - Pb+`, half the mouth pressure less the
 /// pressure wave arriving at the mouthpiece.

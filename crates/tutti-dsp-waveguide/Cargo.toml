@@ -23,6 +23,9 @@ rustdoc-args = ["--cfg", "docsrs"]
 # `Serialize` and `Deserialize` of the string, clarinet and flute controls, the bow and reed tables, and the
 # range-checked values they hold. Off by default, and it enables no `std`.
 serde = ["dep:serde", "tutti-units/serde"]
+# `JetRatio` and `ReflectionPole` as the values of a `tutti_param::Param`, so either can be a
+# control another thread writes. Off by default, and it enables no `std`.
+param = ["dep:tutti-param"]
 
 [dependencies]
 # `Hz`, `Seconds`, `SampleRate`, `AllPassCoefficient`, `PerTripDecay`, `Normalized`, `Tail` and
@@ -42,6 +45,8 @@ tutti-dsp-noise.workspace = true
 tutti-dsp-lti.workspace = true
 # `Serialize` and `Deserialize`, behind the `serde` feature.
 serde = { workspace = true, optional = true }
+# `ParamValue`, behind the `param` feature.
+tutti-param = { workspace = true, optional = true }
 
 [dev-dependencies]
 # The flush-to-zero the tests of what comes to rest run under, as the renderer does.
