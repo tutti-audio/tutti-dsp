@@ -6,8 +6,9 @@ use crate::string_loss::DecayPoint;
 
 /// How long a [`StruckString`](crate::StruckString)'s strings ring of themselves: what their loss
 /// filters are designed to ([`StringLoss::Fitted`](crate::StringLoss::Fitted)). What the bridge
-/// takes ([`Bridge`](crate::Bridge)) comes beside it, so what the strings of a note do together
-/// dies sooner than this, and what they do against each other dies by it.
+/// takes of their vertical motion ([`Bridge`](crate::Bridge)) comes beside it, so what the strings
+/// of a note do together there dies sooner than this, and what they do against each other, and
+/// their horizontal motion, dies by it.
 ///
 /// # A piano's figures
 ///

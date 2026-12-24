@@ -203,8 +203,48 @@ fn a_harder_blow_is_a_brighter_note() {
     );
 }
 
-/// The fundamental of one string that loses nothing of its own decays by `1 - 2 kappa` a trip on
-/// its bridge.
+/// The horizontal motion's share of the force on the bridge, beside the vertical's share of 1 at
+/// the strike: a tenth of the motion (G. Weinreich, "The coupled motions of piano strings",
+/// *Scientific American* 240, 1979) on a rigid end, where the vertical wave's is `1 - kappa`.
+fn across(kappa: f64) -> f64 {
+    0.1 / (1.0 - kappa)
+}
+
+/// A force of 1 N on the hammer's blow, put on every string of `s` in both its planes.
+fn push(s: &mut StruckString<f64>) {
+    let share = s.share;
+    s.strings
+        .iter_mut()
+        .flatten()
+        .for_each(|t| t.inject(UPRIGHT * share));
+    s.horizontal
+        .iter_mut()
+        .flatten()
+        .for_each(|t| t.inject(ACROSS * share));
+}
+
+/// A blow moves a string a tenth as far across as down (Weinreich: vertical "stronger ...
+/// probably by at least a factor of 10"), and its force is split so that the two planes' squares
+/// add to its own.
+#[test]
+fn a_blow_moves_a_string_a_tenth_as_far_across() {
+    let c = StruckControls {
+        decay: StringDecay::Unbounded,
+        ..plain(220.0)
+    };
+    let mut s = note_with(StringCount::Three, 500.0, &c);
+    struck(&mut s, 2.0, 1_000);
+    for (vertical, horizontal) in s.strings.iter().zip(&s.horizontal) {
+        let got =
+            wave_energy(horizontal.as_ref().unwrap()) / wave_energy(vertical.as_ref().unwrap());
+        assert!((got / 0.01 - 1.0).abs() < 1e-9, "{got}");
+    }
+    assert!((UPRIGHT * UPRIGHT + ACROSS * ACROSS - 1.0).abs() < 1e-15);
+}
+
+/// The fundamental of one string that loses nothing of its own decays vertically by
+/// `1 - 2 kappa` a trip on its bridge, and horizontally, where the bridge is rigid, not at all:
+/// the force goes as `e^(-g t) + h`, `g = -f ln(1 - 2 kappa)` and `h` the horizontal share.
 #[test]
 fn a_bridge_takes_its_part_of_every_trip() {
     let (f, kappa) = (200.0, 0.005);
@@ -214,13 +254,20 @@ fn a_bridge_takes_its_part_of_every_trip() {
         ..plain(f)
     };
     let y = struck(&mut note_with(StringCount::One, 500.0, &c), 2.0, 48_000);
-    let got = (level(&y, f, 0.2, 4_800) / level(&y, f, 0.8, 4_800)).ln() / 0.6;
-    let want = -f * (1.0 - 2.0 * kappa).ln();
-    assert!((got / want - 1.0).abs() < 0.03, "{got} {want}");
+    let g = -f * (1.0 - 2.0 * kappa).ln();
+    let want = |t: f64| (-g * t).exp() + across(kappa);
+    let at = |t: f64| level(&y, f, t, 4_800);
+    for t in [0.5, 0.8, 0.9] {
+        let (got, figure) = (at(t) / at(0.2), want(t) / want(0.2));
+        assert!(
+            (got / figure - 1.0).abs() < 0.02,
+            "{t}: {got} against {figure}"
+        );
+    }
 }
 
-/// The strings' decay times are their own: struck together on a bridge they fall by those and by
-/// what the bridge takes of every trip, `-f ln(1 - 2 kappa)`, beside them.
+/// The strings' decay times are their own: struck together on a bridge they fall by those and,
+/// vertically, by what the bridge takes of every trip, `-f ln(1 - 2 kappa)`, beside them.
 #[test]
 fn a_bridge_takes_beside_the_strings_own_times() {
     let (f, t60, kappa) = (1_000.0, 2.0, 1e-3);
@@ -232,9 +279,11 @@ fn a_bridge_takes_beside_the_strings_own_times() {
     let mut s = note_with(StringCount::Three, 1_500.0, &c);
     assert!(s.tail(Db::new(-60.0)).samples().is_some());
     let y = struck(&mut s, 2.0, 48_000);
-    let got = (level(&y, f, 0.1, 4_800) / level(&y, f, 0.6, 4_800)).ln() / 0.5;
-    let want = 1000f64.ln() / t60 - f * (1.0 - 2.0 * kappa).ln();
-    assert!((got / want - 1.0).abs() < 0.02, "{got} {want}");
+    let g = -f * (1.0 - 2.0 * kappa).ln();
+    let want = |t: f64| (-1000f64.ln() / t60 * t).exp() * ((-g * t).exp() + across(kappa));
+    let got = level(&y, f, 0.6, 4_800) / level(&y, f, 0.1, 4_800);
+    let figure = want(0.6) / want(0.1);
+    assert!((got / figure - 1.0).abs() < 0.02, "{got} {figure}");
 }
 
 /// A piano's times end every note, the treble's too, where the two times would leave 0 Hz with no
@@ -311,8 +360,7 @@ fn the_ceiling_is_never_short_whatever_the_controls() {
         };
         let mut s = note_with(count, highest, &c);
         let ceiling = s.tail(floor).samples().unwrap().get();
-        let share = s.share;
-        s.strings.iter_mut().flatten().for_each(|t| t.inject(share));
+        push(&mut s);
         let y = render(&mut s, ceiling + 12_000);
         let past: f64 = y[ceiling + 1..].iter().map(|v| v.abs()).sum();
         let level = floor.to_amplitude().get();
@@ -423,9 +471,10 @@ fn two_strings_on_a_rigid_bridge_beat_at_their_difference() {
 }
 
 /// Two strings on one bridge decay in two stages (Weinreich): with `g = -f ln(1 - 2 kappa)` and
-/// `d` their difference in rad/s, under `g`, the fundamental of a strike goes as
-/// `e^(-g t / 2) (cosh(b t) - g / (2 b) sinh(b t))`, `b = sqrt(g^2 - d^2) / 2`: fast at first,
-/// through a null, then at the slow rate `g / 2 - b`.
+/// `d` their difference in rad/s, under `g`, the fundamental of a strike's vertical motion goes
+/// as `e^(-g t / 2) (cosh(b t) - g / (2 b) sinh(b t))`, `b = sqrt(g^2 - d^2) / 2`: fast at first,
+/// through a null, then at the slow rate `g / 2 - b`. The horizontal motion, on a rigid end,
+/// beats at its difference beside it: `h cos(d t / 2)`, `h` its share.
 #[test]
 fn two_strings_on_a_moving_bridge_decay_in_two_stages() {
     let (f, kappa, cent) = (400.0, 0.01, 1.5);
@@ -443,8 +492,10 @@ fn two_strings_on_a_moving_bridge_decay_in_two_stages() {
     let g = -f * (1.0 - 2.0 * kappa).ln();
     let d = TAU * f * (2f64.powf(cent / 2400.0) - 2f64.powf(-cent / 2400.0));
     let b = (g * g - d * d).sqrt() / 2.0;
-    let want =
-        |t: f64| ((-g / 2.0 * t).exp() * ((b * t).cosh() - g / (2.0 * b) * (b * t).sinh())).abs();
+    let want = |t: f64| {
+        let vertical = (-g / 2.0 * t).exp() * ((b * t).cosh() - g / (2.0 * b) * (b * t).sinh());
+        (vertical + across(kappa) * (d / 2.0 * t).cos()).abs()
+    };
     let at = |t: f64| level(&y, f, t, 2_400);
     for t in [0.1, 0.2, 0.8, 1.2, 1.8] {
         let (got, figure) = (at(t) / at(0.05), want(t) / want(0.05));
@@ -514,12 +565,41 @@ fn a_note_that_is_not_struck_is_at_rest_and_silent() {
     assert!(render(&mut s, 2_000).iter().all(|&y| y == 0.0));
 }
 
+/// Horizontal motion alone is a note that rings: not at rest, and its reading is that of its
+/// ring, never short.
+#[test]
+fn horizontal_motion_alone_is_read_to_its_end() {
+    let c = StruckControls {
+        decay: flat(0.5),
+        ..StruckControls::DEFAULT
+    };
+    let mut s = note_with(StringCount::Two, 500.0, &c);
+    let share = s.share;
+    s.horizontal
+        .iter_mut()
+        .flatten()
+        .for_each(|t| t.inject(share));
+    assert!(!s.is_at_rest());
+    let level = Db::new(-60.0).to_amplitude();
+    let reading = s.tail_now(level).samples().unwrap().get();
+    let y = render(&mut s, reading + 12_000);
+    let ring = y
+        .iter()
+        .rposition(|v| v.abs() > level.get())
+        .map_or(0, |n| n + 1);
+    assert!(ring > 12_000 && ring <= reading, "{ring} {reading}");
+}
+
 /// A rail that is not finite is reset after the block that wrote it.
 #[test]
 fn a_note_that_is_not_finite_is_reset_after_its_block() {
     let mut s = note_with(StringCount::Two, 500.0, &StruckControls::DEFAULT);
     struck(&mut s, 2.0, 100);
     s.strings[0].as_mut().unwrap().inject(f64::NAN);
+    render(&mut s, 2_000);
+    assert!(s.is_finite() && s.is_at_rest());
+    struck(&mut s, 2.0, 100);
+    s.horizontal[1].as_mut().unwrap().inject(f64::NAN);
     render(&mut s, 2_000);
     assert!(s.is_finite() && s.is_at_rest());
 }
@@ -568,8 +648,7 @@ fn the_tail_covers_the_note_once_the_hammer_has_gone() {
         assert_eq!(s.tail(floor), ahead);
         let tail = ahead.samples().unwrap().get();
         s.reset();
-        let share = s.share;
-        s.strings.iter_mut().flatten().for_each(|t| t.inject(share));
+        push(&mut s);
         let y = render(&mut s, tail + 48_000);
         let past: f64 = y[tail + 1..].iter().map(|v| v.abs()).sum();
         let level = floor.to_amplitude().get();
@@ -640,10 +719,11 @@ fn the_position_and_the_admittance_are_params_with_their_own_ranges() {
     check(y(0.01), y(0.02), 1.0, 1.5);
 }
 
-/// The energy of a note: its hammer's, and each string's waves at `Z` a frame of the loop.
+/// The energy of a note: its hammer's, and each string's waves, of both planes, at `Z` a frame
+/// of the loop.
 fn energy(s: &StruckString<f64>) -> f64 {
     let fs = FS * s.oversampling().map_or(1, OversamplingFactor::get) as f64;
-    let waves: f64 = s.strings.iter().flatten().map(wave_energy).sum();
+    let waves: f64 = s.planes().map(wave_energy).sum();
     hammer_energy(&s.hammer) + s.controls.impedance.get() * waves / fs
 }
 

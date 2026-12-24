@@ -30,7 +30,7 @@ use crate::waveguide_string::{WaveguideControls, WaveguideString};
 #[cfg_attr(feature = "serde", unit(Serde))]
 pub struct StrikePosition(f64);
 
-/// The real part of a bridge's point admittance where the strings of a note stand on it, in s/kg
+/// The real part of a bridge's vertical point admittance where the strings of a note stand on it, in s/kg
 /// (m/s of the bridge per newton): from 0, a rigid bridge, to 1, above the peaks of the stringed
 /// instruments J. Woodhouse measured, a banjo's the highest. A grand's is about 0.001 ("A
 /// necessary condition for double-decay envelopes in stringed instruments", JASA 150, 2021,
@@ -109,8 +109,20 @@ impl StringCount {
     }
 }
 
-/// A factor of 2 in dB.
-const TWICE_DB: f64 = 6.020_6;
+/// How much of the hammer's motion is across the vertical, per unit along it: the tangent of the
+/// angle its blow makes with the vertical. A struck string's vertical motion is the stronger,
+/// "probably by at least a factor of 10" (Weinreich, *Scientific American* 240, 1979); this takes
+/// the most that leaves.
+const TILT: f64 = 0.1;
+
+/// The cosine and the sine of the blow's angle from the vertical, whose tangent is [`TILT`].
+const UPRIGHT: f64 = 0.995_037_190_209_989_1;
+const ACROSS: f64 = TILT * UPRIGHT;
+
+/// What the floor of the loops is under that of the note, in dB: `20 log10(2 (cos + sin))` of the
+/// blow's angle, the most the force on the bridge is of the loops' output per unit of the hammer's
+/// force.
+const BRIDGE_DB: f64 = 6.806;
 
 /// The most strings of a note.
 const MOST: usize = 3;
@@ -182,9 +194,9 @@ fn factor_for(highest: Hz, rate: SampleRate) -> Option<OversamplingFactor> {
     }
 }
 
-/// One note of a piano over the float `F`: one to three stiff strings side by side, struck by one
-/// felt [`Hammer`], on one bridge. Its output is the force on the bridge in newtons, which is what
-/// drives a soundboard; a soundboard is the caller's (a convolution or a resonator).
+/// One note of a piano over the float `F`: one to three stiff strings side by side, each in its two
+/// polarizations, struck by one felt [`Hammer`], on one bridge. Its output is the force on the
+/// bridge in newtons, which is what drives a soundboard; a soundboard is the caller's (a convolution or a resonator).
 ///
 /// # The model
 ///
@@ -193,8 +205,26 @@ fn factor_for(highest: Hz, rate: SampleRate) -> Option<OversamplingFactor> {
 /// each side of the strike so that the hammer is at exactly
 /// [`strike`](StruckControls::strike) of its sounding length.
 ///
-/// **The hammer** meets the mean of the strings' motion at the strike, through `N` strings'
-/// impedance, and each string takes a like share of its force. That is the motion of each string
+/// **The two polarizations.** A string vibrates in two planes, vertical (into the soundboard) and
+/// horizontal, and the bridge gives much more easily in the first, so the vertical motion, which
+/// the hammer mostly excites, dies fast and the horizontal one slowly (G. Weinreich, "The coupled
+/// motions of piano strings", *Scientific American* 240, 1979; J. O. Smith, *Physical Audio
+/// Signal Processing*, "Asymmetry of Horizontal/Vertical Terminations"). So each string is two
+/// waveguides of one tuning, stiffness and loss. In Smith's two-by-two reflectance of the bridge
+/// ("Coupled Horizontal and Vertical Waves"):
+///
+/// - The **vertical** waves meet the bridge's admittance, below.
+/// - The **horizontal** waves meet a rigid end. Weinreich's one string falls some 8.6 dB/s
+///   vertically and 1.9 dB/s horizontally (a reading of his graphs of its displacement), and the
+///   latter is the rate a note's strings lose of themselves here
+///   ([`StringDecay`], 2.05 dB/s at C4), so no part of it is left for the bridge.
+/// - The **coupling between the two** is none: no figure of it was found. A string's horizontal
+///   motion is then the hammer's doing alone.
+///
+/// **The hammer** strikes a tenth off the vertical: vertical motion is at least ten times the
+/// horizontal (Weinreich, as above). It meets the mean of the strings' motion along its blow,
+/// through `N` strings' impedance, and each string takes a like share of its force, split between
+/// its two planes as the blow is. That is the motion of each string
 /// while they move together, as they do through a strike; where they do not (a second strike on a
 /// ringing note) the hammer leaves their differences as they are, and its work on the strings is
 /// still exactly what their waves gain. After it has left with no force for a round
@@ -202,16 +232,18 @@ fn factor_for(highest: Hz, rate: SampleRate) -> Option<OversamplingFactor> {
 /// caught, as the back check of a piano's action catches it; a string's returning wave before
 /// then can bring it back, as low notes do.
 ///
-/// **The bridge** is one admittance `Y` all the strings stand on (J. O. Smith, *Physical Audio
+/// **The bridge** is, vertically, one admittance `Y` all the strings stand on (J. O. Smith, *Physical Audio
 /// Signal Processing*, "Two Ideal Strings Coupled at an Impedance", whose junction for `N` strings
 /// of impedance `Z` this is), taken as its real part, the same at every partial:
 /// `kappa = N Z Y / (1 + N Z Y)`. The wave `v_i` that reaches it on string `i` goes back as
 /// `-v_i + 2 kappa mean(v)`, and the force on the bridge is `2 Z (1 - kappa) sum v_i`. What the
 /// strings do against each other comes back whole and what they do together as `-(1 - 2 kappa)`
-/// of itself, so the junction never adds energy.
+/// of itself, so the junction never adds energy. The force on the bridge is that of both planes,
+/// the horizontal `2 Z sum h_i` of the waves `h_i` at the rigid end, each with a weight of 1: how
+/// a soundboard radiates one against the other differs from place to place (Weinreich).
 ///
-/// **The energy.** A string's energy is `Z` times the squares of the waves on its rails, a frame of
-/// the loop each, and what its filters store: the all-passes of the tuning and of the stiffness are
+/// **The energy.** A string's energy is `Z` times the squares of the waves on the rails of both its
+/// planes, a frame of the loop each, and what its filters store: the all-passes of the tuning and of the stiffness are
 /// lossless and the loss is a passive low-pass. With the junction and [`Hammer`]'s argument, the
 /// energy of hammer and strings never grows but by a strike's `m v0^2 / 2`, whatever the
 /// stiffness, the pitch, the coupling and the blow, up to the rounding of `F`. This is of the
@@ -220,7 +252,7 @@ fn factor_for(highest: Hz, rate: SampleRate) -> Option<OversamplingFactor> {
 ///
 /// Struck together, the strings move the bridge and die fast, the *prompt sound*; mistuned a
 /// little, they drift into moving against each other, which hardly moves it and dies by their own
-/// times, the *aftersound* (Weinreich). A bridge's reactance, which would pull the frequencies of
+/// times, the *aftersound*, as the horizontal motion does (Weinreich). A bridge's reactance, which would pull the frequencies of
 /// the strings together or apart, is not modelled.
 ///
 /// # Oversampling
@@ -262,13 +294,17 @@ fn factor_for(highest: Hz, rate: SampleRate) -> Option<OversamplingFactor> {
 pub struct StruckString<F: Float> {
     /// The highest pitch: that of the range, at most an eighth of the sample rate.
     highest: Hz,
+    /// The vertical polarization of each string, and the horizontal.
     strings: [Option<WaveguideString<F>>; MOST],
+    horizontal: [Option<WaveguideString<F>>; MOST],
     count: StringCount,
     hammer: Hammer,
     controls: StruckControls,
-    /// The coupling, twice, and the force on the bridge per wave that reaches it.
+    /// The coupling, twice, and the force on the bridge per vertical and per horizontal wave that
+    /// reaches it.
     reflect: F,
     push: F,
+    push_across: F,
     /// The impedance the hammer meets, all the strings'.
     load: StringImpedance,
     /// One string's share of the hammer's force, as the excitation of a force of 1 N.
@@ -328,11 +364,15 @@ impl<F: Float> StruckString<F> {
             strings: core::array::from_fn(|i| {
                 (i < count.get()).then(|| WaveguideString::struck(lowest, loop_rate))
             }),
+            horizontal: core::array::from_fn(|i| {
+                (i < count.get()).then(|| WaveguideString::struck(lowest, loop_rate))
+            }),
             count,
             hammer: Hammer::new(loop_rate),
             controls: StruckControls::DEFAULT,
             reflect: F::ZERO,
             push: F::ZERO,
+            push_across: F::ZERO,
             load: StringImpedance::NEUTRAL,
             share: 0.0,
             idle: 0,
@@ -436,7 +476,10 @@ impl<F: Float> StruckString<F> {
         let kappa = self.kappa(controls);
         for i in 0..self.count.get() {
             let c = self.string_controls(controls, i);
-            if let Some(string) = &mut self.strings[i] {
+            for string in [&mut self.strings[i], &mut self.horizontal[i]]
+                .into_iter()
+                .flatten()
+            {
                 string.retarget(&c);
                 longest = longest.max(string.period_of(&c));
             }
@@ -447,6 +490,7 @@ impl<F: Float> StruckString<F> {
         let z = self.impedance(controls);
         self.reflect = F::from_design(2.0 * kappa / strings);
         self.push = F::from_design(2.0 * z * (1.0 - kappa));
+        self.push_across = F::from_design(2.0 * z);
         self.load = StringImpedance::new(strings * z).unwrap_or(controls.impedance);
         self.share = 1.0 / (strings * z);
         self.tail.set(None);
@@ -458,6 +502,11 @@ impl<F: Float> StruckString<F> {
     pub fn strike(&mut self, hammer: &HammerControls, speed: StrikeSpeed) {
         self.hammer.strike(hammer, speed);
         self.idle = 0;
+    }
+
+    /// The strings' waveguides, both planes of each.
+    fn planes(&self) -> impl Iterator<Item = &WaveguideString<F>> {
+        self.strings.iter().chain(&self.horizontal).flatten()
     }
 
     /// One frame of the loop: the waves meet at the bridge, then the hammer meets the strings.
@@ -473,25 +522,37 @@ impl<F: Float> StruckString<F> {
         for (string, wave) in self.strings.iter_mut().flatten().zip(&waves) {
             string.advance_rails(back - *wave);
         }
+        // The bridge is rigid across.
+        let mut across = F::ZERO;
+        for string in self.horizontal.iter_mut().flatten() {
+            let wave = string.bridge_wave();
+            string.advance_rails(-wave);
+            across += wave;
+        }
         if !self.hammer.is_free() {
             self.hammer_frame();
         }
-        self.push * sum
+        self.push * sum + self.push_across * across
     }
 
-    /// The hammer's part of a frame: it takes the mean of the strings' motion at the strike and
-    /// each string takes a like share of its force.
+    /// The hammer's part of a frame: it takes the mean of the strings' motion at the strike along
+    /// its blow, and each string takes a like share of its force, split between its planes.
     fn hammer_frame(&mut self) {
-        let arriving = self
-            .strings
-            .iter()
-            .flatten()
-            .fold(F::ZERO, |a, s| a + s.at_excitation());
-        let mean = Into::<f64>::into(arriving) / self.count.get() as f64;
-        let force = self.hammer.tick(mean, self.load);
-        let x = F::from_design(force * self.share);
-        for string in self.strings.iter_mut().flatten() {
-            string.inject(x);
+        let at = |strings: &[Option<WaveguideString<F>>; MOST]| {
+            let sum = strings
+                .iter()
+                .flatten()
+                .fold(F::ZERO, |a, s| a + s.at_excitation());
+            Into::<f64>::into(sum)
+        };
+        let along = UPRIGHT * at(&self.strings) + ACROSS * at(&self.horizontal);
+        let force = self.hammer.tick(along / self.count.get() as f64, self.load);
+        let x = force * self.share;
+        for (strings, part) in [(&mut self.strings, UPRIGHT), (&mut self.horizontal, ACROSS)] {
+            let x = F::from_design(part * x);
+            for string in strings.iter_mut().flatten() {
+                string.inject(x);
+            }
         }
         self.idle = if force > 0.0 { 0 } else { self.idle + 1 };
         if self.idle >= self.round_trip && self.hammer.is_leaving() {
@@ -527,10 +588,7 @@ impl<F: Float> StruckString<F> {
     /// Whether the strings' rails hold only finite frames.
     #[must_use]
     pub fn is_finite(&self) -> bool {
-        self.strings
-            .iter()
-            .flatten()
-            .all(WaveguideString::is_finite)
+        self.planes().all(WaveguideString::is_finite)
     }
 
     /// Whether no hammer is on its way and every state the next frame reads is exactly 0: the
@@ -539,11 +597,7 @@ impl<F: Float> StruckString<F> {
     #[must_use]
     pub fn is_at_rest(&self) -> bool {
         self.hammer.is_free()
-            && self
-                .strings
-                .iter()
-                .flatten()
-                .all(WaveguideString::is_at_rest)
+            && self.planes().all(WaveguideString::is_at_rest)
             && self.decimator.as_ref().is_none_or(Decimator::is_at_rest)
     }
 
@@ -551,6 +605,7 @@ impl<F: Float> StruckString<F> {
     pub fn reset(&mut self) {
         self.strings
             .iter_mut()
+            .chain(&mut self.horizontal)
             .flatten()
             .for_each(WaveguideString::reset);
         self.hammer.catch();
@@ -561,7 +616,8 @@ impl<F: Float> StruckString<F> {
     }
 
     /// The tail of the strings' own ring to `floor`, in frames of the loop. The bridge is left
-    /// out: what the strings do against each other does not move it.
+    /// out: what the strings do against each other does not move it. A string's two planes have
+    /// one loop, so the bound of the vertical ones is the horizontal ones' too.
     fn ring(&self, controls: &StruckControls, floor: Db) -> Tail {
         let mut bounds = [LoopBound::SILENT; MOST];
         let count = self.count.get();
@@ -578,10 +634,10 @@ impl<F: Float> StruckString<F> {
     /// The tail to `floor` of a note with no hammer on it, at `controls`, in frames of the sample
     /// rate.
     fn free_tail(&self, controls: &StruckControls, floor: Db) -> Tail {
-        // The bridge's force is at most twice what the lemma's output is, per unit of the hammer's
-        // force: the sum of `n` strings' waves times `2 (1 - kappa) / n`, over a junction of 2-norm
-        // 1.
-        let floor = floor - Db::new(TWICE_DB);
+        // Per unit of the hammer's force, the bridge's force is at most `2 (cos + sin)` of the
+        // blow's angle times the lemma's output: each plane's is the sum of `n` strings' waves
+        // times at most `2 / n`, over a junction of 2-norm 1, and takes its part of the blow.
+        let floor = floor - Db::new(BRIDGE_DB);
         let floor_of_loop = self.decimator.as_ref().map_or(floor, |d| floor - d.gain());
         let tail = self.ring(controls, floor_of_loop);
         self.decimator.as_ref().map_or(tail, |d| d.tail(tail))
@@ -621,9 +677,9 @@ impl<F: Float> StruckString<F> {
     /// way or on the strings.
     ///
     /// The bridge never adds energy, and it takes the same weight from each string, so the sum of
-    /// the strings' weighted energies (the `stored` module's proof) falls at the rate of the one
-    /// that falls slowest. It reads every frame on the rails once, some two periods a string, so
-    /// ask it once a block.
+    /// the strings' weighted energies, both planes (the `stored` module's proof), falls at the
+    /// rate of the one that falls slowest. It reads every frame on the rails once, some four
+    /// periods a string, so ask it once a block.
     ///
     /// The strings' output is a force in newtons, so `level` is one too: an
     /// [`Amplitude`] of 1.0 is 1 N. It is not the `floor` of
@@ -646,17 +702,19 @@ impl<F: Float> StruckString<F> {
 
     /// What the strings hold, for [`tail_now`](Self::tail_now).
     pub(crate) fn stored(&self) -> Stored {
-        let mut chains: [Chain<'_, F>; MOST] = core::array::from_fn(|_| Chain::new());
-        for (chain, string) in chains.iter_mut().zip(self.strings.iter().flatten()) {
+        let mut chains: [Chain<'_, F>; 2 * MOST] = core::array::from_fn(|_| Chain::new());
+        for (chain, string) in chains.iter_mut().zip(self.planes()) {
             *chain = string.bridge_chain();
         }
-        let chains = &chains[..self.count.get()];
+        let chains = &chains[..2 * self.count.get()];
+        // The horizontal loops are the vertical ones, so their circle is too.
         let s = self.circle.get().unwrap_or_else(|| {
-            let s = stored::circle(chains, 0.0);
+            let s = stored::circle(&chains[..self.count.get()], 0.0);
             self.circle.set(Some(s));
             s
         });
-        stored::bound(chains, s, 0.0, self.push.into())
+        // `push_across` is the larger of the two weights, so it bounds both.
+        stored::bound(chains, s, 0.0, self.push_across.into())
     }
 
     /// Returns what [`tail`](Self::tail) would return after [`retarget`](Self::retarget) with

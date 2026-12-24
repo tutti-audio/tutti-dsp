@@ -7,20 +7,24 @@
 //! Figures of the decay that are outside the grands', each as this model reads at a blow of 3 m/s,
 //! with the grand's beside it. No test pins them.
 //!
-//! - **C4's fundamental, prompt sound:** 33.1 dB/s against 28.6 to 30.9, with the knee at 1.11 s
-//!   against 1.20 to 1.29.
-//! - **C4's fundamental, aftersound:** the two locked strings beat to a null at 1.37 s, 70 dB under
-//!   the start, after which the level falls some 3.3 dB/s against 1.6 to 2.5. The two-line fit
-//!   ends at the null, so it does not read this stage.
-//! - **C4's fundamental, T60 over 6 s:** 7.3 s against 10.3 (Lehtonen) to 14.7 (Iowa).
-//! - **C6's fundamental, T60 over 6 s:** 5.9 s against 7.8 (Iowa) to 9.0 (Lehtonen).
-//! - **C6's fundamental, the two stages:** its strings are not locked and beat, with nulls at
-//!   0.85 and 1.9 s, so no knee is there to read (the grand's prompt sound is 7 to 18 dB/s): the
-//!   two-line fit gives 42 dB/s over 3 s of signal and 7.3 over 6.
-//! - **T20 of the note:** 7.2 s at C2 against 4.5 to 4.7, and 0.62 s at C4 against 0.77 to 1.10.
+//! - **C4's fundamental, prompt sound:** the two-line fit over 3 s of signal gives 21.6 dB/s
+//!   against 28.6 to 30.9, with the knee at 0.95 s against 1.20 to 1.29. The horizontal motion,
+//!   a tenth of the vertical, shows from 20 dB under the start; a grand's two lines meet some
+//!   35 dB under it (30 dB/s for 1.2 s), so its share is under a tenth, the most the source of
+//!   the split leaves.
+//! - **C4's fundamental, aftersound:** 7.2 dB/s in the same fit against 1.6 to 2.5, where the
+//!   vertical motion is still falling. The horizontal motion of the three strings, on a rigid end
+//!   that does not lock them, then beats to a null near 4.2 s. Over 6 s the fit is one line of
+//!   10.6 dB/s, with no knee.
+//! - **C4's fundamental, T60 over 6 s:** 8.3 s against 10.3 (Lehtonen) to 14.7 (Iowa).
+//! - **C6's fundamental, T60 over 6 s:** 6.6 s against 7.8 (Iowa) to 9.0 (Lehtonen).
+//! - **C6's fundamental, the two stages:** its strings are not locked and beat, with nulls, so no
+//!   knee of a grand's is there to read (its prompt sound is 7 to 18 dB/s): the two-line fit
+//!   gives 40 dB/s over 3 s of signal, and one line of 6.7 over 6.
+//! - **T20 of the note:** 7.8 s at C2 against 4.5 to 4.7.
 //! - **Partial trends:** the T60s over 3 s do not fall with the partial's number at C2
-//!   (18.0, 14.6, 10.4, 5.4, 5.6, 8.1, 13.3, 25.2, 59.6 and 188 s for partials 1 to 10) or at C4
-//!   (4.3, 5.1, 5.7, 10.9, 14.1, 6.9, 5.8 and 4.2 s for 1 to 8), as strings a cent apart on a
+//!   (19.3, 15.5, 11.0, 5.8, 5.5, 8.0, 13.2, 25.1, 61 and 224 s for partials 1 to 10) or at C4
+//!   (5.7, 4.9, 5.1, 11.5, 20.7, 8.8, 7.0 and 5.2 s for 1 to 8), as strings a cent apart on a
 //!   bridge with no reactance beat.
 
 use tutti_dsp_acoustics::reference::{self, CONTACT_READING, CONTACT_TIMES};
@@ -266,14 +270,19 @@ fn the_bass_fundamental_dies_in_a_grands_time() {
     assert!(got > least && got < most, "{got} s, {least} to {most}");
 }
 
-/// C6 falls its first 20 dB in the Iowa grand's time.
+/// C4 and C6 fall their first 20 dB in the Iowa grand's times: at C4 the horizontal motion keeps
+/// the note up as the vertical one dies.
 #[test]
-fn the_top_note_falls_20_db_in_a_grands_time() {
-    let k = key(84);
-    let (y, _) = play(&k, BLOWS[1], 3.0);
-    let range = grand(84).t20;
-    let got = tutti_dsp_acoustics::t20(&y, SampleRate::HZ_48000)
-        .unwrap()
-        .get();
-    assert!(got > range.least && got < range.most, "{got} s, {range:?}");
+fn the_upper_notes_fall_20_db_in_a_grands_time() {
+    for midi in [60, 84] {
+        let (y, _) = play(&key(midi), BLOWS[1], 3.0);
+        let range = grand(midi).t20;
+        let got = tutti_dsp_acoustics::t20(&y, SampleRate::HZ_48000)
+            .unwrap()
+            .get();
+        assert!(
+            got > range.least && got < range.most,
+            "{midi}: {got} s, {range:?}"
+        );
+    }
 }

@@ -17,10 +17,10 @@
 //!   frequencies ([`StringLoss`]), and leave its bridge end to
 //!   the caller, so that several strings meet at one bridge.
 //! - [`StruckString`] is one note of a piano: one to three stiff waveguide strings on one bridge,
-//!   mistuned a little, struck by one [`Hammer`]. Its strings ring of themselves for the times of
-//!   a piano at the note's pitch, or for times given ([`StringDecay`]), and the bridge's admittance
-//!   ([`Bridge`]) takes beside them from what they do together. Its output is the force on the
-//!   bridge.
+//!   each in a vertical and a horizontal polarization, mistuned a little, struck by one
+//!   [`Hammer`]. Its strings ring of themselves for the times of a piano at the note's pitch, or
+//!   for times given ([`StringDecay`]), and the bridge's admittance ([`Bridge`]), a vertical one,
+//!   takes beside them from what they do together there. Its output is the force on the bridge.
 //! - [`Hammer`] is a felt hammer: a mass against a string through a power-law felt with Stulov's
 //!   hysteresis, solved each frame so that it adds no energy.
 //! - [`BowedString`] is the waveguide string with a bow: a nonlinear friction junction ([`BowTable`])
