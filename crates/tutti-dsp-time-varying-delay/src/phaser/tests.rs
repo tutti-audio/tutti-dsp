@@ -3,8 +3,13 @@ use tutti_units::Phase;
 use super::*;
 use crate::PhaserLayoutError;
 use tutti_buffers::{Planes, PlanesMut};
-use tutti_dsp_fixtures::{channel, dtft, dtft_magnitude, impulse, noise, render};
+use tutti_dsp_fixtures::{
+    assert_tail_covers, assert_tail_covers_probed_worst_input, channel, dtft, dtft_magnitude,
+    impulse, noise, render,
+};
+use tutti_dsp_lti::TAIL_FLOOR;
 use tutti_dsp_section::FirstOrder;
+use tutti_units::Db;
 
 const RATE: SampleRate = SampleRate::HZ_48000;
 
@@ -944,4 +949,104 @@ fn after_the_glide_the_sweep_is_at_the_new_position() {
     glided.reset();
     jumped.reset();
     assert_eq!(bits(&play(&mut glided, 500)), bits(&play(&mut jumped, 500)));
+}
+
+/// A phaser over `range` whose LFO runs at `rate`, built and run again for each probe.
+fn swept_phaser(n: usize, band: SweepRange, rate: f64, feedback: f64) -> Phaser<f64> {
+    fresh_phaser(ChannelCount::MONO, n, band, &controls(rate, 1.0, feedback))
+}
+
+/// The figure covers the ring-out of the time-varying loop for every input of peak 1: the input
+/// signed as the response of the frame past the tail to each input frame, probed one by one, over
+/// sweeps at musical and audio rates, up to the highest feedback.
+#[test]
+fn the_tail_covers_the_worst_input_of_a_swept_chain() {
+    for (n, min, max, rate, feedback) in [
+        (1, 6_000.0, 20_000.0, 12_000.0, 0.99),
+        (2, 2_000.0, 20_000.0, 7_000.0, 0.9),
+        (4, 4_000.0, 16_000.0, 24_000.0, 0.8),
+        (6, 1_000.0, 2_000.0, 5.0, 0.0),
+    ] {
+        let phaser = swept_phaser(n, range(min, max), rate, feedback);
+        let Tail::Finite(tail) = phaser.tail(TAIL_FLOOR) else {
+            panic!("finite");
+        };
+        let what = format!("{n} stages {min}..{max} at {rate} Hz, feedback {feedback}");
+        let checked = assert_tail_covers_probed_worst_input(
+            &what,
+            tail.get(),
+            TAIL_FLOOR,
+            200.min(tail.get()),
+            |x: &[f64]| vec![run(&mut phaser.clone(), x, 512)],
+        );
+        assert_eq!(
+            checked, 1,
+            "{what}: the response at the frame past the tail is all zeros"
+        );
+    }
+}
+
+/// Over the settings that ring longest (a low band, many stages, the highest feedback) a full-scale
+/// step of either sign falls under the floor before the figure ends, and the figure is within three
+/// times what a worst input needs of a still sweep at the bottom of the band, the longest ring of the
+/// band, so it is not loose without bound.
+#[test]
+fn the_tail_covers_the_longest_rings_and_is_not_far_past_them() {
+    for (n, min, feedback) in [(2, 200.0, 0.99), (4, 200.0, 0.5), (8, 1_000.0, 0.9)] {
+        for floor in [TAIL_FLOOR, Db::new(-120.0)] {
+            let phaser = frozen(n, min, feedback);
+            let Tail::Finite(tail) = phaser.tail(floor) else {
+                panic!("finite");
+            };
+            let tail = tail.get();
+            let what = format!("{n} stages at {min} Hz, feedback {feedback}, {floor:?}");
+            for level in [1.0, -1.0] {
+                let mut x = vec![level; tail];
+                x.resize(2 * tail, 0.0);
+                let y = run(&mut phaser.clone(), &x, 512);
+                assert_tail_covers(&what, &x[..tail], tail, floor, &[&y]);
+            }
+            // The frame a worst input needs: where the response's absolute sum past it is at the floor.
+            let h = run(&mut phaser.clone(), &impulse::<f64>(tail), 512);
+            let amplitude = floor.to_amplitude().get();
+            let mut sum = 0.0;
+            let ring = h
+                .iter()
+                .rposition(|y| {
+                    sum += y.abs();
+                    sum > amplitude
+                })
+                .unwrap();
+            assert!(tail < 3 * ring, "{what}: {tail} against {ring}");
+        }
+    }
+}
+
+/// The figure follows the controls: a deeper floor and more feedback ring longer, the ceiling over
+/// every control is no shorter, and `tail_at` is the figure after `retarget`, which changes nothing
+/// when asked.
+#[test]
+fn the_tail_follows_the_controls_and_the_ceiling_is_over_them() {
+    let phaser = swept_phaser(4, SweepRange::DEFAULT, 0.3, 0.5);
+    let frames = |tail: Tail| match tail {
+        Tail::Finite(n) => n.get(),
+        other => panic!("{other:?}"),
+    };
+    assert!(frames(phaser.tail(Db::new(-120.0))) > frames(phaser.tail(TAIL_FLOOR)));
+    let more = controls(0.3, 1.0, 0.99);
+    let asked = phaser.tail_at(&more, TAIL_FLOOR);
+    assert!(frames(asked) > frames(phaser.tail(TAIL_FLOOR)));
+    assert!(
+        frames(phaser.tail_ceiling(Feedback::MAX_STABLE, TAIL_FLOOR)) >= frames(asked),
+        "the ceiling"
+    );
+    let mut moved = phaser.clone();
+    moved.retarget(&more);
+    assert_eq!(moved.tail(TAIL_FLOOR), asked);
+    // Aimed back down, the figure stays the longer until the ramp is there.
+    moved.jump_to_target();
+    moved.retarget(&controls(0.3, 1.0, 0.1));
+    assert_eq!(moved.tail(TAIL_FLOOR), asked, "the ramp is at 0.99");
+    moved.jump_to_target();
+    assert!(frames(moved.tail(TAIL_FLOOR)) < frames(asked));
 }

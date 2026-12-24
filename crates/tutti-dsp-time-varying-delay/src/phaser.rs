@@ -13,6 +13,9 @@ use crate::PhaserLayout;
 /// The shortest glide of a [`locate`](Phaser::locate), in seconds.
 const GLIDE: f64 = 0.05;
 
+/// The fractions of the fastest provable decay that [`loop_ring`] tries.
+const LADDER: [f64; 8] = [0.95, 0.9, 0.8, 0.7, 0.55, 0.4, 0.25, 0.1];
+
 /// The band of frequencies a [`Phaser`]'s all-pass filters sweep across, from `min` (the low end of
 /// the sweep) to `max` (the high end).
 ///
@@ -26,11 +29,10 @@ const GLIDE: f64 = 0.05;
 /// delays by `1 / tan(pi f / fs)` frames at DC when `f` is under a quarter of the rate and by
 /// `tan(pi f / fs)` at Nyquist above it, and the ring of a chain of `N` stages in a loop of feedback
 /// `g` is about the loop's `ln(floor) / ln(g)` trips of `1 + N` times the larger of the two (the
-/// ring [`Phaser::is_at_rest`] ends; [`Phaser::tail`] gives no figure). The top is clamped to 90 percent of Nyquist by [`ceiling`](Self::ceiling),
+/// ring [`Phaser::is_at_rest`] ends; [`Phaser::tail`] bounds it). The top is clamped to 90 percent of Nyquist by [`ceiling`](Self::ceiling),
 /// where the delay is `tan(0.45 pi) = 6.31` frames a stage; at 99.9 percent it would be 637 frames a
-/// stage, and as the top nears Nyquist it has no bound (a tail of 4.6 thousand frames at 21.6 kHz, 914
-/// thousand at 23.999 kHz and 91 million at 23.99999 kHz, for four stages at feedback 0.5, 48 kHz and
-/// a bottom of 200 Hz). The bottom is not limited, and its delay is the larger of the two for a
+/// stage, and as the top nears Nyquist it has no bound.
+/// The bottom is not limited, and its delay is the larger of the two for a
 /// low `min`: 76 frames a stage at 200 Hz, 764 at 20 Hz and 15 thousand at
 /// 1 Hz, at 48 kHz.
 ///
@@ -532,16 +534,31 @@ impl<F: Float> Phaser<F> {
         Latency::ZERO
     }
 
-    /// How long the phaser rings after its input stops: [`Tail::Unknown`], whatever the controls and
-    /// the `floor` (-60 dB, or -120 dB the nodes' idle floor).
+    /// Returns how long the phaser rings after its input stops, until it is `floor` below the peak
+    /// of its input, whatever the input ([`TAIL_FLOOR`](tutti_dsp_lti::TAIL_FLOOR), -60 dB, is the
+    /// usual figure), for the depth and the feedback it is at and aimed at, however the break
+    /// frequency moves inside the band they sweep. The result may be longer than the true ring-out
+    /// but never shorter.
     ///
-    /// The ring fades, but no length for it is proven. The feedback loop `g z^-1 A(z)^N` loses `g` a
-    /// trip, a trip takes the frame of the delay and the group delay of the chain, and an input of one
-    /// sign adds every echo (`g^n / (1 - g)` past the `n`th), but a stage's absolute sum is up to
-    /// `1 + 2 |c|`: a chain of `N` may keep many times the peak in a pass, which its energy (the
-    /// orthogonal stage keeps the energy of its input and state) does not bound in peak, and the
-    /// break frequency moves with every frame. [`is_at_rest`](Self::is_at_rest) says when the ring is
-    /// over, exactly.
+    /// **The bound.** A stage is `y = c x + r s`, `s' = r x - c s` with `c^2 + r^2 = 1`, and `|c| <=
+    /// C < 1` over the band (`C` is reached at one of its ends). Weigh every signal of frame `n` by
+    /// `k^-n` for a `k < 1`, a tilde for the weighed one. Each frame keeps `y^2 + s'^2 = x^2 + s^2`,
+    /// so from a silent stage the sums over any run of frames obey `sum y~^2 <= sum x~^2 + (1 -
+    /// k^2) sum s~^2`; and `s'^2 <= |c| s^2 + (1 + |c|) x^2` gives `(k^2 - C) sum s~^2 <= (1 + C)
+    /// sum x~^2` while `k^2 > C`. So a stage's weighed norm grows by at most `a`, with `a^2 = (1 - C
+    /// k^2) / (k^2 - C)`, **whatever its coefficient does from frame to frame**, and a chain of `N`
+    /// by at most `a^N`. The loop feeds the last output back through a gain of at most `g`, so
+    /// while `q = g a^N / k < 1` the response to an impulse has a weighed norm of at most `B = a^N /
+    /// (1 - q)`, whenever it comes: `|h(n, m)| <= B k^(n - m)`. An input of peak 1 that stops at
+    /// frame 0 then holds at most `B k^n / (1 - k)` at frame `n`, and the figure is the least `n`
+    /// where that is at `floor`, the least over a few `k` between 1 and the lowest with `q < 1`. One
+    /// exists for every feedback under 1, so the figure is finite. It is exact arithmetic: it does
+    /// not count the rounding of the stages' states.
+    ///
+    /// The bound is over the band and the feedback of the frames from the input to the output. Like
+    /// every figure here it is for the controls the phaser has: what an earlier, higher feedback
+    /// left in the chain is not counted. While a [`locate`](Self::locate) glides, the band is the
+    /// whole [`SweepRange`].
     ///
     /// # Examples
     ///
@@ -550,7 +567,7 @@ impl<F: Float> Phaser<F> {
     /// use tutti_buffers::ChannelCount;
     /// use tutti_dsp_time_varying_delay::{Phaser, PhaserControls, PhaserLayout, SweepRange};
     /// use tutti_dsp_lti::TAIL_FLOOR;
-    /// use tutti_units::{SampleRate, Samples, Tail};
+    /// use tutti_units::{Db, SampleRate, Samples, Tail};
     ///
     /// let layout = PhaserLayout::new(
     ///     ChannelCount::MONO,
@@ -561,26 +578,59 @@ impl<F: Float> Phaser<F> {
     /// )
     /// .unwrap();
     /// let phaser = Phaser::<f32>::new(&layout, &PhaserControls::DEFAULT);
-    /// assert_eq!(phaser.tail(TAIL_FLOOR), Tail::Unknown);
-    /// assert!(phaser.is_at_rest());
+    /// let Tail::Finite(to_usual) = phaser.tail(TAIL_FLOOR) else {
+    ///     unreachable!()
+    /// };
+    /// let Tail::Finite(to_idle) = phaser.tail(Db::new(-120.0)) else {
+    ///     unreachable!()
+    /// };
+    /// assert!(to_idle > to_usual);
     /// ```
     #[must_use]
-    pub fn tail(&self, _floor: Db) -> Tail {
-        Tail::Unknown
+    pub fn tail(&self, floor: Db) -> Tail {
+        self.ring(self.depth.target(), self.feedback.target().into(), floor)
     }
 
-    /// What [`tail`](Self::tail) would return after [`retarget`](Self::retarget) with `controls`:
-    /// [`Tail::Unknown`].
+    /// Returns what [`tail`](Self::tail) at `floor` would return after
+    /// [`retarget`](Self::retarget) with `controls`, without changing the phaser.
     #[must_use]
-    pub fn tail_at(&self, _controls: &PhaserControls, _floor: Db) -> Tail {
-        Tail::Unknown
+    pub fn tail_at(&self, controls: &PhaserControls, floor: Db) -> Tail {
+        let feedback = F::from_unit(controls.feedback).into();
+        self.ring(controls.depth.get(), feedback, floor)
     }
 
-    /// The longest [`tail`](Self::tail) any controls of this phaser can have with feedback at most
-    /// `feedback_max`: [`Tail::Unknown`].
+    /// Returns the longest [`tail`](Self::tail) at `floor` any controls of this phaser can have
+    /// with feedback at most `feedback_max`: the whole [`SweepRange`] at that feedback.
     #[must_use]
-    pub fn tail_ceiling(&self, _feedback_max: Feedback, _floor: Db) -> Tail {
-        Tail::Unknown
+    pub fn tail_ceiling(&self, feedback_max: Feedback, floor: Db) -> Tail {
+        let top = self.range.max.get();
+        self.band_ring(top, F::from_unit(feedback_max).into(), floor)
+    }
+
+    /// The tail with the depth and the feedback going to the given values: the larger of where each
+    /// ramp is and where it goes. A glide may sit anywhere in the range.
+    fn ring(&self, depth_to: f64, feedback_to: f64, floor: Db) -> Tail {
+        let depth = self.depth.now().max(depth_to);
+        let feedback = f64::max(self.feedback.now().into(), feedback_to);
+        let top = if self.glides.iter().any(|g| g.now() != 0.0) {
+            self.range.max.get()
+        } else {
+            swept(self.range, 1.0, depth)
+        };
+        self.band_ring(top, feedback, floor)
+    }
+
+    /// The tail for a break frequency anywhere from the range's bottom to `top`.
+    fn band_ring(&self, top: f64, feedback: f64, floor: Db) -> Tail {
+        // A pole's modulus falls to 0 at a quarter of the rate and rises on both sides of it, so the
+        // largest of a band is at an end. The band is inside the range the phaser was built to,
+        // which the design takes; 1, which no bound has a figure for, is the answer for any other.
+        let pole = |f: f64| {
+            OrthogonalAllPass::<f64>::new(Hz::new(f), self.sample_rate)
+                .map_or(1.0, |stage| stage.spectral_radius())
+        };
+        let largest = pole(self.range.min.get()).max(pole(top));
+        loop_ring(self.stages.get(), largest, feedback, floor)
     }
 
     /// Runs channel `c` of the block's input through its chain into channel `c` of its output: frame
@@ -630,6 +680,52 @@ impl<F: Float> Phaser<F> {
         }
         Ok(())
     }
+}
+
+/// The frames a loop of `gain` round `stages` lossless all-pass stages, each with a pole of modulus
+/// at most `pole`, rings until it is under `floor` of the input's peak: the bound of
+/// [`Phaser::tail`]. [`Tail::Unknown`] for a `pole` or a `gain` of 1 or more, which have none.
+///
+/// The decay per frame is `k = 1 - d`, and `d` is searched rather than `k`: it is small where the
+/// ring is long.
+fn loop_ring(stages: usize, pole: f64, gain: f64, floor: Db) -> Tail {
+    if pole >= 1.0 || gain >= 1.0 {
+        return Tail::Unknown;
+    }
+    let ln = <f64 as Real>::ln;
+    // The logarithms of the chain's weighed gain and of the loop's, where `k^2 > pole`.
+    let gains = |d: f64| {
+        let k = 1.0 - d;
+        let chain = 0.5 * stages as f64 * (ln(1.0 - pole * k * k) - ln(k * k - pole));
+        (chain, ln(gain) + chain - ln(k))
+    };
+    let provable = |d: f64| (1.0 - d) * (1.0 - d) > pole && gains(d).1 < 0.0;
+    // The fastest decay with a loop gain under 1, by halving: the loop gain rises with `d`.
+    let (mut low, mut high) = (0.0, 1.0 - <f64 as Real>::sqrt(pole));
+    for _ in 0..64 {
+        let mid = 0.5 * (low + high);
+        if provable(mid) {
+            low = mid;
+        } else {
+            high = mid;
+        }
+    }
+    let level = floor.to_amplitude().get();
+    let mut best = f64::INFINITY;
+    for fraction in LADDER {
+        let d = low * fraction;
+        if d > 0.0 && provable(d) {
+            let (chain, around) = gains(d);
+            let bound = chain - ln(1.0 - <f64 as Real>::exp(around));
+            best = best.min((bound - ln(d) - ln(level)) / -ln(1.0 - d));
+        }
+    }
+    // No rung where the decay is under what `f64` tells from none.
+    if best.is_nan() || best == f64::INFINITY && level > 0.0 {
+        return Tail::Unknown;
+    }
+    // `as` saturates.
+    Tail::Finite(Samples::new(<f64 as Real>::ceil(best.max(0.0)) as usize))
 }
 
 #[cfg(test)]
