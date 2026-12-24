@@ -1,11 +1,11 @@
-use core::num::NonZeroUsize;
+use core::num::{NonZeroU32, NonZeroUsize};
 
 use assert_no_alloc::assert_no_alloc;
 use tutti_buffers::{ChannelCount, Planes, PlanesMut};
 use tutti_dsp_interpolation::{FadeLaw, Modulation, Offset, WindowedSinc};
 use tutti_dsp_sample::{
-    BandLimit, Crossfade, Direction, Interpolation, Loop, LoopMode, ReadRate, SampleLayout,
-    SampleReader,
+    BandLimit, Crossfade, Direction, Interpolation, Loop, LoopMode, LoopType, ReadRate,
+    SampleLayout, SampleReader,
 };
 use tutti_dsp_window::CosineWindow;
 use tutti_units::{ReadPosition, Samples};
@@ -27,10 +27,21 @@ fn a_read_allocates_nothing() {
         .unwrap();
     let offsets: Vec<f32> = (0..96).map(|i| (i % 7) as f32 * 0.25).collect();
     let mut out = vec![0.0f32; 2 * 96];
+    let turning = |loop_type, repeats| {
+        hard.with_type(loop_type)
+            .unwrap()
+            .with_repeats(NonZeroU32::new(repeats).unwrap())
+    };
     for (looped, direction) in [
         (hard, Direction::Forward),
         (faded, Direction::Forward),
         (faded, Direction::Reverse),
+        (turning(LoopType::Alternating, 2), Direction::Forward),
+        (turning(LoopType::Backward, 3), Direction::Reverse),
+        (
+            faded.with_type(LoopType::Backward).unwrap(),
+            Direction::Forward,
+        ),
     ] {
         let layout = SampleLayout::new(Samples::new(256))
             .unwrap()
@@ -48,6 +59,12 @@ fn a_read_allocates_nothing() {
                 let planes = Planes::new(&sample, ChannelCount::STEREO).unwrap();
                 reader.locate(ReadPosition::from_samples(Samples::new(100)));
                 for block in 0..8 {
+                    if block == 1 {
+                        // A turn the crossfade cannot make is refused, which allocates
+                        // nothing either.
+                        let _ = reader.reverse();
+                        let _ = reader.reverse();
+                    }
                     if block == 3 {
                         reader.release();
                     }

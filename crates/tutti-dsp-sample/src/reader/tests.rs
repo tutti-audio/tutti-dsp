@@ -1,12 +1,12 @@
 use core::f64::consts::{FRAC_PI_2, TAU};
-use core::num::NonZeroUsize;
+use core::num::{NonZeroU32, NonZeroUsize};
 
 use tutti_buffers::ChannelCount;
 use tutti_dsp_interpolation::{FadeLaw, Offset, WindowedSinc};
 use tutti_dsp_window::CosineWindow;
 
 use super::*;
-use crate::{Crossfade, Direction, Loop, LoopMode};
+use crate::{Crossfade, Direction, LayoutError, Loop, LoopError, LoopMode, LoopType};
 
 fn layout(frames: usize) -> SampleLayout {
     SampleLayout::new(Samples::new(frames)).unwrap()
@@ -762,4 +762,430 @@ fn a_refused_read_does_nothing() {
     );
     assert_eq!(out, [7.0; 4]);
     assert_eq!(reader.position(), ReadPosition::ZERO);
+}
+
+fn repeated(loop_: Loop, repeats: u32) -> Loop {
+    loop_.with_repeats(NonZeroU32::new(repeats).unwrap())
+}
+
+fn typed(loop_: Loop, loop_type: LoopType) -> Loop {
+    loop_.with_type(loop_type).unwrap()
+}
+
+/// The frames a ramp reads as at rate 1: the stored indices, then silence.
+fn frames_read(reader: &mut SampleReader, n: usize) -> Vec<usize> {
+    let sample = ramp(reader.layout().frames().get());
+    read(reader, &sample, Interpolation::Linear, 1.0, n)
+        .into_iter()
+        .map(|v| v as usize)
+        .collect()
+}
+
+fn join(parts: &[&[usize]]) -> Vec<usize> {
+    parts.concat()
+}
+
+/// A counted forward loop is heard once on the way in and then `repeats` times, and the sample
+/// goes on to the region's end. A release ends an until-release one sooner and does not end a
+/// continuous one.
+#[test]
+fn a_counted_loop_repeats_and_goes_on() {
+    let loop_ = repeated(looped(4, 8), 3);
+    let body: &[usize] = &[4, 5, 6, 7];
+    let want = join(&[
+        &[0, 1, 2, 3],
+        body,
+        body,
+        body,
+        body,
+        &[8, 9, 10, 11, 12, 13, 14, 15],
+        &[0, 0, 0, 0],
+    ]);
+    for mode in [LoopMode::Continuous(loop_), LoopMode::UntilRelease(loop_)] {
+        let mut reader = SampleReader::new(layout(16).with_loop(mode).unwrap());
+        let (got, stats) = modulated(
+            &mut reader,
+            &ramp(16),
+            Interpolation::Linear,
+            1.0,
+            &[0.0; 32],
+        );
+        assert_eq!(stats.frames, Samples::new(28), "{mode:?}");
+        let got: Vec<usize> = got.into_iter().map(|v| v as usize).collect();
+        assert_eq!(got, want, "{mode:?}");
+        assert!(reader.is_ended());
+    }
+
+    // Released in the second pass, an until-release loop goes to its end; a continuous one has
+    // its repeats left.
+    let mut reader =
+        SampleReader::new(layout(16).with_loop(LoopMode::UntilRelease(loop_)).unwrap());
+    assert_eq!(frames_read(&mut reader, 9), [0, 1, 2, 3, 4, 5, 6, 7, 4]);
+    reader.release();
+    assert_eq!(frames_read(&mut reader, 5), [5, 6, 7, 8, 9]);
+    let mut reader = SampleReader::new(layout(16).with_loop(LoopMode::Continuous(loop_)).unwrap());
+    frames_read(&mut reader, 9);
+    reader.release();
+    assert_eq!(
+        frames_read(&mut reader, 12),
+        [5, 6, 7, 4, 5, 6, 7, 4, 5, 6, 7, 8]
+    );
+
+    // A step over several passes takes no more wraps than the loop has, and `locate` counts
+    // them too.
+    let layout = layout(16).with_loop(LoopMode::Continuous(loop_)).unwrap();
+    let mut reader = SampleReader::new(layout);
+    reader.locate(at(17.0));
+    assert_eq!(reader.position(), at(5.0));
+    assert_eq!(frames_read(&mut reader, 4), [5, 6, 7, 8]);
+    reader.locate(at(21.0));
+    assert_eq!(reader.position(), at(9.0));
+    let mut reader = SampleReader::new(layout);
+    assert_eq!(
+        read(&mut reader, &ramp(16), Interpolation::Linear, 11.0, 3),
+        [0.0, 7.0, 10.0]
+    );
+}
+
+/// An alternating loop turns at its two end frames and plays neither twice, a repeat is a round
+/// trip, and it leaves for the frame after the loop.
+#[test]
+fn an_alternating_loop_turns_on_its_end_frames() {
+    let loop_ = typed(looped(4, 8), LoopType::Alternating);
+    let attack: &[usize] = &[0, 1, 2, 3, 4, 5, 6, 7];
+    let trip: &[usize] = &[6, 5, 4, 5, 6, 7];
+    let tail: &[usize] = &[8, 9, 10, 11, 12, 13, 14, 15];
+    let mut reader = SampleReader::new(continuous(16, loop_));
+    assert_eq!(
+        frames_read(&mut reader, 26),
+        join(&[attack, trip, trip, trip])
+    );
+    for repeats in [1, 2, 3] {
+        let mut reader = SampleReader::new(continuous(16, repeated(loop_, repeats)));
+        let mut want = attack.to_vec();
+        for _ in 0..repeats {
+            want.extend_from_slice(trip);
+        }
+        want.extend_from_slice(tail);
+        want.push(0);
+        assert_eq!(frames_read(&mut reader, want.len()), want, "{repeats}");
+        assert!(reader.is_ended(), "{repeats}");
+        assert_eq!(reader.position(), at(16.0), "back on the sample");
+    }
+    // Between two frames of a turn the read is the mirror image.
+    let mut reader = SampleReader::new(continuous(16, loop_));
+    reader.locate(at(6.5));
+    assert_eq!(
+        read(&mut reader, &ramp(16), Interpolation::Linear, 0.5, 4),
+        [6.5, 7.0, 6.5, 6.0]
+    );
+}
+
+/// A backward loop plays each of its frames once a pass, downward, and leaves for the frame after
+/// the loop.
+#[test]
+fn a_backward_loop_reads_its_frames_downward() {
+    let loop_ = typed(looped(4, 8), LoopType::Backward);
+    let attack: &[usize] = &[0, 1, 2, 3, 4, 5, 6, 7];
+    let pass: &[usize] = &[6, 5, 4, 7];
+    let mut reader = SampleReader::new(continuous(16, loop_));
+    assert_eq!(
+        frames_read(&mut reader, 20),
+        join(&[attack, pass, pass, pass])
+    );
+    for repeats in [1, 3] {
+        let mut reader = SampleReader::new(continuous(16, repeated(loop_, repeats)));
+        let mut want = attack.to_vec();
+        for _ in 0..repeats {
+            want.extend_from_slice(pass);
+        }
+        want.extend(8..16);
+        want.push(0);
+        assert_eq!(frames_read(&mut reader, want.len()), want, "{repeats}");
+        assert!(reader.is_ended(), "{repeats}");
+    }
+    // Read backwards as a whole, the loop's frames are those of the mirrored sample.
+    let layout = continuous(16, loop_)
+        .with_direction(Direction::Reverse)
+        .unwrap();
+    let mut reader = SampleReader::new(layout);
+    assert_eq!(
+        frames_read(&mut reader, 20),
+        [
+            15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 5, 6, 7, 4, 5, 6, 7, 4
+        ]
+    );
+}
+
+/// Released, an alternating or backward loop finishes its pass and goes on from the loop's end;
+/// released before it is entered, it never goes round.
+#[test]
+fn a_released_turning_loop_finishes_its_pass() {
+    for (loop_type, rest) in [
+        (LoopType::Alternating, &[5, 4, 5, 6, 7, 8, 9][..]),
+        (LoopType::Backward, &[5, 4, 7, 8, 9, 10, 11][..]),
+    ] {
+        let mode = LoopMode::UntilRelease(typed(looped(4, 8), loop_type));
+        let layout = layout(16).with_loop(mode).unwrap();
+        let mut reader = SampleReader::new(layout);
+        frames_read(&mut reader, 9);
+        reader.release();
+        assert_eq!(frames_read(&mut reader, rest.len()), rest, "{loop_type:?}");
+
+        let mut reader = SampleReader::new(layout);
+        frames_read(&mut reader, 6);
+        reader.release();
+        assert_eq!(
+            frames_read(&mut reader, 11),
+            [6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 0],
+            "{loop_type:?}"
+        );
+    }
+}
+
+/// A cosine whose turns lie on the loop's end frames is the same forward and mirrored, so a turning
+/// loop of it reads as the cosine for every interpolation, round and on into the sample.
+#[test]
+fn a_turning_loop_is_seamless() {
+    let band = sinc(16.0, 4.0);
+    let r = 0.713_728_1;
+    let cosine = |t: f64| (TAU * t / PERIOD as f64).cos();
+    let sample: Vec<f64> = (0..8 * PERIOD).map(|i| cosine(i as f64)).collect();
+    for loop_ in [
+        typed(
+            looped(2 * PERIOD, 2 * PERIOD + PERIOD / 2 + 1),
+            LoopType::Alternating,
+        ),
+        typed(looped(2 * PERIOD + 1, 3 * PERIOD + 1), LoopType::Backward),
+    ] {
+        for repeats in [None, Some(2)] {
+            let loop_ = repeats.map_or(loop_, |n| repeated(loop_, n));
+            for (interpolation, bound) in kernels(&band) {
+                let mut reader = SampleReader::new(continuous(sample.len(), loop_));
+                reader.locate(at(PERIOD as f64));
+                let y = read(&mut reader, &sample, interpolation, r, 200);
+                assert_near(&y, |n| cosine(PERIOD as f64 + n as f64 * r), bound, "turn");
+            }
+        }
+    }
+}
+
+/// A backward loop blends the material after it, read downward, into the end of each pass, and its
+/// last pass does not.
+#[test]
+fn a_backward_crossfade_blends_what_follows_the_loop() {
+    let (start, end, c, tail, lead) = (16, 32, 8, 1.0, 3.0);
+    let sample: Vec<f64> = (0..48).map(|i| if i < end { tail } else { lead }).collect();
+    for law in [FadeLaw::EqualAmplitude, FadeLaw::EqualPower] {
+        let loop_ = typed(looped(start, end), LoopType::Backward)
+            .with_crossfade(Crossfade {
+                frames: NonZeroUsize::new(c).unwrap(),
+                law,
+            })
+            .unwrap();
+        let anchor = (end - 1) as f64;
+        let wrap = anchor + (end - start) as f64;
+        let mut reader = SampleReader::new(continuous(48, loop_));
+        reader.locate(at(anchor + 1.0));
+        let y = read(&mut reader, &sample, Interpolation::Linear, 0.375, 40);
+        let want = |n: usize| {
+            let t = anchor + 1.0 + 0.375 * n as f64;
+            let u = (t - (wrap - c as f64 - 1.0)) / (c + 1) as f64;
+            if u <= 0.0 {
+                return tail;
+            }
+            let incoming = lead + (tail - lead) * (t - (wrap - 1.0)).max(0.0);
+            let (g_out, g_in) = gains(law, u);
+            g_out * tail + g_in * incoming
+        };
+        assert_near(&y, want, 1e-12, "blend");
+
+        // The one repeat of a counted loop is its last pass: no blend, then the sample.
+        let mut reader = SampleReader::new(continuous(48, repeated(loop_, 1)));
+        reader.locate(at(anchor + 1.0));
+        let y = read(&mut reader, &sample, Interpolation::Linear, 1.0, 17);
+        assert_near(&y, |n| if n < 16 { tail } else { lead }, 0.0, "last pass");
+    }
+}
+
+/// A crossfaded backward loop of a signal that does not fit it has no step at its wrap.
+#[test]
+fn a_crossfaded_backward_wrap_has_no_step() {
+    let (start, end, c, r) = (40, 72, 24, 0.25);
+    let w = TAU / 23.0;
+    let sample: Vec<f64> = (0..end + c).map(|i| (w * i as f64).sin()).collect();
+    let loop_ = typed(
+        faded(start, end, c, FadeLaw::EqualAmplitude),
+        LoopType::Backward,
+    );
+    let bound = r * w + 2.0 * 1.875 * r / (c + 1) as f64;
+    for interpolation in [Interpolation::Linear, Interpolation::CubicHermite] {
+        let mut reader = SampleReader::new(continuous(sample.len(), loop_));
+        let y = read(&mut reader, &sample, interpolation, r, 900);
+        for (n, pair) in y.windows(2).enumerate().skip(4) {
+            let step = (pair[1] - pair[0]).abs();
+            assert!(step <= bound, "a step of {step} at {n}");
+        }
+    }
+}
+
+/// A backward crossfade needs its lead-in after the loop, in the direction of play, and an
+/// alternating loop takes none.
+#[test]
+fn crossfades_are_checked_against_the_loop_type() {
+    let fade = Crossfade {
+        frames: NonZeroUsize::new(4).unwrap(),
+        law: FadeLaw::EqualPower,
+    };
+    let backward = typed(looped(8, 14), LoopType::Backward)
+        .with_crossfade(fade)
+        .unwrap();
+    assert_eq!(
+        layout(16).with_loop(LoopMode::Continuous(backward)),
+        Err(LayoutError::NoLeadIn {
+            crossfade: Samples::new(4),
+            available: Samples::new(2)
+        })
+    );
+    let reversed = layout(16).with_direction(Direction::Reverse).unwrap();
+    assert!(reversed.with_loop(LoopMode::Continuous(backward)).is_ok());
+    let alternating = typed(looped(8, 14), LoopType::Alternating);
+    assert_eq!(
+        alternating.with_crossfade(fade),
+        Err(LoopError::CrossfadeOnAlternating)
+    );
+    assert_eq!(
+        looped(8, 14)
+            .with_crossfade(fade)
+            .unwrap()
+            .with_type(LoopType::Alternating),
+        Err(LoopError::CrossfadeOnAlternating)
+    );
+}
+
+/// Turned round, the next frame is the one at the position and the frames after go back the way
+/// they came; turned again, forward.
+#[test]
+fn reverse_turns_at_the_position() {
+    let mut reader = SampleReader::new(layout(16));
+    assert_eq!(frames_read(&mut reader, 4), [0, 1, 2, 3]);
+    reader.reverse().unwrap();
+    assert_eq!(reader.layout().direction(), Direction::Reverse);
+    assert_eq!(frames_read(&mut reader, 3), [4, 3, 2]);
+    reader.reverse().unwrap();
+    assert_eq!(reader.layout().direction(), Direction::Forward);
+    assert_eq!(frames_read(&mut reader, 3), [1, 2, 3]);
+    reader.reverse().unwrap();
+    assert_eq!(frames_read(&mut reader, 6), [4, 3, 2, 1, 0, 0]);
+    assert!(reader.is_ended());
+
+    // At a fraction of a frame the turn is at the same stored position.
+    let mut reader = SampleReader::new(layout(16));
+    reader.locate(at(4.25));
+    reader.reverse().unwrap();
+    assert_eq!(
+        read(&mut reader, &ramp(16), Interpolation::CubicHermite, 1.0, 3),
+        [4.25, 3.25, 2.25]
+    );
+}
+
+/// Turned round in a loop, the loop goes on in the new direction; in a turning loop the motion
+/// turns, whichever leg it is on.
+#[test]
+fn reverse_turns_inside_a_loop() {
+    let mut reader = SampleReader::new(continuous(16, looped(4, 8)));
+    frames_read(&mut reader, 10);
+    reader.reverse().unwrap();
+    assert_eq!(frames_read(&mut reader, 9), [6, 5, 4, 7, 6, 5, 4, 7, 6]);
+
+    let alternating = typed(looped(4, 8), LoopType::Alternating);
+    // Going down: at 5 of the first trip.
+    let mut reader = SampleReader::new(continuous(16, alternating));
+    frames_read(&mut reader, 9);
+    reader.reverse().unwrap();
+    assert_eq!(frames_read(&mut reader, 8), [5, 6, 7, 6, 5, 4, 5, 6]);
+    // Going up: at 5 again.
+    let mut reader = SampleReader::new(continuous(16, alternating));
+    frames_read(&mut reader, 11);
+    reader.reverse().unwrap();
+    assert_eq!(frames_read(&mut reader, 8), [5, 4, 5, 6, 7, 6, 5, 4]);
+
+    // At a fraction of a frame on a falling leg, the turn is at the same stored position: path
+    // position 8.25 is stored 5.75.
+    let mut reader = SampleReader::new(continuous(16, alternating));
+    reader.locate(at(8.25));
+    reader.reverse().unwrap();
+    assert_eq!(
+        read(&mut reader, &ramp(16), Interpolation::Linear, 0.5, 3),
+        [5.75, 6.25, 6.75]
+    );
+
+    let backward = typed(looped(4, 8), LoopType::Backward);
+    let mut reader = SampleReader::new(continuous(16, backward));
+    frames_read(&mut reader, 9);
+    reader.reverse().unwrap();
+    assert_eq!(frames_read(&mut reader, 8), [5, 6, 7, 6, 5, 4, 7, 6]);
+}
+
+/// Turned round, a counted loop keeps the wraps it has taken and a release stays; a position that
+/// finds the loop behind it in the new direction plays past.
+#[test]
+fn reverse_keeps_the_count_and_the_release() {
+    let mut reader = SampleReader::new(continuous(16, repeated(looped(4, 8), 2)));
+    frames_read(&mut reader, 10);
+    reader.reverse().unwrap();
+    assert_eq!(
+        frames_read(&mut reader, 12),
+        [6, 5, 4, 7, 6, 5, 4, 3, 2, 1, 0, 0]
+    );
+
+    let layout = layout(16)
+        .with_loop(LoopMode::UntilRelease(looped(4, 8)))
+        .unwrap();
+    let mut reader = SampleReader::new(layout);
+    frames_read(&mut reader, 10);
+    reader.release();
+    reader.reverse().unwrap();
+    assert_eq!(frames_read(&mut reader, 8), [6, 5, 4, 3, 2, 1, 0, 0]);
+
+    // Before the loop is reached, turning back leaves it behind.
+    let mut reader = SampleReader::new(continuous(16, looped(4, 8)));
+    frames_read(&mut reader, 2);
+    reader.reverse().unwrap();
+    assert_eq!(frames_read(&mut reader, 4), [2, 1, 0, 0]);
+}
+
+/// A turn the crossfade cannot make is refused and changes nothing.
+#[test]
+fn a_refused_turn_does_nothing() {
+    let loop_ = faded(8, 16, 4, FadeLaw::EqualPower);
+    let mut reader = SampleReader::new(continuous(16, loop_));
+    frames_read(&mut reader, 3);
+    let before = (reader.position(), reader.layout());
+    assert_eq!(
+        reader.reverse(),
+        Err(LayoutError::NoLeadIn {
+            crossfade: Samples::new(4),
+            available: Samples::ZERO
+        })
+    );
+    assert_eq!((reader.position(), reader.layout()), before);
+}
+
+/// A turning loop of one or two frames reads without a panic at the highest rate.
+#[test]
+fn a_short_turning_loop_reads() {
+    let band = sinc(8.0, 2.0);
+    let sample = ramp(64);
+    for end in [33, 34] {
+        for loop_type in [LoopType::Alternating, LoopType::Backward] {
+            let loop_ = typed(looped(32, end), loop_type);
+            for (interpolation, _) in kernels(&band) {
+                let mut reader = SampleReader::new(continuous(64, loop_));
+                reader.locate(at(40.5));
+                let y = read(&mut reader, &sample, interpolation, 65_536.0, 4);
+                assert!(y.iter().all(|v| (31.0..=34.0).contains(v)), "{y:?}");
+            }
+        }
+    }
 }

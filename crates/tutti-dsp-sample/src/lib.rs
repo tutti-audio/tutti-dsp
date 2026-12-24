@@ -7,8 +7,9 @@
 //! every channel.
 //!
 //! - A [`SampleLayout`] says which part of a sample plays and how: a region, a [`LoopMode`] (none,
-//!   continuous, or until the release, with or without a [`Crossfade`]) and a [`Direction`]. A
-//!   layout that does not fit its sample is refused when it is built.
+//!   continuous, or until the release) and a [`Direction`]. A [`Loop`] has a [`LoopType`]
+//!   (forward, alternating or backward), a count of repeats or none, and a [`Crossfade`] or none.
+//!   A layout that does not fit its sample is refused when it is built.
 //! - A [`SampleReader`] is a position on a layout. [`read`](SampleReader::read) fills a block from
 //!   a view of the sample, at a [`ReadRate`] and a per-frame
 //!   [`Modulation`](tutti_dsp_interpolation::Modulation), by an [`Interpolation`].
@@ -36,7 +37,9 @@ mod rate;
 mod reader;
 
 pub use band_limit::{BandLimit, BandLimitError};
-pub use layout::{Crossfade, Direction, LayoutError, Loop, LoopError, LoopMode, SampleLayout};
+pub use layout::{
+    Crossfade, Direction, LayoutError, Loop, LoopError, LoopMode, LoopType, SampleLayout,
+};
 pub use rate::ReadRate;
 pub use reader::{Interpolation, Read, ReadError, SamplePoint, SampleReader};
 

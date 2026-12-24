@@ -1,4 +1,4 @@
-use core::num::NonZeroUsize;
+use core::num::{NonZeroU32, NonZeroUsize};
 use core::ops::Range;
 
 use tutti_dsp_interpolation::FadeLaw;
@@ -6,9 +6,12 @@ use tutti_units::Samples;
 
 /// The blend at the end of each pass of a loop.
 ///
-/// Over the last `frames` frames of a pass, the tail of the loop fades out and the material one
-/// loop length earlier, which leads into the loop's start, fades in. The frame before the wrap is
-/// then almost all lead-in, so the step across the wrap is the sample's own step into the start.
+/// Over the last `frames` frames of a pass, the tail of the pass fades out and the material that
+/// leads into the next pass, one loop length back along the pass, fades in: before the loop's start
+/// for a [`LoopType::Forward`] loop, and after its end, read backwards, for a
+/// [`LoopType::Backward`] one. The frame before the wrap is then almost all lead-in, so the step
+/// across the wrap is the sample's own step. A [`LoopType::Alternating`] loop has no wrap and takes
+/// no crossfade.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Crossfade {
     /// How long the blend lasts, in frames of the sample.
@@ -18,7 +21,29 @@ pub struct Crossfade {
     pub law: FadeLaw,
 }
 
-/// A loop over the stored frames `start..end`, with or without a [`Crossfade`].
+/// The order a loop's frames are read in as it goes round: the three loop types of the RIFF
+/// `smpl` chunk.
+///
+/// The sample plays forward from the region's start into the loop, so each type starts its own
+/// order at the loop's last frame. Every order is measured in the direction of play
+/// ([`Direction`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LoopType {
+    /// Each pass plays the loop from its start to its end.
+    #[default]
+    Forward,
+    /// The loop turns round at each of its two end frames, `end - 1` and `start`, and no frame is
+    /// played twice at a turn. A repeat is one round trip, down to `start` and back to `end - 1`,
+    /// so the sample goes on from the loop's end without a step.
+    Alternating,
+    /// Each pass plays the loop from its end to its start. A pass is the loop's frames read
+    /// downward from `end - 2` to `start` and then `end - 1`, so the loop's frames are played once
+    /// each and the sample goes on from `end - 1` to `end` when the loop finishes.
+    Backward,
+}
+
+/// A loop over the stored frames `start..end`: its [`LoopType`], how many times it repeats, and a
+/// [`Crossfade`] or none.
 ///
 /// `end` is the first frame after the loop: it is equivalent to `start` and is not played while
 /// the loop goes round (the loop points of SoundFont 2.04, section 6.3).
@@ -39,6 +64,8 @@ pub struct Loop {
     start: Samples,
     end: Samples,
     crossfade: Option<Crossfade>,
+    loop_type: LoopType,
+    repeats: Option<NonZeroU32>,
 }
 
 /// Why a [`Loop`] was refused.
@@ -61,10 +88,13 @@ pub enum LoopError {
         /// The loop's length.
         length: Samples,
     },
+    /// A crossfade on a [`LoopType::Alternating`] loop, which has no wrap to blend.
+    #[error("an alternating loop has no wrap to crossfade")]
+    CrossfadeOnAlternating,
 }
 
 impl Loop {
-    /// Creates the loop over `span`, with no crossfade.
+    /// Creates the forward loop over `span`, repeating without end, with no crossfade.
     ///
     /// # Errors
     ///
@@ -80,6 +110,8 @@ impl Loop {
             start: span.start,
             end: span.end,
             crossfade: None,
+            loop_type: LoopType::Forward,
+            repeats: None,
         })
     }
 
@@ -89,8 +121,12 @@ impl Loop {
     ///
     /// # Errors
     ///
-    /// [`LoopError::CrossfadeLongerThanLoop`] when the crossfade is longer than the loop.
+    /// [`LoopError::CrossfadeLongerThanLoop`] when the crossfade is longer than the loop, and
+    /// [`LoopError::CrossfadeOnAlternating`] on an alternating one.
     pub fn with_crossfade(self, crossfade: Crossfade) -> Result<Self, LoopError> {
+        if self.loop_type == LoopType::Alternating {
+            return Err(LoopError::CrossfadeOnAlternating);
+        }
         let length = Samples::new(self.end.get() - self.start.get());
         let frames = Samples::new(crossfade.frames.get());
         if frames > length {
@@ -103,6 +139,45 @@ impl Loop {
             crossfade: Some(crossfade),
             ..self
         })
+    }
+
+    /// Returns this loop read in the order of `loop_type`.
+    ///
+    /// # Errors
+    ///
+    /// [`LoopError::CrossfadeOnAlternating`] when a crossfaded loop is made alternating.
+    pub fn with_type(self, loop_type: LoopType) -> Result<Self, LoopError> {
+        if loop_type == LoopType::Alternating && self.crossfade.is_some() {
+            return Err(LoopError::CrossfadeOnAlternating);
+        }
+        Ok(Self { loop_type, ..self })
+    }
+
+    /// Returns this loop repeating `repeats` times, after which the position goes on to the end
+    /// of the region.
+    ///
+    /// The repeats are on top of what the sample plays of the loop on its way into it: a forward
+    /// loop repeated 3 times is heard 4 times. A release ends a
+    /// [`LoopMode::UntilRelease`] loop before its repeats are done; it does not end a
+    /// [`LoopMode::Continuous`] one, which stops only when they are.
+    #[must_use]
+    pub fn with_repeats(self, repeats: NonZeroU32) -> Self {
+        Self {
+            repeats: Some(repeats),
+            ..self
+        }
+    }
+
+    /// The order the loop's frames are read in.
+    #[must_use]
+    pub fn loop_type(&self) -> LoopType {
+        self.loop_type
+    }
+
+    /// How many times the loop repeats, or `None` for a loop that repeats without end.
+    #[must_use]
+    pub fn repeats(&self) -> Option<NonZeroU32> {
+        self.repeats
     }
 
     /// The stored frames of the loop.
@@ -124,9 +199,10 @@ pub enum LoopMode {
     /// The region plays once.
     #[default]
     NoLoop,
-    /// The loop goes round for as long as the reader is read; a release does not end it.
+    /// The loop goes round for as long as the reader is read, or until its repeats are done; a
+    /// release does not end it.
     Continuous(Loop),
-    /// The loop goes round while the key is down. After [`release`](crate::SampleReader::release)
+    /// The loop goes round while the key is down and its repeats are not done. After [`release`](crate::SampleReader::release)
     /// the position passes the loop's end and plays on to the end of the region.
     UntilRelease(Loop),
 }
@@ -150,9 +226,9 @@ pub enum Direction {
 /// it.
 ///
 /// A loop must end at or before the region's end and after the region's start. It may start
-/// before the region does. A crossfade needs as many frames before the loop, in the direction of
-/// play, as it is long: set [`Direction::Reverse`] before a loop whose lead-in lies only after its
-/// stored end.
+/// before the region does. A crossfade needs as many frames as it is long beyond the loop, in the
+/// direction of play: before it for a forward loop, after it for a backward one. So set
+/// [`Direction::Reverse`] before a forward loop whose lead-in lies only after its stored end.
 ///
 /// # Examples
 ///
@@ -218,13 +294,14 @@ pub enum LayoutError {
         /// The region's start.
         start: Samples,
     },
-    /// The sample has fewer frames before the loop, in the direction of play, than the crossfade
-    /// blends in.
+    /// The sample has fewer frames beyond the loop, on the side the crossfade blends in from
+    /// (before it for a forward loop, after it for a backward one, in the direction of play), than
+    /// the crossfade is long.
     #[error("a crossfade of {crossfade} frames has a lead-in of {available}")]
     NoLeadIn {
         /// The crossfade asked for.
         crossfade: Samples,
-        /// The frames the sample has before the loop.
+        /// The frames the sample has on that side of the loop.
         available: Samples,
     },
 }
@@ -243,6 +320,8 @@ pub(crate) struct Path {
 pub(crate) struct PathLoop {
     pub(crate) start: usize,
     pub(crate) end: usize,
+    pub(crate) loop_type: LoopType,
+    pub(crate) repeats: Option<NonZeroU32>,
     pub(crate) crossfade: Option<Crossfade>,
     pub(crate) until_release: bool,
 }
@@ -358,9 +437,13 @@ impl SampleLayout {
                 });
             }
             if let Some(crossfade) = looped.crossfade {
-                let available = match self.direction {
-                    Direction::Forward => looped.start,
-                    Direction::Reverse => Samples::new(frames.get() - looped.end.get()),
+                let before = looped.start;
+                let after = Samples::new(frames.get() - looped.end.get());
+                let available = match (looped.loop_type, self.direction) {
+                    (LoopType::Backward, Direction::Forward) => after,
+                    (LoopType::Backward, Direction::Reverse) => before,
+                    (_, Direction::Forward) => before,
+                    (_, Direction::Reverse) => after,
                 };
                 let crossfade = Samples::new(crossfade.frames.get());
                 if crossfade > available {
@@ -392,6 +475,8 @@ impl SampleLayout {
             PathLoop {
                 start,
                 end,
+                loop_type: looped.loop_type,
+                repeats: looped.repeats,
                 crossfade: looped.crossfade,
                 until_release,
             }

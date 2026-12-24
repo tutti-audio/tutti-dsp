@@ -2,8 +2,8 @@ use tutti_buffers::{BlockMismatch, Float, I24, Planes, PlanesMut, Sample};
 use tutti_dsp_interpolation::{Modulation, cubic_hermite, lerp};
 use tutti_units::{ReadPosition, Real, SampleSpan, Samples};
 
-use crate::layout::Path;
-use crate::{BandLimit, ReadRate, SampleLayout};
+use crate::layout::{Path, PathLoop};
+use crate::{BandLimit, Direction, LayoutError, LoopType, ReadRate, SampleLayout};
 
 /// One frame of a read position, in its counts.
 const FRAME: u64 = 1 << ReadPosition::FRACTION_BITS;
@@ -72,6 +72,90 @@ pub enum ReadError {
     Block(#[from] BlockMismatch),
 }
 
+/// What a loop's positions are, in frames, and how it goes back to the sample.
+#[derive(Clone, Copy)]
+struct Cycle {
+    /// The path frame each pass starts from: the loop's start, or its last frame for the types
+    /// that turn round there.
+    anchor: i64,
+    /// The path frames of one pass.
+    period: i64,
+    /// The wraps a counted loop takes.
+    wraps: u64,
+    /// What a position past the loop's last pass is moved back by to lie on the sample.
+    shift: i64,
+    start: i64,
+    length: i64,
+    loop_type: LoopType,
+}
+
+impl Cycle {
+    fn new(looped: PathLoop) -> Self {
+        let (start, length) = (looped.start as i64, (looped.end - looped.start) as i64);
+        let (anchor, period) = match looped.loop_type {
+            LoopType::Forward => (start, length),
+            LoopType::Alternating => (start + length - 1, (2 * (length - 1)).max(1)),
+            LoopType::Backward => (start + length - 1, length),
+        };
+        let repeats = looped.repeats.map_or(u64::MAX, |n| u64::from(n.get()));
+        let (wraps, shift) = match looped.loop_type {
+            LoopType::Forward => (repeats, 0),
+            // The first pass is entered from the sample, not by a wrap.
+            _ if looped.repeats.is_some() => (repeats - 1, period),
+            _ => (repeats, period),
+        };
+        Self {
+            anchor,
+            period,
+            wraps,
+            shift,
+            start,
+            length,
+            loop_type: looped.loop_type,
+        }
+    }
+
+    /// The position where the pass wraps.
+    fn wrap(&self) -> i64 {
+        self.anchor + self.period
+    }
+
+    /// The stored path frame the loop plays at path frame `n`.
+    #[inline]
+    fn frame(&self, n: i64) -> i64 {
+        match self.loop_type {
+            LoopType::Forward => self.start + (n - self.start).rem_euclid(self.length),
+            LoopType::Backward => self.anchor - (n - self.anchor).rem_euclid(self.length),
+            LoopType::Alternating => {
+                let turn = (n - self.anchor).rem_euclid(self.period);
+                if turn < self.length {
+                    self.anchor - turn
+                } else {
+                    self.start + turn - (self.length - 1)
+                }
+            }
+        }
+    }
+
+    /// Whether the loop reads downward from path frame `n` to the next.
+    fn falls_at(&self, n: i64) -> bool {
+        match self.loop_type {
+            LoopType::Forward => false,
+            LoopType::Backward => true,
+            LoopType::Alternating => (n - self.anchor).rem_euclid(self.period) < self.length - 1,
+        }
+    }
+}
+
+/// How the positions of a reader map onto the sample: see [`Cycle`].
+#[derive(Clone, Copy)]
+struct Course {
+    cycle: Cycle,
+    /// From where the positions are the sample's again, moved back by the second number; `None`
+    /// while the loop goes round.
+    exit: Option<(i64, i64)>,
+}
+
 /// Where the key that started a sample is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Key {
@@ -92,10 +176,14 @@ enum Key {
 /// play, in counts of `2^-32` frames. A frame sounds while its position is below the region's end,
 /// or while the loop goes round; after that the output is silence.
 ///
-/// **Loops.** A hard loop `s..e` is read as the sequence that repeats `s..e` for ever, so the
-/// frames an interpolation reaches across the seam are the ones that play there, for every kernel.
-/// With a [`Crossfade`](crate::Crossfade), the last frames of each pass are two positions blended,
-/// this one and the one a loop length earlier, by the crossfade's gains.
+/// **Loops.** A hard loop is read as the sequence that plays there, each pass after the last, so
+/// the frames an interpolation reaches across a seam or a turn are the ones that sound on either
+/// side of it, for every kernel. With a [`Crossfade`](crate::Crossfade), the last frames of each
+/// pass are two positions blended, this one and the one that leads into the next pass, by the
+/// crossfade's gains. A counted loop's last pass has no blend: it goes on into the sample.
+///
+/// While an alternating or backward loop goes round, a position counts along its pass, past the
+/// loop's last frame; once it has left the loop it counts on the sample again.
 ///
 /// **Outside the sample** an interpolation reads silence.
 ///
@@ -137,30 +225,25 @@ pub struct SampleReader {
     position: u64,
     /// Whether the position is on the loop by having gone round.
     wrapped: bool,
+    /// The wraps the loop has taken.
+    wraps: u64,
+    /// Whether the loop is behind the position or has been given up before it was entered.
+    left: bool,
     key: Key,
 }
 
-/// The frames of one plane as an interpolation reaches them.
-struct Taps<'a, S> {
+/// The frames of one plane as an interpolation reaches them: `map` takes a path frame to the
+/// frame of the path that sounds there.
+struct Taps<'a, S, M> {
     plane: &'a [S],
     reverse: bool,
-    /// The loop's first and end frames.
-    span: (i64, i64),
-    /// Whether a frame at or past the loop's end is the loop's.
-    ahead: bool,
-    /// Whether a frame before the loop's start is the loop's.
-    behind: bool,
+    map: M,
 }
 
-impl<S: Sample> Taps<'_, S> {
+impl<S: Sample, M: Fn(i64) -> i64> Taps<'_, S, M> {
     #[inline]
     fn at<F: Float>(&self, frame: i64) -> F {
-        let (start, end) = self.span;
-        let frame = if (self.ahead && frame >= end) || (self.behind && frame < start) {
-            start + (frame - start).rem_euclid(end - start)
-        } else {
-            frame
-        };
+        let frame = (self.map)(frame);
         let len = self.plane.len() as i64;
         if frame < 0 || frame >= len {
             return F::ZERO;
@@ -217,6 +300,8 @@ impl SampleReader {
             path,
             position: path.start as u64 * FRAME,
             wrapped: false,
+            wraps: 0,
+            left: false,
             key: Key::Down,
         }
     }
@@ -228,22 +313,39 @@ impl SampleReader {
     }
 
     /// The playback position of the next frame.
+    ///
+    /// While an alternating or backward loop goes round it counts along the loop's pass.
     #[must_use]
     pub fn position(&self) -> ReadPosition {
-        ReadPosition::new(self.position)
+        match self.course().and_then(|course| course.exit) {
+            Some((from, shift)) if self.position >= from as u64 * FRAME => {
+                ReadPosition::new(self.position - shift as u64 * FRAME)
+            }
+            _ => ReadPosition::new(self.position),
+        }
     }
 
     /// Whether no further frame will sound.
     #[must_use]
     pub fn is_ended(&self) -> bool {
-        !self.is_looping() && self.position >= self.path.end as u64 * FRAME
+        let shift = match self.course() {
+            Some(Course { exit: None, .. }) => return false,
+            Some(Course {
+                exit: Some((_, shift)),
+                ..
+            }) => shift as u64,
+            None => 0,
+        };
+        self.position >= (self.path.end as u64 + shift) * FRAME
     }
 
     /// Releases the key, which ends the loop of a
     /// [`LoopMode::UntilRelease`](crate::LoopMode::UntilRelease) and nothing else.
     ///
-    /// The position passes the loop's end the next time it reaches it (SoundFont 2.04, section
-    /// 9.1.2). A release inside a crossfade lets that pass finish its blend and wrap, and the pass
+    /// A forward loop goes on until the position reaches its end, and then passes it (SoundFont
+    /// 2.04, section 9.1.2). An alternating or backward loop finishes its pass and then goes on
+    /// from the loop's end; released before the position has entered the loop, it never goes
+    /// round. A release inside a crossfade lets that pass finish its blend and wrap, and the pass
     /// after it goes through.
     pub fn release(&mut self) {
         let Some(looped) = self.path.looped else {
@@ -252,23 +354,88 @@ impl SampleReader {
         if !looped.until_release || self.key != Key::Down {
             return;
         }
-        let blending = looped.crossfade.is_some_and(|fade| {
-            let before = (looped.end - fade.frames.get() - 1) as u64 * FRAME;
-            self.position > before && self.position < looped.end as u64 * FRAME
-        });
-        self.key = if blending {
-            Key::LastPass
-        } else {
-            Key::Released
+        let cycle = Cycle::new(looped);
+        let blending = self.course().is_some_and(|course| course.exit.is_none())
+            && looped.crossfade.is_some_and(|fade| {
+                let before = (cycle.wrap() - fade.frames.get() as i64 - 1) as u64 * FRAME;
+                self.position > before && self.position < cycle.wrap() as u64 * FRAME
+            });
+        if blending {
+            self.key = Key::LastPass;
+            return;
+        }
+        self.key = Key::Released;
+        let entered = self.wrapped || self.position > cycle.anchor as u64 * FRAME;
+        if looped.loop_type != LoopType::Forward && !entered {
+            self.left = true;
+        }
+    }
+
+    /// Turns the read round while it sounds: the next frame is the one at the stored position the
+    /// reader is at, and the frames after it go the other way.
+    ///
+    /// The layout's [`Direction`] becomes the one that does so, and the region, the loop and its
+    /// crossfade apply to it as to a layout built with it. The wraps a counted loop has taken and a
+    /// release are kept. A position beyond the loop, in the new direction, plays on to the region's
+    /// end without going round.
+    ///
+    /// # Errors
+    ///
+    /// [`LayoutError::NoLeadIn`] when the loop's crossfade has no lead-in in the new direction. The
+    /// reader is then unchanged.
+    pub fn reverse(&mut self) -> Result<(), LayoutError> {
+        let whole = (self.position >> ReadPosition::FRACTION_BITS) as i64;
+        let fraction = (self.position % FRAME) as i64;
+        let (stored, falls) = match self.course() {
+            Some(course) => {
+                let Course { cycle, exit } = course;
+                let past = exit.filter(|&(from, _)| whole >= from);
+                match past {
+                    Some((_, shift)) => (whole - shift, false),
+                    None if whole >= cycle.anchor || self.wrapped => {
+                        (cycle.frame(whole), cycle.falls_at(whole))
+                    }
+                    None => (whole, false),
+                }
+            }
+            None => (whole, false),
         };
+        let last = (self.path.frames as i64 - 1) * FRAME as i64;
+        let stored = stored * FRAME as i64 + if falls { -fraction } else { fraction };
+        let mirror =
+            |position: i64, reverse: bool| if reverse { last - position } else { position };
+        let in_sample = mirror(stored, self.path.reverse).clamp(0, last);
+        // Reading upward in the sample turns to reading downward, and the reverse.
+        let upward = falls == self.path.reverse;
+        let direction = if upward {
+            Direction::Reverse
+        } else {
+            Direction::Forward
+        };
+        let layout = self.layout.with_direction(direction)?;
+        self.layout = layout;
+        self.path = layout.path();
+        self.position = mirror(in_sample, self.path.reverse) as u64;
+        self.wrapped = false;
+        if self.key == Key::LastPass {
+            self.key = Key::Released;
+        }
+        self.left = self.key == Key::Released
+            || self
+                .path
+                .looped
+                .is_some_and(|looped| self.position >= looped.end as u64 * FRAME);
+        Ok(())
     }
 
     /// Moves to `position`, a playback position counted as if the sample played straight on: while
-    /// the loop goes round, a position at or past the loop's end is folded onto the loop. It does
-    /// not undo a release.
+    /// the loop goes round, a position at or past a pass's end is folded onto the loop, and past
+    /// the last repeat of a counted loop the sample goes on. It does not undo a release.
     pub fn locate(&mut self, position: ReadPosition) {
         self.position = position.get();
         self.wrapped = false;
+        self.wraps = 0;
+        self.left = self.key == Key::Released;
         self.fold();
     }
 
@@ -333,9 +500,18 @@ impl SampleReader {
         })
     }
 
-    fn is_looping(&self) -> bool {
-        // Only a release of a loop that ends on one leaves the key `Released`.
-        self.path.looped.is_some() && self.key != Key::Released
+    /// The loop's cycle and where it lets go, or `None` with no loop.
+    #[inline]
+    fn course(&self) -> Option<Course> {
+        let cycle = Cycle::new(self.path.looped?);
+        let exit = if self.left {
+            Some((cycle.anchor, 0))
+        } else if self.key == Key::Released || self.wraps >= cycle.wraps {
+            Some((cycle.wrap(), cycle.shift))
+        } else {
+            None
+        };
+        Some(Course { cycle, exit })
     }
 
     /// The frame of `plane` at the position.
@@ -348,38 +524,54 @@ impl SampleReader {
     ) -> F {
         let whole = (self.position >> ReadPosition::FRACTION_BITS) as i64;
         let fraction = self.position % FRAME;
-        let looping = self.is_looping();
-        let mut taps = Taps {
-            plane,
-            reverse: self.path.reverse,
-            span: (0, 1),
-            ahead: false,
-            behind: false,
-        };
-        let Some(looped) = self.path.looped else {
+        let reverse = self.path.reverse;
+        let (Some(looped), Some(Course { cycle, exit })) = (self.path.looped, self.course()) else {
+            let taps = Taps {
+                plane,
+                reverse,
+                map: |n| n,
+            };
             return taps.interpolate(interpolation, whole, fraction, rate);
         };
-        taps.span = (looped.start as i64, looped.end as i64);
-        taps.ahead = looping;
-        // What played before a hard loop's start, once round, is the loop's end. Before a
-        // crossfaded one it is the lead-in, which the sample holds there.
-        taps.behind = self.wrapped && looped.crossfade.is_none() && whole >= looped.start as i64;
+        // What played before a pass's first frame, once round, is the pass before. Before a
+        // crossfaded one it is the lead-in, which the sample has there.
+        let behind = self.wrapped && whole >= cycle.anchor;
+        let crossfaded = looped.crossfade.is_some();
+        let mirrored = looped.loop_type == LoopType::Backward;
+        let taps = Taps {
+            plane,
+            reverse,
+            map: |n| match exit {
+                Some((from, shift)) if n >= from => n - shift,
+                _ if n >= cycle.anchor || (behind && !crossfaded) => cycle.frame(n),
+                _ if behind && mirrored => 2 * cycle.anchor - n,
+                _ => n,
+            },
+        };
         let value = taps.interpolate(interpolation, whole, fraction, rate);
 
-        let Some(fade) = looped.crossfade.filter(|_| looping) else {
+        let Some(fade) = looped.crossfade.filter(|_| exit.is_none()) else {
             return value;
         };
         let length = fade.frames.get();
-        let before = (looped.end - length - 1) as u64 * FRAME;
+        let before = (cycle.wrap() - length as i64 - 1) as u64 * FRAME;
         if self.position <= before {
             return value;
         }
         let progress = (self.position - before) as f64 / FRAME as f64 / (length + 1) as f64;
         let (out, incoming) = fade.law.gains_at::<F>(progress);
-        taps.ahead = false;
-        taps.behind = false;
-        let earlier = whole - (looped.end - looped.start) as i64;
-        out * value + incoming * taps.interpolate(interpolation, earlier, fraction, rate)
+        let lead_in = Taps {
+            plane,
+            reverse,
+            map: |n| {
+                if mirrored {
+                    2 * cycle.anchor + cycle.period - n
+                } else {
+                    n - cycle.period
+                }
+            },
+        };
+        out * value + incoming * lead_in.interpolate(interpolation, whole, fraction, rate)
     }
 
     fn advance(&mut self, rate: ReadRate) {
@@ -390,17 +582,19 @@ impl SampleReader {
         }
     }
 
-    /// Puts a position at or past the end of a loop that goes round back onto it, and says whether
-    /// it did.
+    /// Puts a position at or past the end of a pass that wraps back onto the loop, and says
+    /// whether it did.
     fn fold(&mut self) -> bool {
-        let Some(looped) = self.path.looped else {
+        let Some(Course { cycle, exit: None }) = self.course() else {
             return false;
         };
-        let (start, end) = (looped.start as u64 * FRAME, looped.end as u64 * FRAME);
-        if !self.is_looping() || self.position < end {
+        let (anchor, period) = (cycle.anchor as u64 * FRAME, cycle.period as u64 * FRAME);
+        if self.position < anchor + period {
             return false;
         }
-        self.position = start + (self.position - start) % (end - start);
+        let wraps = ((self.position - anchor) / period).min(cycle.wraps - self.wraps);
+        self.position -= wraps * period;
+        self.wraps = self.wraps.saturating_add(wraps);
         self.wrapped = true;
         true
     }

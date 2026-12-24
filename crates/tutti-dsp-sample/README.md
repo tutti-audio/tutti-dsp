@@ -5,7 +5,7 @@
 
 Reading a stored sample at a fractional position that moves by a rate, and looping it: the read of a sampler or a wavetable voice (J. O. Smith, *Digital Audio Resampling*; the loop points and sample modes of SoundFont 2.04).
 
-A `SampleLayout` says which part of a sample plays and how: a region, a `LoopMode` (none, continuous, or until the release, with or without a crossfade) and a direction. A layout that does not fit its sample is refused when it is built. A `SampleReader` is a position on a layout: it reads a view of the sample (float, `i16`, `I24` or `i32`) into a block, at a `ReadRate` and a per-frame offset of it, by linear, cubic or windowed-sinc interpolation (`BandLimit`). It does not do voices, envelopes, gain, channel mapping, transport or streaming.
+A `SampleLayout` says which part of a sample plays and how: a region, a `LoopMode` (none, continuous, or until the release) and a direction. A loop is forward, alternating or backward (the loop types of the RIFF `smpl` chunk), may repeat a set number of times and then go on to the end, and may crossfade. A layout that does not fit its sample is refused when it is built. A `SampleReader` is a position on a layout, and can be turned round while it sounds: it reads a view of the sample (float, `i16`, `I24` or `i32`) into a block, at a `ReadRate` and a per-frame offset of it, by linear, cubic or windowed-sinc interpolation (`BandLimit`). It does not do voices, envelopes, gain, channel mapping, transport or streaming.
 
 ```rust
 use tutti_buffers::{Planes, PlanesMut};
