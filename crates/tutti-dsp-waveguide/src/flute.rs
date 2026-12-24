@@ -490,3 +490,6 @@ impl<F: Real> Flute<F> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod acoustic_tests;
