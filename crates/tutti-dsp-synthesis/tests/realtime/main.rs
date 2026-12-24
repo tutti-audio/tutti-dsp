@@ -8,6 +8,7 @@ use assert_no_alloc::AllocDisabler;
 static ALLOC: AllocDisabler = AllocDisabler;
 
 mod additive;
+mod click;
 mod envelope;
 mod fm;
 mod fof;

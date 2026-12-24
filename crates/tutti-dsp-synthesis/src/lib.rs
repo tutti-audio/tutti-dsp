@@ -1,5 +1,5 @@
 //! Sound synthesis: a bank of sine partials, phase-modulation voices, a band-limited wavetable
-//! oscillator, a granular engine and the multi-stage envelope.
+//! oscillator, a granular engine, the multi-stage envelope and a metronome's click.
 //!
 //! - [`AdditiveBank`] is additive synthesis (Julius O. Smith, *Spectral Audio Signal Processing*,
 //!   "Additive Synthesis"): [`Partial`]s, each a sine at a ratio of the played frequency and at an
@@ -27,6 +27,8 @@
 //!   [`tutti_dsp_interpolation::Law`]), whose [`EnvelopeLeg`] of a stage is the closed form and the per-frame step a
 //!   vector of voices reads. It runs from a per-frame gate and trigger with an offset signal for each
 //!   stage control ([`EnvelopeSignals`]) and takes a new design while a stage moves without a jump.
+//! - [`Click`] is a metronome's click: a short sine burst under a linear attack and release, in the
+//!   tone of an accent or of a normal beat ([`ClickControls`]), started at any frame.
 //!
 //! With the `fft` feature, which makes the crate `std` because the FFT is, `Wavetable` and
 //! `WavetableOscillator` play single-cycle waveforms band-limited at every pitch: a table is built
@@ -50,7 +52,7 @@
 //! # Features
 //!
 //! - `fft` (off by default): `Wavetable` and `WavetableOscillator`: building a table runs a real FFT per frame. The FFT needs `std`, so the feature makes the crate `std`.
-//! - `serde` (off by default): `Serialize` and `Deserialize` of the designs and controls of the synthesizers (the partials, the operator algorithm and patch, the modes, the envelope stages, the formants and the grain, Vosim and FOF settings) with their range-checked values. It enables no `std`.
+//! - `serde` (off by default): `Serialize` and `Deserialize` of the designs and controls of the synthesizers (the partials, the operator algorithm and patch, the modes, the envelope stages, the formants, the click's tones and envelope and the grain, Vosim and FOF settings) with their range-checked values. It enables no `std`.
 //!
 //! # Examples
 //!
@@ -90,6 +92,7 @@
 extern crate alloc;
 
 mod additive;
+mod click;
 mod driven;
 mod envelope;
 mod fm;
@@ -107,6 +110,7 @@ mod wavetable;
 pub use additive::{
     AdditiveBank, AdditiveControls, HarmonicSeries, MAX_PARTIALS, Partial, PartialCount, Partials,
 };
+pub use click::{Click, ClickControls, ClickKind, ClickTone};
 pub use envelope::{
     Envelope, EnvelopeCurve, EnvelopeDesign, EnvelopeLeg, EnvelopePace, EnvelopeSignals,
     EnvelopeStage, EnvelopeStages, EnvelopeStep,

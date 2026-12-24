@@ -7,10 +7,11 @@ use tutti_units::{
 };
 
 use crate::{
-    AdditiveControls, Algorithm, EnvelopeCurve, EnvelopePace, EnvelopeStages, FmControls, FmPatch,
-    FofControls, Formant, Formants, GrainSettings, HarmonicSeries, MaxGrains, ModalControls, Mode,
-    ModeCount, Modes, Operator, OperatorCount, OperatorFrequency, OperatorSpec, Partial,
-    PartialCount, Partials, PulseCount, Route, Voice, VosimControls, Vowel,
+    AdditiveControls, Algorithm, ClickControls, ClickKind, EnvelopeCurve, EnvelopePace,
+    EnvelopeStages, FmControls, FmPatch, FofControls, Formant, Formants, GrainSettings,
+    HarmonicSeries, MaxGrains, ModalControls, Mode, ModeCount, Modes, Operator, OperatorCount,
+    OperatorFrequency, OperatorSpec, Partial, PartialCount, Partials, PulseCount, Route, Voice,
+    VosimControls, Vowel,
 };
 
 fn round_trip<T>(value: &T) -> T
@@ -379,6 +380,20 @@ fn an_envelope_curve_refuses_a_depth_that_is_no_fall() {
     assert!(with("0.5", "48.0").is_ok());
     assert!(with("1.5", "48.0").is_err());
     assert!(with("0.5", "0.0").is_err());
+}
+
+#[test]
+fn a_clicks_controls_round_trip() {
+    let mut controls = ClickControls::DEFAULT;
+    controls.accent.frequency = Hz::new(2_500.0);
+    controls.normal.level = Gain::new(0.25);
+    controls.attack = Seconds::new(0.002);
+    controls.release = Seconds::new(0.004);
+    controls.length = Seconds::new(0.05);
+    assert_eq!(round_trip(&controls), controls);
+    for kind in [ClickKind::Accent, ClickKind::Normal] {
+        assert_eq!(round_trip(&kind), kind);
+    }
 }
 
 #[test]
