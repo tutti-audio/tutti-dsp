@@ -662,7 +662,7 @@ fn the_reading_is_done_far_sooner_than_the_ceiling() {
     );
 
     // The bridge's loss is part of the strings' times, so the ceiling, which counts the strings'
-    // own, is near the ring.
+    // own, is only a few times this reading.
     let mut s = struck(StringCount::One, None, 262.0);
     strike(&mut s, 2.0, 0);
     assert_done_sooner(

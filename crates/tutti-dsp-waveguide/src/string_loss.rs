@@ -67,19 +67,20 @@ pub enum StringLoss {
     /// controls' `decay` is the T60 at the fundamental (`None` for no limit there) and `high` is the
     /// T60 at a higher frequency. The controls' `decay` is not the T60 at 0 Hz here.
     ///
-    /// A partial at `f` loses `-ln |H(f)|` once a trip, and a trip takes the loop's group delay at
-    /// `f` (V. Valimaki, J. Huopaniemi, M. Karjalainen and Z. Janosy, "Physical modeling of plucked
-    /// string instruments with application to real-time sound synthesis", JAES 44, 1996, on the loop
-    /// filter's gain and the decay it makes; B. Bank and V. Valimaki, "Robust loss filter design for
-    /// digital waveguide synthesis of string tones", IEEE Signal Processing Letters 10, 2003, on
-    /// designing it from decay times). So the filter is designed to the gain
-    /// `10^(-3 tau(f) / (T60 fs))` at each of the two frequencies, `tau(f)` the group delay of the
-    /// loop with its dispersion and tuning all-passes, which is shorter than a period for a stiff
-    /// string's upper partials. For a one-pole `1 / |H(w)|^2 = (1 + p s) / k^2` with
-    /// `s = 4 sin^2(w / 2)` and `p = b / (1 - b)^2`, so the two gains give `p` and `k` in closed form.
-    /// Between and beyond the two points the decay rate goes near `c1 + c3 w^2`, the loss of a stiff
-    /// string (A. Chaigne and A. Askenfelt, "Numerical simulations of piano strings. I", JASA 95,
-    /// 1994).
+    /// A partial at `f` loses `-ln |H(f)|` once a trip. B. Bank and V. Valimaki give the gain a
+    /// decay time asks of the loop filter as `g = e^(-1 / (f0 tau))`, `tau` the time constant and
+    /// `1 / f0` the trip ("Robust loss filter design for digital waveguide synthesis of string
+    /// tones", IEEE Signal Processing Letters 10, 2003, section III). Here the trip is the group
+    /// delay `tau_g(f)` of the loop with its dispersion and tuning all-passes, which is the period
+    /// for an ideal string and shorter at a stiff string's upper partials, and the time is a T60:
+    /// the filter is designed to the gain `10^(-3 tau_g(f) / (T60 fs))` at each of the two
+    /// frequencies. For a one-pole `1 / |H(w)|^2 = (1 + p s) / k^2` with `s = 4 sin^2(w / 2)` and
+    /// `p = b / (1 - b)^2`, which is linear in `1 / k^2` and `p / k^2`, so two gains give `p` and
+    /// `k` in closed form. (The published one-pole designs fit the decay times of many partials by
+    /// regression: B. Bank, "Physics-based sound synthesis of the piano", Helsinki University of
+    /// Technology Report 54, 2000, section 6.3.3.) Between and beyond the two points the decay rate
+    /// goes near `c1 + c3 w^2`, `c1 = f0 (1 - k)` and `c3 = f0 b / (2 (1 - b)^2)` for a `k` near 1
+    /// and a small `b` (the same report, appendix A.1, equation A.6, whose `a1` is `-b`).
     ///
     /// The filter never gains, and 0 Hz loses a trip at least half of what the fundamental does: its
     /// `k` is at most the square root of the fundamental's gain. Where the two times would need

@@ -5,7 +5,7 @@ use tutti_dsp_fixtures::{dtft_magnitude, noise};
 use tutti_test_support::range_contract::{RangeContract, check_range_contract};
 
 use super::*;
-use crate::hammer::tests::energy as hammer_energy;
+use crate::hammer::tests::{energy as hammer_energy, force};
 use crate::hammer::{FeltExponent, FeltHysteresis, FeltStiffness, HammerMass};
 use crate::testing::{cents, peak_near};
 use crate::waveguide_string::tests::wave_energy;
@@ -242,6 +242,81 @@ fn every_note_of_a_piano_has_an_end() {
         let s = note_with(StringCount::Three, 4_200.0, &c);
         let tail = s.tail(Db::new(-60.0)).samples();
         assert!(tail.is_some(), "{midi}");
+    }
+}
+
+/// Over the note's controls the ceiling errs long and never short: after a unit force on the
+/// strings, what the note puts out past [`tail`](StruckString::tail) sums to no more than the
+/// floor. After a blow the ring is over within the ceiling, and within the reading of the strings
+/// as the hammer leaves them ([`tail_now`](StruckString::tail_now)). That reading is a figure of its
+/// own and can be far longer than the ceiling for a high stiff note.
+#[test]
+fn the_ceiling_is_never_short_whatever_the_controls() {
+    let floor = Db::new(-40.0);
+    let draw = noise(4_000, 33);
+    let mut i = 0;
+    let mut next = |lo: f64, hi: f64| {
+        i += 1;
+        lo + (hi - lo) * 0.5 * (draw[i % draw.len()] + 1.0)
+    };
+    for case in 0..18 {
+        let count = [StringCount::One, StringCount::Two, StringCount::Three][case % 3];
+        let (highest, lo, hi) = if case % 6 == 5 {
+            (4_200.0, 1_000.0, 4_200.0)
+        } else {
+            (1_000.0, 60.0, 1_000.0)
+        };
+        let c = StruckControls {
+            frequency: Hz::new(next(lo, hi)),
+            inharmonicity: Inharmonicity::new(if case % 2 == 0 { 0.0 } else { next(1e-5, 0.01) })
+                .unwrap(),
+            detune: [
+                Cents::new(next(-20.0, 20.0)),
+                Cents::new(next(-20.0, 20.0)),
+                Cents::new(next(-20.0, 20.0)),
+            ],
+            impedance: StringImpedance::new(10f64.powf(next(-1.0, 1.0))).unwrap(),
+            decay: ringing(next(0.05, 1.0), next(0.02, 1.0)),
+            strike: StrikePosition::new(next(0.0625, 0.5)).unwrap(),
+            coupling: BridgeCoupling::new(next(0.0, 0.1)).unwrap(),
+        };
+        let mut s = note_with(count, highest, &c);
+        let ceiling = s.tail(floor).samples().unwrap().get();
+        let share = s.share;
+        s.strings.iter_mut().flatten().for_each(|t| t.inject(share));
+        let y = render(&mut s, ceiling + 12_000);
+        let past: f64 = y[ceiling + 1..].iter().map(|v| v.abs()).sum();
+        let level = floor.to_amplitude().get();
+        assert!(past <= level, "{case} {c:?}: {past} past {ceiling}");
+
+        s.reset();
+        s.strike(&HammerControls::DEFAULT, speed(next(0.5, 8.0)));
+        let mut most = 0.0f64;
+        while !s.hammer.is_free() {
+            s.tick();
+            most = most.max(force(&s.hammer));
+        }
+        let level = Amplitude::new(level * most).unwrap();
+        let reading = s.tail_now(level);
+        let y = render(&mut s, ceiling + 12_000);
+        let ring = y
+            .iter()
+            .rposition(|v| v.abs() > level.get())
+            .map_or(0, |n| n + 1);
+        assert!(ring > 0, "{case}: the blow is under the level");
+        assert!(
+            ring <= ceiling,
+            "{case} {c:?}: a ring to {ring}, past {ceiling}"
+        );
+        match reading {
+            Tail::Finite(n) => {
+                assert!(
+                    ring <= n.get(),
+                    "{case} {c:?}: a ring to {ring}, read as {n:?}"
+                );
+            }
+            other => assert_eq!(other, Tail::Unbounded, "{case} {c:?}"),
+        }
     }
 }
 

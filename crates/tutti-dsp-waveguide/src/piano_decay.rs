@@ -21,9 +21,11 @@ use crate::string_loss::DecayPoint;
 /// vibration", JASA 114, 2003, eq. 37a).
 ///
 /// **At `max(4 kHz, 2 f0)`**, the rate of the fundamental plus `b3 (w^2 - w0^2)`: the loss that
-/// rises with frequency, `b3 = b2 / c^2`, `b2` and the wave speed `c` of the strings C2, C4 and C7
-/// from Table I of Bensa et al. (`b3` = 2.9e-9, 2.5e-9 and 1.2e-8 s), its logarithm taken in a
-/// straight line in the key and flat outside C2 to C7.
+/// rises with frequency. Bensa et al. give a mode of wave number `beta` the rate `b1 + b2 beta^2`
+/// (equation 8); with `beta = w / c`, the stiffness's part of the wave number left out, that is
+/// `b3 = b2 / c^2`. `b2` and the wave speed `c` are those of the strings C2, C4 and C7 in their
+/// Table I (`b3` = 2.9e-9, 2.5e-9 and 1.2e-8 s), its logarithm taken in a straight line in the key
+/// and flat outside C2 to C7.
 ///
 /// ```
 /// use tutti_dsp_waveguide::StringDecay;
