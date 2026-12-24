@@ -1,6 +1,9 @@
 //! The way down from the rate of a bowed string's loop to the sample rate: the half-bands of
 //! `tutti-dsp-fir`, run a frame at a time.
 
+use alloc::boxed::Box;
+use alloc::vec;
+
 use tutti_buffers::{ChannelCount, Float, MaxBlock, PlanesMut};
 use tutti_dsp_fir::{Oversampler, Oversampling, OversamplingFactor};
 use tutti_units::{Amplitude, Db, Latency, SampleRate, Samples, Tail};
@@ -28,6 +31,10 @@ pub(crate) struct Decimator<F: Float> {
     quiet: usize,
     /// The frames of silence that leave every delay line zero.
     flush: usize,
+    /// The peak of the higher-rate frames of each of the last `flush` output frames, the oldest at
+    /// `oldest`: no word in the half-bands or the padding comes from before them.
+    peaks: Box<[f64]>,
+    oldest: usize,
 }
 
 impl<F: Float> Decimator<F> {
@@ -54,6 +61,8 @@ impl<F: Float> Decimator<F> {
             gain: Db::new(0.0),
             quiet: 0,
             flush: 2 * frames + 2,
+            peaks: vec![0.0; 2 * frames + 2].into_boxed_slice(),
+            oldest: 0,
         };
         // An impulse at each phase of an output frame meets every tap of the response once.
         let mut sum = 0.0;
@@ -108,13 +117,17 @@ impl<F: Float> Decimator<F> {
         }
     }
 
-    /// One frame of the output from `factor` calls of `step`, each a frame at the higher rate.
-    /// The tail of the output, from now, of a loop whose own, from now and to the floor less
-    /// [`gain`](Self::gain), is `source`: past the loop's the half-bands run on until every frame
-    /// they hold is one from after it.
-    pub(crate) fn drained_tail(&self, source: Tail) -> Tail {
+    /// The tail of the output, from now, of a loop whose own, from now and to `level` (the floor
+    /// less [`gain`](Self::gain), [`level_of_loop`](Self::level_of_loop)), is `source`.
+    ///
+    /// The output is a finite sum over the higher-rate frames the half-bands hold and those still
+    /// to come, and `gain` is the sum of the magnitudes of its weights. So where the loop stays
+    /// under `level` and every frame they hold is under it too, the output stays under the floor from
+    /// now. Otherwise the half-bands run on, past the loop's figure, until every frame they hold is
+    /// one from after it.
+    pub(crate) fn drained_tail(&self, source: Tail, level: Amplitude) -> Tail {
         match source {
-            Tail::None if self.is_at_rest() => Tail::None,
+            Tail::None if self.holds_under(level) => Tail::None,
             Tail::None => Tail::Finite(Samples::new(self.flush)),
             Tail::Finite(frames) => Tail::Finite(Samples::new(
                 frames
@@ -126,10 +139,17 @@ impl<F: Float> Decimator<F> {
         }
     }
 
+    /// Whether no higher-rate frame the half-bands hold is above `level`. False for a NaN.
+    fn holds_under(&self, level: Amplitude) -> bool {
+        self.peaks.iter().all(|&peak| peak <= level.get())
+    }
+
+    /// One frame of the output from `factor` calls of `step`, each a frame at the higher rate.
     #[inline]
     pub(crate) fn tick(&mut self, mut step: impl FnMut() -> F) -> F {
         let one = Samples::new(1);
         let mut zero = true;
+        let mut peak = 0.0_f64;
         {
             let mut high = self
                 .oversampler
@@ -138,6 +158,11 @@ impl<F: Float> Decimator<F> {
             for y in high.plane_mut(0) {
                 let mut x = step();
                 zero &= x == F::ZERO;
+                let magnitude = Into::<f64>::into(x).abs();
+                // A NaN stays, so that no level is ever over it.
+                if magnitude > peak || magnitude.is_nan() {
+                    peak = magnitude;
+                }
                 if self.pad > 0 {
                     core::mem::swap(&mut x, &mut self.line[self.at]);
                     self.at = (self.at + 1) % self.pad;
@@ -145,6 +170,8 @@ impl<F: Float> Decimator<F> {
                 *y = x;
             }
         }
+        self.peaks[self.oldest] = peak;
+        self.oldest = (self.oldest + 1) % self.flush;
         self.quiet = if zero {
             (self.quiet + 1).min(self.flush)
         } else {
@@ -167,6 +194,8 @@ impl<F: Float> Decimator<F> {
         self.line = [F::ZERO; MOST];
         self.at = 0;
         self.quiet = self.flush;
+        self.peaks.fill(0.0);
+        self.oldest = 0;
     }
 }
 

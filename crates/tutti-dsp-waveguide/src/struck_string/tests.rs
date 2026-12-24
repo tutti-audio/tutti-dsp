@@ -247,9 +247,9 @@ fn every_note_of_a_piano_has_an_end() {
 
 /// Over the note's controls the ceiling errs long and never short: after a unit force on the
 /// strings, what the note puts out past [`tail`](StruckString::tail) sums to no more than the
-/// floor. After a blow the ring is over within the ceiling, and within the reading of the strings
-/// as the hammer leaves them ([`tail_now`](StruckString::tail_now)). That reading is a figure of its
-/// own and can be far longer than the ceiling for a high stiff note.
+/// floor. After a blow the ring is over within the ceiling and within the reading of the strings as
+/// the hammer leaves them ([`tail_now`](StruckString::tail_now)); no reading is above the ceiling,
+/// and the note reads its end by it.
 #[test]
 fn the_ceiling_is_never_short_whatever_the_controls() {
     let floor = Db::new(-40.0);
@@ -259,14 +259,30 @@ fn the_ceiling_is_never_short_whatever_the_controls() {
         i += 1;
         lo + (hi - lo) * 0.5 * (draw[i % draw.len()] + 1.0)
     };
-    for case in 0..18 {
+    // A high stiff note, oversampled: its strings fall under the level long before the half-bands
+    // above them hold exact zeros.
+    let high = StruckControls {
+        frequency: Hz::new(3_070.45),
+        inharmonicity: Inharmonicity::new(0.009_2).unwrap(),
+        detune: [Cents::new(8.86), Cents::new(-10.09), Cents::new(-19.04)],
+        impedance: StringImpedance::new(0.948).unwrap(),
+        decay: ringing(0.136, 0.143),
+        strike: StrikePosition::new(0.15).unwrap(),
+        coupling: BridgeCoupling::new(0.036).unwrap(),
+    };
+    for case in 0..19 {
         let count = [StringCount::One, StringCount::Two, StringCount::Three][case % 3];
+        let count = if case == 18 {
+            StringCount::Three
+        } else {
+            count
+        };
         let (highest, lo, hi) = if case % 6 == 5 {
             (4_200.0, 1_000.0, 4_200.0)
         } else {
             (1_000.0, 60.0, 1_000.0)
         };
-        let c = StruckControls {
+        let drawn = StruckControls {
             frequency: Hz::new(next(lo, hi)),
             inharmonicity: Inharmonicity::new(if case % 2 == 0 { 0.0 } else { next(1e-5, 0.01) })
                 .unwrap(),
@@ -279,6 +295,11 @@ fn the_ceiling_is_never_short_whatever_the_controls() {
             decay: ringing(next(0.05, 1.0), next(0.02, 1.0)),
             strike: StrikePosition::new(next(0.0625, 0.5)).unwrap(),
             coupling: BridgeCoupling::new(next(0.0, 0.1)).unwrap(),
+        };
+        let (highest, c) = if case == 18 {
+            (4_200.0, high)
+        } else {
+            (highest, drawn)
         };
         let mut s = note_with(count, highest, &c);
         let ceiling = s.tail(floor).samples().unwrap().get();
@@ -298,7 +319,29 @@ fn the_ceiling_is_never_short_whatever_the_controls() {
         }
         let level = Amplitude::new(level * most).unwrap();
         let reading = s.tail_now(level);
-        let y = render(&mut s, ceiling + 12_000);
+        // The reading once a block, and the frame the note first reads its end.
+        let mut end = None;
+        let y: Vec<f64> = (0..ceiling + 12_000)
+            .map(|frame| {
+                if frame % 64 == 0 {
+                    match s.tail_now(level) {
+                        Tail::None => {
+                            end.get_or_insert(frame);
+                        }
+                        Tail::Finite(n) => assert!(
+                            n.get() <= ceiling,
+                            "{case} {c:?}: read {n:?} at {frame}, past {ceiling}"
+                        ),
+                        other => panic!("{case} {c:?}: read {other:?} at {frame}"),
+                    }
+                }
+                s.tick()
+            })
+            .collect();
+        assert!(
+            end.is_some_and(|end| end <= ceiling),
+            "{case} {c:?}: read its end at {end:?}, past {ceiling}"
+        );
         let ring = y
             .iter()
             .rposition(|v| v.abs() > level.get())

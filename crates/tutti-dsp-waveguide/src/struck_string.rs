@@ -629,7 +629,7 @@ impl<F: Float> StruckString<F> {
         let tail = self.stored().tail(level_of_loop);
         self.decimator
             .as_ref()
-            .map_or(tail, |d| d.drained_tail(tail))
+            .map_or(tail, |d| d.drained_tail(tail, level_of_loop))
     }
 
     /// What the strings hold, for [`tail_now`](Self::tail_now).

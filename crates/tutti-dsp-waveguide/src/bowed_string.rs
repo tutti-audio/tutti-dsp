@@ -540,7 +540,7 @@ impl<F: Float> BowedString<F> {
         let tail = self.stored().tail(level_of_loop);
         self.decimator
             .as_ref()
-            .map_or(tail, |d| d.drained_tail(tail))
+            .map_or(tail, |d| d.drained_tail(tail, level_of_loop))
     }
 
     /// What the string holds, for [`tail_now`](Self::tail_now), under the bow as it is.

@@ -155,7 +155,7 @@ fn a_drained_tail_covers_what_the_half_bands_still_hold() {
                 0 => Tail::None,
                 _ => Tail::Finite(Samples::new(source)),
             };
-            let now = d.drained_tail(loop_tail);
+            let now = d.drained_tail(loop_tail, Amplitude::new(0.0).unwrap());
             let y = run(
                 &mut d.clone(),
                 4_800,
@@ -165,5 +165,30 @@ fn a_drained_tail_covers_what_the_half_bands_still_hold() {
             let frames = now.samples().expect("a finite tail").get();
             assert!(ring < frames, "{factor:?}, {source}: {ring} past {frames}");
         }
+    }
+}
+
+/// Where the loop is under the level for ever, the half-bands' tail is over as soon as nothing they
+/// hold is above it: they need not hold exact zeros, which a ring that only falls takes far longer
+/// to give.
+#[test]
+fn a_tail_ends_once_the_half_bands_hold_nothing_above_the_level() {
+    let level = Amplitude::new(1e-3).unwrap();
+    for factor in FACTORS {
+        let mut d = Decimator::<f64>::new(factor);
+        run(&mut d, 960, |_| 0.5);
+        assert_ne!(d.drained_tail(Tail::None, level), Tail::None, "{factor:?}");
+        let mut frames = 0;
+        while d.drained_tail(Tail::None, level) != Tail::None {
+            let y = run(&mut d, 1, |_| 1e-4);
+            assert!(y[0].abs() <= 0.5 * d.gain().to_amplitude().get());
+            frames += 1;
+            assert!(frames < 1_000, "{factor:?}");
+        }
+        // From here on the output is under the gain times the level.
+        let y = run(&mut d, 200, |_| 1e-3);
+        let most = d.gain().to_amplitude().get() * level.get();
+        assert!(y.iter().all(|&v| v.abs() <= most), "{factor:?}");
+        assert!(!d.is_at_rest());
     }
 }
