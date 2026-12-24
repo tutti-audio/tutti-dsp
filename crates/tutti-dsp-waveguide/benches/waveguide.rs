@@ -1,6 +1,7 @@
 //! The per-sample cost of the strings and the clarinet: one block of 512 frames at `f32` and `f64`, a
 //! Karplus-Strong string and a waveguide string at 220 Hz and 48 kHz, ringing on a noise burst, a
-//! bowed string at a steady bow (at the sample rate and oversampled 2, 4 and 8 times) and a clarinet at a steady blow.
+//! bowed string at a steady bow (at the sample rate and oversampled 2, 4 and 8 times), and a clarinet and a
+//! brass at a steady blow.
 
 use std::hint::black_box;
 
@@ -8,8 +9,8 @@ use criterion::{Criterion, criterion_group, criterion_main};
 use tutti_buffers::Float;
 use tutti_dsp_fir::OversamplingFactor;
 use tutti_dsp_waveguide::{
-    BowedControls, BowedString, Clarinet, ClarinetControls, HighestPitch, KarplusStrong,
-    KarplusStrongControls, LowestPitch, WaveguideControls, WaveguideString,
+    BowedControls, BowedString, Brass, BrassControls, Clarinet, ClarinetControls, HighestPitch,
+    KarplusStrong, KarplusStrongControls, LowestPitch, WaveguideControls, WaveguideString,
 };
 use tutti_units::{Hz, Normalized, SampleRate};
 
@@ -70,6 +71,17 @@ fn bench_strings<F: Float>(c: &mut Criterion, name: &str) {
             let mut sum = F::ZERO;
             for _ in 0..FRAMES {
                 sum += clarinet.tick(black_box(F::from_design(0.7)));
+            }
+            sum
+        });
+    });
+    let mut brass = Brass::<F>::new(LowestPitch::DEFAULT, rate);
+    brass.retarget(&BrassControls::DEFAULT);
+    group.bench_function("brass", |b| {
+        b.iter(|| {
+            let mut sum = F::ZERO;
+            for _ in 0..FRAMES {
+                sum += brass.tick(black_box(F::from_design(0.5)));
             }
             sum
         });

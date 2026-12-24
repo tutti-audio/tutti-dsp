@@ -4,9 +4,9 @@ use serde::Deserialize;
 use tutti_units::{Hz, Normalized, Seconds};
 
 use crate::{
-    BowTable, BowedControls, CaptureVelocity, ClarinetControls, DecayStretch, DynamicsBandwidth,
-    FluteControls, HighestPitch, Inharmonicity, JetRatio, KarplusStrongControls, LowestPitch,
-    ReedClosure, ReedSlope, ReedTable, ReflectionPole, WaveguideControls,
+    BowTable, BowedControls, BrassControls, CaptureVelocity, ClarinetControls, DecayStretch,
+    DynamicsBandwidth, FluteControls, HighestPitch, Inharmonicity, JetRatio, KarplusStrongControls,
+    LipDamping, LowestPitch, ReedClosure, ReedSlope, ReedTable, ReflectionPole, WaveguideControls,
 };
 
 fn round_trip<T>(value: &T) -> T
@@ -196,4 +196,28 @@ fn the_bow_and_reed_tables_round_trip_and_refuse_a_corner_outside_the_range() {
     assert_eq!(round_trip(&ReedTable::DEFAULT), ReedTable::DEFAULT);
     assert!(refused::<ReedTable>(r#"{"closure":2.0,"slope":1.0}"#));
     assert!(refused::<ReedTable>(r#"{"closure":0.5,"slope":-1.0}"#));
+}
+
+#[test]
+fn the_brass_controls_round_trip_and_refuse_a_damping_outside_its_range() {
+    let damping = LipDamping::new(0.1).unwrap();
+    assert_eq!(round_trip(&damping), damping);
+    for json in ["0.0", "0.5", "-0.05", "null"] {
+        assert!(refused::<LipDamping>(json), "{json}");
+    }
+    let brass = BrassControls {
+        frequency: Hz::new(87.0),
+        lip: Hz::new(240.0),
+        damping,
+        reflection: ReflectionPole::new(-0.3).unwrap(),
+    };
+    assert_eq!(round_trip(&brass), brass);
+    assert_eq!(round_trip(&BrassControls::DEFAULT), BrassControls::DEFAULT);
+    assert!(refused::<BrassControls>(
+        r#"{"frequency":87.0,"lip":240.0,"damping":1.0,"reflection":-0.5}"#
+    ));
+    // A field left out is not defaulted.
+    assert!(refused::<BrassControls>(
+        r#"{"frequency":87.0,"lip":240.0,"reflection":-0.5}"#
+    ));
 }
