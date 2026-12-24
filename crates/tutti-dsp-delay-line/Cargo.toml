@@ -38,8 +38,6 @@ tutti-dsp-interpolation.workspace = true
 
 # `OnePole`, the damping of a feedback comb's loop, and `ring`, the frames a decay takes to fall.
 tutti-dsp-section.workspace = true
-# `TAIL_FLOOR`, the level a tail is measured to.
-tutti-dsp-lti.workspace = true
 
 # The `Error` derive of the error types, with core's `Error`.
 thiserror.workspace = true
@@ -55,6 +53,8 @@ tutti-dsp-fixtures.workspace = true
 tutti-test-support.workspace = true
 # The flush-to-zero the tests of what comes to rest run under, as the renderer does.
 flush-denormals.workspace = true
+# `TAIL_FLOOR`, the usual level a tail is measured to.
+tutti-dsp-lti.workspace = true
 # The allocation gate of the per-block paths: the test binary installs `AllocDisabler`.
 assert_no_alloc.workspace = true
 # The per-sample benches.

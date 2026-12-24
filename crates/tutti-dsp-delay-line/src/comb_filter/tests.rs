@@ -5,7 +5,9 @@ use tutti_dsp_fixtures::{
     assert_close, assert_tail_covers, assert_tail_covers_worst_input, dtft_magnitude, impulse,
     wide_signal,
 };
+use tutti_dsp_lti::TAIL_FLOOR;
 use tutti_units::AllPassCoefficient;
+use tutti_units::Db;
 
 fn non_zero(n: usize) -> NonZeroUsize {
     NonZeroUsize::new(n).unwrap()
@@ -218,7 +220,7 @@ fn the_tail_of_a_damped_comb_covers_the_ring_out() {
     ] {
         let mut filter = CombFilter::<f64>::new(CombForm::Feedback, non_zero(d), bipolar(g));
         filter.retarget_damping(damping(p));
-        let Tail::Finite(tail) = filter.tail() else {
+        let Tail::Finite(tail) = filter.tail(TAIL_FLOOR) else {
             panic!("finite");
         };
         let tail = tail.get();
@@ -398,7 +400,7 @@ fn the_tail_covers_the_ring_out_to_the_floor() {
         (50, Feedback::MAX_STABLE.get()),
     ] {
         let filter = CombFilter::<f64>::new(CombForm::Feedback, non_zero(d), bipolar(g));
-        let Tail::Finite(tail) = filter.tail() else {
+        let Tail::Finite(tail) = filter.tail(TAIL_FLOOR) else {
             panic!("finite");
         };
         let tail = tail.get();
@@ -424,7 +426,7 @@ fn the_tail_covers_the_ring_out_to_the_floor() {
         }
     }
     let ff = CombFilter::<f64>::new(CombForm::Feedforward, non_zero(100), bipolar(0.9));
-    assert_eq!(ff.tail(), Tail::Finite(Samples::new(100)));
+    assert_eq!(ff.tail(TAIL_FLOOR), Tail::Finite(Samples::new(100)));
 }
 
 /// The damping lengthens the figure, and more the closer its pole is to one, and the figure is no
@@ -433,13 +435,13 @@ fn the_tail_covers_the_ring_out_to_the_floor() {
 #[test]
 fn the_damping_lengthens_the_figure_past_its_group_delay_per_trip() {
     let mut filter = CombFilter::<f64>::new(CombForm::Feedback, non_zero(20), bipolar(0.5));
-    let Tail::Finite(plain) = filter.tail() else {
+    let Tail::Finite(plain) = filter.tail(TAIL_FLOOR) else {
         panic!("finite");
     };
     let mut last = plain;
     for p in [0.5, 0.75, 0.9, 0.98] {
         filter.retarget_damping(damping(p));
-        let Tail::Finite(damped) = filter.tail() else {
+        let Tail::Finite(damped) = filter.tail(TAIL_FLOOR) else {
             panic!("finite");
         };
         let group = (p / (1.0 - p)).ceil();
@@ -452,9 +454,9 @@ fn the_damping_lengthens_the_figure_past_its_group_delay_per_trip() {
     }
     // A feedforward comb has no loop filter: the damping changes nothing.
     let mut ff = CombFilter::<f64>::new(CombForm::Feedforward, non_zero(20), bipolar(0.5));
-    let before = ff.tail();
+    let before = ff.tail(TAIL_FLOOR);
     ff.retarget_damping(damping(0.75));
-    assert_eq!(ff.tail(), before);
+    assert_eq!(ff.tail(TAIL_FLOOR), before);
 }
 
 /// The damping's end of the range, a one-pole that never moves (`c = 0`, a pole of 1), set while the
@@ -508,7 +510,7 @@ fn a_comb_at_every_damping_has_a_tail_that_covers_it() {
                 let mut comb = CombFilter::<f64>::new(CombForm::Feedback, non_zero(d), bipolar(g));
                 comb.retarget_damping(OnePole::from_coefficient(1.0 - one));
                 assert!(
-                    matches!(comb.tail(), Tail::Finite(_)),
+                    matches!(comb.tail(TAIL_FLOOR), Tail::Finite(_)),
                     "D {d} g {g} damping {one}"
                 );
             }
@@ -517,7 +519,7 @@ fn a_comb_at_every_damping_has_a_tail_that_covers_it() {
     for d in [1usize, 10] {
         let mut filter = CombFilter::<f64>::new(CombForm::Feedback, non_zero(d), bipolar(0.99));
         filter.retarget_damping(OnePole::HOLD);
-        let Tail::Finite(tail) = filter.tail() else {
+        let Tail::Finite(tail) = filter.tail(TAIL_FLOOR) else {
             panic!("finite");
         };
         let tail = tail.get();
@@ -530,6 +532,39 @@ fn a_comb_at_every_damping_has_a_tail_that_covers_it() {
         let h = run(&impulse::<f64>(2 * tail + 1)).remove(0);
         assert_tail_covers_worst_input(&format!("D {d}"), &[&h], tail, TAIL_FLOOR, tail, run);
     }
+}
+
+/// Each depth of floor has its own figure, damped or not: at the most gain, on the shortest loop
+/// and a longer one, the frames past it hold less than that floor for every input of peak 1. A
+/// deeper floor is a longer figure. A feedforward comb's is its delay at any floor.
+#[test]
+fn the_tail_covers_the_ring_out_at_every_floor() {
+    for d in [1usize, 13] {
+        for pole in [0.0, 0.5, 0.99] {
+            let mut filter = CombFilter::<f64>::new(CombForm::Feedback, non_zero(d), bipolar(0.99));
+            filter.retarget_damping(OnePole::from_coefficient(1.0 - pole));
+            let mut last = 0;
+            for floor in [0.0, -20.0, -60.0, -120.0].map(Db::new) {
+                let Tail::Finite(tail) = filter.tail(floor) else {
+                    panic!("finite");
+                };
+                let tail = tail.get();
+                assert!(tail > last, "D {d} pole {pole}: {floor:?} {tail}");
+                last = tail;
+                let run = |x: &[f64]| {
+                    let mut comb = filter.clone();
+                    let mut y = x.to_vec();
+                    comb.process(&mut y);
+                    vec![y]
+                };
+                let what = format!("D {d} pole {pole} {floor:?}");
+                let h = run(&impulse::<f64>(2 * tail + 1)).remove(0);
+                assert_tail_covers_worst_input(&what, &[&h], tail, floor, tail, run);
+            }
+        }
+    }
+    let ff = CombFilter::<f64>::new(CombForm::Feedforward, non_zero(7), bipolar(0.9));
+    assert_eq!(ff.tail(Db::new(-120.0)), Tail::Finite(Samples::new(7)));
 }
 
 /// Retargeting the coefficient moves the response.
@@ -624,12 +659,12 @@ fn a_frozen_feedback_comb_recirculates_at_gain_one_and_a_thaw_restores_the_loop(
     for k in 1..=1_000 {
         assert_eq!(y[k * d], 1.0, "echo {k}");
     }
-    assert_eq!(comb.tail(), Tail::Unbounded);
+    assert_eq!(comb.tail(TAIL_FLOOR), Tail::Unbounded);
     // Thawed, the gain taken while frozen (0.4) is in force and the loop is undamped by the thaw's own
     // state: a fresh loop at 0.4 with the same damping has the same echoes.
     comb.set_frozen(false);
     assert!(!comb.is_frozen());
-    assert!(matches!(comb.tail(), Tail::Finite(_)));
+    assert!(matches!(comb.tail(TAIL_FLOOR), Tail::Finite(_)));
     comb.reset();
     let mut fresh = CombFilter::<f64>::new(CombForm::Feedback, non_zero(d), bipolar(0.4));
     fresh.retarget_damping(OnePole::Decay(0.5));

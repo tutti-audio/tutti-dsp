@@ -2,6 +2,7 @@ use super::*;
 use tutti_buffers::{Planes, PlanesMut};
 use tutti_dsp_fixtures::{assert_tail_covers, assert_tail_covers_worst_input, impulse, planar};
 use tutti_dsp_lti::TAIL_FLOOR;
+use tutti_units::Db;
 use tutti_units::SampleRate;
 
 const STEPS: Samples = Samples::new(16);
@@ -186,12 +187,12 @@ fn the_tail_covers_the_ring_out() {
             bipolar(g),
             STEPS,
         );
-        let Tail::Finite(tail) = comb.tail() else {
+        let Tail::Finite(tail) = comb.tail(TAIL_FLOOR) else {
             panic!("finite");
         };
         let tail = tail.get();
         let own = CombFilter::<f64>::new(CombForm::Feedback, non_zero(d), bipolar(g));
-        assert_eq!(own.tail(), Tail::Finite(Samples::new(tail)));
+        assert_eq!(own.tail(TAIL_FLOOR), Tail::Finite(Samples::new(tail)));
         let run = |x: &[f64]| {
             let mut comb = comb.clone();
             comb.reset();
@@ -217,8 +218,25 @@ fn the_tail_covers_the_ring_out() {
         bipolar(0.9),
         STEPS,
     );
-    assert_eq!(ff.tail(), Tail::Finite(Samples::new(100)));
+    assert_eq!(ff.tail(TAIL_FLOOR), Tail::Finite(Samples::new(100)));
     assert_eq!(ff.latency(), Latency::ZERO);
+}
+
+/// The block's figure is its filter's at whatever floor it is asked.
+#[test]
+fn the_tail_takes_the_floor_to_its_filters() {
+    let comb = Comb::<f64>::new(
+        ChannelCount::MONO,
+        CombForm::Feedback,
+        non_zero(13),
+        bipolar(0.9),
+        STEPS,
+    );
+    let own = CombFilter::<f64>::new(CombForm::Feedback, non_zero(13), bipolar(0.9));
+    for floor in [-20.0, -120.0].map(Db::new) {
+        assert_eq!(comb.tail(floor), own.tail(floor), "{floor:?}");
+    }
+    assert_ne!(comb.tail(Db::new(-20.0)), comb.tail(Db::new(-120.0)));
 }
 
 /// The tail follows `retarget`: it is where the coefficient is aimed, not where it is.
@@ -231,11 +249,11 @@ fn the_tail_follows_the_target() {
         bipolar(0.1),
         STEPS,
     );
-    let low = comb.tail();
+    let low = comb.tail(TAIL_FLOOR);
     comb.retarget(bipolar(0.9));
-    assert_ne!(comb.tail(), low);
+    assert_ne!(comb.tail(TAIL_FLOOR), low);
     let Tail::Finite(a) = low else { panic!() };
-    let Tail::Finite(b) = comb.tail() else {
+    let Tail::Finite(b) = comb.tail(TAIL_FLOOR) else {
         panic!()
     };
     assert!(b > a);

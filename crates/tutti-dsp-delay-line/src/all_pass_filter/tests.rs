@@ -4,6 +4,8 @@ use tutti_dsp_fixtures::{
     assert_close, assert_tail_covers, assert_tail_covers_worst_input, dtft, dtft_magnitude,
     impulse, wide_signal,
 };
+use tutti_dsp_lti::TAIL_FLOOR;
+use tutti_units::Db;
 use tutti_units::Samples;
 
 fn non_zero(n: usize) -> NonZeroUsize {
@@ -193,7 +195,7 @@ fn the_tail_covers_the_ring_out_to_the_floor() {
             (20, -0.999),
         ] {
             let ap = AllPassFilter::<f64>::new(form, non_zero(d), coefficient(g));
-            let Tail::Finite(tail) = ap.tail() else {
+            let Tail::Finite(tail) = ap.tail(TAIL_FLOOR) else {
                 panic!("finite");
             };
             let tail = tail.get();
@@ -230,7 +232,37 @@ fn the_tail_covers_the_ring_out_to_the_floor() {
     }
     let mut edge = AllPassFilter::<f64>::new(AllPassForm::Lattice, non_zero(3), coefficient(0.5));
     edge.retarget(AllPassCoefficient::MAX);
-    assert!(matches!(edge.tail(), Tail::Finite(_)));
+    assert!(matches!(edge.tail(TAIL_FLOOR), Tail::Finite(_)));
+}
+
+/// Each depth of floor has its own figure, the one `n` that brings the remainder under it: at the
+/// worst coefficients, either sign, on the shortest loop and a longer one, the frames past it hold
+/// less than that floor for every input of peak 1. A deeper floor is a longer figure.
+#[test]
+fn the_tail_covers_the_ring_out_at_every_floor() {
+    for form in [AllPassForm::Lattice, AllPassForm::Freeverb] {
+        for (d, g) in [(1usize, 0.99), (1, -0.99), (13, 0.99), (13, -0.7)] {
+            let ap = AllPassFilter::<f64>::new(form, non_zero(d), coefficient(g));
+            let mut last = 0;
+            for floor in [0.0, -20.0, -60.0, -120.0].map(Db::new) {
+                let Tail::Finite(tail) = ap.tail(floor) else {
+                    panic!("finite");
+                };
+                let tail = tail.get();
+                assert!(tail > last, "{form:?} D {d} g {g}: {floor:?} {tail}");
+                last = tail;
+                let run = |x: &[f64]| {
+                    let mut ap = ap.clone();
+                    let mut y = x.to_vec();
+                    ap.process(&mut y);
+                    vec![y]
+                };
+                let what = format!("{form:?} D {d} g {g} {floor:?}");
+                let h = run(&impulse::<f64>(2 * tail + 1)).remove(0);
+                assert_tail_covers_worst_input(&what, &[&h], tail, floor, tail, run);
+            }
+        }
+    }
 }
 
 /// Retargeting the coefficient moves the response.

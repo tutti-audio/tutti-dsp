@@ -1,8 +1,7 @@
 use core::num::NonZeroUsize;
 
-use tutti_dsp_lti::TAIL_FLOOR;
 use tutti_dsp_section::{OnePole, OnePoleState};
-use tutti_units::{Bipolar, Feedback, ReadPosition, Real, Samples, Tail};
+use tutti_units::{Bipolar, Db, Feedback, ReadPosition, Real, Samples, Tail};
 
 use crate::InterpolationMode;
 use crate::loop_line::LoopLine;
@@ -291,11 +290,11 @@ impl<F: Real> CombFilter<F> {
         }
     }
 
-    /// Returns how long the comb rings after its input stops, until it is
-    /// [`TAIL_FLOOR`] down the peak of its input, whatever the input. The
-    /// result may be longer than the true ring-out but never shorter.
+    /// Returns how long the comb rings after its input stops, until it is `floor` down the peak of
+    /// its input, whatever the input (`tutti-dsp-lti`'s `TAIL_FLOOR`, -60 dB, is the
+    /// usual figure). The result may be longer than the true ring-out but never shorter.
     ///
-    /// A feedforward comb rings for its delay. A feedback comb rings for its first echo and the
+    /// A feedforward comb rings for its delay, at any floor: its response ends there. A feedback comb rings for its first echo and the
     /// trips to the floor at the coefficient it is aimed at. An input of one sign adds every echo (a
     /// full-scale step reads `1 / (1 - g)`), so the trips are counted to the floor of the echoes past
     /// them, `g^n / (1 - g)` at `g^k` each ([`echo_train_to_input`](crate::echo_train_to_input)); the
@@ -308,22 +307,22 @@ impl<F: Real> CombFilter<F> {
     /// 1), so a damped comb has a finite figure at every damping. A frozen feedback comb never
     /// stops: [`Tail::Unbounded`].
     #[must_use]
-    pub fn tail(&self) -> Tail {
+    pub fn tail(&self, floor: Db) -> Tail {
         match self.form {
             CombForm::Feedforward => Tail::Finite(Samples::new(self.delay().get())),
             CombForm::Feedback if self.frozen => Tail::Unbounded,
-            CombForm::Feedback => self.tail_at_gain(self.core.gain.into()),
+            CombForm::Feedback => self.tail_at_gain(self.core.gain.into(), floor),
         }
     }
 
     /// The tail of a feedback comb with the damping it has at `gain`. The bound has a length for a
     /// gain and a pole under 1, as the comb's are; [`Tail::Unknown`] is its answer for any other.
-    pub(crate) fn tail_at_gain(&self, gain: f64) -> Tail {
+    pub(crate) fn tail_at_gain(&self, gain: f64, floor: Db) -> Tail {
         match echo_train_damped(
             self.delay().get() as f64,
             gain,
             self.damping.decay().into(),
-            TAIL_FLOOR,
+            floor,
         ) {
             Some(frames) => Tail::Finite(frames),
             None => Tail::Unknown,

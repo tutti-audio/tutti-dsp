@@ -4,7 +4,7 @@ use core::num::NonZeroUsize;
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
 use tutti_dsp_interpolation::Ramp;
 use tutti_dsp_section::OnePole;
-use tutti_units::{Bipolar, Latency, Samples, Tail};
+use tutti_units::{Bipolar, Db, Latency, Samples, Tail};
 
 use crate::{CombFilter, CombForm};
 
@@ -166,17 +166,16 @@ impl<F: Float> Comb<F> {
         Latency::ZERO
     }
 
-    /// Returns how long the comb rings after its input stops, until it is
-    /// [`TAIL_FLOOR`](tutti_dsp_lti::TAIL_FLOOR) down, for the coefficient it is aimed at. The
-    /// result may be longer than the true ring-out but never shorter. See [`CombFilter::tail`].
+    /// Returns how long the comb rings after its input stops, until it is `floor` down the peak of
+    /// its input, for the coefficient it is aimed at. The result may be longer than the true
+    /// ring-out but never shorter. See [`CombFilter::tail`].
     #[must_use]
-    pub fn tail(&self) -> Tail {
+    pub fn tail(&self, floor: Db) -> Tail {
         match self.form {
             CombForm::Feedforward => Tail::Finite(Samples::new(self.delay.get())),
-            CombForm::Feedback => self
-                .filters
-                .first()
-                .map_or(Tail::Unknown, |f| f.tail_at_gain(self.gain.target().into())),
+            CombForm::Feedback => self.filters.first().map_or(Tail::Unknown, |f| {
+                f.tail_at_gain(self.gain.target().into(), floor)
+            }),
         }
     }
 

@@ -1,7 +1,6 @@
 use core::num::NonZeroUsize;
 
-use tutti_dsp_lti::TAIL_FLOOR;
-use tutti_units::{AllPassCoefficient, ReadPosition, Real, Tail};
+use tutti_units::{AllPassCoefficient, Db, ReadPosition, Real, Tail};
 
 use crate::InterpolationMode;
 use crate::loop_line::LoopLine;
@@ -199,9 +198,9 @@ impl<F: Real> AllPassFilter<F> {
         }
     }
 
-    /// Returns how long the all-pass rings after its input stops, until it is
-    /// [`TAIL_FLOOR`] down the peak of its input, whatever the input. The
-    /// result may be longer than the true ring-out but never shorter: its first echo and the trips to
+    /// Returns how long the all-pass rings after its input stops, until it is `floor` down the peak
+    /// of its input, whatever the input (`tutti-dsp-lti`'s `TAIL_FLOOR`, -60 dB, is the
+    /// usual figure). The result may be longer than the true ring-out but never shorter: its first echo and the trips to
     /// the floor at the coefficient it is aimed at, each as long as the loop and the two frames a read
     /// spreads an echo over.
     ///
@@ -213,13 +212,11 @@ impl<F: Real> AllPassFilter<F> {
     /// for the least `n` where that is at the floor, and since the echo `k` is at frame `k D` the frames
     /// past `(1 + n) D` hold only echoes past the `n`th.
     #[must_use]
-    pub fn tail(&self) -> Tail {
+    pub fn tail(&self, floor: Db) -> Tail {
         let (trip, gain) = (self.delay().get() as f64, self.core.gain.into());
         Tail::Finite(match self.form {
-            AllPassForm::Lattice => {
-                echo_train_scaled(trip, 2, gain, 1.0 + f64::abs(gain), TAIL_FLOOR)
-            }
-            AllPassForm::Freeverb => echo_train_to_input(trip, 2, 1, gain, TAIL_FLOOR),
+            AllPassForm::Lattice => echo_train_scaled(trip, 2, gain, 1.0 + f64::abs(gain), floor),
+            AllPassForm::Freeverb => echo_train_to_input(trip, 2, 1, gain, floor),
         })
     }
 }

@@ -38,7 +38,7 @@ fn every_realization_runs_without_allocating() {
                 filter.retarget_damping(OnePole::from_coefficient(0.3));
                 sum += filter.tick(0.5);
                 filter.process(&mut block);
-                let _ = filter.tail();
+                let _ = filter.tail(tutti_dsp_lti::TAIL_FLOOR);
                 sum += filter.tick_at(0.1, at, InterpolationMode::Linear);
                 sum += filter.read(at, InterpolationMode::Nearest);
                 let _ = (filter.delay(), filter.is_finite());
@@ -48,7 +48,7 @@ fn every_realization_runs_without_allocating() {
                 filter.retarget(AllPassCoefficient::new(g).unwrap());
                 sum += filter.tick(0.5);
                 filter.process(&mut block);
-                let _ = filter.tail();
+                let _ = filter.tail(tutti_dsp_lti::TAIL_FLOOR);
                 sum += filter.tick_at(0.1, at, InterpolationMode::Linear);
                 sum += filter.read(at, InterpolationMode::Nearest);
                 let _ = (filter.delay(), filter.is_finite());

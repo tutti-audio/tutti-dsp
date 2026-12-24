@@ -332,7 +332,7 @@ impl<F: Float> Delay<F> {
 
     /// How long the delay rings after its input stops, until it is `floor` down, for the controls
     /// it was last given. The result may be longer than the true ring-out but never shorter, and is
-    /// at most [`DelayLayout::tail`] at the same `floor`. [`TAIL_FLOOR`](tutti_dsp_lti::TAIL_FLOOR)
+    /// at most [`DelayLayout::tail`] at the same `floor`. `tutti-dsp-lti`'s `TAIL_FLOOR`
     /// is the usual `floor`.
     ///
     /// `floor` is read against the peak of the input, whatever the input: one of a single sign adds every
