@@ -1568,13 +1568,15 @@ fn the_tail_covers_the_input_signed_to_ring_longest_for_every_lagrange_order_nea
     }
 }
 
-/// A floor at or above 0 dB is the first echo alone at any feedback, and the layout's ceiling to a
-/// floor is never below the delay's.
+/// A floor at 0 dB is not the first echo alone: a full-scale step through a feedback of 0.9 reads
+/// ten times its peak, and the echoes past the `n`th add to `0.9^n / 0.1`, under 1 from the 22nd, so
+/// the first echo and 22 trips of 802 frames. The layout's ceiling to a floor is never below the
+/// delay's.
 #[test]
-fn a_floor_at_full_scale_is_the_first_echo_and_the_layout_is_a_ceiling_at_each_floor() {
+fn a_floor_at_full_scale_still_counts_the_echoes_and_the_layout_is_a_ceiling_at_each_floor() {
     let layout = mono(InterpolationMode::Linear);
     let rig = Rig::at_rest(&layout, &controls(0.1, 0.9, 0.0), rate_8_khz());
-    assert_eq!(frames_of(rig.delay.tail(Db::new(0.0))), 802);
+    assert_eq!(frames_of(rig.delay.tail(Db::new(0.0))), 23 * 802);
     for floor in [Db::new(-30.0), Db::new(-60.0), Db::new(-120.0)] {
         assert!(
             frames_of(rig.delay.tail(floor)) <= frames_of(layout.tail(rate_8_khz(), floor)),

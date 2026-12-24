@@ -648,7 +648,7 @@ fn the_tail_is_the_trips_of_the_longest_delay() {
 /// A deeper floor takes the trips of its depth: with a feedback of one half, a trip of the longest
 /// delay (144 frames) and the 3 a read spreads an echo over, the echoes past the `n`th sum to
 /// `0.5^n / 0.5` of an input of one sign, so -60 dB is 11 trips after the first echo and -120 dB is 21,
-/// and a floor of 0 dB is the first echo alone.
+/// and a floor of 0 dB still counts echoes: the echoes past the first trip add to the input's peak.
 #[test]
 fn the_tail_is_the_trips_to_the_floor() {
     let delay = fresh_delay(
@@ -660,7 +660,7 @@ fn the_tail_is_the_trips_to_the_floor() {
     let tail_to = |db: f64| delay.tail(Db::new(db));
     assert_eq!(tail_to(-60.0), Tail::Finite(Samples::new(12 * 147)));
     assert_eq!(tail_to(-120.0), Tail::Finite(Samples::new(22 * 147)));
-    assert_eq!(tail_to(0.0), Tail::Finite(Samples::new(147)));
+    assert_eq!(tail_to(0.0), Tail::Finite(Samples::new(2 * 147)));
     let ceiling = |db: f64| delay.tail_ceiling(Feedback::new(0.5).unwrap(), Db::new(db));
     assert_eq!(ceiling(-120.0), Tail::Finite(Samples::new(22 * (960 + 3))));
     assert_eq!(

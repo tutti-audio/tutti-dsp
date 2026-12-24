@@ -21,8 +21,9 @@ const MAX_TRIPS: usize = 1 << 20;
 /// any order the line offers): the `n + 1` passes of echo `n` are a response of `(n + 1)(taps - 1) + 1`
 /// frames and a total energy of at most 1, so its absolute sum is at most the square root of its
 /// length. The figure holds for a loop that does not change in time (its feedback may); for one whose
-/// delay moves see [`echo_train_to_input_moving`]. A gain of 0 or a floor at 0 dB or above is the first
-/// echo alone, and a gain of 1 or more saturates.
+/// delay moves see [`echo_train_to_input_moving`]. A gain of 0 is the first echo alone, and a gain of 1
+/// or more saturates. A floor of 0 dB or above is not the first echo alone: the echoes of an input of
+/// one sign add to `1 / (1 - gain)` of its peak, and the trips count what is past them as at any floor.
 ///
 /// # Examples
 ///
@@ -64,8 +65,8 @@ pub fn echo_train_to_input(trip: f64, spread: usize, taps: usize, gain: f64, flo
 /// unlimited rate (the passes of a worst path may all land at the fraction where the read weighs
 /// most, and a path of cancelling weights is not excluded), so the answer is [`Tail::Unknown`]: the
 /// ring does fade at a gain under 1, but no length is claimed that is not proven. For a cubic read
-/// that is a gain of 0.8 and over, and for the highest Lagrange orders 0.672 and over. A gain of 0 or
-/// a floor at 0 dB or above is the first echo alone, and a gain of 1 or more never fades.
+/// that is a gain of 0.8 and over, and for the highest Lagrange orders 0.672 and over. A gain of 0 is
+/// the first echo alone, and a gain of 1 or more never fades.
 ///
 /// # Examples
 ///
@@ -104,7 +105,7 @@ pub fn echo_train_to_input_moving(
     }
     let level = floor.to_amplitude().get();
     let gain = gain.abs();
-    let trips = if gain <= 0.0 || level >= 1.0 {
+    let trips = if gain <= 0.0 {
         0.0
     } else {
         let peak = read_weight_sum(taps);
@@ -142,7 +143,7 @@ fn read_weight_sum(taps: usize) -> f64 {
 /// least `n` where the sum of the echoes past the `n`th is at `floor`, for a read that stays as it is.
 fn echoes_to_input(gain: f64, taps: usize, floor: Db) -> f64 {
     let level = floor.to_amplitude().get();
-    if gain <= 0.0 || level >= 1.0 {
+    if gain <= 0.0 {
         return 0.0;
     }
     if gain >= 1.0 {
@@ -200,8 +201,8 @@ fn echo_sum(gain: f64, taps: usize, n: usize) -> f64 {
 ///
 /// `scale` is what the echoes past the `n`th sum to in units of `gain^n`: `1 / (1 - gain)` for the
 /// echoes `gain^k` of a feedback comb ([`echo_train_to_input`]), `1 + gain` for those of a Schroeder
-/// all-pass, `(1 - gain^2) gain^(k - 1)`. A gain of 0 or a floor at 0 dB or above with `scale` at most
-/// 1 is the first echo alone, and a gain of 1 or more saturates.
+/// all-pass, `(1 - gain^2) gain^(k - 1)`. A gain of 0, or a `scale` already at
+/// `floor`, is the first echo alone, and a gain of 1 or more saturates.
 pub(crate) fn echo_train_scaled(
     trip: f64,
     spread: usize,
@@ -243,7 +244,7 @@ pub(crate) fn echo_train_damped(delay: f64, gain: f64, pole: f64, floor: Db) -> 
     if pole <= 0.0 {
         return Some(echo_train_to_input(delay, 2, 1, gain, floor));
     }
-    if gain <= 0.0 || level >= 1.0 {
+    if gain <= 0.0 {
         return Some(Samples::new(<f64 as Real>::ceil(delay) as usize + 2));
     }
     if gain >= 1.0 || pole >= 1.0 {
@@ -259,9 +260,10 @@ pub(crate) fn echo_train_damped(delay: f64, gain: f64, pole: f64, floor: Db) -> 
             best = best.min(delay - ln(level * (1.0 - q)) / a);
         }
     }
-    // `as` saturates.
+    // A high floor puts the figure before the first echo, which is counted all the same. `as`
+    // saturates.
     best.is_finite()
-        .then(|| Samples::new(<f64 as Real>::ceil(best) as usize + 1))
+        .then(|| Samples::new(<f64 as Real>::ceil(best.max(delay)) as usize + 1))
 }
 
 #[cfg(test)]

@@ -3,7 +3,8 @@ use tutti_dsp_lti::TAIL_FLOOR;
 
 /// An input of one sign adds every echo: the figure for an unsigned read is the trips after which the
 /// echoes' sum `g^n / (1 - g)` is at the floor, each trip the loop and the read's spread, a floor twice as
-/// deep takes twice the trips, and a gain of 0 or a floor of 0 dB is the first echo.
+/// deep takes twice the trips, and a gain of 0 is the first echo. A floor of 0 dB is counted as any
+/// other: the echoes of a gain of one half add to twice the input's peak, so one trip is past it.
 #[test]
 fn the_input_figure_is_the_trips_to_the_floor_of_the_sum_of_the_echoes() {
     for (floor, level) in [(TAIL_FLOOR, 1e-3), (Db::new(-120.0), 1e-6)] {
@@ -30,7 +31,7 @@ fn the_input_figure_is_the_trips_to_the_floor_of_the_sum_of_the_echoes() {
     assert_eq!(echo_train_to_input(100.0, 2, 2, 0.0, TAIL_FLOOR).get(), 102);
     assert_eq!(
         echo_train_to_input(100.0, 2, 2, 0.5, Db::new(0.0)).get(),
-        102
+        204
     );
     assert_eq!(
         echo_train_to_input(100.0, 2, 2, 1.0, TAIL_FLOOR).get(),
@@ -87,7 +88,8 @@ fn a_signed_read_adds_the_trips_of_its_absolute_sum() {
 /// Where a pass of a moving signed read may keep all of the peak (`k g` of 1 or more) no figure is
 /// proven: the answer is unknown, at the gain `1 / k` exactly and above (up to 1, where the ring never
 /// fades and it is unbounded), and finite just under it.
-/// A gain of 0 and a floor at 0 dB are the first echo alone whatever the read.
+/// A gain of 0 is the first echo alone whatever the read; a floor at 0 dB does not make a figure
+/// where none is proven.
 #[test]
 fn a_moving_signed_read_where_a_pass_may_keep_it_all_has_an_unknown_figure() {
     for (taps, k) in [(3, 1.25), (4, 1.25), (5, 1.390_625), (8, 1.488_281_25)] {
@@ -117,7 +119,7 @@ fn a_moving_signed_read_where_a_pass_may_keep_it_all_has_an_unknown_figure() {
         );
         assert_eq!(
             echo_train_to_input_moving(100.0, 3, taps, 0.99, Db::new(0.0)),
-            Tail::Finite(Samples::new(103))
+            Tail::Unknown
         );
     }
     // A read of non-negative weights keeps `g` a pass: bounded up to the loop's own limit.
@@ -125,6 +127,45 @@ fn a_moving_signed_read_where_a_pass_may_keep_it_all_has_an_unknown_figure() {
         echo_train_to_input_moving(100.0, 3, 2, 0.99, TAIL_FLOOR),
         Tail::Finite(_)
     ));
+}
+
+/// At a floor of 0 dB and above the loop can still output many times its input's peak: a full-scale
+/// step through a gain of 0.99 reads 100 times it. Every figure (at rest, moving, damped) covers
+/// the step's ring-out to such a floor.
+#[test]
+fn a_floor_of_0_db_and_above_still_counts_the_echoes() {
+    for floor in [Db::new(0.0), Db::new(20.0)] {
+        let level = floor.to_amplitude().get();
+        for taps in [1usize, 2, 4] {
+            let n = echoes_to_input(0.99, taps, floor);
+            assert!(
+                0.99f64.powf(n) / 0.01 <= level,
+                "{taps} taps {floor:?}: {n}"
+            );
+        }
+        let Tail::Finite(moving) = echo_train_to_input_moving(100.0, 3, 4, 0.7, floor) else {
+            panic!("finite");
+        };
+        let kept = 1.25 * 0.7f64;
+        let trips = (moving.get() / 103) as f64 - 1.0;
+        assert!(1.25 * kept.powf(trips) / (1.0 - kept) <= level, "{floor:?}");
+        for pole in [0.0, 0.9] {
+            let figure = echo_train_damped(1.0, 0.99, pole, floor).unwrap().get();
+            let mut comb = crate::CombFilter::<f64>::new(
+                crate::CombForm::Feedback,
+                core::num::NonZeroUsize::MIN,
+                tutti_units::Bipolar::new(0.99).unwrap(),
+            );
+            comb.retarget_damping(tutti_dsp_section::OnePole::from_coefficient(1.0 - pole));
+            let mut step = vec![1.0f64; 20_000];
+            step.resize(20_000 + figure + 1_000, 0.0);
+            comb.process(&mut step);
+            let most = step[20_000 + figure..]
+                .iter()
+                .fold(0.0f64, |m, y| m.max(y.abs()));
+            assert!(most <= level, "pole {pole} {floor:?}: {most} past {figure}");
+        }
+    }
 }
 
 /// The figure of the echoes that sum to `scale g^n` is the first echo and the least `n` where that is at
