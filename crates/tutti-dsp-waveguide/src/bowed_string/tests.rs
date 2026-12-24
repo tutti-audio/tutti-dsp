@@ -21,10 +21,12 @@ fn normalized(x: f64) -> Normalized {
     Normalized::new(x).unwrap()
 }
 
+/// Controls read at 0.9 from the nut, where the figures of the tails below are.
 fn controls(frequency: f64, bow: f64, capture: f64) -> BowedControls {
     BowedControls {
         frequency: Hz::new(frequency),
         bow: normalized(bow),
+        pickup: normalized(0.9),
         capture: CaptureVelocity::new(capture).unwrap(),
         ..BowedControls::DEFAULT
     }
@@ -34,6 +36,22 @@ fn string(c: &BowedControls) -> BowedString<f64> {
     let mut s = single(LowestPitch::DEFAULT, SampleRate::HZ_48000);
     s.retarget(c);
     s
+}
+
+/// The default bows where a violinist does, a tenth of the string from the bridge, and reads
+/// between the bow and the bridge, at both ends of the frames the positions round to.
+#[test]
+fn the_default_bows_a_tenth_from_the_bridge_and_reads_nearer_it() {
+    let c = BowedControls::DEFAULT;
+    // Positions run from the nut, 0, to the bridge, 1.
+    assert!((1.0 - c.bow.get() - 0.1).abs() < 1e-12, "{c:?}");
+    assert!((1.0 - c.pickup.get() - 0.05).abs() < 1e-12, "{c:?}");
+    // At 220 Hz the string is some 109 frames: the bow 98 of them from the nut, the pickup 104.
+    let taps = string(&c).taps();
+    let length = 48_000.0 / 220.0 / 2.0;
+    let at = |frames: Samples| frames.get() as f64 / length;
+    assert!((at(taps.excitation) - 0.9).abs() < 0.02, "{taps:?}");
+    assert!(at(taps.pickup) > at(taps.excitation) + 0.03, "{taps:?}");
 }
 
 #[test]

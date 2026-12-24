@@ -120,14 +120,14 @@ pub struct BowedControls {
 }
 
 impl BowedControls {
-    /// A string at 220 Hz with a T60 of 1 s, bowed a tenth of the way along from the bridge end
-    /// (at 0.9 from the nut) and read near the bridge, with a capture velocity of 0.5 at full
-    /// force.
+    /// A string at 220 Hz with a T60 of 1 s, bowed a tenth of its length from the bridge (at 0.9
+    /// from the nut) and read at half that distance from it (0.95), with a capture velocity of 0.5
+    /// at full force.
     pub const DEFAULT: Self = Self {
         frequency: Hz::new(220.0),
         decay: Some(Seconds::new(1.0)),
-        bow: Normalized::new(0.1).unwrap(),
-        pickup: Normalized::new(0.9).unwrap(),
+        bow: Normalized::new(0.9).unwrap(),
+        pickup: Normalized::new(0.95).unwrap(),
         capture: CaptureVelocity::new(0.5).unwrap(),
     };
 }
@@ -488,7 +488,9 @@ impl<F: Float> BowedString<F> {
     ///   waves on no larger than it got them), but a bow stuck to the string cuts it in two, and the
     ///   longer side, with one end's loss a trip, rings up to twice as long as the free string. So
     ///   the figure is one of its own, not the free string's (the `still_bow` module has the proof),
-    ///   and it is some 2 to 7 times the ring a stuck bow leaves.
+    ///   and read at 0.9 from the nut it is some 2 to 7 times the ring a stuck bow leaves. It does
+    ///   not count where the string is read, so read nearer the bridge, where the output is
+    ///   quieter, it is looser.
     /// - **Lifted** (no force; also a new or [`reset`](Self::reset) string): the free string's, as
     ///   [`WaveguideString::tail`] gives it for an input of that peak.
     ///
