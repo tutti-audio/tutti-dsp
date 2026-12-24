@@ -554,3 +554,6 @@ impl<F: Float> BowedString<F> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod acoustic_tests;
