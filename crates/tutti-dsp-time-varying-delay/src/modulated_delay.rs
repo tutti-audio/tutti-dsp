@@ -143,6 +143,8 @@ pub struct ModulatedDelay<F> {
     mode: InterpolationMode,
     lines: Box<[DelayLine<F>]>,
     lfos: Box<[Lfo]>,
+    /// The cycles each channel's LFO is ahead of the one before it.
+    spread: f64,
     /// The rate of the controls, which the LFOs run at between the frames that move it by an
     /// offset.
     rate: Hz,
@@ -178,13 +180,8 @@ impl<F: Float> ModulatedDelay<F> {
         let mut this = Self {
             sample_rate,
             mode: layout.interpolation(),
-            lfos: (0..width.count())
-                .map(|c| {
-                    let mut lfo = lfo;
-                    lfo.locate(c as f64 * layout.spread().get());
-                    lfo
-                })
-                .collect(),
+            lfos: (0..width.count()).map(|_| lfo).collect(),
+            spread: layout.spread().get(),
             lines: (0..width.count()).map(|_| line.clone()).collect(),
             rate,
             driving: false,
@@ -194,6 +191,7 @@ impl<F: Float> ModulatedDelay<F> {
             feedback: Ramp::new(F::ZERO).with_steps(layout.steps()),
             capacity,
         };
+        this.locate(0.0);
         this.retarget(sweep);
         this.jump_to_target();
         this
@@ -275,6 +273,18 @@ impl<F: Float> ModulatedDelay<F> {
         }
         self.driving = false;
         self.driven_gain = None;
+    }
+
+    /// Sets the LFOs to `cycles` cycles since the start, channel `c` its spread of `c` times the
+    /// layout's ahead, as [`Lfo::locate`](tutti_dsp_oscillator::Lfo::locate) does, to lock the
+    /// effect to a position in a song. The lines and the ramps are left as they are, which
+    /// [`advance`](Self::advance) does not do. The delay
+    /// steps to its value at the new phase at once, which a sweep with depth can sound as a click. A `cycles` that is not finite is ignored.
+    /// Allocates nothing.
+    pub fn locate(&mut self, cycles: f64) {
+        for (c, lfo) in self.lfos.iter_mut().enumerate() {
+            lfo.locate(cycles + c as f64 * self.spread);
+        }
     }
 
     /// Moves the effect on by `frames` frames of silence without running them, in constant time:

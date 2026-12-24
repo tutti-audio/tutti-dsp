@@ -272,6 +272,8 @@ pub struct Phaser<F> {
     range: SweepRange,
     stages: NonZeroUsize,
     lfos: Box<[Lfo]>,
+    /// The cycles each channel's LFO is ahead of the one before it.
+    spread: f64,
     /// The word of every stage, channel-major: `states[c * stages + s]`.
     states: Box<[OrthogonalAllPassState<F>]>,
     /// Each channel's last output, fed back into its input.
@@ -298,19 +300,15 @@ impl<F: Float> Phaser<F> {
             sample_rate: layout.sample_rate(),
             range: layout.range(),
             stages,
-            lfos: (0..width.count())
-                .map(|c| {
-                    let mut lfo = lfo;
-                    lfo.locate(c as f64 * layout.spread().get());
-                    lfo
-                })
-                .collect(),
+            lfos: (0..width.count()).map(|_| lfo).collect(),
+            spread: layout.spread().get(),
             states: vec![OrthogonalAllPassState::default(); width.count() * stages.get()]
                 .into_boxed_slice(),
             last: vec![F::ZERO; width.count()].into_boxed_slice(),
             depth: Ramp::new(0.0).with_steps(layout.steps()),
             feedback: Ramp::new(F::ZERO).with_steps(layout.steps()),
         };
+        this.locate(0.0);
         this.retarget(controls);
         this.jump_to_target();
         this
@@ -389,6 +387,18 @@ impl<F: Float> Phaser<F> {
                 .states
                 .iter()
                 .all(|s| *s == OrthogonalAllPassState::default())
+    }
+
+    /// Sets the LFOs to `cycles` cycles since the start, channel `c` its spread of `c` times the
+    /// layout's ahead, as [`Lfo::locate`](tutti_dsp_oscillator::Lfo::locate) does, to lock the
+    /// phaser to a position in a song. The all-pass states, the feedback and the ramps are left as they are, which
+    /// [`advance`](Self::advance) does not do. The break
+    /// frequency steps to its value at the new phase at once. A `cycles` that is not finite is ignored.
+    /// Allocates nothing.
+    pub fn locate(&mut self, cycles: f64) {
+        for (c, lfo) in self.lfos.iter_mut().enumerate() {
+            lfo.locate(cycles + c as f64 * self.spread);
+        }
     }
 
     /// Moves the phaser on by `frames` frames of silence without running them, in constant time:

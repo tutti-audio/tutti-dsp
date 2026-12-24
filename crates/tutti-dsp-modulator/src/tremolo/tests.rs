@@ -785,3 +785,36 @@ fn after_a_moving_offset_the_wave_is_at_the_control_again() {
         bits(&whole[250..])
     );
 }
+
+/// `locate(x)` puts the LFO where running to `x` cycles does, and leaves the depth's ramp where it
+/// was: a tremolo located mid-ramp is one that ran there before the ramp began.
+#[test]
+fn locate_puts_the_wave_at_a_position_and_leaves_the_depth() {
+    // 750 Hz at 48 kHz is 64 frames a cycle, so 208 frames are 3.25 cycles exactly.
+    let fresh = || {
+        let w = ChannelCount::MONO;
+        Tremolo::new(
+            w,
+            RATE,
+            LfoWave::Sine,
+            &controls(750.0, 0.2),
+            Samples::new(32),
+        )
+    };
+    let next = noise(500, 2);
+    let play = |t: &mut Tremolo, x: &[f64]| {
+        let w = ChannelCount::MONO;
+        render(w, w, x, x.len(), |_, b| t.still(b).unwrap())
+    };
+    let mut located = fresh();
+    play(&mut located, &noise(37, 1));
+    located.retarget(&controls(750.0, 0.9));
+    located.locate(3.25);
+    let mut run = fresh();
+    play(&mut run, &noise(208, 1));
+    run.retarget(&controls(750.0, 0.9));
+    assert_eq!(
+        bits(&play(&mut located, &next)),
+        bits(&play(&mut run, &next))
+    );
+}

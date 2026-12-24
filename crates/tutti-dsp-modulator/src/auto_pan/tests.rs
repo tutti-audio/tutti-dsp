@@ -574,3 +574,21 @@ fn after_a_moving_offset_the_wave_is_at_the_control_again() {
         bits(&driven(&mut run, &zeros[..50], &zeros[..50]))
     );
 }
+
+/// `locate(x)` puts the LFO where running to `x` cycles does, and leaves the depth's ramp where it
+/// was.
+#[test]
+fn locate_puts_the_sweep_at_a_position_and_leaves_the_depth() {
+    // 750 Hz at 48 kHz is 64 frames a cycle, so 208 frames are 3.25 cycles exactly.
+    let fresh = || pan(LfoWave::Sine, &controls(750.0, 0.2));
+    let mut located = fresh();
+    gains(&mut located, 37);
+    located.retarget(&controls(750.0, 0.9));
+    located.locate(3.25);
+    let mut run = fresh();
+    gains(&mut run, 208);
+    run.retarget(&controls(750.0, 0.9));
+    let (got, want) = (gains(&mut located, 500), gains(&mut run, 500));
+    assert_eq!(bits(&got.0), bits(&want.0));
+    assert_eq!(bits(&got.1), bits(&want.1));
+}

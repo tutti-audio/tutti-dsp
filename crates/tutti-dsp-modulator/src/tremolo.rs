@@ -137,6 +137,14 @@ impl Tremolo {
         self.swing.jump_to_target();
     }
 
+    /// Sets the LFO to `cycles` cycles since the start of its wave, as
+    /// [`Lfo::locate`](tutti_dsp_oscillator::Lfo::locate) does, to lock the tremolo to a position
+    /// in a song. The rate and the depth, with its ramp, are left as they are. A `cycles` that is
+    /// not finite is ignored.
+    pub fn locate(&mut self, cycles: f64) {
+        self.swing.locate(cycles);
+    }
+
     /// Puts the LFO back at the start of its wave. The depth keeps its target.
     pub fn restart(&mut self) {
         self.swing.restart();

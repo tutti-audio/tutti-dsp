@@ -621,3 +621,35 @@ fn advance_over_no_frames_changes_nothing() {
             .all(|(a, b)| a.to_bits() == b.to_bits())
     );
 }
+
+/// `locate(x)` puts each channel's LFO where running to `x` cycles does, its spread with it, and
+/// keeps the all-passes' state and the feedback. The state is made with no depth, so it does not
+/// depend on the phase; then the depth comes in on a phaser located there and on one that ran
+/// there.
+#[test]
+fn locate_puts_the_sweep_at_a_position_and_keeps_the_states_and_the_spread() {
+    // 750 Hz at 48 kHz is 64 frames a cycle, so 208 frames are 3.25 cycles exactly.
+    let still = controls(750.0, 0.0, 0.5);
+    let swung = controls(750.0, 1.0, 0.5);
+    let fresh = || fresh_phaser(ChannelCount::STEREO, 4, range(200.0, 4_000.0), &still);
+    // Both channels hear the same, so only their spread can set them apart.
+    let fill: Vec<f64> = noise(208, 1).repeat(2);
+    let next: Vec<f64> = noise(500, 2).repeat(2);
+
+    let mut located = fresh();
+    located.locate(0.7);
+    run(&mut located, &fill, 208);
+    located.locate(3.25);
+    let mut ran = fresh();
+    run(&mut ran, &fill, 208);
+
+    let heard = |phaser: &mut Phaser<f64>| {
+        phaser.retarget(&swung);
+        phaser.jump_to_target();
+        run(phaser, &next, 500)
+    };
+    let (got, want) = (heard(&mut located), heard(&mut ran));
+    let bits = |y: &[f64]| y.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
+    assert_eq!(bits(&got), bits(&want));
+    assert_ne!(bits(&got[..500]), bits(&got[500..]), "the channel spread");
+}
