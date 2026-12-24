@@ -31,6 +31,8 @@
 //!   (the Jiles-Atherton model of magnetic hysteresis, Jiles and Atherton 1986) are circuits solved
 //!   by the trapezoidal rule with a capped Newton step per sample.
 //!
+//! - [`rectify`] is the half-wave to full-wave rectifier as a function of one sample and an amount.
+//!
 //! Every processor here takes a [`Block`](tutti_buffers::Block) of its width, owns the ramp of its
 //! drive (and the diode clipper's cutoff), gives the same output however the signal is split into
 //! blocks, and resets a channel whose state holds a NaN or an infinity after the block that wrote it.
@@ -88,6 +90,7 @@ mod diode_clipper;
 mod drive_units;
 mod error;
 mod hysteresis;
+mod rectifier;
 #[cfg(all(test, feature = "serde"))]
 mod serde_tests;
 mod shaped;
@@ -105,6 +108,7 @@ pub use curve::Curve;
 pub use diode_clipper::{ClipperDrive, DiodeClipper, DiodeClipperControls};
 pub use error::NonFiniteControl;
 pub use hysteresis::{Hysteresis, HysteresisControls, HysteresisDrive, HysteresisMaterial};
+pub use rectifier::rectify;
 pub use solver::{NEWTON_CAP, newton, newton_warm};
 pub use tube_stage::{COUPLING_CORNER, TubeDrive, TubeStage, TubeStageControls};
 pub use wavefolder::{FoldLoad, LockhartFold, Wavefolder};
