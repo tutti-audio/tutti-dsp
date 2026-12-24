@@ -11,7 +11,7 @@ use tutti_units::{
 
 use crate::dynamics::DynamicsBandwidth;
 use crate::glide::Glide;
-use crate::loop_bound::{Entry, LoopBound};
+use crate::loop_bound::{Entry, Fraction, LoopBound};
 use crate::stiffness::{self, Dispersion, Inharmonicity};
 use crate::stretch::DecayStretch;
 use crate::tuning::{LowestPitch, StringTuning, period};
@@ -489,7 +489,7 @@ impl<F: Real> KarplusStrong<F> {
             gain: rho.get(),
             loss: controls.stretch.get(),
             ends: 1,
-            tuning: design.tuning.coefficient().get().abs(),
+            tuning: Fraction::AllPass(design.tuning.coefficient().get().abs()),
             dispersion: design.fit.map(|f| f.coefficient),
             front: DynamicsBandwidth::pole(controls.dynamics, self.rate),
         }

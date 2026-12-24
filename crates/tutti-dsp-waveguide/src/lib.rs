@@ -25,7 +25,9 @@
 //! The strings are [`DelayLine`](tutti_dsp_delay_line::DelayLine)s and an
 //! [`AllPassFilter`](tutti_dsp_delay_line::AllPassFilter) in a loop, whose period is
 //! `fs / f0` to the precision of the tuning: the whole delay, the phase delay of the loss filter
-//! at the fundamental and the phase delay of the all-pass add up to it. A pitch is clamped between
+//! at the fundamental and the phase delay of the all-pass add up to it. A [`BowedString`] takes a
+//! linear interpolator in the all-pass's place ([`BowedTuning`]), since the bow locks to the delay of
+//! every harmonic. A pitch is clamped between
 //! the string's lowest and the highest its tuning designs (`fs / 6` for a [`KarplusStrong`] and
 //! `fs / 8` for a [`WaveguideString`] and a [`BowedString`]). The loop of a [`Clarinet`] inverts the
 //! wave once per trip, so the trip is half a period (the loop's phase is a half turn at the
@@ -112,7 +114,7 @@ pub use karplus_strong::{KarplusStrong, KarplusStrongControls};
 pub use pick::PickComb;
 pub use stiffness::Inharmonicity;
 pub use stretch::DecayStretch;
-pub use tuning::{LowestPitch, StringTuning};
+pub use tuning::{BowedTuning, LowestPitch, StringTuning};
 pub use waveguide_string::{StringTaps, WaveguideControls, WaveguideString};
 
 // The README's examples are compiled as tests.

@@ -133,17 +133,45 @@ fn a_resting_bow_damps_the_string() {
     assert!(rms(&resting[4_800..]) < 0.5 * rms(&off[4_800..]));
 }
 
-/// A bowed string sounds its tuned pitch, to 5 cents, measured as the Hann-windowed spectrum peak
-/// of 16 384 steady frames (the worst of these is 3.4 cents at 880 Hz). Higher up the all-pass's
-/// dispersion, which delays the upper harmonics of the stick-slip corner differently, moves the
-/// pitch further: 17 cents at 1.76 kHz.
+/// A bowed string sounds its tuned pitch to 3.5 cents from 55 Hz to 2.5 kHz, measured as the
+/// Hann-windowed spectrum peak of 16 384 steady frames: 60 pitches spread evenly by ratio, and 880,
+/// 1760 and 2489 Hz, whose loops are far from a whole even number of frames, and 2404.4 Hz, the
+/// furthest off in the range. A first-order all-pass
+/// for the fraction of a frame delays the harmonics of the stick-slip corner unlike the fundamental
+/// and is 17 cents off at 1760 Hz. Above 2.5 kHz the period locks toward whole frames (the rustdoc
+/// gives the figures), which no tuning of the loop takes away.
 #[test]
 fn a_bowed_string_sounds_its_tuned_pitch() {
-    for f0 in [55.0, 110.0, 220.0, 440.0, 880.0] {
+    let spread = (0..60).map(|i| 55.0 * (2_500.0f64 / 55.0).powf(f64::from(i) / 59.0));
+    let mut worst = (0.0f64, 0.0);
+    for f0 in spread.chain([880.0, 1_760.0, 2_404.4, 2_489.0]) {
         let tail = steady(&controls(f0, 0.9, 0.5), 0.2, 0.9);
         let w0 = TAU * f0 / 48_000.0;
         let got = peak(&tail, 0.97 * w0, 1.03 * w0) / TAU * 48_000.0;
-        assert!(cents(got, f0).abs() < 5.0, "{f0} Hz: {got} Hz");
+        if cents(got, f0).abs() > worst.0 {
+            worst = (cents(got, f0).abs(), f0);
+        }
+    }
+    assert!(worst.0 < 3.5, "{} cents at {} Hz", worst.0, worst.1);
+}
+
+/// The bowed loop is one period at the fundamental: the rails' whole frames, the two ends' averages
+/// (1) and the interpolator's delay add up to `fs / f0`; the weight gives `(1 - a) + a z^-1` the
+/// phase delay of the fraction there.
+#[test]
+fn the_bowed_loop_is_one_period_long_at_the_fundamental() {
+    for f0 in [20.0, 55.0, 441.0, 1_760.0, 2_489.0, 5_999.0] {
+        let s = string(&controls(f0, 0.9, 0.5));
+        let t = s.tuning();
+        let w = TAU * f0 / 48_000.0;
+        let total = t.whole().get() as f64 + 1.0 + t.interpolator_delay().get();
+        assert!((total - 48_000.0 / f0).abs() < 1e-9, "{f0} Hz");
+        assert_eq!(t.whole().get() % 2, 0);
+        assert!((0.0..2.0).contains(&t.interpolator_delay().get()));
+        let a = t.weight().get();
+        let delay = (a * w.sin()).atan2(1.0 - a + a * w.cos()) / w;
+        let f = t.interpolator_delay().get().fract();
+        assert!((delay - f).abs() < 1e-9, "{f0} Hz: {delay} for {f}");
     }
 }
 
@@ -360,7 +388,8 @@ fn the_tail_covers_the_worst_bow() {
             ..controls(f0, bow, capture)
         };
         for floor in [Db::new(-60.0), Db::new(-120.0)] {
-            let mut plain = WaveguideString::<f64>::new(LowestPitch::DEFAULT, SampleRate::HZ_48000);
+            let mut plain =
+                WaveguideString::<f64>::bowed(LowestPitch::DEFAULT, SampleRate::HZ_48000);
             plain.retarget(&BowedString::<f64>::waveguide(&c));
             let Tail::Finite(tail) = plain.tail(floor) else {
                 panic!("a finite tail")

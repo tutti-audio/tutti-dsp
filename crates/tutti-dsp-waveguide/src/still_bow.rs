@@ -11,8 +11,8 @@
 //! **The two sides.** With `M` frames a rail and the bow `e` of them from the nut, what the bow
 //! sends to the nut returns as `r = G_n l'`, and what it sends to the bridge as `l = G_b r'`, with
 //! `G_n = g u^(2e) T(u) A(u)` and `G_b = g u^(2 (M - e)) T(u)`: `u` one frame of delay, `g` an end's
-//! gain `sqrt(rho_loop)`, `T = (1 + u) / 2` its average and `A = (c + u) / (1 + c u)` the tuning
-//! all-pass.
+//! gain `sqrt(rho_loop)`, `T = (1 + u) / 2` its average and `A` the tuning stage: the all-pass
+//! `(c + u) / (1 + c u)`, or the bowed string's interpolator `u^k ((1 - a) + a u)`.
 //!
 //! **The bound.** Weight a signal by `s^n`, `||x||^2 = sum x(n)^2 s^(2n)`, `s > 1`; a linear filter
 //! gains at most its supremum on `|u| = s`. Let `q` be the larger of the suprema of `G_n` and `G_b`
@@ -34,7 +34,7 @@
 
 use tutti_units::{Db, Real, Samples, Tail};
 
-use crate::loop_bound::{largest_circle, ln_allpass, shortest_tail};
+use crate::loop_bound::{Fraction, largest_circle, shortest_tail};
 
 /// A bowed string as the tail bound of a still bow reads it.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -45,8 +45,8 @@ pub(crate) struct StillBow {
     pub(crate) bow: usize,
     /// The gain a round trip keeps before the ends' averages, `rho_loop`.
     pub(crate) gain: f64,
-    /// The magnitude `|c|` of the tuning all-pass's coefficient.
-    pub(crate) tuning: f64,
+    /// The stage of the tuning's fraction of a frame, `A`.
+    pub(crate) tuning: Fraction,
 }
 
 impl StillBow {
@@ -54,7 +54,7 @@ impl StillBow {
     fn ln_sides(&self, s: f64) -> (f64, f64) {
         let ln_s = <f64 as Real>::ln(s);
         let end = 0.5 * <f64 as Real>::ln(self.gain) + <f64 as Real>::ln(0.5 * (1.0 + s));
-        let nut = end + 2.0 * self.bow as f64 * ln_s + ln_allpass(self.tuning, s);
+        let nut = end + 2.0 * self.bow as f64 * ln_s + self.tuning.ln_sup(s);
         let bridge = end + 2.0 * (self.rail - self.bow) as f64 * ln_s;
         (nut, bridge)
     }
@@ -71,7 +71,7 @@ impl StillBow {
             return Tail::Finite(Samples::new(2 * self.rail));
         }
         let ln_floor = <f64 as Real>::ln(level);
-        let pole = 1.0 / self.tuning.max(f64::MIN_POSITIVE);
+        let pole = 1.0 / self.tuning.pole().max(f64::MIN_POSITIVE);
         let reach = largest_circle(pole, |s| {
             let (nut, bridge) = self.ln_sides(s);
             nut.max(bridge) < 0.0

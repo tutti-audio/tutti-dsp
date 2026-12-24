@@ -5,7 +5,8 @@
 //! sections, each with its pole outside the circle `|u| = s` for the `s` used below:
 //!
 //! - the loss filter `(1 - S) + S u` (once, or once per end of a waveguide string),
-//! - the tuning all-pass `(c + u) / (1 + c u)`,
+//! - the tuning all-pass `(c + u) / (1 + c u)`, or in a bowed string the interpolator
+//!   `u^k ((1 - a) + a u)`, with no pole, whose largest value on the circle is `s^k ((1 - a) + a s)`,
 //! - the dispersion all-pass `(-g + u) / (1 - g u)`, eight of them.
 //!
 //! An input is a filter `D(u) = (1 - r) / (1 - r u)` (the dynamics low-pass; `r` is 0 for none) into
@@ -57,6 +58,38 @@ pub(crate) enum Entry {
     Rails,
 }
 
+/// The stage that supplies the fraction of a frame of a loop's tuning, as the bound reads it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Fraction {
+    /// The first-order all-pass `(c + u) / (1 + c u)`, by the magnitude `|c|`.
+    AllPass(f64),
+    /// The interpolator `u^k ((1 - a) + a u)`.
+    Linear { weight: f64, frames: usize },
+}
+
+impl Fraction {
+    /// The natural log of the supremum on `|u| = s`: of the all-pass as [`ln_allpass`], of the
+    /// interpolator `s^k ((1 - a) + a s)`, its value at `u = s`, since its weights are not negative.
+    pub(crate) fn ln_sup(self, s: f64) -> f64 {
+        match self {
+            Self::AllPass(c) => ln_allpass(c, s),
+            Self::Linear { weight, frames } => {
+                frames as f64 * <f64 as Real>::ln(s)
+                    + <f64 as Real>::ln((1.0 - weight) + weight * s)
+            }
+        }
+    }
+
+    /// The magnitude of the pole outside the circle, as its reciprocal's denominator: `|c|` for the
+    /// all-pass and 0, no pole, for the interpolator.
+    pub(crate) fn pole(self) -> f64 {
+        match self {
+            Self::AllPass(c) => c,
+            Self::Linear { .. } => 0.0,
+        }
+    }
+}
+
 /// A string's loop and the filter in front of it, as the bound reads them.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct LoopBound {
@@ -70,8 +103,8 @@ pub(crate) struct LoopBound {
     /// How many loss filters a trip passes: one in a Karplus-Strong string, one at each end of a
     /// waveguide string.
     pub(crate) ends: usize,
-    /// The magnitude of the tuning all-pass's coefficient.
-    pub(crate) tuning: f64,
+    /// The stage of the tuning's fraction of a frame.
+    pub(crate) tuning: Fraction,
     /// The coefficient of each of the dispersion all-passes, if the string has them.
     pub(crate) dispersion: Option<f64>,
     /// The pole `r` of the low-pass the input passes first; 0 for none.
@@ -102,16 +135,16 @@ impl LoopBound {
         gain: 0.0,
         loss: 0.5,
         ends: 1,
-        tuning: 0.0,
+        tuning: Fraction::AllPass(0.0),
         dispersion: None,
         front: 0.0,
     };
 
     /// The natural log of the loop filter's supremum on `|u| = s`: the loss filters, the tuning
-    /// all-pass and the dispersion all-passes.
+    /// stage and the dispersion all-passes.
     fn ln_filters(&self, s: f64) -> f64 {
         let loss = self.ends as f64 * <f64 as Real>::ln((1.0 - self.loss) + self.loss * s);
-        let tuning = ln_allpass(self.tuning, s);
+        let tuning = self.tuning.ln_sup(s);
         let dispersion = self
             .dispersion
             .map_or(0.0, |g| SECTIONS as f64 * ln_allpass(g, s));
@@ -144,7 +177,11 @@ impl LoopBound {
     /// The smallest `s` at which a pole of the filters is on the circle; `f64::INFINITY` for none.
     fn nearest_pole(&self) -> f64 {
         let mut s = f64::INFINITY;
-        for pole in [self.tuning, self.dispersion.unwrap_or(0.0), self.front] {
+        for pole in [
+            self.tuning.pole(),
+            self.dispersion.unwrap_or(0.0),
+            self.front,
+        ] {
             if pole > 0.0 {
                 s = s.min(1.0 / pole);
             }

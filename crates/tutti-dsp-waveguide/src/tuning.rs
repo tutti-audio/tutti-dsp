@@ -3,7 +3,7 @@ use core::num::NonZeroUsize;
 
 use tutti_dsp_delay_line::MAX_CAPACITY;
 use tutti_dsp_section::FirstOrder;
-use tutti_units::{AllPassCoefficient, Hz, Real, SampleRate, SampleSpan, Unit};
+use tutti_units::{AllPassCoefficient, Hz, Normalized, Real, SampleRate, SampleSpan, Unit};
 
 // What the two strings share: the lowest pitch that sizes them and the tuning of a loop to its
 // period.
@@ -131,6 +131,91 @@ impl StringTuning {
             whole: NonZeroUsize::new(whole as usize).unwrap_or(NonZeroUsize::MIN),
             allpass_delay: SampleSpan::clamped(d),
             coefficient: AllPassCoefficient::clamped(-eta),
+        }
+    }
+}
+
+/// How the loop of a bowed string is divided between whole delay frames and a linear-interpolation
+/// delay.
+///
+/// Obtain one from [`BowedString::tuning`](crate::BowedString::tuning). The bow's stick and slip
+/// lock the period to every harmonic of the corner it sends round the string, so the fractional
+/// part of the loop has to delay the harmonics as it delays the fundamental. A first-order all-pass
+/// ([`StringTuning`]) is exact only at the fundamental; a linear interpolator
+/// `H(z) = z^-k ((1 - a) + a z^-1)` delays every partial by nearly the same time (PASP,
+/// "Delay-Line Interpolation", "Linear Interpolation").
+///
+/// The phase delay of `(1 - a) + a z^-1` at `w` is `atan2(a sin w, 1 - a + a cos w) / w`, and
+///
+/// ```text
+/// a = sin(f w) / (sin(f w) + sin((1 - f) w))
+/// ```
+///
+/// makes it exactly `f` at `w`. The loop is then `whole + fixed + k + f = P` frames at the
+/// fundamental `w = 2 pi / P`, with `whole` even (two rails), `k` 0 or 1 and `f` in `[0, 1)`. The
+/// weight lies in `[0, 1]`, so the interpolator never gains.
+///
+/// # Examples
+///
+/// A 1760 Hz string at 48 kHz has a loop of 27.27 frames: the two ends' averages are 1, the rails
+/// hold 26, and the interpolator the rest.
+///
+/// ```
+/// use tutti_dsp_waveguide::{BowedControls, BowedString, LowestPitch};
+/// use tutti_units::{Hz, SampleRate};
+///
+/// let mut s = BowedString::<f64>::new(LowestPitch::DEFAULT, SampleRate::HZ_48000);
+/// s.retarget(&BowedControls { frequency: Hz::new(1_760.0), ..BowedControls::DEFAULT });
+/// let t = s.tuning();
+/// assert_eq!(t.whole().get(), 26);
+/// assert!((t.interpolator_delay().get() - (48_000.0 / 1_760.0 - 27.0)).abs() < 1e-12);
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BowedTuning {
+    whole: NonZeroUsize,
+    interpolator_delay: SampleSpan,
+    weight: Normalized,
+}
+
+impl BowedTuning {
+    /// Returns the frames of delay line in the loop: twice the length of one of the two rails.
+    #[must_use]
+    pub fn whole(&self) -> NonZeroUsize {
+        self.whole
+    }
+
+    /// Returns the phase delay of the interpolator at the fundamental, `k + f`, in `[0, 2)` frames.
+    #[must_use]
+    pub fn interpolator_delay(&self) -> SampleSpan {
+        self.interpolator_delay
+    }
+
+    /// Returns the weight `a` of the older of the interpolator's two frames.
+    #[must_use]
+    pub fn weight(&self) -> Normalized {
+        self.weight
+    }
+
+    /// Whether the interpolator carries a whole frame of delay, `k`, besides its fraction.
+    pub(crate) fn carries_a_frame(&self) -> bool {
+        self.interpolator_delay.get() >= 1.0
+    }
+
+    /// Splits `period` frames, whose loop holds `fixed` frames elsewhere, into a whole delay that is
+    /// a multiple of `step` and an interpolator of delay in `[0, step)`, for `step` 2.
+    pub(crate) fn design(period: f64, fixed: f64) -> Self {
+        let w = TAU / period;
+        let remaining = period - fixed;
+        let whole = 2.0 * <f64 as Real>::floor(remaining / 2.0);
+        let d = remaining - whole;
+        let f = d - <f64 as Real>::floor(d);
+        let late = <f64 as Real>::sin(f * w);
+        let a = late / (late + <f64 as Real>::sin((1.0 - f) * w));
+        Self {
+            // `whole` is at least 6, since `period` is at least `shortest_period(2)`.
+            whole: NonZeroUsize::new(whole as usize).unwrap_or(NonZeroUsize::MIN),
+            interpolator_delay: SampleSpan::clamped(d),
+            weight: Normalized::clamped(a),
         }
     }
 }

@@ -17,7 +17,7 @@ fn plain(whole: usize, gain: f64) -> LoopBound {
         gain,
         loss: 0.0,
         ends: 1,
-        tuning: 0.0,
+        tuning: Fraction::AllPass(0.0),
         dispersion: None,
         front: 0.0,
     }
@@ -63,7 +63,7 @@ fn a_loop_that_cannot_fall_is_unbounded() {
     assert_eq!(plain(100, 1.0).tail(FLOOR), Tail::Unbounded);
     assert_eq!(plain(100, f64::NAN).tail(FLOOR), Tail::Unbounded);
     let mut pole = plain(100, 0.5);
-    pole.tuning = 1.0;
+    pole.tuning = Fraction::AllPass(1.0);
     assert_eq!(pole.tail(FLOOR), Tail::Unbounded);
     let mut front = plain(100, 0.5);
     front.front = 1.0;
@@ -130,7 +130,7 @@ fn string_loop(c: &KarplusStrongControls, rate: SampleRate) -> (KarplusStrong<f6
         gain: s.loop_gain().get(),
         loss: c.stretch.get(),
         ends: 1,
-        tuning: s.tuning().coefficient().get().abs(),
+        tuning: Fraction::AllPass(s.tuning().coefficient().get().abs()),
         dispersion: None,
         front: DynamicsBandwidth::pole(c.dynamics, rate),
     };

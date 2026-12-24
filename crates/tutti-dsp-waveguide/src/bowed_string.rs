@@ -1,6 +1,6 @@
 use tutti_units::{Db, Hz, Normalized, Real, SampleRate, Samples, Seconds, Tail, Unit};
 
-use crate::tuning::{LowestPitch, StringTuning};
+use crate::tuning::{BowedTuning, LowestPitch};
 use crate::waveguide_string::{StringTaps, WaveguideControls, WaveguideString};
 
 /// The differential velocity at which a bow stuck to the string breaks away, at full bow force, in
@@ -162,8 +162,34 @@ enum Bow {
 /// With the bow near the bridge, the force high enough and the capture velocity a few times the bow
 /// velocity, the string takes Helmholtz motion: it sticks to the bow for the fraction `1 - beta` of
 /// the period (`beta` the bow's distance from the bridge as a fraction of the string) and slips for
-/// the rest. The pitch is the tuned one to a few cents up to about 1 kHz; above it the all-pass's
-/// dispersion moves the corner's upper harmonics and the pitch with them (17 cents at 1.76 kHz).
+/// the rest.
+///
+/// # Pitch
+///
+/// The loop is `fs / f0` frames at the fundamental, the delay of every part of it counted
+/// ([`BowedTuning`]). The bow locks its period to all the harmonics of the corner together, so the
+/// pitch also depends on the delay the loop gives the harmonics; the fraction of a frame is a
+/// linear interpolator, which gives them nearly the fundamental's. At 48 kHz, bowed with a force of
+/// 0.9, a capture velocity of 0.5 and a velocity of 0.2, at 0.9 from the nut, the pitch is within
+/// 3.5 cents of the tuned one from 55 Hz to 2.5 kHz.
+///
+/// Above that the error grows, and no tuning of the loop takes it away: the bow goes from sticking
+/// to slipping on a whole frame, so a period of few frames locks near a whole number of them
+/// (48 000 / 9 Hz when asked for 5.3 kHz). The largest errors over the same bowing, of 800
+/// pitches spread evenly by ratio in each band:
+///
+/// | Pitch (Hz at 48 kHz) | Largest error (cents) |
+/// |----------------------|-----------------------|
+/// | 40 to 110            | 3                     |
+/// | 110 to 440           | 0.5                   |
+/// | 440 to 1000          | 1.6                   |
+/// | 1000 to 2500         | 3.2                   |
+/// | 2500 to 3000         | 9                     |
+/// | 3000 to 4000         | 17                    |
+/// | 4000 to 6000         | 40                    |
+///
+/// The bowing itself moves a low note too: with other forces and velocities a 40 Hz string is from
+/// 0 to 8 cents off.
 ///
 /// A NaN or an infinity in the bow velocity enters the rails and is carried round the string until
 /// [`process`](Self::process) resets it after the block that wrote it; a caller of
@@ -198,7 +224,7 @@ impl<F: Real> BowedString<F> {
     #[must_use]
     pub fn new(lowest: LowestPitch, rate: SampleRate) -> Self {
         let mut bowed = Self {
-            string: WaveguideString::new(lowest, rate),
+            string: WaveguideString::bowed(lowest, rate),
             capture: BowedControls::DEFAULT.capture,
             bow: Bow::Lifted,
         };
@@ -228,10 +254,10 @@ impl<F: Real> BowedString<F> {
         self.string.retarget_in(&Self::waveguide(controls), frames);
     }
 
-    /// Returns the loop's split at the controls last taken: see [`WaveguideString::tuning`].
+    /// Returns the loop's split at the controls last taken: see [`BowedTuning`].
     #[must_use]
-    pub fn tuning(&self) -> StringTuning {
-        self.string.tuning()
+    pub fn tuning(&self) -> BowedTuning {
+        self.string.bowed_tuning()
     }
 
     /// Returns where the bow touches the string (`excitation`) and where the output is read, in

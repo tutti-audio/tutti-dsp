@@ -9,9 +9,9 @@ use tutti_units::{
 };
 
 use crate::glide::Glide;
-use crate::loop_bound::{Entry, LoopBound};
+use crate::loop_bound::{Entry, Fraction, LoopBound};
 use crate::still_bow::StillBow;
-use crate::tuning::{LowestPitch, StringTuning, period, two_point_average};
+use crate::tuning::{BowedTuning, LowestPitch, StringTuning, period, two_point_average};
 
 /// The pitch, decay time and positions of a [`WaveguideString`]. Positions run along the string
 /// from the nut (0), the end where the string is fixed, to the bridge (1), the end that carries its
@@ -138,6 +138,9 @@ pub struct WaveguideString<F> {
     nut_state: FirstOrderState<F>,
     allpass: AllPassFilter<F>,
     tuning: StringTuning,
+    /// The stage of a bowed string's fraction of a frame, which takes the all-pass's place; `None`
+    /// for a plucked one.
+    interpolator: Option<Interpolator<F>>,
     rail: usize,
     /// The rail's length as a read position, the argument of the loop tap.
     tap: ReadPosition,
@@ -169,9 +172,23 @@ impl<F: Real> WaveguideString<F> {
     /// one pitch, the highest.
     #[must_use]
     pub fn new(lowest: LowestPitch, rate: SampleRate) -> Self {
+        Self::with(lowest, rate, None)
+    }
+
+    /// The string of a bow: the fraction of a frame of its tuning is a linear interpolator
+    /// ([`BowedTuning`]) and not an all-pass.
+    pub(crate) fn bowed(lowest: LowestPitch, rate: SampleRate) -> Self {
+        Self::with(lowest, rate, Some(Interpolator::SILENT))
+    }
+
+    fn with(lowest: LowestPitch, rate: SampleRate, interpolator: Option<Interpolator<F>>) -> Self {
         let longest = period(Hz::ZERO, lowest, rate, Self::RAILS);
         let tuning = StringTuning::design(longest, ENDS_DELAY, Self::RAILS, 0.0);
-        let rail = tuning.whole().get() / Self::RAILS;
+        // The interpolator's rails are up to a frame longer than the all-pass's.
+        let rail = match interpolator {
+            None => tuning.whole().get(),
+            Some(_) => BowedTuning::design(longest, ENDS_DELAY).whole().get(),
+        } / Self::RAILS;
         let mut string = Self {
             rate,
             lowest,
@@ -187,6 +204,7 @@ impl<F: Real> WaveguideString<F> {
                 AllPassCoefficient::NEUTRAL,
             ),
             tuning,
+            interpolator,
             rail,
             tap: ReadPosition::from_samples(Samples::new(rail)),
             excite_at: 1,
@@ -209,6 +227,11 @@ impl<F: Real> WaveguideString<F> {
     #[must_use]
     pub fn tuning(&self) -> StringTuning {
         self.tuning
+    }
+
+    /// The split of a bowed string's loop at the period it has.
+    pub(crate) fn bowed_tuning(&self) -> BowedTuning {
+        BowedTuning::design(self.period, ENDS_DELAY)
     }
 
     /// Returns the round trip's gain `rho` at the controls last taken, the fraction one round trip
@@ -265,10 +288,17 @@ impl<F: Real> WaveguideString<F> {
     fn apply(&mut self, controls: &WaveguideControls, period: f64) {
         let rho = loop_gain(Seconds::new(period / self.rate.get()), controls.decay);
         self.period = period;
-        self.tuning = StringTuning::design(self.period, ENDS_DELAY, Self::RAILS, 0.0);
-        self.rail = self.tuning.whole().get() / Self::RAILS;
+        let (whole, fraction) = self.design(period);
+        if let Some(interpolator) = &mut self.interpolator {
+            let tuning = BowedTuning::design(period, ENDS_DELAY);
+            interpolator.weight = F::from_design(tuning.weight().get());
+            interpolator.frames = usize::from(tuning.carries_a_frame());
+        } else {
+            self.tuning = StringTuning::design(period, ENDS_DELAY, Self::RAILS, 0.0);
+            self.allpass.retarget(self.tuning.coefficient());
+        }
+        self.rail = whole / Self::RAILS;
         self.tap = ReadPosition::from_samples(Samples::new(self.rail));
-        self.allpass.retarget(self.tuning.coefficient());
         let rail = self.rail;
         let frames_at = |x: Normalized| {
             // `x` is in 0..=1, so the product is below `rail`'s range and the cast cannot wrap.
@@ -278,10 +308,27 @@ impl<F: Real> WaveguideString<F> {
         self.excite_at = frames_at(controls.excitation);
         self.pick_at = frames_at(controls.pickup);
         self.rho = rho;
-        self.bound = Self::bound_of(rho, self.tuning);
+        self.bound = Self::bound_of(rho, whole, fraction);
         self.tail.set(None);
         self.still_tail.set(None);
         self.end = F::from_design(<f64 as Real>::sqrt(rho.get()));
+    }
+
+    /// The whole delay of the loop at `period` frames and the stage of its fraction, as the bounds
+    /// read it.
+    fn design(&self, period: f64) -> (usize, Fraction) {
+        if self.interpolator.is_some() {
+            let t = BowedTuning::design(period, ENDS_DELAY);
+            let fraction = Fraction::Linear {
+                weight: t.weight().get(),
+                frames: usize::from(t.carries_a_frame()),
+            };
+            (t.whole().get(), fraction)
+        } else {
+            let t = StringTuning::design(period, ENDS_DELAY, Self::RAILS, 0.0);
+            let fraction = Fraction::AllPass(t.coefficient().get().abs());
+            (t.whole().get(), fraction)
+        }
     }
 
     /// The round trip's period in frames and its gain `rho` at `controls`, for this string's lowest
@@ -333,6 +380,10 @@ impl<F: Real> WaveguideString<F> {
             && self.bridge_state == FirstOrderState::default()
             && self.nut_state == FirstOrderState::default()
             && self.allpass.is_at_rest()
+            && self
+                .interpolator
+                .as_ref()
+                .is_none_or(Interpolator::is_at_rest)
     }
 
     /// Silences the waves. The tuning, the decay and the positions are kept.
@@ -341,7 +392,24 @@ impl<F: Real> WaveguideString<F> {
         self.left.reset();
         self.bridge_state = FirstOrderState::default();
         self.nut_state = FirstOrderState::default();
+        self.reset_fraction();
+    }
+
+    /// Clears the memory of the tuning stage.
+    fn reset_fraction(&mut self) {
         self.allpass.reset();
+        if let Some(interpolator) = &mut self.interpolator {
+            interpolator.reset();
+        }
+    }
+
+    /// Runs one frame through the tuning stage.
+    #[inline]
+    fn fraction(&mut self, x: F) -> F {
+        match &mut self.interpolator {
+            Some(interpolator) => interpolator.tick(x),
+            None => self.allpass.tick(x),
+        }
     }
 
     /// Returns whether the rails hold only finite frames; asked at the end of a block, a `false` is
@@ -376,7 +444,7 @@ impl<F: Real> WaveguideString<F> {
             .nut_loss
             .tick(&mut self.nut_state, self.left.loop_tap(self.tap, nearest));
         let into_left = -(self.end * at_bridge);
-        let into_right = self.allpass.tick(-(self.end * at_nut));
+        let into_right = self.fraction(-(self.end * at_nut));
         self.right.push(into_right);
         self.left.push(into_left);
         // The frame just pushed is position 0 of its rail: the nut's on the right rail, the
@@ -404,7 +472,7 @@ impl<F: Real> WaveguideString<F> {
         if self.rail != before {
             self.bridge_state = FirstOrderState::default();
             self.nut_state = FirstOrderState::default();
-            self.allpass.reset();
+            self.reset_fraction();
             let nearest = InterpolationMode::Nearest;
             for back in (1..=PRIME).rev() {
                 let at = ReadPosition::from_samples(Samples::new(self.rail + back));
@@ -414,7 +482,7 @@ impl<F: Real> WaveguideString<F> {
                 let at_nut = self
                     .nut_loss
                     .tick(&mut self.nut_state, self.left.loop_tap(at, nearest));
-                let _ = self.allpass.tick(-(self.end * at_nut));
+                let _ = self.fraction(-(self.end * at_nut));
             }
         }
     }
@@ -477,7 +545,7 @@ impl<F: Real> WaveguideString<F> {
             rail: self.rail,
             bow: self.excite_at,
             gain: self.rho.get(),
-            tuning: self.tuning.coefficient().get().abs(),
+            tuning: self.design(self.period).1,
         }
         .tail(floor);
         self.still_tail.set(Some((floor, tail)));
@@ -494,22 +562,58 @@ impl<F: Real> WaveguideString<F> {
     /// The round trip of `controls` as the tail bound reads it.
     fn bound_at(&self, controls: &WaveguideControls) -> LoopBound {
         let (period, rho) = self.loop_of(controls);
-        let tuning = StringTuning::design(period, ENDS_DELAY, Self::RAILS, 0.0);
-        Self::bound_of(rho, tuning)
+        let (whole, fraction) = self.design(period);
+        Self::bound_of(rho, whole, fraction)
     }
 
-    /// The round trip of `tuning` with the gain `rho`: two ends' averages and one all-pass.
-    fn bound_of(rho: PerTripDecay, tuning: StringTuning) -> LoopBound {
+    /// The round trip of `whole` frames of rail with the gain `rho`: two ends' averages and one
+    /// tuning stage.
+    fn bound_of(rho: PerTripDecay, whole: usize, fraction: Fraction) -> LoopBound {
         LoopBound {
             entry: Entry::Rails,
-            whole: tuning.whole().get(),
+            whole,
             gain: rho.get(),
             loss: 0.5,
             ends: 2,
-            tuning: tuning.coefficient().get().abs(),
+            tuning: fraction,
             dispersion: None,
             front: 0.0,
         }
+    }
+}
+
+/// The linear interpolator `z^-k ((1 - a) + a z^-1)` of a bowed string's tuning ([`BowedTuning`]).
+#[derive(Clone, Copy, Debug)]
+struct Interpolator<F> {
+    /// The weight `a`.
+    weight: F,
+    /// The whole frames `k`, 0 or 1.
+    frames: usize,
+    /// The last two inputs, the newer first.
+    past: [F; 2],
+}
+
+impl<F: Real> Interpolator<F> {
+    const SILENT: Self = Self {
+        weight: F::ZERO,
+        frames: 0,
+        past: [F::ZERO; 2],
+    };
+
+    #[inline]
+    fn tick(&mut self, x: F) -> F {
+        let at = [x, self.past[0], self.past[1]];
+        let (newer, older) = (at[self.frames], at[self.frames + 1]);
+        self.past = [x, self.past[0]];
+        newer + self.weight * (older - newer)
+    }
+
+    fn reset(&mut self) {
+        self.past = [F::ZERO; 2];
+    }
+
+    fn is_at_rest(&self) -> bool {
+        self.past == [F::ZERO; 2]
     }
 }
 
