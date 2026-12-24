@@ -27,6 +27,14 @@ const ABOVE_FLOOR: f64 = 6.0;
 /// A partial this far under the strongest is not there, in dB.
 const ABSENT: f64 = 70.0;
 
+/// A struck or plucked partial is at its largest within this of the onset, in seconds; what is
+/// louder later (a damper, a noise in the room) is not where its decay starts.
+const ARRIVED: f64 = 1.0;
+
+/// Nor is one whose largest level is under this far above the spectrum between the partials, in
+/// dB: the largest of noise is some 10 dB over its lower quartile.
+const CLEAR: f64 = 15.0;
+
 /// A partial's level at one time.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Level {
@@ -43,7 +51,7 @@ pub struct Partial {
     pub number: usize,
     /// Its frequency over the first second.
     pub frequency: Hz,
-    /// The level of its decay fit at the signal's start.
+    /// The level of its decay fit at the middle of its largest window, where the fit starts.
     pub start_level: Db,
     /// Its decay from its largest level to where it is lost.
     pub decay: DecayFit,
@@ -149,9 +157,10 @@ fn floor_at(db: &[f64], at: f64, half: f64) -> f64 {
 /// dB of a peak and its neighbours (Smith, *SASP*, "Sinusoidal Peak Interpolation"). Partial `n`
 /// is looked for within `0.45 f0` of `n` times the ratio the partial before it was found at, so
 /// that a stiff string's stretched partials are followed. The levels are read in Hann windows of
-/// at least eight periods, a new one every eighth of a window. A partial over Nyquist, or 70 dB
-/// under the strongest found before it, is left out, as is one with under two levels to fit; so a
-/// partial's `number` is not its place in the list.
+/// at least eight periods, a new one every eighth of a window. A partial over Nyquist, 70 dB
+/// under the strongest found before it, or never 15 dB above the spectrum between the partials,
+/// is left out, as is one with under two levels to fit; so a partial's `number` is not its place
+/// in the list.
 ///
 /// A signal shorter than one window has no partials.
 #[must_use]
@@ -214,14 +223,17 @@ pub fn partials(signal: &[f64], rate: SampleRate, f0: Hz, count: usize) -> Vec<P
                 db: level_at(db, at),
             })
             .collect();
-        let Some(top) = (0..levels.len()).max_by(|&a, &b| levels[a].db.total_cmp(&levels[b].db))
-        else {
+        let early = levels.partition_point(|l| l.time <= ARRIVED);
+        let Some(top) = (0..early).max_by(|&a, &b| levels[a].db.total_cmp(&levels[b].db)) else {
             continue;
         };
         let lost = |i: usize| {
             levels[i].db < levels[top].db - RANGE
                 || levels[i].db < floor_at(&spectra.frames[i], at, half) + ABOVE_FLOOR
         };
+        if levels[top].db < floor_at(&spectra.frames[top], at, half) + CLEAR {
+            continue;
+        }
         let end = (top + 1..levels.len())
             .find(|&i| lost(i))
             .unwrap_or(levels.len());
@@ -231,7 +243,7 @@ pub fn partials(signal: &[f64], rate: SampleRate, f0: Hz, count: usize) -> Vec<P
         out.push(Partial {
             number,
             frequency: Hz::new(frequency),
-            start_level: Db::new(decay.start),
+            start_level: Db::new(decay.start - decay.early * levels[top].time),
             decay,
             levels,
             fitted: top..end,
@@ -300,6 +312,14 @@ mod tests {
             .collect()
     }
 
+    /// White noise in -1..1, sample `i` of it (Steele, Lea and Flood, SplitMix64).
+    fn noise(i: u64) -> f64 {
+        let mut z = i.wrapping_add(1).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        (z >> 11) as f64 / (1u64 << 52) as f64 - 1.0
+    }
+
     fn found(signal: &[f64], f0: f64, count: usize) -> Vec<Partial> {
         partials(signal, SampleRate::HZ_48000, Hz::new(f0), count)
     }
@@ -318,7 +338,8 @@ mod tests {
                 "{n}: {:?}",
                 p.frequency
             );
-            let level = -20.0 * n.log10();
+            // At the middle of the first window of 4096 frames, the largest.
+            let level = -20.0 * n.log10() - rate(p.number) * 2_048.0 / FS;
             assert!(
                 (p.start_level.get() - level).abs() < 1.0,
                 "{n}: {:?} {level}",
@@ -393,6 +414,29 @@ mod tests {
             .collect();
         let numbers: Vec<usize> = found(&signal, 220.0, 4).iter().map(|p| p.number).collect();
         assert_eq!(numbers, [1, 2, 4]);
+    }
+
+    /// A sine that starts half a second in, over noise: its start level is its amplitude, not the
+    /// fit run back to the signal's start, and the noise's own peaks are not partials.
+    #[test]
+    fn a_late_partial_starts_at_its_own_level_and_noise_is_no_partial() {
+        let signal: Vec<f64> = (0..96_000usize)
+            .map(|i| {
+                let late = i.checked_sub(24_000).map_or(0.0, |j| {
+                    let t = j as f64 / FS;
+                    10f64.powf(-30.0 * t / 20.0) * (TAU * 440.0 * t).sin()
+                });
+                late + 3e-2 * noise(i as u64)
+            })
+            .collect();
+        let got = found(&signal, 440.0, 6);
+        let numbers: Vec<usize> = got.iter().map(|p| p.number).collect();
+        assert_eq!(numbers, [1]);
+        assert!(
+            got[0].start_level.get().abs() < 3.0,
+            "{:?}",
+            got[0].start_level
+        );
     }
 
     /// The fit gives back `B` and `f0` of frequencies on the stiff-string law.
