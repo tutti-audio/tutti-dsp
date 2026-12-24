@@ -4,8 +4,8 @@ use assert_no_alloc::assert_no_alloc;
 use tutti_buffers::{ChannelCount, Planes, PlanesMut};
 use tutti_dsp_interpolation::{FadeLaw, Modulation, Offset, WindowedSinc};
 use tutti_dsp_sample::{
-    BandLimit, Crossfade, Direction, Interpolation, Loop, LoopMode, LoopType, ReadRate,
-    SampleLayout, SampleReader,
+    BandLimit, Crossfade, Direction, FrameAccess, Interpolation, Loop, LoopMode, LoopType,
+    PlaybackPosition, ReadRate, SampleLayout, SampleReader,
 };
 use tutti_dsp_window::CosineWindow;
 use tutti_units::{ReadPosition, Samples};
@@ -86,5 +86,74 @@ fn a_read_allocates_nothing() {
             });
             assert!(reader.is_ended(), "the read passed the end");
         }
+    }
+}
+
+/// Reading along positions allocates nothing, with a whole sample or one with frames absent,
+/// looped and crossfaded, by every interpolation.
+#[test]
+fn a_read_along_allocates_nothing() {
+    let sample = [0.5f32; 2 * 256];
+    let kernel = WindowedSinc::new(1.0, 16.0, CosineWindow::BLACKMAN_HARRIS).unwrap();
+    let band = BandLimit::<f32>::new(&kernel, ReadRate::new(4.0).unwrap()).unwrap();
+    let looped = Loop::new(Samples::new(64)..Samples::new(128))
+        .unwrap()
+        .with_crossfade(Crossfade {
+            frames: NonZeroUsize::new(32).unwrap(),
+            law: FadeLaw::EqualPower,
+        })
+        .unwrap();
+    let layout = SampleLayout::new(Samples::new(256))
+        .unwrap()
+        .with_loop(LoopMode::Continuous(looped))
+        .unwrap();
+    let reader = SampleReader::new(layout);
+    let positions: Vec<PlaybackPosition> = (0..=200)
+        .map(|n| PlaybackPosition::new((i128::from(n) - 10) << 32 | 1 << 30))
+        .collect();
+    let mut out = vec![0.0f32; 2 * 200];
+    let mut missing = [false; 200];
+    let whole = Planes::new(&sample, ChannelCount::STEREO).unwrap();
+    for interpolation in [
+        Interpolation::Linear,
+        Interpolation::CubicHermite,
+        Interpolation::Sinc(&band),
+    ] {
+        assert_no_alloc(|| {
+            let mut view = PlanesMut::new(&mut out, ChannelCount::STEREO).unwrap();
+            let read = reader
+                .read_along(&whole, interpolation, &positions, &mut view, &mut missing)
+                .unwrap();
+            assert_eq!(read.missing, Samples::ZERO);
+            let read = reader
+                .read_along(
+                    &Holes(whole),
+                    interpolation,
+                    &positions,
+                    &mut view,
+                    &mut missing,
+                )
+                .unwrap();
+            assert!(read.missing > Samples::ZERO);
+        });
+    }
+}
+
+/// A sample without its frames 96 to 112.
+struct Holes<'a>(Planes<'a, f32>);
+
+impl FrameAccess for Holes<'_> {
+    type Sample = f32;
+
+    fn frames(&self) -> Samples {
+        self.0.frames()
+    }
+
+    fn channels(&self) -> ChannelCount {
+        self.0.channels()
+    }
+
+    fn get(&self, channel: usize, frame: usize) -> Option<f32> {
+        (!(96..112).contains(&frame)).then(|| self.0.plane(channel)[frame])
     }
 }

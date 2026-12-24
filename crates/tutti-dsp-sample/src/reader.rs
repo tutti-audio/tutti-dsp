@@ -5,6 +5,10 @@ use tutti_units::{ReadPosition, Real, SampleSpan, Samples};
 use crate::layout::{Path, PathLoop};
 use crate::{BandLimit, Direction, LayoutError, LoopType, ReadRate, SampleLayout};
 
+mod along;
+
+pub use along::{PlaybackPosition, ReadAlong};
+
 /// One frame of a read position, in its counts.
 const FRAME: u64 = 1 << ReadPosition::FRACTION_BITS;
 
@@ -232,29 +236,30 @@ pub struct SampleReader {
     key: Key,
 }
 
-/// The frames of one plane as an interpolation reaches them: `map` takes a path frame to the
-/// frame of the path that sounds there.
-struct Taps<'a, S, M> {
-    plane: &'a [S],
+/// The frames of one channel as an interpolation reaches them: `map` takes a path frame to the
+/// frame of the path that sounds there, and `stored` reads a frame of the sample.
+struct Taps<'a, G, M> {
+    stored: &'a G,
+    frames: usize,
     reverse: bool,
     map: M,
 }
 
-impl<S: Sample, M: Fn(i64) -> i64> Taps<'_, S, M> {
+impl<F: Float, G: Fn(usize) -> F, M: Fn(i64) -> i64> Taps<'_, G, M> {
     #[inline]
-    fn at<F: Float>(&self, frame: i64) -> F {
+    fn at(&self, frame: i64) -> F {
         let frame = (self.map)(frame);
-        let len = self.plane.len() as i64;
+        let len = self.frames as i64;
         if frame < 0 || frame >= len {
             return F::ZERO;
         }
         let index = if self.reverse { len - 1 - frame } else { frame };
-        self.plane[index as usize].convert_to()
+        (self.stored)(index as usize)
     }
 
     /// The signal `fraction` counts past `frame`, read at `rate`.
     #[inline]
-    fn interpolate<F: Float>(
+    fn interpolate(
         &self,
         interpolation: Interpolation<'_, F>,
         frame: i64,
@@ -486,7 +491,9 @@ impl SampleReader {
                 saturated += usize::from(ReadRate::new(moved).is_none());
             }
             for c in 0..sample.channels().count() {
-                out.plane_mut(c)[played] = self.frame(sample.plane(c), interpolation, at.get());
+                let plane = sample.plane(c);
+                let stored = |i: usize| plane[i].convert_to();
+                out.plane_mut(c)[played] = self.frame(&stored, interpolation, at.get());
             }
             self.advance(at);
             played += 1;
@@ -514,20 +521,21 @@ impl SampleReader {
         Some(Course { cycle, exit })
     }
 
-    /// The frame of `plane` at the position.
+    /// The frame at the position of the channel `stored` reads.
     #[inline]
-    fn frame<F: Float, S: Sample>(
+    fn frame<F: Float>(
         &self,
-        plane: &[S],
+        stored: &impl Fn(usize) -> F,
         interpolation: Interpolation<'_, F>,
         rate: f64,
     ) -> F {
         let whole = (self.position >> ReadPosition::FRACTION_BITS) as i64;
         let fraction = self.position % FRAME;
-        let reverse = self.path.reverse;
+        let (frames, reverse) = (self.path.frames, self.path.reverse);
         let (Some(looped), Some(Course { cycle, exit })) = (self.path.looped, self.course()) else {
             let taps = Taps {
-                plane,
+                stored,
+                frames,
                 reverse,
                 map: |n| n,
             };
@@ -539,7 +547,8 @@ impl SampleReader {
         let crossfaded = looped.crossfade.is_some();
         let mirrored = looped.loop_type == LoopType::Backward;
         let taps = Taps {
-            plane,
+            stored,
+            frames,
             reverse,
             map: |n| match exit {
                 Some((from, shift)) if n >= from => n - shift,
@@ -561,7 +570,8 @@ impl SampleReader {
         let progress = (self.position - before) as f64 / FRAME as f64 / (length + 1) as f64;
         let (out, incoming) = fade.law.gains_at::<F>(progress);
         let lead_in = Taps {
-            plane,
+            stored,
+            frames,
             reverse,
             map: |n| {
                 if mirrored {

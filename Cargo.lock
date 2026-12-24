@@ -962,6 +962,7 @@ name = "tutti-dsp-sample"
 version = "0.1.0"
 dependencies = [
  "assert_no_alloc",
+ "criterion",
  "thiserror",
  "tutti-buffers",
  "tutti-dsp-interpolation",

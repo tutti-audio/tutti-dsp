@@ -13,6 +13,8 @@
 //! - A [`SampleReader`] is a position on a layout. [`read`](SampleReader::read) fills a block from
 //!   a view of the sample, at a [`ReadRate`] and a per-frame
 //!   [`Modulation`](tutti_dsp_interpolation::Modulation), by an [`Interpolation`].
+//!   [`read_along`](SampleReader::read_along) reads at a list of [`PlaybackPosition`]s instead,
+//!   from a [`FrameAccess`], a sample that may not have all its frames in memory.
 //! - A [`BandLimit`] is the tabulated windowed sinc of [`Interpolation::Sinc`].
 //!
 //! It does not do voices, envelopes, gain, channel mapping, transport or streaming.
@@ -31,17 +33,21 @@
 
 extern crate alloc;
 
+mod access;
 mod band_limit;
 mod layout;
 mod rate;
 mod reader;
 
+pub use access::FrameAccess;
 pub use band_limit::{BandLimit, BandLimitError};
 pub use layout::{
     Crossfade, Direction, LayoutError, Loop, LoopError, LoopMode, LoopType, SampleLayout,
 };
 pub use rate::ReadRate;
-pub use reader::{Interpolation, Read, ReadError, SamplePoint, SampleReader};
+pub use reader::{
+    Interpolation, PlaybackPosition, Read, ReadAlong, ReadError, SamplePoint, SampleReader,
+};
 
 // The README's examples are compiled as tests.
 #[cfg(doctest)]
