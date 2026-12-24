@@ -462,3 +462,25 @@ fn a_law_and_its_parameters_are_send_sync_and_copy() {
     assert_send_sync_copy::<Exponent>();
     assert_send_sync_copy::<Decades>();
 }
+
+/// `inverse_in(y)` is the least `t` with `g(t) >= y`: `g` reaches `y` there and is below it just
+/// before. The ends are exact.
+#[test]
+fn inverse_is_the_first_progress_that_reaches_a_level() {
+    for law in LAWS {
+        assert_eq!(law.inverse_in(0.0_f64), 0.0, "{law:?}");
+        assert_eq!(law.inverse_in(1.0_f64), 1.0, "{law:?}");
+        assert_eq!(law.inverse_in(f64::NAN), 0.0, "{law:?}");
+        for y in [1e-6, 0.1, 0.25, 0.5, 0.75, 0.9, 1.0 - 1e-6] {
+            let t = law.inverse_in(y);
+            assert!(law.eval_in(t) >= y - 1e-9, "{law:?} {y}: {t}");
+            assert!(law.eval_in(t - 1e-6) < y + 1e-9, "{law:?} {y}: {t}");
+        }
+    }
+    // The closed forms, written out.
+    let two = Law::PowerIn(Exponent::new(2.0).unwrap());
+    assert_eq!(two.inverse_in(0.25_f64), 0.5);
+    let exp = Law::Exp(Curvature::new(3.0).unwrap());
+    let want = (0.5 * 3.0_f64.exp_m1()).ln_1p() / 3.0;
+    assert!((exp.inverse_in(0.5_f64) - want).abs() < 1e-15);
+}

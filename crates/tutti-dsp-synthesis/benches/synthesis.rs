@@ -186,7 +186,10 @@ fn envelope_step(c: &mut Criterion) {
         group.bench_function(name, |b| {
             b.iter(|| {
                 let mut level = 1.0_f32;
-                let mut progress = 0.0_f32;
+                let mut progress = match step {
+                    EnvelopeStep::Curve { progress, .. } => progress,
+                    _ => 0.0,
+                };
                 let mut sum = 0.0_f32;
                 for _ in 0..FRAMES {
                     level = match black_box(step) {
@@ -198,6 +201,7 @@ fn envelope_step(c: &mut Criterion) {
                             start,
                             end,
                             per_frame,
+                            ..
                         } => {
                             progress += per_frame;
                             start + (end - start) * law.eval_in(progress)

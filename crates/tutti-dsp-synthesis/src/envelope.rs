@@ -49,9 +49,13 @@ impl EnvelopeCurve {
     /// A straight line in amplitude.
     pub const LINEAR: Self = Self::shaped(Law::Linear);
 
-    /// The level moves from the stage's start to its end along `law` in amplitude, over the same
-    /// frames a straight line takes: the law shapes the way, never the time or the end level.
-    /// [`Law::Linear`] is [`LINEAR`](Self::LINEAR).
+    /// The level moves from the stage's start to its end along `law` in amplitude: the law shapes
+    /// the way, never the end level. [`Law::Linear`] is [`LINEAR`](Self::LINEAR).
+    ///
+    /// At [`EnvelopePace::Stage`] the law runs whole between the two levels, over the stage's
+    /// time. At [`EnvelopePace::FullScale`] the law is that of the fall over the whole scale,
+    /// `1 - g(t / time)`, and a shorter fall is the part of it between its two levels, taking the
+    /// time of that part.
     #[must_use]
     pub const fn shaped(law: Law) -> Self {
         Self {
@@ -109,7 +113,8 @@ impl<'de> serde::Deserialize<'de> for EnvelopeCurve {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum EnvelopePace {
-    /// The time of a fall over the whole scale; a shorter fall takes proportionally less.
+    /// The time of a fall over the whole scale; a shorter fall takes the time that fall spends
+    /// between its two levels, which for a straight line is proportionally less.
     FullScale,
     /// The time the stage takes, from any start level to its end level.
     Stage,
@@ -283,6 +288,14 @@ enum Motion {
         law: Law,
         per_frame: f64,
     },
+    /// `level = 1 - law(at + elapsed * per_frame)`: the part of a whole-scale fall from the
+    /// progress `at` to `last`.
+    Fall {
+        law: Law,
+        per_frame: f64,
+        at: f64,
+        last: f64,
+    },
 }
 
 /// One frame's move of a leg's level in the float `F`.
@@ -294,9 +307,12 @@ pub enum EnvelopeStep<F> {
     Add(F),
     /// The level is multiplied by this each frame.
     Mul(F),
-    /// The level is read from a progress that starts at 0 and gains `per_frame` each frame (a
-    /// leg ends at 1): `start + (end - start) * law.eval_in(progress)`. A bank keeps the progress
-    /// where the other steps keep the level.
+    /// The level is read from a progress that starts at `progress`, gains `per_frame` each frame
+    /// and ends the leg at `last`: `start + (end - start) * law.eval_in(progress)`. A bank keeps
+    /// the progress where the other steps keep the level.
+    ///
+    /// `progress` is 0 and `last` 1 except in a fall at [`EnvelopePace::FullScale`], which runs
+    /// the part of the whole-scale curve between its two levels.
     Curve {
         /// The shape between the two levels.
         law: Law,
@@ -304,6 +320,10 @@ pub enum EnvelopeStep<F> {
         start: F,
         /// The level at progress 1.
         end: F,
+        /// The progress the leg begins at.
+        progress: F,
+        /// The progress the leg ends at.
+        last: F,
         /// The progress one frame adds.
         per_frame: F,
     },
@@ -390,6 +410,11 @@ impl EnvelopeLeg {
             Motion::Curved { law, per_frame } => {
                 self.start + (self.end - self.start) * law.eval_in(elapsed * per_frame)
             }
+            // The first frame is the level the leg was entered at, to the bit.
+            Motion::Fall { .. } if elapsed == 0.0 => self.start,
+            Motion::Fall {
+                law, per_frame, at, ..
+            } => 1.0 - law.eval_in(at + elapsed * per_frame),
         }
     }
 
@@ -400,7 +425,7 @@ impl EnvelopeLeg {
             Motion::Constant => {}
             Motion::Linear { per_frame } => *per_frame /= part,
             Motion::DbLinear { ln_per_frame } => *ln_per_frame /= part,
-            Motion::Curved { per_frame, .. } => *per_frame /= part,
+            Motion::Curved { per_frame, .. } | Motion::Fall { per_frame, .. } => *per_frame /= part,
         }
         self
     }
@@ -418,6 +443,21 @@ impl EnvelopeLeg {
                 law,
                 start: F::from_design(self.start),
                 end: F::from_design(self.end),
+                progress: F::ZERO,
+                last: F::ONE,
+                per_frame: F::from_design(per_frame),
+            },
+            Motion::Fall {
+                law,
+                per_frame,
+                at,
+                last,
+            } => EnvelopeStep::Curve {
+                law,
+                start: F::ONE,
+                end: F::ZERO,
+                progress: F::from_design(at),
+                last: F::from_design(last),
                 per_frame: F::from_design(per_frame),
             },
         }
@@ -472,6 +512,28 @@ impl Fall {
         if span <= 0.0 || self.frames < NO_FRAME {
             return hold(to);
         }
+        // A curve at the full-scale pace is the part of the whole-scale fall between the two
+        // levels, so its time is that part's and not the share of the scale a line would take.
+        if self.depth.is_none() && self.law != Law::Linear && self.pace == EnvelopePace::FullScale {
+            let at = self.law.inverse_in(1.0 - from);
+            let last = self.law.inverse_in(1.0 - to);
+            let frames = (last - at) * self.frames;
+            if frames < NO_FRAME {
+                return hold(to);
+            }
+            return EnvelopeLeg {
+                stage,
+                start: from,
+                end: to,
+                motion: Motion::Fall {
+                    law: self.law,
+                    per_frame: 1.0 / self.frames,
+                    at,
+                    last,
+                },
+                frames,
+            };
+        }
         let (frames, per_frame) = match self.pace {
             EnvelopePace::FullScale => (span / whole * self.frames, whole / self.frames),
             EnvelopePace::Stage => (self.frames, span / self.frames),
@@ -523,15 +585,21 @@ impl Fall {
 /// ([`EnvelopeStages::with_attack_curve`]). A decay and a release are a [`Law`] in amplitude
 /// ([`EnvelopeCurve::LINEAR`], [`EnvelopeCurve::shaped`]) or a straight line in decibels
 /// ([`EnvelopeCurve::db_linear`]), which falls a stated depth over the time and is the
-/// exponential of a constant rate. A law changes the way between a stage's levels, never its
-/// frames or its end levels: those are a straight line's. A dB-linear fall ends at its floor, `depth` below unity,
+/// exponential of a constant rate. A law changes the way between a stage's levels, never its end
+/// levels. It changes a stage's frames only in a fall at the full-scale pace, where the law is
+/// that of the whole-scale fall (below). A dB-linear fall ends at its floor, `depth` below unity,
 /// and the level then goes to the stage's own level: silence after a release.
 ///
 /// [`EnvelopePace`] says what a decay or release time means, each with its own
 /// ([`EnvelopeStages::with_decay_pace`], [`EnvelopeStages::with_release_pace`]). At
 /// [`FullScale`](EnvelopePace::FullScale) the time is what a fall over the whole scale takes
 /// (unity to silence, or `depth` dB), so a fall from a lower level, or to a sustain level,
-/// takes proportionally less. At [`Stage`](EnvelopePace::Stage) the stage takes the time,
+/// takes less. For a straight line in amplitude or in decibels it takes proportionally less. For
+/// a curved [`Law`] `g` the fall over the whole scale is `1 - g(t / time)`, and a fall between
+/// two levels is the part of that curve between them: it begins where the curve reads its start
+/// level, ends where the curve reads its end level and takes that part's share of the time.
+/// Where the curve is flat or jumps ([`Law::Hold`]), the fall begins and ends at the first
+/// progress at or below each level. At [`Stage`](EnvelopePace::Stage) the stage takes the time,
 /// whatever level it starts from and ends at. An attack is at the full-scale pace of the way
 /// from the start level to unity, so a retrigger from above the start level takes less than the
 /// attack time; an attack from the start level or below it takes all of it.
@@ -1058,7 +1126,8 @@ impl Envelope {
         let same_shape = match (old.motion, along.motion) {
             (Motion::Linear { .. }, Motion::Linear { .. })
             | (Motion::DbLinear { .. }, Motion::DbLinear { .. }) => true,
-            (Motion::Curved { law: a, .. }, Motion::Curved { law: b, .. }) => a == b,
+            (Motion::Curved { law: a, .. }, Motion::Curved { law: b, .. })
+            | (Motion::Fall { law: a, .. }, Motion::Fall { law: b, .. }) => a == b,
             _ => false,
         };
         let (leg, lead) = if along.frames > 0.0

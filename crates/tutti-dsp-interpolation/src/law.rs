@@ -171,6 +171,74 @@ impl Law {
         };
         if g.is_nan() { zero } else { g.clamp(zero, one) }
     }
+
+    /// The progress at which the law first reaches `y`: the least `t` with `g(t) >= y`, so
+    /// [`eval_in`](Self::eval_in) read backwards. A `y` at or below 0, or NaN, gives 0, and one
+    /// at or above 1 gives 1. Where `g` is flat or jumps ([`Hold`](Self::Hold), the start of
+    /// [`Logarithmic`](Self::Logarithmic)) there is no `t` with `g(t) = y`, and the answer is the
+    /// first one past it.
+    ///
+    /// A closed form for every law but [`Smootherstep`](Self::Smootherstep), which is bisected.
+    ///
+    /// ```
+    /// use tutti_dsp_interpolation::{Exponent, Law};
+    ///
+    /// assert_eq!(Law::PowerIn(Exponent::new(2.0).unwrap()).inverse_in(0.25_f64), 0.5);
+    /// assert_eq!(Law::Hold.inverse_in(0.5_f64), 1.0);
+    /// ```
+    #[inline]
+    #[must_use]
+    pub fn inverse_in<R: Real>(self, y: R) -> R {
+        let zero = R::ZERO;
+        let one = R::ONE;
+        if y.is_nan() || y <= zero {
+            return zero;
+        }
+        if y >= one {
+            return one;
+        }
+        let two = R::lit(2.0);
+        let half = R::lit(0.5);
+        let t = match self {
+            Self::Linear => y,
+            Self::Hold => one,
+            Self::PowerIn(p) => pow(y, one / R::from_unit(p)),
+            Self::PowerOut(p) => one - pow(one - y, one / R::from_unit(p)),
+            Self::PowerInOut(p) => {
+                let q = one / R::from_unit(p);
+                if y < half {
+                    pow(two * y, q) / two
+                } else {
+                    one - pow(two - two * y, q) / two
+                }
+            }
+            Self::Smootherstep => {
+                let (mut low, mut high) = (zero, one);
+                // Each step halves the bracket, until its middle is one of its ends.
+                loop {
+                    let mid = (low + high) * half;
+                    if mid <= low || mid >= high {
+                        break high;
+                    }
+                    if self.eval_in(mid) < y {
+                        low = mid;
+                    } else {
+                        high = mid;
+                    }
+                }
+            }
+            Self::Logarithmic(decades) => pow(R::lit(10.0), (y - one) * R::from_unit(decades)),
+            Self::Exp(k) => {
+                let k: R = R::from_unit(k);
+                if k == zero {
+                    y
+                } else {
+                    (y * k.exp_m1()).ln_1p() / k
+                }
+            }
+        };
+        if t.is_nan() { zero } else { t.clamp(zero, one) }
+    }
 }
 
 // `x^p` for `x` in `[0, 1]`: the integer exponents up to 5 and the square root by exact

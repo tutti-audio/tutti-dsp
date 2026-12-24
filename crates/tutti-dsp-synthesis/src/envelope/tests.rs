@@ -508,31 +508,58 @@ fn a_curved_attack_hits_the_laws_analytic_value_at_chosen_progress() {
     }
 }
 
-/// A curved decay and release fall from their start to their end along `from - (from - to) g(p)`.
+/// A curved decay and release at the stage pace fall from their start to their end along
+/// `from - (from - to) g(p)`; at the full-scale pace they run the part of `1 - g(t / T)` between
+/// those levels.
 #[test]
 fn a_curved_decay_and_release_fall_along_the_law() {
     let law = Law::PowerOut(Exponent::new(2.0).unwrap());
     let stages = stages()
         .with_decay_curve(EnvelopeCurve::shaped(law))
         .with_release_curve(EnvelopeCurve::shaped(law));
+    let paced = design_of(
+        &stages
+            .with_decay_pace(EnvelopePace::Stage)
+            .with_release_pace(EnvelopePace::Stage),
+    );
+    // `g(p) = 1 - (1 - p)^2`. Unity to 0.5 over the 960 frames of the decay, 0.8 to silence over
+    // the 1440 of the release.
+    let g = |p: f64| 1.0 - (1.0 - p) * (1.0 - p);
+    let decay = paced.enter(EnvelopeStage::Decay, Amplitude::UNITY);
+    let release = paced.enter(EnvelopeStage::Release, amplitude(0.8));
+    for n in [1, 100, 240, 400, 959] {
+        let want = 1.0 - 0.5 * g(n as f64 / 960.0);
+        assert!(
+            (decay.level_at(frames(n)).get() - want).abs() < 1e-12,
+            "{n}"
+        );
+        let want = 0.8 - 0.8 * g(n as f64 / 1440.0);
+        assert!(
+            (release.level_at(frames(n)).get() - want).abs() < 1e-12,
+            "{n}"
+        );
+    }
+    // At the full-scale pace the whole fall is `(1 - p)^2`: it reads 0.5 at `p = 1 - sqrt(0.5)`
+    // and 0.8 at `p = 1 - sqrt(0.8)`.
     let design = design_of(&stages);
-    // Decay: unity to 0.5 in 0.5 * 960 = 480 frames.
     let decay = design.enter(EnvelopeStage::Decay, Amplitude::UNITY);
-    for n in [1, 100, 240, 400, 479] {
-        let p = n as f64 / 480.0;
-        let want = 1.0 - 0.5 * (1.0 - (1.0 - p) * (1.0 - p));
+    let release = design.enter(EnvelopeStage::Release, amplitude(0.8));
+    let to_half = (1.0 - 0.5_f64.sqrt()) * 960.0;
+    let from_eight = 0.8_f64.sqrt() * 1440.0;
+    assert!((decay.duration(rate()).get() * RATE - to_half).abs() < 1e-9);
+    assert!((release.duration(rate()).get() * RATE - from_eight).abs() < 1e-9);
+    for n in [1, 100, 240, 281] {
+        let p = n as f64 / 960.0;
+        let want = (1.0 - p) * (1.0 - p);
         assert!(
             (decay.level_at(frames(n)).get() - want).abs() < 1e-12,
             "{n}"
         );
     }
-    // Release from 0.8: 0.8 * 1440 = 1152 frames.
-    let release = design.enter(EnvelopeStage::Release, amplitude(0.8));
     for n in [1, 288, 576, 1000] {
-        let p = n as f64 / 1152.0;
-        let want = 0.8 - 0.8 * (1.0 - (1.0 - p) * (1.0 - p));
+        let p = 0.8_f64.sqrt() - n as f64 / 1440.0;
         assert!(
-            (release.level_at(frames(n)).get() - want).abs() < 1e-12,
+            (release.level_at(frames(n)).get() - p * p).abs() < 1e-12,
             "{n}"
         );
     }
@@ -578,9 +605,10 @@ fn the_linear_law_is_the_straight_line_to_the_bit() {
     }
 }
 
-/// A curve changes neither a stage's frames nor its end levels: the legs of every law last the
-/// frames of the straight line and meet the same levels, at both paces, and the envelope enters
-/// each stage on the same frame.
+/// A curve never changes a stage's end levels. Its frames are those of the straight line for an
+/// attack at either pace and for a fall at the stage pace, and the envelope then enters each
+/// stage on the same frame. (A fall at the full-scale pace takes the curve's own time:
+/// `a_shaped_fall_at_full_scale_pace_is_a_part_of_the_whole_curve`.)
 #[test]
 fn a_curve_leaves_stage_times_and_end_levels_unchanged() {
     for pace in [EnvelopePace::FullScale, EnvelopePace::Stage] {
@@ -598,11 +626,21 @@ fn a_curve_leaves_stage_times_and_end_levels_unchanged() {
                 (EnvelopeStage::Decay, 1.0),
                 (EnvelopeStage::Release, 0.75),
             ] {
+                // At the full-scale pace a curve may be done with a part of the scale that a
+                // line is still crossing, so only the legs from unity meet the line's.
+                if pace == EnvelopePace::FullScale && stage == EnvelopeStage::Release {
+                    continue;
+                }
                 let a = line.enter(stage, amplitude(start));
                 let b = design.enter(stage, amplitude(start));
-                assert_eq!(a.duration(rate()), b.duration(rate()), "{law:?} {stage:?}");
+                if stage == EnvelopeStage::Attack || pace == EnvelopePace::Stage {
+                    assert_eq!(a.duration(rate()), b.duration(rate()), "{law:?} {stage:?}");
+                }
                 assert_eq!(a.start_level(), b.start_level());
                 assert_eq!(a.end_level(), b.end_level());
+            }
+            if pace == EnvelopePace::FullScale {
+                continue;
             }
             let mut a = runner(&base);
             let mut b = runner(&curved);
@@ -643,13 +681,16 @@ fn the_curve_step_reads_the_closed_form() {
             law,
             start,
             end,
+            mut progress,
+            last,
             per_frame,
         } = leg.step::<f64>()
         else {
             panic!("{stage:?} is a curve");
         };
         let n = (leg.duration(rate()).get() * RATE).floor() as usize;
-        let mut progress = 0.0;
+        // The leg ends at `last`, which its frames reach from `progress`.
+        assert!((progress + leg.duration(rate()).get() * RATE * per_frame - last).abs() < 1e-12);
         for k in 1..=n {
             progress += per_frame;
             let got = start + (end - start) * law.eval_in(progress);
@@ -1394,4 +1435,111 @@ fn the_decay_and_the_release_keep_their_own_paces() {
         envelope.release();
         assert_eq!(frame_of(&mut envelope, EnvelopeStage::Idle), release);
     }
+}
+
+/// At the full-scale pace a shaped fall is the part of the whole-scale curve `1 - g(t / T)`
+/// between its two levels. For `g(x) = x²`, a decay of 960 frames to 0.75 ends where `x² = 0.25`,
+/// at 480 frames; a release of 1440 frames from 0.75 begins at `x = 0.5` and takes 720.
+#[test]
+fn a_shaped_fall_at_full_scale_pace_is_a_part_of_the_whole_curve() {
+    let law = exponent(2.0);
+    let stages = EnvelopeStages::new(secs(0.0), secs(960.0), normalized(0.75), secs(1440.0))
+        .with_decay_curve(EnvelopeCurve::shaped(law))
+        .with_release_curve(EnvelopeCurve::shaped(law));
+    let mut envelope = runner(&stages);
+    for n in 0..480 {
+        let x = f64::from(n) / 960.0;
+        assert!(
+            (envelope.level().get() - (1.0 - x * x)).abs() < 1e-12,
+            "{n}"
+        );
+        assert_eq!(envelope.stage(), EnvelopeStage::Decay, "{n}");
+        envelope.advance(frames(1));
+    }
+    assert_eq!(envelope.stage(), EnvelopeStage::Sustain);
+    assert_eq!(envelope.level(), amplitude(0.75));
+    envelope.release();
+    assert_eq!(envelope.level(), amplitude(0.75));
+    for n in 0..720 {
+        let x = 0.5 + f64::from(n) / 1440.0;
+        assert!(
+            (envelope.level().get() - (1.0 - x * x)).abs() < 1e-12,
+            "{n}"
+        );
+        assert_eq!(envelope.stage(), EnvelopeStage::Release, "{n}");
+        envelope.advance(frames(1));
+    }
+    assert_eq!(envelope.stage(), EnvelopeStage::Idle);
+}
+
+/// Every law: a decay to a sustain level reads what a decay to silence reads, frame for frame,
+/// until that falls to the level, and a release from the level goes on along the same curve to
+/// silence where the whole fall ends.
+#[test]
+fn every_law_stops_a_full_scale_fall_at_its_end_level() {
+    let whole = 960;
+    for law in laws() {
+        for sustain in [0.25, 0.5, 0.9] {
+            let curve = EnvelopeCurve::shaped(law);
+            let stages =
+                EnvelopeStages::new(secs(0.0), secs(960.0), normalized(sustain), secs(960.0))
+                    .with_decay_curve(curve)
+                    .with_release_curve(curve);
+            // The whole-scale fall, and the first frame at which it is at or below the level.
+            let full = |n: f64| 1.0 - law.eval_in(n / f64::from(whole));
+            let reached = (0..=whole)
+                .find(|&n| full(f64::from(n)) <= sustain)
+                .unwrap();
+            let mut envelope = runner(&stages);
+            for n in 0..reached {
+                let got = envelope.level().get();
+                assert!(
+                    (got - full(f64::from(n))).abs() < 1e-9,
+                    "{law:?} {sustain} {n}: {got}"
+                );
+                envelope.advance(frames(1));
+            }
+            assert_eq!(envelope.level(), amplitude(sustain), "{law:?} {sustain}");
+            assert_eq!(
+                envelope.stage(),
+                EnvelopeStage::Sustain,
+                "{law:?} {sustain}"
+            );
+            // The release: the rest of the same curve, from where it reads the level.
+            let from = law.inverse_in(1.0 - sustain);
+            let left = (1.0 - from) * f64::from(whole);
+            envelope.release();
+            for n in 0..ceil(left - 1e-6) {
+                let got = envelope.level().get();
+                let want = 1.0 - law.eval_in(from + n as f64 / f64::from(whole));
+                assert!(
+                    (got - want).abs() < 1e-9 || n == 0,
+                    "{law:?} {sustain} {n}: {got}"
+                );
+                envelope.advance(frames(1));
+            }
+            assert!(envelope.is_idle(), "{law:?} {sustain}");
+        }
+    }
+}
+
+/// A release entered partway down a shaped decay goes on along the curve: the same curve and the
+/// same time, so the levels are those of the decay it interrupted.
+#[test]
+fn a_release_from_within_a_shaped_decay_follows_the_same_curve() {
+    let law = Law::Exp(Curvature::new(-3.0).unwrap());
+    let curve = EnvelopeCurve::shaped(law);
+    let stages = EnvelopeStages::new(secs(0.0), secs(960.0), normalized(0.0), secs(960.0))
+        .with_decay_curve(curve)
+        .with_release_curve(curve);
+    let mut envelope = runner(&stages);
+    envelope.advance(frames(240));
+    envelope.release();
+    for n in 240..960 {
+        let x = f64::from(n) / 960.0;
+        let want = 1.0 - (-3.0 * x).exp_m1() / (-3.0_f64).exp_m1();
+        assert!((envelope.level().get() - want).abs() < 1e-12, "{n}");
+        envelope.advance(frames(1));
+    }
+    assert!(envelope.is_idle());
 }
