@@ -54,6 +54,8 @@ serde = { workspace = true, optional = true }
 tutti-param = { workspace = true, optional = true }
 
 [dev-dependencies]
+# The measurements of a note and the published figures of pianos the struck strings are checked against.
+tutti-dsp-acoustics.workspace = true
 # The flush-to-zero the tests of what comes to rest run under, as the renderer does.
 flush-denormals.workspace = true
 # The `serde` feature's round trip.

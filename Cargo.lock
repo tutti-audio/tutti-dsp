@@ -1125,6 +1125,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tutti-buffers",
+ "tutti-dsp-acoustics",
  "tutti-dsp-delay-line",
  "tutti-dsp-fir",
  "tutti-dsp-fixtures",

@@ -6,6 +6,11 @@ use tutti_test_support::range_contract::{RangeContract, check_range_contract};
 
 use super::*;
 
+/// The force of the hammer's last frame, for the contact times of a note.
+pub(crate) fn force(h: &Hammer) -> f64 {
+    h.force
+}
+
 fn rate(hz: f64) -> SampleRate {
     SampleRate::new(hz).unwrap()
 }

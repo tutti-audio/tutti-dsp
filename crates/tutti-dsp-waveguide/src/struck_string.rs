@@ -619,4 +619,6 @@ fn playable(highest: HighestPitch, rate: SampleRate) -> Hz {
 }
 
 #[cfg(test)]
+mod piano_tests;
+#[cfg(test)]
 mod tests;
