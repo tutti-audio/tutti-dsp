@@ -654,6 +654,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "tutti-dsp-acoustics"
+version = "0.1.0"
+dependencies = [
+ "tutti-dsp-analysis",
+ "tutti-dsp-stft",
+ "tutti-dsp-window",
+ "tutti-units",
+]
+
+[[package]]
 name = "tutti-dsp-analog-filter"
 version = "0.1.0"
 dependencies = [
