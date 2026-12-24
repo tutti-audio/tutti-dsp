@@ -1,6 +1,9 @@
-use tutti_units::{Db, Hz, Normalized, Real, SampleRate, Samples, Seconds, Tail, Unit};
+use tutti_buffers::Float;
+use tutti_dsp_fir::OversamplingFactor;
+use tutti_units::{Db, Hz, Latency, Normalized, Real, SampleRate, Samples, Seconds, Tail, Unit};
 
-use crate::tuning::{BowedTuning, LowestPitch};
+use crate::decimator::Decimator;
+use crate::tuning::{BowedTuning, HighestPitch, LowestPitch};
 use crate::waveguide_string::{StringTaps, WaveguideControls, WaveguideString};
 
 /// The differential velocity at which a bow stuck to the string breaks away, at full bow force, in
@@ -92,7 +95,8 @@ impl BowTable {
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct BowedControls {
-    /// The pitch, limited as [`WaveguideControls::frequency`] is.
+    /// The pitch, limited to the range the string was built for and to at most `fs / 8` (`fs` is
+    /// the sample rate); one that is not finite and above zero is taken as the lowest.
     pub frequency: Hz,
     /// The T60 decay time of the string without the bow, as [`WaveguideControls::decay`]: `None` for
     /// no limit.
@@ -166,30 +170,56 @@ enum Bow {
 ///
 /// # Pitch
 ///
+/// The loop runs at `N` times the sample rate `fs`, `N` 1, 2, 4 or 8, chosen when the string is
+/// built (see [Oversampling](#oversampling)); the figures of this section are the loop's at `N` 1,
+/// and at `N` a pitch of `f` has the error that `f / N` has there.
+///
 /// The loop is `fs / f0` frames at the fundamental, the delay of every part of it counted
 /// ([`BowedTuning`]). The bow locks its period to all the harmonics of the corner together, so the
 /// pitch also depends on the delay the loop gives the harmonics; the fraction of a frame is a
 /// linear interpolator, which gives them nearly the fundamental's. At 48 kHz, bowed with a force of
-/// 0.9, a capture velocity of 0.5 and a velocity of 0.2, at 0.9 from the nut, the pitch is within
-/// 3.5 cents of the tuned one from 55 Hz to 2.5 kHz.
+/// 0.9, a capture velocity of 0.5 and a velocity of 0.2, at 0.9 from the nut, the pitch of the
+/// loop is within 3.5 cents of the tuned one from 55 Hz to where its period is 20.1 frames
+/// (2.38 kHz), and 3.6 off over a narrow band where it is 20 (2.4 kHz).
 ///
 /// Above that the error grows, and no tuning of the loop takes it away: the bow goes from sticking
 /// to slipping on a whole frame, so a period of few frames locks near a whole number of them
-/// (48 000 / 9 Hz when asked for 5.3 kHz). The largest errors over the same bowing, of 800
-/// pitches spread evenly by ratio in each band:
+/// (48 000 / 9 Hz when asked for 5.3 kHz). The largest errors of the loop over the same bowing:
 ///
-/// | Pitch (Hz at 48 kHz) | Largest error (cents) |
-/// |----------------------|-----------------------|
-/// | 40 to 110            | 3                     |
-/// | 110 to 440           | 0.5                   |
-/// | 440 to 1000          | 1.6                   |
-/// | 1000 to 2500         | 3.2                   |
-/// | 2500 to 3000         | 9                     |
-/// | 3000 to 4000         | 17                    |
-/// | 4000 to 6000         | 40                    |
+/// | Period (frames) | Pitch at 48 kHz (Hz) | Largest error (cents) |
+/// |-----------------|----------------------|-----------------------|
+/// | 20.1 and longer | 55 to 2388           | 3.1                   |
+/// | 16 to 19        | 2500 to 3000         | 9                     |
+/// | 12 to 16        | 3000 to 4000         | 17                    |
+/// | 8 to 12         | 4000 to 6000         | 40                    |
 ///
 /// The bowing itself moves a low note too: with other forces and velocities a 40 Hz string is from
-/// 0 to 8 cents off.
+/// 0 to 8 cents off, and with this bowing a note of well over a thousand frames a period (55 Hz at
+/// 96 kHz) is up to some 10 cents off, at any factor.
+///
+/// # Oversampling
+///
+/// [`new`](Self::new) takes the smallest factor that keeps the pitch within 3.5 cents up to the
+/// highest pitch `h` of the range (at most `fs / 8`, the highest the model plays): the one whose
+/// loop still has 20.1 frames a period at `h`, or 4.
+///
+/// | `h / fs`                | `h` at 48 kHz    | Factor | Largest error to `h` (cents) |
+/// |-------------------------|------------------|--------|------------------------------|
+/// | up to 1/20.1            | up to 2388 Hz    | 1      | 3.1                          |
+/// | over 1/20.1, to 2/20.1  | to 4776 Hz       | 2      | 3.2                          |
+/// | over 2/20.1, to 1/8     | to 6000 Hz       | 4      | 3.2                          |
+///
+/// The errors are of pitches from 55 Hz at 48 kHz, 6000 of them spread evenly by ratio in each
+/// part of the range, bowed as in [Pitch](#pitch). The factor 8 is never needed for the bound and
+/// is there to ask for, through [`with_oversampling`](Self::with_oversampling): it is within 1.3
+/// cents from 2388 Hz to 6 kHz.
+///
+/// Above a factor of 1 the whole loop (the rails, the end filters, the tuning and the bow's
+/// junction) runs at `N fs`. The bow velocity and force of a frame are read once and are the same
+/// for its `N` steps of the loop, and the pickup's `N` frames come down to one through the
+/// half-bands of [`tutti_dsp_fir::Oversampling`], which delay the output by
+/// [`latency`](Self::latency) frames. [`tuning`](Self::tuning) and [`taps`](Self::taps) count
+/// frames of the loop, at `N fs`. The cost of a frame grows somewhat faster than `N`.
 ///
 /// A NaN or an infinity in the bow velocity enters the rails and is carried round the string until
 /// [`process`](Self::process) resets it after the block that wrote it; a caller of
@@ -201,40 +231,125 @@ enum Bow {
 /// A string at 110 Hz bowed at a steady velocity sounds at 110 Hz:
 ///
 /// ```
-/// use tutti_dsp_waveguide::{BowedControls, BowedString, LowestPitch};
+/// use tutti_dsp_waveguide::{BowedControls, BowedString, HighestPitch, LowestPitch};
 /// use tutti_units::{Hz, Normalized, SampleRate};
 ///
-/// let mut string = BowedString::<f32>::new(LowestPitch::DEFAULT, SampleRate::HZ_48000);
+/// let highest = HighestPitch::new(Hz::new(1_000.0)).unwrap();
+/// let mut string = BowedString::<f32>::new(LowestPitch::DEFAULT, highest, SampleRate::HZ_48000);
+/// assert_eq!(string.oversampling(), None);
 /// string.retarget(&BowedControls { frequency: Hz::new(110.0), ..BowedControls::DEFAULT });
 /// let mut block = vec![0.2f32; 4_800];
 /// string.process(&mut block, Normalized::new(0.9).unwrap());
 /// assert!(block.iter().all(|y| y.is_finite()) && block[4_000..].iter().any(|&y| y != 0.0));
 /// ```
 #[derive(Clone, Debug)]
-pub struct BowedString<F> {
+pub struct BowedString<F: Float> {
     string: WaveguideString<F>,
     capture: CaptureVelocity,
     /// What the bow of the last frame did.
     bow: Bow,
+    /// The highest pitch: that of the range, at most `fs / 8`.
+    highest: Hz,
+    /// The way down from the loop's rate; `None` where the loop runs at the sample rate.
+    decimator: Option<Decimator<F>>,
 }
 
-impl<F: Real> BowedString<F> {
-    /// Creates a silent string at [`BowedControls::DEFAULT`] whose pitch goes down to `lowest` at
-    /// `rate`. Allocates, as [`WaveguideString::new`] does.
+/// The shortest period, in frames of the loop, at which the pitch is within 3.5 cents: just over
+/// the 20 frames where the error over whole-frame periods peaks at 3.6.
+const SHORTEST_IN_BOUND: f64 = 20.1;
+
+/// The factor [`BowedString::new`] takes for a range that ends at `highest` at `rate`: the smallest
+/// whose loop holds [`SHORTEST_IN_BOUND`] frames a period there, or 4, which the highest pitch the
+/// model plays needs no more than.
+fn factor_for(highest: Hz, rate: SampleRate) -> Option<OversamplingFactor> {
+    let period = rate.get() / highest.get();
+    if period >= SHORTEST_IN_BOUND {
+        None
+    } else if 2.0 * period >= SHORTEST_IN_BOUND {
+        Some(OversamplingFactor::X2)
+    } else {
+        Some(OversamplingFactor::X4)
+    }
+}
+
+/// The highest pitch of a range ending at `highest` that the model plays at `rate`: `rate / 8`.
+fn playable(highest: HighestPitch, rate: SampleRate) -> Hz {
+    Hz::new(highest.get().get().min(rate.get() / 8.0))
+}
+
+impl<F: Float> BowedString<F> {
+    /// Creates a silent string at [`BowedControls::DEFAULT`] whose pitch goes from `lowest` to
+    /// `highest` at `rate`, oversampled as far as that range asks (see
+    /// [Oversampling](#oversampling)). Allocates the rails, as [`WaveguideString::new`] does, and
+    /// the half-bands, so call it when setting up and not from a real-time audio callback.
+    ///
+    /// # Panics
+    ///
+    /// When `rate` times the factor is not a finite rate.
     #[must_use]
-    pub fn new(lowest: LowestPitch, rate: SampleRate) -> Self {
+    pub fn new(lowest: LowestPitch, highest: HighestPitch, rate: SampleRate) -> Self {
+        let factor = factor_for(playable(highest, rate), rate);
+        Self::with_oversampling(lowest, highest, rate, factor)
+    }
+
+    /// As [`new`](Self::new), with the loop at `factor` times `rate` whatever the range asks for
+    /// (`None` is the sample rate itself). A factor under the range's own leaves its highest notes
+    /// further from their pitch.
+    ///
+    /// # Panics
+    ///
+    /// When `rate` times `factor` is not a finite rate.
+    #[must_use]
+    pub fn with_oversampling(
+        lowest: LowestPitch,
+        highest: HighestPitch,
+        rate: SampleRate,
+        factor: Option<OversamplingFactor>,
+    ) -> Self {
+        let times = factor.map_or(1, OversamplingFactor::get);
+        let loop_rate = SampleRate::new(rate.get() * times as f64)
+            .expect("a sample rate times at most 8 is a sample rate");
         let mut bowed = Self {
-            string: WaveguideString::bowed(lowest, rate),
+            string: WaveguideString::bowed(lowest, loop_rate),
             capture: BowedControls::DEFAULT.capture,
             bow: Bow::Lifted,
+            highest: playable(highest, rate),
+            decimator: factor.map(Decimator::new),
         };
         bowed.retarget(&BowedControls::DEFAULT);
         bowed
     }
 
-    fn waveguide(controls: &BowedControls) -> WaveguideControls {
+    /// The factor the loop runs at over the sample rate; `None` for 1.
+    #[must_use]
+    pub fn oversampling(&self) -> Option<OversamplingFactor> {
+        self.decimator.as_ref().map(Decimator::factor)
+    }
+
+    /// How late the output is, in frames of the sample rate: the delay of the half-bands, the same
+    /// at every pitch, and zero at a factor of 1.
+    #[must_use]
+    pub fn latency(&self) -> Latency {
+        self.decimator
+            .as_ref()
+            .map_or(Latency::ZERO, Decimator::latency)
+    }
+
+    /// The frames of the loop in `frames` of the sample rate.
+    fn loop_frames(&self, frames: Samples) -> Samples {
+        let times = self.oversampling().map_or(1, OversamplingFactor::get);
+        Samples::new(frames.get().saturating_mul(times))
+    }
+
+    fn waveguide(&self, controls: &BowedControls) -> WaveguideControls {
+        let f = controls.frequency.get();
+        let frequency = if f.is_finite() && f > self.highest.get() {
+            self.highest
+        } else {
+            controls.frequency
+        };
         WaveguideControls {
-            frequency: controls.frequency,
+            frequency,
             decay: controls.decay,
             excitation: controls.bow,
             pickup: controls.pickup,
@@ -244,14 +359,17 @@ impl<F: Real> BowedString<F> {
     /// Takes `controls` at once; the waves are kept. See [`WaveguideString::retarget`].
     pub fn retarget(&mut self, controls: &BowedControls) {
         self.capture = controls.capture;
-        self.string.retarget(&Self::waveguide(controls));
+        let controls = self.waveguide(controls);
+        self.string.retarget(&controls);
     }
 
     /// Takes `controls` with the pitch reaching its target after `frames`. See
     /// [`WaveguideString::retarget_in`].
     pub fn retarget_in(&mut self, controls: &BowedControls, frames: Samples) {
         self.capture = controls.capture;
-        self.string.retarget_in(&Self::waveguide(controls), frames);
+        let controls = self.waveguide(controls);
+        let frames = self.loop_frames(frames);
+        self.string.retarget_in(&controls, frames);
     }
 
     /// Returns the loop's split at the controls last taken: see [`BowedTuning`].
@@ -274,6 +392,7 @@ impl<F: Real> BowedString<F> {
         if frames.get() > 0 && self.bow == Bow::Moving {
             self.bow = Bow::Still;
         }
+        let frames = self.loop_frames(frames);
         self.string.advance(frames);
     }
 
@@ -283,13 +402,16 @@ impl<F: Real> BowedString<F> {
     /// caller's signal.
     #[must_use]
     pub fn is_at_rest(&self) -> bool {
-        self.string.is_at_rest()
+        self.string.is_at_rest() && self.decimator.as_ref().is_none_or(Decimator::is_at_rest)
     }
 
     /// Silences the string and takes the bow off it. The tuning, the decay and the positions are
     /// kept.
     pub fn reset(&mut self) {
         self.string.reset();
+        if let Some(decimator) = &mut self.decimator {
+            decimator.reset();
+        }
         self.bow = Bow::Lifted;
     }
 
@@ -301,7 +423,7 @@ impl<F: Real> BowedString<F> {
     }
 
     /// Processes one frame: `velocity` is the bow's velocity and `force` its force on the string.
-    /// Returns the string's velocity at the pickup.
+    /// Returns the string's velocity at the pickup, [`latency`](Self::latency) frames late.
     #[inline]
     pub fn tick(&mut self, velocity: F, force: Normalized) -> F {
         self.bow = if force.get() <= 0.0 {
@@ -315,8 +437,12 @@ impl<F: Real> BowedString<F> {
             force,
             CaptureVelocity::new(self.capture.get() * force.get()).unwrap_or(self.capture),
         );
-        self.string
-            .tick_with(|arriving| Self::injection(&table, velocity, arriving))
+        let string = &mut self.string;
+        let mut step = || string.tick_with(|arriving| Self::injection(&table, velocity, arriving));
+        match &mut self.decimator {
+            None => step(),
+            Some(decimator) => decimator.tick(step),
+        }
     }
 
     /// The excitation of the junction: the bow injects `rho(v) v` into each of the two waves, `v` the
@@ -361,14 +487,20 @@ impl<F: Real> BowedString<F> {
     /// string is not: whatever the bow did, the string is the waveguide string driven by the
     /// excitation the junction injected.
     ///
+    /// Above a factor of 1 the figure is the loop's, to a floor lower by the most the half-bands
+    /// can gain, in frames of the sample rate, plus the [`latency`](Self::latency) again for the
+    /// second half of their response. As every [`Tail`], it does not count the latency itself.
+    ///
     /// On a glide the answer is [`Tail::Unknown`], as for [`WaveguideString::tail`].
     #[must_use]
     pub fn tail(&self, floor: Db) -> Tail {
-        match self.bow {
+        let floor_of_loop = self.decimator.as_ref().map_or(floor, |d| floor - d.gain());
+        let tail = match self.bow {
             Bow::Moving => Tail::Unknown,
-            Bow::Still => self.string.still_bow_tail(floor),
-            Bow::Lifted => self.string.tail(floor),
-        }
+            Bow::Still => self.string.still_bow_tail(floor_of_loop),
+            Bow::Lifted => self.string.tail(floor_of_loop),
+        };
+        self.decimator.as_ref().map_or(tail, |d| d.tail(tail))
     }
 }
 

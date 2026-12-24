@@ -52,6 +52,29 @@ impl Default for LowestPitch {
     }
 }
 
+/// The highest pitch a [`BowedString`](crate::BowedString) is built for: finite and at least 1 Hz.
+///
+/// With the [`LowestPitch`] it is the string's pitch range. A pitch above it moves to it, and it
+/// chooses how far the string is oversampled. [`new`](Self::new) refuses anything else and never
+/// clamps. One below the lowest pitch leaves one pitch, the lowest.
+///
+/// # Examples
+///
+/// ```
+/// use tutti_dsp_waveguide::HighestPitch;
+/// use tutti_units::Hz;
+///
+/// assert_eq!(HighestPitch::new(Hz::new(3_500.0)).map(|h| h.get().get()), Some(3_500.0));
+/// assert_eq!(HighestPitch::new(Hz::new(f64::INFINITY)), None);
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq, Unit)]
+#[unit(range(
+    what = "finite and at least 1 Hz",
+    valid = |raw| raw.get().is_finite() && raw.get() >= 1.0
+))]
+#[cfg_attr(feature = "serde", unit(Serde))]
+pub struct HighestPitch(Hz);
+
 /// How a string's loop length is divided between whole delay frames and a fractional all-pass delay.
 ///
 /// Obtain one from [`KarplusStrong::tuning`](crate::KarplusStrong::tuning) or
@@ -161,10 +184,11 @@ impl StringTuning {
 /// hold 26, and the interpolator the rest.
 ///
 /// ```
-/// use tutti_dsp_waveguide::{BowedControls, BowedString, LowestPitch};
+/// use tutti_dsp_waveguide::{BowedControls, BowedString, HighestPitch, LowestPitch};
 /// use tutti_units::{Hz, SampleRate};
 ///
-/// let mut s = BowedString::<f64>::new(LowestPitch::DEFAULT, SampleRate::HZ_48000);
+/// let highest = HighestPitch::new(Hz::new(2_000.0)).unwrap();
+/// let mut s = BowedString::<f64>::new(LowestPitch::DEFAULT, highest, SampleRate::HZ_48000);
 /// s.retarget(&BowedControls { frequency: Hz::new(1_760.0), ..BowedControls::DEFAULT });
 /// let t = s.tuning();
 /// assert_eq!(t.whole().get(), 26);

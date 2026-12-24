@@ -5,8 +5,8 @@ use tutti_units::{Hz, Normalized, Seconds};
 
 use crate::{
     BowTable, BowedControls, CaptureVelocity, ClarinetControls, DecayStretch, DynamicsBandwidth,
-    FluteControls, Inharmonicity, JetRatio, KarplusStrongControls, LowestPitch, ReedClosure,
-    ReedSlope, ReedTable, ReflectionPole, WaveguideControls,
+    FluteControls, HighestPitch, Inharmonicity, JetRatio, KarplusStrongControls, LowestPitch,
+    ReedClosure, ReedSlope, ReedTable, ReflectionPole, WaveguideControls,
 };
 
 fn round_trip<T>(value: &T) -> T
@@ -58,6 +58,11 @@ fn the_range_checked_values_round_trip_and_refuse_a_value_outside_their_range() 
     assert_eq!(round_trip(&LowestPitch::DEFAULT), LowestPitch::DEFAULT);
     for json in ["0.5", "0.0", "-20.0"] {
         assert!(refused::<LowestPitch>(json), "{json}");
+    }
+    let highest = HighestPitch::new(Hz::new(3_500.0)).unwrap();
+    assert_eq!(round_trip(&highest), highest);
+    for json in ["0.5", "0.0", "-20.0"] {
+        assert!(refused::<HighestPitch>(json), "{json}");
     }
 }
 

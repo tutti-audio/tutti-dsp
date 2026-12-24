@@ -1,11 +1,21 @@
 use super::*;
-use crate::testing::{cents, peak, rings_to};
+use crate::testing::{cents, peak_near, rings_to};
 use core::f64::consts::TAU;
+use tutti_dsp_fir::OversamplingFactor;
 use tutti_dsp_fixtures::{
     assert_tail_covers, assert_tail_covers_probed_worst_input, impulse, noise, ring_longest_input,
 };
 use tutti_test_support::range_contract::{RangeContract, check_range_contract};
-use tutti_units::Db;
+use tutti_units::{Db, Latency};
+
+/// A string whose loop runs at the sample rate, up to the highest pitch the model plays.
+fn single<F: Float>(lowest: LowestPitch, rate: SampleRate) -> BowedString<F> {
+    BowedString::with_oversampling(lowest, highest(rate.get()), rate, None)
+}
+
+fn highest(hz: f64) -> HighestPitch {
+    HighestPitch::new(Hz::new(hz)).unwrap()
+}
 
 fn normalized(x: f64) -> Normalized {
     Normalized::new(x).unwrap()
@@ -21,7 +31,7 @@ fn controls(frequency: f64, bow: f64, capture: f64) -> BowedControls {
 }
 
 fn string(c: &BowedControls) -> BowedString<f64> {
-    let mut s = BowedString::new(LowestPitch::DEFAULT, SampleRate::HZ_48000);
+    let mut s = single(LowestPitch::DEFAULT, SampleRate::HZ_48000);
     s.retarget(c);
     s
 }
@@ -146,8 +156,7 @@ fn a_bowed_string_sounds_its_tuned_pitch() {
     let mut worst = (0.0f64, 0.0);
     for f0 in spread.chain([880.0, 1_760.0, 2_404.4, 2_489.0]) {
         let tail = steady(&controls(f0, 0.9, 0.5), 0.2, 0.9);
-        let w0 = TAU * f0 / 48_000.0;
-        let got = peak(&tail, 0.97 * w0, 1.03 * w0) / TAU * 48_000.0;
+        let got = peak_near(&tail, TAU * f0 / 48_000.0) / TAU * 48_000.0;
         if cents(got, f0).abs() > worst.0 {
             worst = (cents(got, f0).abs(), f0);
         }
@@ -277,7 +286,7 @@ fn a_cut_stream_renders_the_same_bits() {
         .map(|&v| 0.2 + 0.1 * v as f32)
         .collect();
     let fresh_string = || {
-        let mut s = BowedString::<f32>::new(LowestPitch::DEFAULT, SampleRate::HZ_48000);
+        let mut s = single::<f32>(LowestPitch::DEFAULT, SampleRate::HZ_48000);
         s.retarget(&BowedControls::DEFAULT);
         s
     };
@@ -390,7 +399,7 @@ fn the_tail_covers_the_worst_bow() {
         for floor in [Db::new(-60.0), Db::new(-120.0)] {
             let mut plain =
                 WaveguideString::<f64>::bowed(LowestPitch::DEFAULT, SampleRate::HZ_48000);
-            plain.retarget(&BowedString::<f64>::waveguide(&c));
+            plain.retarget(&string(&c).waveguide(&c));
             let Tail::Finite(tail) = plain.tail(floor) else {
                 panic!("a finite tail")
             };
@@ -421,7 +430,7 @@ fn the_tail_covers_the_worst_bow() {
 }
 
 fn rest_string(rate: SampleRate, c: &BowedControls) -> BowedString<f32> {
-    let mut s = BowedString::new(LowestPitch::new(Hz::new(20.0)).unwrap(), rate);
+    let mut s = single(LowestPitch::new(Hz::new(20.0)).unwrap(), rate);
     s.retarget(c);
     s
 }
@@ -677,8 +686,8 @@ fn the_tail_follows_what_the_bow_does() {
 }
 
 /// A bowed string whose bow sticks at any slip under 1000 at full force.
-fn sticky<F: Real>(c: &BowedControls) -> BowedString<F> {
-    let mut s = BowedString::new(LowestPitch::DEFAULT, SampleRate::HZ_48000);
+fn sticky<F: Float>(c: &BowedControls) -> BowedString<F> {
+    let mut s = single(LowestPitch::DEFAULT, SampleRate::HZ_48000);
     s.retarget(&BowedControls {
         capture: CaptureVelocity::new(1000.0).unwrap(),
         ..*c
@@ -688,7 +697,7 @@ fn sticky<F: Real>(c: &BowedControls) -> BowedString<F> {
 
 /// The string excited by `x` for its first `driven` frames and then left to a bow of no velocity,
 /// whose force is `forces` in turn.
-fn drive_and_still<F: Real>(c: &BowedControls, forces: &[f64], x: &[F], driven: usize) -> Vec<F> {
+fn drive_and_still<F: Float>(c: &BowedControls, forces: &[f64], x: &[F], driven: usize) -> Vec<F> {
     let mut s = sticky::<F>(c);
     let driven = driven.min(x.len());
     let mut y: Vec<F> = x[..driven]
@@ -704,7 +713,7 @@ fn drive_and_still<F: Real>(c: &BowedControls, forces: &[f64], x: &[F], driven: 
 /// The excitation signed frame by frame as the output past the tail answers it, probed through a
 /// still bow: stuck (force 1), and pressing and letting up in turn. The tail covers the ring, with
 /// the bow near either end and at the middle, at -60 and -120 dB.
-fn the_tail_covers_the_worst_past_of_a_still_bow<F: Real>() {
+fn the_tail_covers_the_worst_past_of_a_still_bow<F: Float>() {
     let mut exercised = 0;
     for (bow, forces) in [
         (1.0, &[1.0][..]),
@@ -750,7 +759,7 @@ fn the_tail_covers_the_worst_past_of_a_still_bow_in_f32() {
 /// without moving: the tail covers what follows, over long strings and slow decays, and is within
 /// 8 times the frames the ring in fact takes. The stuck bow near an end rings longer than the
 /// free string's figure says.
-fn the_tail_covers_a_resonant_past_of_a_still_bow<F: Real>() {
+fn the_tail_covers_a_resonant_past_of_a_still_bow<F: Float>() {
     for (f0, bow, decay) in [(110.0, 1.0, 1.0), (220.0, 0.9, 0.5), (880.0, 0.0, 2.0)] {
         let c = BowedControls {
             decay: Some(Seconds::new(decay)),
@@ -820,6 +829,335 @@ fn a_string_under_a_still_bow_comes_to_rest_within_its_tail() {
             let mut y = vec![0.0f32; 4_800];
             s.process(&mut y, normalized(1.0));
             assert!(y.iter().all(|&v| v == 0.0));
+        }
+    });
+}
+
+const FACTORS: [Option<OversamplingFactor>; 3] = [
+    Some(OversamplingFactor::X2),
+    Some(OversamplingFactor::X4),
+    Some(OversamplingFactor::X8),
+];
+
+const HIGHEST_PLAYED: f64 = 6_000.0;
+
+fn oversampled<F: Float>(factor: Option<OversamplingFactor>, c: &BowedControls) -> BowedString<F> {
+    let mut s = BowedString::with_oversampling(
+        LowestPitch::DEFAULT,
+        highest(HIGHEST_PLAYED),
+        SampleRate::HZ_48000,
+        factor,
+    );
+    s.retarget(c);
+    s
+}
+
+/// The largest error in cents, and where, of the string built for `lowest` to `top` at 48 kHz over
+/// `count` pitches spread evenly by ratio from `lowest` to `top`, and over `also`.
+fn worst_pitch(
+    factor: Option<OversamplingFactor>,
+    lowest: f64,
+    top: f64,
+    count: u32,
+    also: &[f64],
+) -> (f64, f64) {
+    let spread =
+        (0..count).map(|i| lowest * (top / lowest).powf(f64::from(i) / f64::from(count - 1)));
+    let mut worst = (0.0f64, 0.0);
+    for f0 in spread.chain(also.iter().copied()) {
+        let mut s = BowedString::<f64>::with_oversampling(
+            LowestPitch::DEFAULT,
+            highest(top),
+            SampleRate::HZ_48000,
+            factor,
+        );
+        s.retarget(&controls(f0, 0.9, 0.5));
+        let mut x = vec![0.2; 40_384];
+        s.process(&mut x, normalized(0.9));
+        let got = peak_near(&x[24_000..], TAU * f0 / 48_000.0) / TAU * 48_000.0;
+        if cents(got, f0).abs() > worst.0 {
+            worst = (cents(got, f0).abs(), f0);
+        }
+    }
+    worst
+}
+
+/// A factor of 2 keeps the bound to 4.77 kHz: pitches spread over 55 Hz to there, and the furthest
+/// off of 6000 in each part of it.
+#[test]
+fn twice_oversampled_it_sounds_its_pitch_to_4776_hz() {
+    let worst = worst_pitch(
+        Some(OversamplingFactor::X2),
+        55.0,
+        4_776.0,
+        20,
+        &[56.79, 2_404.8, 3_434.88, 4_776.0],
+    );
+    assert!(worst.0 < 3.5, "{} cents at {} Hz", worst.0, worst.1);
+}
+
+/// A factor of 4 keeps the bound to the highest pitch the model plays, 6 kHz at 48 kHz.
+#[test]
+fn four_times_oversampled_it_sounds_its_pitch_to_6_khz() {
+    let worst = worst_pitch(
+        Some(OversamplingFactor::X4),
+        55.0,
+        HIGHEST_PLAYED,
+        20,
+        &[56.81, 5_657.50, 5_687.54, 6_000.0],
+    );
+    assert!(worst.0 < 3.5, "{} cents at {} Hz", worst.0, worst.1);
+}
+
+/// A factor of 8 keeps the bound to 6 kHz too, and is closer above 2.5 kHz than 1.3 cents.
+#[test]
+fn eight_times_oversampled_it_sounds_its_pitch_to_6_khz() {
+    let factor = Some(OversamplingFactor::X8);
+    let low = worst_pitch(factor, 55.0, 2_500.0, 8, &[56.81]);
+    assert!(low.0 < 3.5, "{} cents at {} Hz", low.0, low.1);
+    let high = worst_pitch(factor, 2_500.0, HIGHEST_PLAYED, 10, &[5_192.85]);
+    assert!(high.0 < 1.3, "{} cents at {} Hz", high.0, high.1);
+}
+
+/// The string built for a range is within the bound at its top and at the furthest off pitches
+/// below it, among them 2.4 and 4.8 kHz, where a loop at the sample rate and at twice it has a
+/// period of 20 frames and is 3.6 cents and more off.
+#[test]
+fn the_string_built_for_a_range_is_within_the_bound() {
+    for (top, spots) in [
+        (2_388.0, &[1_409.30, 2_388.0][..]),
+        (2_400.0, &[2_400.0][..]),
+        (4_776.0, &[3_434.88, 4_776.0][..]),
+        (4_800.0, &[4_789.64, 4_800.0][..]),
+        (6_000.0, &[5_657.42, 6_000.0][..]),
+    ] {
+        let factor = factor_for(Hz::new(top), SampleRate::HZ_48000);
+        let worst = worst_pitch(factor, 110.0, top, 6, spots);
+        assert!(worst.0 < 3.5, "{} cents at {} Hz", worst.0, worst.1);
+    }
+}
+
+/// The table of factors by the highest pitch over the rate: a cello's range (65 Hz to 1 kHz) takes
+/// none and a violin's (196 Hz to 3.5 kHz) twice. A factor serves while the period at the top is
+/// at least 20.1 frames of the loop: 2388 Hz at 48 kHz without one, 4776 Hz at twice. A highest
+/// pitch above `fs / 8` counts as that.
+#[test]
+fn the_range_chooses_the_factor() {
+    use OversamplingFactor::{X2, X4};
+    for (lowest, top, rate, want) in [
+        (65.0, 1_000.0, 48_000.0, None),
+        (196.0, 3_500.0, 48_000.0, Some(X2)),
+        (20.0, 2_388.0, 48_000.0, None),
+        (20.0, 2_389.0, 48_000.0, Some(X2)),
+        (20.0, 4_776.0, 48_000.0, Some(X2)),
+        (20.0, 4_777.0, 48_000.0, Some(X4)),
+        (20.0, 20_000.0, 48_000.0, Some(X4)),
+        (65.0, 2_194.0, 44_100.0, None),
+        (65.0, 2_195.0, 44_100.0, Some(X2)),
+        (196.0, 3_500.0, 44_100.0, Some(X2)),
+        (196.0, 3_500.0, 96_000.0, None),
+        (196.0, 24_000.0, 192_000.0, Some(X4)),
+    ] {
+        let s = BowedString::<f32>::new(
+            LowestPitch::new(Hz::new(lowest)).unwrap(),
+            highest(top),
+            SampleRate::new(rate).unwrap(),
+        );
+        assert_eq!(s.oversampling(), want, "{lowest} to {top} Hz at {rate}");
+        assert_eq!(s.latency().is_zero(), want.is_none());
+    }
+}
+
+/// A pitch above the range's top moves to it; one that is not finite is the lowest, as below.
+#[test]
+fn a_pitch_above_the_range_moves_to_its_top() {
+    let tuning = |f: f64| {
+        let mut s =
+            BowedString::<f64>::new(LowestPitch::DEFAULT, highest(1_000.0), SampleRate::HZ_48000);
+        s.retarget(&controls(f, 0.9, 0.5));
+        s.tuning()
+    };
+    assert_eq!(tuning(1_500.0), tuning(1_000.0));
+    assert_ne!(tuning(900.0), tuning(1_000.0));
+    assert_eq!(tuning(f64::INFINITY), tuning(20.0));
+}
+
+/// At a factor of 1 the string is the bowed waveguide string and its junction and nothing else, bit
+/// for bit, through retunes, a glide and a change of force.
+#[test]
+fn not_oversampled_it_is_the_waveguide_string_and_the_junction() {
+    let mut s =
+        BowedString::<f32>::new(LowestPitch::DEFAULT, highest(1_000.0), SampleRate::HZ_48000);
+    assert_eq!(s.latency(), Latency::ZERO);
+    let mut plain = WaveguideString::<f32>::bowed(LowestPitch::DEFAULT, SampleRate::HZ_48000);
+    let mut c = BowedControls::DEFAULT;
+    plain.retarget(&s.waveguide(&c));
+    s.retarget(&c);
+    for (f0, glide, force) in [(220.0, 0, 0.9), (330.0, 200, 0.4), (98.0, 0, 0.7)] {
+        c.frequency = Hz::new(f0);
+        s.retarget_in(&c, Samples::new(glide));
+        plain.retarget_in(&s.waveguide(&c), Samples::new(glide));
+        let table = BowTable::new(
+            normalized(force),
+            CaptureVelocity::new(c.capture.get() * force).unwrap(),
+        );
+        for &v in &noise(2_000, 4) {
+            let v = 0.2 + 0.1 * v as f32;
+            let want = plain.tick_with(|arriving| BowedString::injection(&table, v, arriving));
+            assert_eq!(s.tick(v, normalized(force)).to_bits(), want.to_bits());
+        }
+    }
+}
+
+/// A frame of an oversampled string is its factor of frames of the loop with the frame's velocity
+/// and force, so a glide of `n` frames arrives after `n`, and no sooner.
+#[test]
+fn a_glide_of_an_oversampled_string_counts_frames_of_the_sample_rate() {
+    for factor in FACTORS {
+        let mut s = oversampled::<f64>(factor, &controls(220.0, 0.1, 0.5));
+        s.retarget_in(&controls(330.0, 0.1, 0.5), Samples::new(100));
+        s.process(&mut [0.0; 99], normalized(0.0));
+        assert_eq!(s.tail(Db::new(-120.0)), Tail::Unknown, "{factor:?}");
+        s.process(&mut [0.0], normalized(0.0));
+        assert_ne!(s.tail(Db::new(-120.0)), Tail::Unknown, "{factor:?}");
+
+        let mut ran = oversampled::<f64>(factor, &controls(220.0, 0.1, 0.5));
+        ran.retarget_in(&controls(330.0, 0.1, 0.5), Samples::new(1_000));
+        let mut skipped = ran.clone();
+        ran.process(&mut [0.0; 357], normalized(0.0));
+        skipped.advance(Samples::new(357));
+        assert_eq!(ran.tuning(), skipped.tuning(), "{factor:?}");
+        let (mut a, mut b) = ([0.2; 500], [0.2; 500]);
+        ran.process(&mut a, normalized(0.9));
+        skipped.process(&mut b, normalized(0.9));
+        assert_eq!(a.map(f64::to_bits), b.map(f64::to_bits), "{factor:?}");
+    }
+}
+
+/// Bowed to the steady state and then lifted, and bowed then left to a bow that presses and does not
+/// move: at each factor the output past the latency and the tail is under the floor of the largest
+/// excitation the bow injects, at -60 and -120 dB.
+#[test]
+fn the_tail_of_an_oversampled_string_covers_the_ring_out() {
+    for factor in FACTORS {
+        for (f0, decay, force_after) in [(440.0, 0.3, 0.0), (1_000.0, 0.2, 0.9)] {
+            let c = BowedControls {
+                decay: Some(Seconds::new(decay)),
+                ..controls(f0, 0.9, 0.5)
+            };
+            for floor in [Db::new(-60.0), Db::new(-120.0)] {
+                let (force, capture) = (0.9, 0.5 * 0.9);
+                let mut s = oversampled::<f64>(factor, &c);
+                let mut y = vec![0.2; 12_000];
+                s.process(&mut y, normalized(force));
+                let bow = vec![2.0 * force * capture; y.len()];
+                s.tick(0.0, normalized(force_after));
+                let tail = s.tail(floor).samples().expect("a finite tail").get();
+                let from = tail + s.latency().get().get();
+                let mut after = vec![0.0; from + 8_000];
+                s.process(&mut after, normalized(force_after));
+                y.push(0.0);
+                y.extend_from_slice(&after);
+                let what = format!("{factor:?}, {f0} Hz, {floor:?}");
+                assert_tail_covers(&what, &bow, from + 1, floor, &[&y]);
+                let last = rings_to(&after, 0.1, floor);
+                assert!(last > from / 20, "{what}: {from} is far past {last}");
+            }
+        }
+    }
+}
+
+/// Without a limit to its decay the tail is `Unbounded` at each factor, and with a bow moving
+/// `Unknown`.
+#[test]
+fn an_oversampled_string_keeps_the_tails_that_are_not_figures() {
+    let c = BowedControls {
+        decay: None,
+        ..BowedControls::DEFAULT
+    };
+    for factor in FACTORS {
+        let mut s = oversampled::<f64>(factor, &c);
+        assert_eq!(s.tail(Db::new(-120.0)), Tail::Unbounded);
+        s.tick(0.2, normalized(0.5));
+        assert_eq!(s.tail(Db::new(-120.0)), Tail::Unknown);
+    }
+}
+
+/// A NaN or an infinity in the bow velocity of an oversampled string is passed on in its block, and
+/// the next block is a fresh string's, bit for bit.
+#[test]
+fn a_non_finite_bow_velocity_does_not_latch_in_an_oversampled_string() {
+    for factor in FACTORS {
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let c = BowedControls::DEFAULT;
+            let mut s = oversampled::<f64>(factor, &c);
+            let mut first = vec![0.2; 600];
+            first[9] = bad;
+            s.process(&mut first, normalized(0.9));
+            assert!(
+                first.iter().any(|y| !y.is_finite()),
+                "{factor:?}, {bad}: passed on"
+            );
+            let (mut again, mut fresh) = (vec![0.2; 600], vec![0.2; 600]);
+            s.process(&mut again, normalized(0.9));
+            oversampled::<f64>(factor, &c).process(&mut fresh, normalized(0.9));
+            assert!(
+                again
+                    .iter()
+                    .zip(&fresh)
+                    .all(|(a, b)| a.to_bits() == b.to_bits()),
+                "{factor:?}, {bad}: the next block is a fresh string's"
+            );
+        }
+    }
+}
+
+/// A reset oversampled string is a new one, its half-bands included.
+#[test]
+fn a_reset_oversampled_string_renders_as_a_new_one() {
+    for factor in FACTORS {
+        let c = BowedControls::DEFAULT;
+        let mut s = oversampled::<f64>(factor, &c);
+        s.process(&mut [0.2; 700], normalized(0.9));
+        s.reset();
+        assert!(s.is_at_rest());
+        let (mut again, mut fresh) = ([0.2; 600], [0.2; 600]);
+        s.process(&mut again, normalized(0.9));
+        oversampled::<f64>(factor, &c).process(&mut fresh, normalized(0.9));
+        assert_eq!(
+            again.map(f64::to_bits),
+            fresh.map(f64::to_bits),
+            "{factor:?}"
+        );
+    }
+}
+
+/// An oversampled string is at rest only when its half-bands are empty too: from then silence gives
+/// exactly 0. Its lines are built for no pitch under 4 kHz, so they empty well before the
+/// half-bands do.
+#[test]
+fn an_oversampled_string_at_rest_gives_exactly_zero() {
+    flush_denormals::with_no_denormals(|| {
+        for factor in FACTORS {
+            let mut s = BowedString::<f32>::with_oversampling(
+                LowestPitch::new(Hz::new(4_000.0)).unwrap(),
+                highest(HIGHEST_PLAYED),
+                SampleRate::HZ_48000,
+                factor,
+            );
+            s.retarget(&BowedControls {
+                decay: Some(Seconds::new(0.01)),
+                ..controls(4_000.0, 0.5, 0.5)
+            });
+            s.process(&mut [0.2; 500], normalized(0.8));
+            let frames = (0..200_000).find(|_| {
+                s.tick(0.0, normalized(0.0));
+                s.is_at_rest()
+            });
+            assert!(frames.is_some(), "{factor:?}");
+            let mut y = [0.0f32; 400];
+            s.process(&mut y, normalized(0.0));
+            assert!(y.iter().all(|&v| v == 0.0), "{factor:?}");
         }
     });
 }

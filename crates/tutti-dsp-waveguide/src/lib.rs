@@ -21,7 +21,8 @@
 //!   bow table only as a figure, so [`BowTable`] documents the closed form this crate uses.
 //! - [`Flute`] is an open bore as one delay loop, driven by an air jet: a delay of a fraction of
 //!   the period ([`JetRatio`]) and a sigmoid, with seeded noise in the breath.
-//! - [`LowestPitch`] sizes the lines of all of them, and [`StringTuning`] is how a loop of one period is
+//! - [`LowestPitch`] sizes the lines of all of them, [`HighestPitch`] ends a bowed string's range
+//!   and so chooses how far it is oversampled, and [`StringTuning`] is how a loop of one period is
 //!   split into whole frames of delay and a first-order all-pass.
 //!
 //! The strings are [`DelayLine`](tutti_dsp_delay_line::DelayLine)s and an
@@ -29,7 +30,8 @@
 //! `fs / f0` to the precision of the tuning: the whole delay, the phase delay of the loss filter
 //! at the fundamental and the phase delay of the all-pass add up to it. A [`BowedString`] takes a
 //! linear interpolator in the all-pass's place ([`BowedTuning`]), since the bow locks to the delay of
-//! every harmonic. A pitch is clamped between
+//! every harmonic; its stick and slip still fall on whole frames, so for high notes it runs its loop at
+//! 2 or 4 times the sample rate (see [`BowedString`]). A pitch is clamped between
 //! the string's lowest and the highest its tuning designs (`fs / 6` for a [`KarplusStrong`] and
 //! `fs / 8` for a [`WaveguideString`] and a [`BowedString`]). The loop of a [`Clarinet`] inverts the
 //! wave once per trip, so the trip is half a period (the loop's phase is a half turn at the
@@ -58,7 +60,8 @@
 //!
 //! The crate is `no_std` and uses `alloc` for the lines. It depends on `tutti-units`,
 //! `tutti-dsp-delay-line` (the lines and the all-pass), `tutti-dsp-interpolation`,
-//! `tutti-dsp-section` (the loss filter), `tutti-dsp-noise` (a flute's breath) and
+//! `tutti-dsp-section` (the loss filter), `tutti-dsp-noise` (a flute's breath),
+//! `tutti-dsp-fir` and `tutti-buffers` (an oversampled bowed string's half-bands) and
 //! `tutti-dsp-lti` (the tail floor).
 //!
 //! # Features
@@ -94,8 +97,14 @@
 
 extern crate alloc;
 
+// The test binary's allocator, so that `assert_no_alloc` can see an allocation.
+#[cfg(test)]
+#[global_allocator]
+static ALLOCATOR: assert_no_alloc::AllocDisabler = assert_no_alloc::AllocDisabler;
+
 mod bowed_string;
 mod clarinet;
+mod decimator;
 mod dynamics;
 mod flute;
 mod glide;
@@ -121,7 +130,7 @@ pub use karplus_strong::{KarplusStrong, KarplusStrongControls};
 pub use pick::PickComb;
 pub use stiffness::Inharmonicity;
 pub use stretch::DecayStretch;
-pub use tuning::{BowedTuning, LowestPitch, StringTuning};
+pub use tuning::{BowedTuning, HighestPitch, LowestPitch, StringTuning};
 pub use waveguide_string::{StringTaps, WaveguideControls, WaveguideString};
 
 // The README's examples are compiled as tests.

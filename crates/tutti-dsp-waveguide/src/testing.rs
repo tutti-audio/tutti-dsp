@@ -27,6 +27,25 @@ pub(crate) fn peak(x: &[f64], lo: f64, hi: f64) -> f64 {
     (a + b) / 2.0
 }
 
+/// The angular frequency of the strongest partial of `x` within 3 % of `w0`: a scan in half bins,
+/// and [`peak`] within a bin of the largest. [`peak`] alone needs a band it is unimodal over, which
+/// 3 % of a high pitch is not.
+pub(crate) fn peak_near(x: &[f64], w0: f64) -> f64 {
+    let bin = TAU / x.len() as f64;
+    let windowed: Vec<f64> = x
+        .iter()
+        .enumerate()
+        .map(|(n, &v)| v * (0.5 - 0.5 * (TAU * n as f64 / x.len() as f64).cos()))
+        .collect();
+    let steps = (0.06 * w0 / (0.5 * bin)).ceil() as usize;
+    let best = (0..=steps)
+        .map(|i| 0.97 * w0 + 0.5 * bin * i as f64)
+        .map(|w| (w, dtft_magnitude(&windowed, w)))
+        .fold((w0, 0.0), |a, b| if b.1 > a.1 { b } else { a })
+        .0;
+    peak(x, best - bin, best + bin)
+}
+
 /// The interval from `want` to `got` in cents.
 pub(crate) fn cents(got: f64, want: f64) -> f64 {
     1200.0 * (got / want).log2()

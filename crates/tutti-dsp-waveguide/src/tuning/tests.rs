@@ -23,6 +23,29 @@ fn a_lowest_pitch_keeps_the_range_checked_shape() {
     });
 }
 
+/// `HighestPitch` keeps the range-checked shape, as `LowestPitch` does.
+#[test]
+fn a_highest_pitch_keeps_the_range_checked_shape() {
+    check_range_contract(&RangeContract {
+        new: HighestPitch::new,
+        get: HighestPitch::get,
+        valid: &[
+            Hz::new(1.0),
+            Hz::new(440.0),
+            Hz::new(20_000.0),
+            Hz::new(1e9),
+        ],
+        invalid: &[
+            Hz::ZERO,
+            Hz::new(0.999),
+            Hz::new(-20.0),
+            Hz::new(f64::NAN),
+            Hz::new(f64::INFINITY),
+            Hz::new(f64::NEG_INFINITY),
+        ],
+    });
+}
+
 /// A loop of the lowest pitch is `rate / lowest` frames while that fits a line, and the longest
 /// line, `MAX_CAPACITY`, when it does not: no pair of a rate and a lowest pitch asks for more.
 #[test]

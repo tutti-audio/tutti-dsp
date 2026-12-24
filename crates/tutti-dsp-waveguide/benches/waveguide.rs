@@ -1,19 +1,21 @@
 //! The per-sample cost of the strings and the clarinet: one block of 512 frames at `f32` and `f64`, a
 //! Karplus-Strong string and a waveguide string at 220 Hz and 48 kHz, ringing on a noise burst, a
-//! bowed string at a steady bow and a clarinet at a steady blow.
+//! bowed string at a steady bow (at the sample rate and oversampled 2, 4 and 8 times) and a clarinet at a steady blow.
 
 use std::hint::black_box;
 
 use criterion::{Criterion, criterion_group, criterion_main};
+use tutti_buffers::Float;
+use tutti_dsp_fir::OversamplingFactor;
 use tutti_dsp_waveguide::{
-    BowedControls, BowedString, Clarinet, ClarinetControls, KarplusStrong, KarplusStrongControls,
-    LowestPitch, WaveguideControls, WaveguideString,
+    BowedControls, BowedString, Clarinet, ClarinetControls, HighestPitch, KarplusStrong,
+    KarplusStrongControls, LowestPitch, WaveguideControls, WaveguideString,
 };
-use tutti_units::{Normalized, Real, SampleRate};
+use tutti_units::{Hz, Normalized, SampleRate};
 
 const FRAMES: usize = 512;
 
-fn bench_strings<F: Real>(c: &mut Criterion, name: &str) {
+fn bench_strings<F: Float>(c: &mut Criterion, name: &str) {
     let rate = SampleRate::HZ_48000;
     let mut group = c.benchmark_group(format!("string_512_frames_{name}"));
     let mut karplus = KarplusStrong::<F>::new(LowestPitch::DEFAULT, rate);
@@ -40,18 +42,27 @@ fn bench_strings<F: Real>(c: &mut Criterion, name: &str) {
             sum
         });
     });
-    let mut bowed = BowedString::<F>::new(LowestPitch::DEFAULT, rate);
-    bowed.retarget(&BowedControls::DEFAULT);
+    let highest = HighestPitch::new(Hz::new(6_000.0)).unwrap();
     let force = Normalized::new(0.9).unwrap();
-    group.bench_function("bowed_string", |b| {
-        b.iter(|| {
-            let mut sum = F::ZERO;
-            for _ in 0..FRAMES {
-                sum += bowed.tick(black_box(F::from_design(0.2)), force);
-            }
-            sum
+    for (label, factor) in [
+        ("bowed_string", None),
+        ("bowed_string_2x", Some(OversamplingFactor::X2)),
+        ("bowed_string_4x", Some(OversamplingFactor::X4)),
+        ("bowed_string_8x", Some(OversamplingFactor::X8)),
+    ] {
+        let mut bowed =
+            BowedString::<F>::with_oversampling(LowestPitch::DEFAULT, highest, rate, factor);
+        bowed.retarget(&BowedControls::DEFAULT);
+        group.bench_function(label, |b| {
+            b.iter(|| {
+                let mut sum = F::ZERO;
+                for _ in 0..FRAMES {
+                    sum += bowed.tick(black_box(F::from_design(0.2)), force);
+                }
+                sum
+            });
         });
-    });
+    }
     let mut clarinet = Clarinet::<F>::new(LowestPitch::DEFAULT, rate);
     clarinet.retarget(&ClarinetControls::DEFAULT);
     group.bench_function("clarinet", |b| {
