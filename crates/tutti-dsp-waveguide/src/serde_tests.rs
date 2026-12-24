@@ -5,9 +5,10 @@ use tutti_units::{Hz, Normalized, Seconds};
 
 use crate::{
     ApexRatio, BowTable, BowedControls, BrassControls, CaptureVelocity, ClarinetControls,
-    ConeControls, DecayStretch, DynamicsBandwidth, FluteControls, HighestPitch, Inharmonicity,
-    JetRatio, KarplusStrongControls, LipDamping, LowestPitch, RadiationLoss, ReedClosure,
-    ReedSlope, ReedTable, ReflectionPole, WaveguideControls,
+    ConeControls, DecayStretch, DoubleReedControls, DoubleReedFlow, DynamicsBandwidth,
+    FluteControls, HighestPitch, Inharmonicity, JetRatio, KarplusStrongControls, LipDamping,
+    LowestPitch, PressureRecovery, RadiationLoss, ReedAperture, ReedClosure, ReedSlope, ReedTable,
+    ReflectionPole, WaveguideControls,
 };
 
 fn round_trip<T>(value: &T) -> T
@@ -224,26 +225,45 @@ fn the_brass_controls_round_trip_and_refuse_a_damping_outside_its_range() {
 }
 
 #[test]
-fn the_cone_controls_round_trip_and_refuse_a_value_outside_its_range() {
+fn the_cone_and_double_reed_controls_round_trip_and_refuse_a_value_outside_its_range() {
     let apex = ApexRatio::new(0.4).unwrap();
     let loss = RadiationLoss::new(0.05).unwrap();
+    let flow = DoubleReedFlow::new(
+        ReedAperture::new(0.2).unwrap(),
+        PressureRecovery::new(-0.5).unwrap(),
+    );
     assert_eq!(round_trip(&apex), apex);
     assert_eq!(round_trip(&loss), loss);
+    assert_eq!(round_trip(&flow), flow);
     for json in ["0.1", "0.5", "null"] {
         assert!(refused::<ApexRatio>(json), "{json}");
     }
     for json in ["0.0", "0.2", "\"0.05\""] {
         assert!(refused::<RadiationLoss>(json), "{json}");
     }
+    assert!(refused::<ReedAperture>("0.5"));
+    assert!(refused::<PressureRecovery>("1.0"));
     let cone = ConeControls {
         frequency: Hz::new(87.0),
         apex,
         loss,
     };
     assert_eq!(round_trip(&cone), cone);
+    let reed = DoubleReedControls {
+        frequency: Hz::new(233.0),
+        reed: flow,
+        apex,
+        loss,
+    };
+    assert_eq!(round_trip(&reed), reed);
     assert!(refused::<ConeControls>(
         r#"{"frequency":87.0,"apex":0.9,"loss":0.03}"#
     ));
+    assert!(refused::<DoubleReedControls>(
+        r#"{"frequency":87.0,"reed":{"aperture":0.3,"recovery":2.0},"apex":0.3,"loss":0.03}"#
+    ));
     // A field left out is not defaulted.
-    assert!(refused::<ConeControls>(r#"{"frequency":87.0,"apex":0.3}"#));
+    assert!(refused::<DoubleReedControls>(
+        r#"{"frequency":87.0,"apex":0.3,"loss":0.03}"#
+    ));
 }

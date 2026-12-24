@@ -1,5 +1,5 @@
 //! String and wind models: the Karplus-Strong plucked string, a two-wave digital waveguide string,
-//! a bowed string, a clarinet, a flute, a brass instrument and a conical bore, tuned to a given pitch.
+//! a bowed string, a clarinet, a flute, a brass instrument and a double reed, tuned to a given pitch.
 //!
 //! Based on Julius O. Smith, *Physical Audio Signal Processing* ("Digital Waveguide Models"),
 //! cited as *PASP* and found at <https://ccrma.stanford.edu/~jos/pasp/>, and on Jaffe and Smith,
@@ -26,8 +26,9 @@
 //!   (Fletcher 1993; Adachi and Sato 1996). The lips' tension picks the harmonic.
 //! - [`ConicalBore`] is a truncated cone as one delay loop in parallel with the inertance of its
 //!   missing apex (Benade 1988) and the compliance of a reed: all the harmonics of its pitch, and
-//!   the octave as its second register, for a reed of the caller's.
-//! - [`LowestPitch`] sizes the lines of all of them, [`HighestPitch`] ends a conical bore's range and a
+//!   the octave as its second register. [`DoubleReed`] is a quasi-static double reed
+//!   ([`DoubleReedFlow`]; Almeida, Vergez and Caussé 2007) on it, as an oboe or a bassoon is.
+//! - [`LowestPitch`] sizes the lines of all of them, [`HighestPitch`] ends a double reed's range and a
 //!   bowed string's, for which it chooses how far it is oversampled, and [`StringTuning`] is how a loop of one period is
 //!   split into whole frames of delay and a first-order all-pass.
 //!
@@ -42,7 +43,7 @@
 //! `fs / 8` for a [`WaveguideString`] and a [`BowedString`]). The loop of a [`Clarinet`] inverts the
 //! wave once per trip, so the trip is half a period (the loop's phase is a half turn at the
 //! fundamental) and its highest pitch is `fs / 6`; the highest of a [`Flute`] is `fs / 8`, as is that of a [`Brass`] bore and a
-//! [`ConicalBore`]. The `tail` of a clarinet, a flute, a brass is `Tail::Unknown` while it is blown.
+//! [`ConicalBore`]. The `tail` of a clarinet, a flute, a brass or a double reed is `Tail::Unknown` while it is blown.
 //!
 //! [`Tail`](tutti_units::Tail) is how long a processor keeps producing output after its input has
 //! gone silent; a `tail` here may be longer than the true ring-out but never shorter, and
@@ -72,9 +73,9 @@
 //!
 //! # Features
 //!
-//! - `serde` (off by default): `Serialize` and `Deserialize` of the string, clarinet, flute, brass, and cone controls, the bow and reed tables, and the range-checked values they hold. It enables no `std`.
-//! - `param` (off by default): `ApexRatio`, `JetRatio`, `LipDamping`,
-//!   `RadiationLoss` and `ReflectionPole` are each a `tutti_param::ParamValue`, so each can be a `tutti_param::Param`. It enables no `std`.
+//! - `serde` (off by default): `Serialize` and `Deserialize` of the string, clarinet, flute, brass, cone and double-reed controls, the bow and reed tables, the double reed's flow, and the range-checked values they hold. It enables no `std`.
+//! - `param` (off by default): `ApexRatio`, `JetRatio`, `LipDamping`, `PressureRecovery`,
+//!   `RadiationLoss`, `ReedAperture` and `ReflectionPole` are each a `tutti_param::ParamValue`, so each can be a `tutti_param::Param`. It enables no `std`.
 //!
 //! # Examples
 //!
@@ -114,6 +115,7 @@ mod brass;
 mod clarinet;
 mod conical_bore;
 mod decimator;
+mod double_reed;
 mod dynamics;
 mod flute;
 mod glide;
@@ -135,6 +137,9 @@ pub use bowed_string::{BowTable, BowedControls, BowedString, CaptureVelocity};
 pub use brass::{Brass, BrassControls, LipDamping};
 pub use clarinet::{Clarinet, ClarinetControls, ReedClosure, ReedSlope, ReedTable, ReflectionPole};
 pub use conical_bore::{ApexRatio, ConeControls, ConicalBore, RadiationLoss};
+pub use double_reed::{
+    DoubleReed, DoubleReedControls, DoubleReedFlow, PressureRecovery, ReedAperture,
+};
 pub use dynamics::DynamicsBandwidth;
 pub use flute::{Flute, FluteControls, JetRatio};
 pub use karplus_strong::{KarplusStrong, KarplusStrongControls};

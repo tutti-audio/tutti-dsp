@@ -11,7 +11,9 @@ use crate::tuning::{HighestPitch, Interpolator, LowestPitch, linear_weight};
 
 /// The apex ratio `b = x0 / (x0 + L)` of a truncated cone: the length `x0` of the missing apex over
 /// the length of the whole cone, `L` being the length of the bore. It is the narrow end's width over
-/// the wide end's. From 0.2 to 0.45.
+/// the wide end's. From 0.2 to 0.45. Near 0.2 a hard blow takes a
+/// [`DoubleReed`](crate::DoubleReed) to the octave; a wider apex takes a harder blow or a lower
+/// [`RadiationLoss`] to do it.
 ///
 /// ```
 /// use tutti_dsp_waveguide::ApexRatio;
