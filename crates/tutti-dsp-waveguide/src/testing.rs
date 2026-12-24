@@ -27,6 +27,17 @@ pub(crate) fn peak(x: &[f64], lo: f64, hi: f64) -> f64 {
     (a + b) / 2.0
 }
 
+/// The amplitude of the sinusoid of angular frequency `w` in `x`, read through a Hann window.
+pub(crate) fn amplitude(x: &[f64], w: f64) -> f64 {
+    let len = x.len() as f64;
+    let windowed: Vec<f64> = x
+        .iter()
+        .enumerate()
+        .map(|(n, &v)| v * (0.5 - 0.5 * (TAU * n as f64 / len).cos()))
+        .collect();
+    4.0 * dtft_magnitude(&windowed, w) / len
+}
+
 /// The angular frequency of the strongest partial of `x` within 3 % of `w0`: a scan in half bins,
 /// and [`peak`] within a bin of the largest. [`peak`] alone needs a band it is unimodal over, which
 /// 3 % of a high pitch is not.

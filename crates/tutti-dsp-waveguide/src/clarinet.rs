@@ -544,3 +544,6 @@ impl<F: Real> Clarinet<F> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod acoustic_tests;
