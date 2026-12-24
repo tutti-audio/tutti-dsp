@@ -2,7 +2,7 @@
 
 use tutti_units::Beat;
 
-use crate::{Breakpoint, BreakpointCurve, BreakpointError, Curvature, Exponent, Law};
+use crate::{Breakpoint, BreakpointCurve, BreakpointError, Curvature, Decades, Exponent, Law};
 
 fn point(at: f64, value: f64, to_next: Law) -> Breakpoint {
     Breakpoint {
@@ -299,11 +299,82 @@ fn a_simplified_curve_stays_within_the_tolerance() {
         for i in 0..20_000 {
             let beat = f64::from(i) * 0.001;
             let difference = (read(&simple, beat) - read(&full, beat)).abs();
-            // The slack is for a curved segment between two of the steps it is compared at.
             assert!(
-                difference <= tolerance + 1e-4,
+                difference <= tolerance + 1e-12,
                 "{tolerance} at {beat}: {difference}"
             );
         }
     }
+}
+
+/// The largest difference between two curves at beats a hundred thousandth apart from -1 to 2.
+fn furthest(one: &BreakpointCurve, other: &BreakpointCurve) -> f64 {
+    (-100_000..=200_000)
+        .map(|i| {
+            let beat = f64::from(i) * 1e-5;
+            (read(one, beat) - read(other, beat)).abs()
+        })
+        .fold(0.0, f64::max)
+}
+
+/// Steep laws move furthest from a straight segment between two of the 64 equal steps that
+/// `simplify` samples. Each curve here has one curved segment from 0 to 1 between two straight
+/// ones, placed so that the segment from the first point to the last has at every sample a
+/// difference of at most `sampled`, and between samples a larger one.
+#[test]
+fn simplify_bounds_what_its_samples_step_over() {
+    let steep = |k| Law::Exp(Curvature::new(k).unwrap());
+    let log = Law::Logarithmic(Decades::new(4.8).unwrap());
+    for (law, rise) in [(log, 58.0), (steep(-64.0), 40.0), (steep(64.0), 40.0)] {
+        let at_samples = (0..=64).map(|i| {
+            let t = f64::from(i) / 64.0;
+            law.eval_in(t) - rise * t
+        });
+        let (low, high) = at_samples.fold((0.0_f64, 0.0_f64), |(low, high), d| {
+            (low.min(d), high.max(d))
+        });
+        let sampled = (high - low) / 2.0;
+        let offset = -(high + low) / 2.0;
+        // The straight segment from the first point to the last is `rise * beat - offset`.
+        let full = curve(&[
+            point(-1.0, -rise - offset, Law::Linear),
+            point(0.0, 0.0, law),
+            point(1.0, 1.0, Law::Linear),
+            point(2.0, 2.0 * rise - offset, Law::Linear),
+        ]);
+        let merged = curve(&[full.points()[0], full.points()[3]]);
+        let tolerance = sampled * (1.0 + 1e-9);
+        let largest = furthest(&merged, &full);
+        assert!(largest > tolerance + 0.05, "{law:?}: {largest}");
+
+        let simple = full.simplify(tolerance);
+        let difference = furthest(&simple, &full);
+        assert!(
+            difference <= tolerance + 1e-12,
+            "{law:?}: {difference} past {tolerance}"
+        );
+
+        // With room above the largest difference the run is merged.
+        assert_eq!(full.simplify(largest * 1.001), merged, "{law:?}");
+    }
+}
+
+/// A tolerance a hair under the largest difference: finding the progress that passes it takes
+/// more parts than the proof bounds, so it gives up, and the points stay.
+#[test]
+fn simplify_keeps_the_points_when_its_proof_gives_up() {
+    let (decades, rise) = (4.8, 58.0);
+    let law = Law::Logarithmic(Decades::new(decades).unwrap());
+    // `1 + log10(t) / d - rise * t` is largest where its slope is 0.
+    let at = 1.0 / (rise * decades * core::f64::consts::LN_10);
+    let peak = 1.0 + at.log10() / decades - rise * at;
+    // As above, with every sample's difference far below the peak's.
+    let offset = (rise - 1.0) / 2.0;
+    let full = curve(&[
+        point(-1.0, -rise - offset, Law::Linear),
+        point(0.0, 0.0, law),
+        point(1.0, 1.0, Law::Linear),
+        point(2.0, 2.0 * rise - offset, Law::Linear),
+    ]);
+    assert_eq!(full.simplify(offset + peak - 1e-13).points(), full.points());
 }

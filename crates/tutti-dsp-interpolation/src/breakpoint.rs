@@ -9,9 +9,13 @@ use crate::Law;
 /// The most points a forward move of the hint steps over one by one before it searches.
 const FORWARD_STEPS: usize = 8;
 
-/// The equal steps a curved law is sampled at when [`BreakpointCurve::simplify`] measures how far a straight
-/// segment is from it.
+/// The equal steps a curved law is sampled at when [`BreakpointCurve::simplify`] looks for where to
+/// split a run.
 const CURVE_SAMPLES: u32 = 64;
+
+/// The most intervals of one curved segment that [`BreakpointCurve::simplify`] bounds before it
+/// gives up merging it.
+const PROOF_INTERVALS: u32 = 1 << 16;
 
 /// One breakpoint of a [`BreakpointCurve`]: a value at a beat, and the [`Law`] of the move to the next point.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -147,13 +151,22 @@ impl BreakpointCurve {
     /// A curve with fewer points that reads within `tolerance` of this one, by
     /// Ramer–Douglas–Peucker: a run of points is replaced by one [`Law::Linear`] segment from its
     /// first to its last where the curve stays within `tolerance` of that segment, and is split at
-    /// the point nearest the largest difference where it does not. The first and last points stay,
-    /// and a segment between two neighbouring points keeps its law.
+    /// a point near a place where it does not. The first and last points stay, and a segment
+    /// between two neighbouring points keeps its law.
     ///
-    /// The difference is measured in value at the same beat, not perpendicular to the segment.
-    /// It is exact for [`Law::Linear`] and [`Law::Hold`] segments. A curved law is compared at 64
-    /// equal steps of each of its segments, so between two steps of a steep one the difference can
-    /// pass `tolerance` by a little.
+    /// # The bound
+    ///
+    /// The difference is measured in value at the same beat, not perpendicular to the segment. At
+    /// every beat, and for every [`Law`], what the result reads differs from what this curve reads
+    /// by at most `tolerance`, plus the rounding of the two reads: a few units in the last place
+    /// of the largest value.
+    ///
+    /// A run is merged only when that is proven. [`Law::Linear`] and [`Law::Hold`] segments are
+    /// furthest from a straight segment at their ends, which are compared. A curved segment is
+    /// bisected, and each part bounded from the values at its two ends, as every law and the
+    /// straight segment are monotone. The proof stops after 65536 parts of a segment, and the
+    /// points then stay: where the difference comes close to `tolerance` beside the size of the
+    /// move, or `tolerance` is 0, the result can have more points than it needs.
     ///
     /// A `tolerance` that is NaN or below 0 is taken as 0.
     ///
@@ -243,8 +256,53 @@ impl BreakpointCurve {
                 }
             }
         }
-        split
+        // The samples can step over the largest difference of a curved segment.
+        split.or_else(|| {
+            (first..end).find_map(|k| {
+                let (from, to) = (self.points[k], self.points[k + 1]);
+                if from.at >= to.at || matches!(from.to_next, Law::Linear | Law::Hold) {
+                    return None;
+                }
+                let t = beyond(from, to, a, b, tolerance)?;
+                let nearest = if t > 0.5 { k + 1 } else { k };
+                Some(nearest.clamp(first + 1, end - 1))
+            })
+        })
     }
+}
+
+/// A progress of the segment from `from` to `to` near which it is not shown to be within
+/// `tolerance` of the straight segment from `a` to `b`, or `None` when all of it is.
+fn beyond(
+    from: Breakpoint,
+    to: Breakpoint,
+    a: Breakpoint,
+    b: Breakpoint,
+    tolerance: f64,
+) -> Option<f64> {
+    let (start, end) = (progress(a.at, b.at, from.at), progress(a.at, b.at, to.at));
+    let line = |t| mix(a.value, b.value, mix(start, end, t));
+    let mut parts = vec![(0.0_f64, 1.0_f64)];
+    for _ in 0..PROOF_INTERVALS {
+        let (low, high) = parts.pop()?;
+        let (c0, c1) = (between(from, to, low), between(from, to, high));
+        let (l0, l1) = (line(low), line(high));
+        if (c0 - l0).abs() > tolerance {
+            return Some(low);
+        }
+        if (c1 - l1).abs() > tolerance {
+            return Some(high);
+        }
+        // Both are monotone, so on this part each stays between its values at the two ends.
+        let bound = (c0.max(c1) - l0.min(l1)).max(l0.max(l1) - c0.min(c1));
+        let middle = low + (high - low) / 2.0;
+        // Two neighbouring floats have no progress between them.
+        if bound > tolerance && low < middle && middle < high {
+            parts.push((middle, high));
+            parts.push((low, middle));
+        }
+    }
+    parts.last().map(|&(low, _)| low)
 }
 
 /// How far `beat` is from `from` to `to`, 0 to 1 between them.
