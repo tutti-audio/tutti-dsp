@@ -13,9 +13,11 @@
 //! - **Iowa**: the University of Iowa Musical Instrument Samples of a Steinway model B, a grand,
 //!   recorded in a room with a Neumann KM84: C2, C4 and C6 at pp, mf and ff. The figures are read
 //!   from them by this crate: the louder channel, the first six seconds from the onset.
-//! - **Rigaud**: F. Rigaud, B. David and L. Daudet, "A parametric model and estimation techniques
-//!   for the inharmonicity and tuning of the piano", JASA 133, 2013. Its six pianos are four
-//!   grands, an upright and a synthesizer of a sampled grand (section IV A).
+//! - **Rigaud**: F. Rigaud, *Models of music signals informed by physics*, PhD thesis, Télécom
+//!   ParisTech, 2013 (HAL tel-01078150), chapter 4: the model of F. Rigaud, B. David and
+//!   L. Daudet, JASA 133, 2013, which was not read. Its six pianos are four grands (of the Iowa
+//!   and RWC databases), an upright (MAPS ENSTDkCl) and a synthesizer of a sampled grand (MAPS
+//!   SptkBGCl) (section 4.4).
 //! - **Weinreich**: G. Weinreich, "The coupled motion of piano strings", in *Five Lectures*, 1990
 //!   (after his "Coupled piano strings", JASA 62, 1977).
 //!
@@ -183,7 +185,8 @@ pub const WEINREICH_PROMPT_DB_PER_SECOND: f64 = 8.0;
 pub const WEINREICH_AFTERSOUND_DB_PER_SECOND: f64 = 2.0;
 
 /// `B` of the strings of the treble bridge at `key`, from C4 (60) to C8 (108): `exp(s key + y)`
-/// with `s = 9.26e-2` and `y = -13.64`, fitted to six pianos (Rigaud, section III A). `None`
+/// with `s = 9.26e-2` and `y = -13.64`, fitted to six pianos (Rigaud, equations 4.3 and 4.4 and
+/// section 4.3). `None`
 /// outside that range: the bass bridge's `B` differs from piano to piano.
 #[must_use]
 pub fn treble_inharmonicity(key: u8) -> Option<f64> {
