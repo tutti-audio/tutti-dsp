@@ -1,8 +1,13 @@
 use super::*;
 use crate::testing::{cents, frames_to_rest, peak_near};
 use assert_no_alloc::assert_no_alloc;
+use tutti_dsp_fir::OversamplingFactor;
 use tutti_dsp_fixtures::{assert_tail_covers, dtft_magnitude, noise};
 use tutti_test_support::range_contract::{RangeContract, check_range_contract};
+
+fn highest(hz: f64) -> HighestPitch {
+    HighestPitch::new(Hz::new(hz)).unwrap()
+}
 
 /// The controls of a bore at `bore` Hz with the lips set for its harmonic `n`.
 fn controls(bore: f64, n: u32) -> BrassControls {
@@ -13,10 +18,9 @@ fn controls(bore: f64, n: u32) -> BrassControls {
     }
 }
 
+/// A brass at 48 kHz with its loop at the sample rate, over the whole range.
 fn brass(c: &BrassControls) -> Brass<f64> {
-    let mut b = Brass::new(LowestPitch::DEFAULT, SampleRate::HZ_48000);
-    b.retarget(c);
-    b
+    at_factor(None, c)
 }
 
 /// A steady blow of `frames` frames; the last 8192.
@@ -79,12 +83,17 @@ fn a_note_speaks_above_the_threshold_and_dies_below_it() {
 /// `pressure` at `rate`, and that partial's frequency.
 fn pitch(
     c: &BrassControls,
+    top: f64,
     rate: f64,
     note: f64,
     pressure: f64,
     seconds: f64,
 ) -> (f64, f64, Vec<f64>) {
-    let mut b = Brass::<f64>::new(LowestPitch::DEFAULT, SampleRate::new(rate).unwrap());
+    let mut b = Brass::<f64>::new(
+        LowestPitch::DEFAULT,
+        highest(top),
+        SampleRate::new(rate).unwrap(),
+    );
     b.retarget(c);
     let frames = (rate * seconds) as usize;
     let mut x = vec![pressure; frames];
@@ -95,25 +104,35 @@ fn pitch(
     (cents(got, w), got / TAU * rate, y)
 }
 
-/// Lips set for a harmonic sound it within 3.5 cents at soft and loud pressures, over which the
-/// pitch moves under 3.5 cents, and its neighbours in the series are not what sounds: partials 1 to 8
-/// of `bores`, up to 2 kHz, with a bell pole of `pole`. The note is read two seconds in for a bore
-/// under 116.5 Hz and half a second in from there up.
-fn sounds_its_harmonics(rate: f64, pole: f64, bores: &[f64]) {
+/// Lips set for a harmonic sound it within 3.5 cents at soft and loud pressures, and its neighbours
+/// in the series are not what sounds: partials 1 to 8 of `bores`, with a bell pole of `pole`, in a
+/// horn built for `top` or, with no `top`, for the note itself. The pressure moves the pitch under
+/// 3.5 cents, and under 6 in an oversampled loop with a bell darker than -0.5. The note is read two
+/// seconds in for a bore under 116.5 Hz; from there up half a second in, or 0.6 in an oversampled
+/// loop.
+fn sounds_its_harmonics(rate: f64, pole: f64, bores: &[f64], top: Option<f64>) {
     for &bore in bores {
-        let seconds = if bore < 116.5 { 2.0 } else { 0.5 };
         for n in 1..=8 {
             let note = bore * f64::from(n);
-            if note > 2_000.0 {
-                continue;
-            }
+            let top = top.unwrap_or(note);
+            let factor = factor_for(
+                playable(highest(top), SampleRate::new(rate).unwrap()),
+                SampleRate::new(rate).unwrap(),
+            );
+            let seconds = match factor {
+                _ if bore < 116.5 => 2.0,
+                None => 0.5,
+                Some(_) => 0.6,
+            };
             let c = BrassControls {
                 reflection: ReflectionPole::new(pole).unwrap(),
                 ..controls(bore, n)
             };
-            let [soft, loud] = [0.2, 4.0].map(|pressure| {
-                let (off, at, y) = pitch(&c, rate, note, pressure, seconds);
-                let what = format!("{bore} Hz, {n}, {pressure} at {rate}, {pole}");
+            // The highest notes under a dark bell need more breath in a loop at 4 times the rate.
+            let dark_top = factor == Some(OversamplingFactor::X4) && pole < -0.5 && note > 3_300.0;
+            let [soft, loud] = [if dark_top { 0.5 } else { 0.2 }, 4.0].map(|pressure| {
+                let (off, at, y) = pitch(&c, top, rate, note, pressure, seconds);
+                let what = format!("{bore} Hz, {n}, {pressure} at {rate}, {pole}, {factor:?}");
                 assert!(off.abs() < 3.5, "{what}: {off} cents");
                 // The level is read at the frequency a 48 kHz render would give it.
                 let own = level(&y, at * 48_000.0 / rate);
@@ -128,24 +147,29 @@ fn sounds_its_harmonics(rate: f64, pole: f64, bores: &[f64]) {
                 }
                 off
             });
-            assert!((soft - loud).abs() < 3.5, "{bore} Hz, {n}: {soft} {loud}");
+            let drift = if factor.is_some() && pole < -0.5 {
+                6.0
+            } else {
+                3.5
+            };
+            assert!((soft - loud).abs() < drift, "{bore} Hz, {n}: {soft} {loud}");
         }
     }
 }
 
 #[test]
 fn the_lips_sound_the_harmonic_of_a_low_bore() {
-    sounds_its_harmonics(48_000.0, -0.5, &[55.0, 58.1, 87.0]);
+    sounds_its_harmonics(48_000.0, -0.5, &[55.0, 58.1, 87.0], None);
 }
 
 #[test]
 fn the_lips_sound_the_harmonic_of_a_middle_bore() {
-    sounds_its_harmonics(48_000.0, -0.5, &[116.5, 174.0, 241.46]);
+    sounds_its_harmonics(48_000.0, -0.5, &[116.5, 174.0, 241.46], None);
 }
 
 #[test]
 fn the_lips_sound_the_harmonic_of_a_high_bore() {
-    sounds_its_harmonics(48_000.0, -0.5, &[282.61, 395.37, 441.15, 466.0]);
+    sounds_its_harmonics(48_000.0, -0.5, &[282.61, 395.37, 441.15, 466.0], None);
 }
 
 /// The bell's dispersion is made up too, from no filtering at all to a dark bell.
@@ -156,6 +180,7 @@ fn the_pitch_holds_with_a_dark_and_a_bright_bell() {
             48_000.0,
             pole,
             &[55.0, 116.5, 282.61, 395.37, 441.15, 466.0],
+            None,
         );
     }
 }
@@ -163,15 +188,69 @@ fn the_pitch_holds_with_a_dark_and_a_bright_bell() {
 #[test]
 fn the_pitch_holds_at_44_1_khz() {
     for pole in [-0.5, -0.8] {
-        sounds_its_harmonics(44_100.0, pole, &[58.1, 116.5, 395.37, 466.0]);
+        sounds_its_harmonics(44_100.0, pole, &[58.1, 116.5, 395.37, 466.0], None);
     }
 }
 
 #[test]
 fn the_pitch_holds_at_96_khz() {
     for pole in [-0.5, -0.8] {
-        sounds_its_harmonics(96_000.0, pole, &[58.1, 116.5, 395.37, 466.0]);
+        sounds_its_harmonics(96_000.0, pole, &[58.1, 116.5, 395.37, 466.0], None);
     }
+}
+
+/// A horn built for an eighth of the sample rate runs every note at 4 times it, and keeps the bound.
+#[test]
+fn the_pitch_holds_in_a_horn_built_to_the_highest_pitch() {
+    for (rate, pole) in [(48_000.0, -0.8), (44_100.0, -0.5), (48_000.0, -0.0001)] {
+        sounds_its_harmonics(rate, pole, &[117.7, 452.4, 465.8], Some(rate / 8.0));
+    }
+}
+
+/// A loop at 8 times the rate, which no range asks for, keeps the bound too.
+#[test]
+fn eight_times_oversampled_a_brass_keeps_its_pitch() {
+    for (bore, n, pole) in [
+        (117.7, 2, -0.8),
+        (466.0, 3, -0.8),
+        (465.8, 4, -0.8),
+        (233.0, 4, -0.5),
+    ] {
+        let c = BrassControls {
+            reflection: ReflectionPole::new(pole).unwrap(),
+            ..controls(bore, n)
+        };
+        for pressure in [1.0, 4.0] {
+            let mut b = Brass::<f64>::with_oversampling(
+                LowestPitch::DEFAULT,
+                highest(6_000.0),
+                SampleRate::HZ_48000,
+                Some(OversamplingFactor::X8),
+            );
+            b.retarget(&c);
+            let mut x = vec![pressure; 28_800];
+            b.process(&mut x);
+            let w = TAU * bore * f64::from(n) / 48_000.0;
+            let off = cents(peak_near(&x[x.len() - 8_192..], w), w);
+            assert!(off.abs() < 3.5, "{bore} Hz, {n}, {pressure}: {off}");
+        }
+    }
+}
+
+/// Past 0.2 of pressure the highest notes under a dark bell speak in a loop at 4 times the rate.
+#[test]
+fn the_top_note_under_a_dark_bell_needs_more_breath() {
+    let c = BrassControls {
+        reflection: ReflectionPole::new(-0.8).unwrap(),
+        ..controls(465.8, 8)
+    };
+    let note = 465.8 * 8.0;
+    let level_at = |pressure| {
+        let (_, at, y) = pitch(&c, note, 48_000.0, note, pressure, 0.6);
+        level(&y, at)
+    };
+    assert!(level_at(0.2) < 2e-5);
+    assert!(level_at(0.5) > 2e-4);
 }
 
 /// A loose lip pulls further than the bore makes up: within 9 cents at a damping of 0.1 and 45 at
@@ -186,7 +265,8 @@ fn a_loose_lip_widens_the_pitch_bound() {
                     ..controls(bore, n)
                 };
                 for pressure in [0.5, 4.0] {
-                    let (off, ..) = pitch(&c, 48_000.0, bore * f64::from(n), pressure, 2.0);
+                    let (off, ..) =
+                        pitch(&c, 1_800.0, 48_000.0, bore * f64::from(n), pressure, 2.0);
                     assert!(off.abs() < bound, "{bore} Hz, {n}, {damping}: {off}");
                     if damping == 0.2 && bore == 55.0 && n == 1 && pressure == 4.0 {
                         assert!(off > 30.0, "{off}");
@@ -217,6 +297,166 @@ fn the_highest_harmonics_crowd_together() {
     assert_eq!(strongest(116.5, 14), 13);
 }
 
+/// The level of the `n`th harmonic over the pressure, two seconds into a blow of lips with a
+/// damping of 0.02, and its cents off, in `b`.
+fn sharp_blow(mut b: Brass<f64>, rate: f64, n: u32, note: f64, pressure: f64) -> (f64, f64) {
+    b.retarget(&BrassControls {
+        damping: LipDamping::new(0.02).unwrap(),
+        ..controls(note / f64::from(n), n)
+    });
+    let mut x = vec![pressure; (2.0 * rate) as usize];
+    b.process(&mut x);
+    let y = x.split_off(x.len() - 8_192);
+    let w = TAU * note / rate;
+    let got = peak_near(&y, w);
+    (level(&y, got / TAU * 48_000.0) / pressure, cents(got, w))
+}
+
+/// At a damping of 0.02 and a pressure of 0.2 the eighth harmonic speaks, in tune, all the way up
+/// at 44.1 and 48 kHz, in a horn built for any top: `new` takes the factor that leaves no period
+/// short enough for the gap. A bore over 466 Hz speaks too, outside the pitch bound.
+#[test]
+fn a_sharp_lip_speaks_high_on_the_eighth_harmonic() {
+    for rate in [44_100.0, 48_000.0] {
+        let sample_rate = SampleRate::new(rate).unwrap();
+        for top in [1_850.0, 2_000.0, 4_000.0, rate / 8.0] {
+            for note in [1_700.0, 1_860.0, 2_000.0, 3_700.0, top] {
+                if note > top {
+                    continue;
+                }
+                let b = Brass::new(LowestPitch::DEFAULT, highest(top), sample_rate);
+                let (level, off) = sharp_blow(b, rate, 8, note, 0.2);
+                assert!(level > 0.05, "{note} of {top} Hz at {rate}: {level}");
+                let bound = if note <= 8.0 * 466.0 { 4.0 } else { 6.0 };
+                assert!(off.abs() < bound, "{note} of {top} Hz at {rate}: {off}");
+            }
+        }
+    }
+}
+
+/// Why the factor exists: in a loop at the sample rate the eighth harmonic of sharp lips has a gap
+/// where its period is under some 26 frames. At a pressure of 0.2 it speaks below 1.86 kHz at
+/// 48 kHz (1.7 kHz at 44.1 kHz) and not from there to 2 kHz, though at 0.25 it does.
+#[test]
+fn at_the_sample_rate_a_sharp_lip_has_a_gap() {
+    for (rate, speaking, silent) in [
+        (48_000.0, 1_840.0, [1_860.0, 1_920.0, 2_000.0]),
+        (44_100.0, 1_680.0, [1_700.0, 1_860.0, 2_000.0]),
+    ] {
+        let blow = |note: f64, pressure: f64| {
+            let b = Brass::with_oversampling(
+                LowestPitch::DEFAULT,
+                highest(2_000.0),
+                SampleRate::new(rate).unwrap(),
+                None,
+            );
+            sharp_blow(b, rate, 8, note, pressure).0
+        };
+        assert!(blow(speaking, 0.2) > 0.05, "{speaking} Hz at {rate}");
+        for note in silent {
+            assert!(blow(note, 0.2) < 0.01, "{note} Hz at {rate}");
+            assert!(blow(note, 0.25) > 0.05, "{note} Hz at {rate}");
+        }
+    }
+    let b = Brass::with_oversampling(
+        LowestPitch::DEFAULT,
+        highest(2_000.0),
+        SampleRate::new(96_000.0).unwrap(),
+        None,
+    );
+    assert!(sharp_blow(b, 96_000.0, 8, 2_000.0, 0.2).0 > 0.05);
+}
+
+/// The factor by the top of the range over the rate: a period at the top of at least 26.1 frames of
+/// the loop, 1.84 kHz at 48 kHz without one and 3.68 kHz at twice. A top over `fs / 8` counts as
+/// that. A factor of 1 has no latency.
+#[test]
+fn the_top_of_the_range_chooses_the_factor() {
+    use OversamplingFactor::{X2, X4};
+    for (top, rate, want) in [
+        (1_839.0, 48_000.0, None),
+        (1_840.0, 48_000.0, Some(X2)),
+        (3_678.0, 48_000.0, Some(X2)),
+        (3_679.0, 48_000.0, Some(X4)),
+        (20_000.0, 48_000.0, Some(X4)),
+        (1_689.0, 44_100.0, None),
+        (1_690.0, 44_100.0, Some(X2)),
+        (2_000.0, 96_000.0, None),
+    ] {
+        let b = Brass::<f32>::new(
+            LowestPitch::DEFAULT,
+            highest(top),
+            SampleRate::new(rate).unwrap(),
+        );
+        assert_eq!(b.oversampling(), want, "{top} Hz at {rate}");
+        assert_eq!(b.latency().is_zero(), want.is_none());
+    }
+}
+
+/// A brass at 48 kHz with its loop at `factor` times it, over the whole range.
+fn at_factor(factor: Option<OversamplingFactor>, c: &BrassControls) -> Brass<f64> {
+    let mut b = Brass::with_oversampling(
+        LowestPitch::DEFAULT,
+        highest(6_000.0),
+        SampleRate::HZ_48000,
+        factor,
+    );
+    b.retarget(c);
+    b
+}
+
+/// An oversampled brass is the same instrument: the bell keeps its corner in Hz, so the first
+/// twelve partials of a low note, to past the corner of a dark bell, are within 1 dB of the level
+/// they have at the sample rate, and its attack comes later by the latency.
+#[test]
+fn oversampled_a_brass_keeps_its_tone_and_is_late_by_its_latency() {
+    let c = BrassControls {
+        reflection: ReflectionPole::new(-0.8).unwrap(),
+        ..controls(116.5, 2)
+    };
+    let blow = |factor| {
+        let mut x = vec![0.6; 48_000];
+        let mut b = at_factor(factor, &c);
+        b.process(&mut x);
+        (x, b.latency().get().get())
+    };
+    let (plain, _) = blow(None);
+    for factor in [OversamplingFactor::X2, OversamplingFactor::X4] {
+        let (y, latency) = blow(Some(factor));
+        for k in 1..=12 {
+            let [a, b] = [&plain, &y].map(|x| level(&x[x.len() - 8_192..], 233.0 * f64::from(k)));
+            let db = 20.0 * (b / a).log10();
+            assert!(db.abs() < 1.0, "{factor:?}, partial {k}: {db} dB");
+        }
+        // When the first trip round the bore reaches the bell, to half its first height.
+        let arrives = |x: &[f64]| {
+            let peak = x[..600].iter().fold(0.0f64, |a, v| a.max(v.abs()));
+            x.iter().position(|v| v.abs() > 0.5 * peak).unwrap()
+        };
+        let lag = arrives(&y) - arrives(&plain);
+        assert!(
+            lag.abs_diff(latency) <= 1,
+            "{factor:?}: {lag} against {latency}"
+        );
+    }
+}
+
+/// A pitch above the range's top moves to it; one that is not finite is the lowest.
+#[test]
+fn a_brass_pitch_above_the_range_moves_to_its_top() {
+    let loop_of = |f: f64| {
+        let mut b = Brass::<f64>::new(LowestPitch::DEFAULT, highest(1_000.0), SampleRate::HZ_48000);
+        b.retarget(&BrassControls {
+            frequency: Hz::new(f),
+            ..BrassControls::DEFAULT
+        });
+        (b.tap, b.interpolator.weight.to_bits())
+    };
+    assert_eq!(loop_of(1_500.0), loop_of(1_000.0));
+    assert_ne!(loop_of(900.0), loop_of(1_000.0));
+    assert_eq!(loop_of(f64::INFINITY), loop_of(20.0));
+}
+
 /// The bore is one period at the fundamental, lengthened by the pull it makes up: the whole delay,
 /// the interpolator's phase delay and the bell's, less the lead of the DC blocker, all at the note,
 /// add up to `fs / f0` and that pull.
@@ -241,7 +481,7 @@ fn the_bore_is_one_period_and_the_pull_long() {
         let lead =
             note.sin().atan2(1.0 - note.cos()) - (pole * note.sin()).atan2(1.0 - pole * note.cos());
         let total = b.tap.span().get() + fraction + pole_phase_delay(a, note) - lead / note;
-        let want = 48_000.0 / f0 + pull(48_000.0 / f0, f64::from(n), note, a, d);
+        let want = 48_000.0 / f0 + pull(48_000.0 / f0, f64::from(n), note, a, d, 1.0);
         assert!((total - want).abs() < 1e-6, "{f0} Hz: {total} {want}");
     }
 }
@@ -277,7 +517,13 @@ fn more_pressure_brightens_the_tone() {
 /// bore takes to carry its largest wave, the pressure over `1 - g`, under the floor.
 #[test]
 fn the_brass_is_silent_past_its_tail_once_the_breath_stops() {
-    for (bore, n, a) in [(116.5, 4, -0.05), (466.0, 2, -0.3), (233.0, 4, -0.99)] {
+    for (bore, n, a, factor) in [
+        (116.5, 4, -0.05, None),
+        (466.0, 2, -0.3, None),
+        (233.0, 4, -0.99, None),
+        (466.0, 2, -0.3, Some(OversamplingFactor::X4)),
+        (233.0, 4, -0.99, Some(OversamplingFactor::X2)),
+    ] {
         let c = BrassControls {
             reflection: ReflectionPole::new(a).unwrap(),
             ..controls(bore, n)
@@ -285,7 +531,7 @@ fn the_brass_is_silent_past_its_tail_once_the_breath_stops() {
         let rough: Vec<f64> = noise(12_000, 9).iter().map(|v| v.signum()).collect();
         for blow in [vec![1.0; 12_000], rough] {
             for floor in [Db::new(-60.0), Db::new(-120.0)] {
-                let mut b = brass(&c);
+                let mut b = at_factor(factor, &c);
                 b.process(&mut blow.clone());
                 assert_eq!(b.tail(floor), Tail::Unknown);
                 let mut y = vec![0.0; 1];
@@ -332,8 +578,12 @@ fn the_tail_is_some_times_the_ring_of_a_steady_blow() {
             reflection: ReflectionPole::new(a).unwrap(),
             ..controls(bore, n)
         };
-        for floor in [Db::new(-60.0), Db::new(-120.0)] {
-            let mut b = brass(&c);
+        for (floor, factor) in [
+            (Db::new(-60.0), None),
+            (Db::new(-120.0), None),
+            (Db::new(-60.0), Some(OversamplingFactor::X4)),
+        ] {
+            let mut b = at_factor(factor, &c);
             b.process(&mut vec![1.0; 48_000]);
             b.tick(0.0);
             let Tail::Finite(tail) = b.tail(floor) else {
@@ -383,34 +633,51 @@ fn a_bore_with_shut_lips_rings_past_a_third_of_its_tail() {
     }
 }
 
+/// An oversampled instrument is at rest only once its half-bands are too: with the loop emptied
+/// under a half-band that still rings, it is not.
+#[test]
+fn an_oversampled_brass_is_not_at_rest_while_its_half_bands_ring() {
+    let mut b = at_factor(Some(OversamplingFactor::X4), &controls(466.0, 2));
+    b.process(&mut vec![0.7; 4_800]);
+    b.bore.reset();
+    b.interpolator.reset();
+    b.reflect_state = FirstOrderState::default();
+    (b.last, b.blocked, b.lift) = (0.0, 0.0, 0.0);
+    b.lip_state = SvfState::default();
+    assert!(!b.is_at_rest());
+    assert!((0..36).any(|_| b.tick(0.0) != 0.0));
+}
+
 /// After a blow the instrument comes to rest, and gives exactly nothing from then on.
 #[test]
 fn the_brass_comes_to_rest_after_the_breath_stops() {
-    flush_denormals::with_no_denormals(|| {
-        let mut b = Brass::<f32>::new(LowestPitch::DEFAULT, SampleRate::HZ_48000);
-        assert!(b.is_at_rest());
-        let mut x = vec![0.0f32; 4_800];
-        b.process(&mut x);
-        assert!(x.iter().all(|&y| y == 0.0) && b.is_at_rest());
-        let frames = frames_to_rest(
-            &mut b,
-            |b, x| b.process(x),
-            Brass::is_at_rest,
-            4_800,
-            960_000,
-        );
-        assert!(frames.is_some());
-        let mut silence = vec![0.0f32; 4_800];
-        b.process(&mut silence);
-        assert!(silence.iter().all(|&y| y == 0.0));
-    });
+    for top in [1_800.0, 6_000.0] {
+        flush_denormals::with_no_denormals(|| {
+            let mut b = Brass::<f32>::new(LowestPitch::DEFAULT, highest(top), SampleRate::HZ_48000);
+            assert!(b.is_at_rest());
+            let mut x = vec![0.0f32; 4_800];
+            b.process(&mut x);
+            assert!(x.iter().all(|&y| y == 0.0) && b.is_at_rest());
+            let frames = frames_to_rest(
+                &mut b,
+                |b, x| b.process(x),
+                Brass::is_at_rest,
+                4_800,
+                960_000,
+            );
+            assert!(frames.is_some());
+            let mut silence = vec![0.0f32; 4_800];
+            b.process(&mut silence);
+            assert!(silence.iter().all(|&y| y == 0.0));
+        });
+    }
 }
 
 /// The DC blocker ends its own ring, so at the default bell the instrument comes to rest with no
 /// flush-to-zero too.
 #[test]
 fn the_brass_comes_to_rest_with_no_flush_to_zero() {
-    let mut b = Brass::<f32>::new(LowestPitch::DEFAULT, SampleRate::HZ_48000);
+    let mut b = Brass::<f32>::new(LowestPitch::DEFAULT, highest(1_800.0), SampleRate::HZ_48000);
     let frames = frames_to_rest(
         &mut b,
         |b, x| b.process(x),
@@ -425,17 +692,19 @@ fn the_brass_comes_to_rest_with_no_flush_to_zero() {
 #[test]
 fn a_reset_brass_is_a_new_one() {
     let c = controls(116.5, 3);
-    let mut b = brass(&c);
-    b.process(&mut vec![0.8; 3_000]);
-    assert!(!b.is_at_rest());
-    b.reset();
-    assert!(b.is_at_rest());
-    assert!(matches!(b.tail(Db::new(-60.0)), Tail::Finite(_)));
-    let (mut again, mut fresh) = (vec![0.8; 3_000], vec![0.8; 3_000]);
-    b.process(&mut again);
-    brass(&c).process(&mut fresh);
-    let bits = |y: &[f64]| y.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
-    assert_eq!(bits(&again), bits(&fresh));
+    for factor in [None, Some(OversamplingFactor::X4)] {
+        let mut b = at_factor(factor, &c);
+        b.process(&mut vec![0.8; 3_000]);
+        assert!(!b.is_at_rest());
+        b.reset();
+        assert!(b.is_at_rest());
+        assert!(matches!(b.tail(Db::new(-60.0)), Tail::Finite(_)));
+        let (mut again, mut fresh) = (vec![0.8; 3_000], vec![0.8; 3_000]);
+        b.process(&mut again);
+        at_factor(factor, &c).process(&mut fresh);
+        let bits = |y: &[f64]| y.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
+        assert_eq!(bits(&again), bits(&fresh), "{factor:?}");
+    }
 }
 
 /// `advance` ends a blow as a frame of no pressure does, and on an instrument at rest it leaves what
@@ -463,15 +732,19 @@ fn advance_is_running_silence_on_a_brass_at_rest() {
 #[test]
 fn a_non_finite_pressure_resets_the_brass() {
     let c = BrassControls::DEFAULT;
-    for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
-        let mut b = brass(&c);
+    for (bad, factor) in [
+        (f64::NAN, None),
+        (f64::INFINITY, Some(OversamplingFactor::X2)),
+        (f64::NEG_INFINITY, Some(OversamplingFactor::X4)),
+    ] {
+        let mut b = at_factor(factor, &c);
         let mut x = vec![0.7; 2_000];
         x[1_000] = bad;
         b.process(&mut x);
         assert!(b.is_finite(), "{bad}");
         let (mut after, mut fresh) = (vec![0.7; 2_000], vec![0.7; 2_000]);
         b.process(&mut after);
-        brass(&c).process(&mut fresh);
+        at_factor(factor, &c).process(&mut fresh);
         assert!(fresh.iter().any(|&y| y != 0.0));
         let bits = |y: &[f64]| y.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
         assert_eq!(bits(&after), bits(&fresh), "{bad}");
@@ -492,7 +765,8 @@ fn every_output_is_finite_at_the_corners() {
                     damping: LipDamping::new(damping).unwrap(),
                     reflection: ReflectionPole::new(pole).unwrap(),
                 };
-                let mut b = Brass::<f32>::new(LowestPitch::DEFAULT, SampleRate::HZ_48000);
+                let mut b =
+                    Brass::<f32>::new(LowestPitch::DEFAULT, highest(1_800.0), SampleRate::HZ_48000);
                 b.retarget(&c);
                 for blow in [pressures.clone(), vec![1e4; 2_000], vec![-1e4; 2_000]] {
                     let mut x = blow;
@@ -509,17 +783,19 @@ fn every_output_is_finite_at_the_corners() {
 /// Nothing but `new` allocates.
 #[test]
 fn the_per_block_methods_do_not_allocate() {
-    let mut b = brass(&BrassControls::DEFAULT);
-    let mut x = vec![0.7; 512];
-    assert_no_alloc(|| {
-        b.retarget(&controls(87.0, 3));
-        b.process(&mut x);
-        b.tick(0.0);
-        let _ = b.tail(Db::new(-60.0));
-        let _ = (b.is_at_rest(), b.is_finite());
-        b.advance(Samples::new(64));
-        b.reset();
-    });
+    for factor in [None, Some(OversamplingFactor::X8)] {
+        let mut b = at_factor(factor, &BrassControls::DEFAULT);
+        let mut x = vec![0.7; 512];
+        assert_no_alloc(|| {
+            b.retarget(&controls(87.0, 3));
+            b.process(&mut x);
+            b.tick(0.0);
+            let _ = b.tail(Db::new(-60.0));
+            let _ = (b.is_at_rest(), b.is_finite());
+            b.advance(Samples::new(64));
+            b.reset();
+        });
+    }
 }
 
 /// A `Param` of the lip damping holds its number: a clone reads what was stored, and a write outside

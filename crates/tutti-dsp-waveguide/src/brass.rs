@@ -1,13 +1,16 @@
 use core::cell::Cell;
 use core::f64::consts::TAU;
 
+use tutti_buffers::Float;
 use tutti_dsp_delay_line::{DelayLine, InterpolationMode};
+use tutti_dsp_fir::OversamplingFactor;
 use tutti_dsp_section::{FirstOrder, FirstOrderState, Svf, SvfCoefficients, SvfState, negligible};
-use tutti_units::{Db, Hz, Q, ReadPosition, Real, SampleRate, Samples, Tail, Unit};
+use tutti_units::{Db, Hz, Latency, Q, ReadPosition, Real, SampleRate, Samples, Tail, Unit};
 
 use crate::clarinet::{ReflectionPole, pole_phase_delay};
+use crate::decimator::Decimator;
 use crate::loop_bound::{largest_circle, shortest_tail};
-use crate::tuning::{Interpolator, LowestPitch, linear_weight, period};
+use crate::tuning::{HighestPitch, Interpolator, LowestPitch, linear_weight, period};
 
 /// The damping of the lips, the reciprocal `1 / Q` of the quality factor of their resonance: from
 /// 0.02 (a sharp resonance, `Q` 50) to 0.2 (a loose one, `Q` 5).
@@ -42,20 +45,21 @@ const LIP_UNDER_NOTE: f64 = 0.92;
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct BrassControls {
     /// The bore's length, set by the slide or the valves, as the fundamental of its harmonic
-    /// series: the bore's round trip is one period of it. A pitch outside the bore's lowest and
-    /// `fs / 8` moves to the nearest limit, and one that is not finite and above zero is taken as
-    /// the lowest.
+    /// series: the bore's round trip is one period of it. A pitch outside the range the instrument
+    /// was built for, and `fs / 8` (`fs` is the sample rate), moves to the nearest limit, and one
+    /// that is not finite and above zero is taken as the lowest.
     pub frequency: Hz,
     /// The resonance frequency of the lips, which their tension sets and which picks the harmonic
     /// of the series that sounds: [`lip_for`](Self::lip_for) gives it for a note. It is limited to
-    /// the bore's lowest pitch and `fs / 8`, and one that is not finite and above zero is taken as
-    /// the lowest.
+    /// the range the instrument was built for and `fs / 8`, and one that is not finite and above
+    /// zero is taken as the lowest.
     pub lip: Hz,
     /// The damping of the lips.
     pub damping: LipDamping,
     /// The pole of the bell's reflection filter, as
     /// [`ClarinetControls::reflection`](crate::ClarinetControls::reflection): the low frequencies
-    /// go back down the bore and the high ones are radiated. A pole of 0 radiates nothing.
+    /// go back down the bore and the high ones are radiated. A pole of 0 radiates nothing. The
+    /// pole is that of the sample rate: an oversampled loop takes the one with the same corner.
     pub reflection: ReflectionPole,
 }
 
@@ -114,8 +118,9 @@ const PARTIAL_ROLL_OFF: f64 = 0.21;
 const PARTIALS: u32 = 32;
 
 /// The frames a bore of `period` frames is lengthened by so that harmonic `n`, at `w` radians a
-/// frame, sounds in tune: against the pull of lips of damping `d` and of a bell of pole `a`.
-fn pull(period: f64, n: f64, w: f64, a: f64, d: f64) -> f64 {
+/// frame, sounds in tune: against the pull of lips of damping `d` and of a bell of pole `a`, whose
+/// part is taken `bell` times ([`bell_weight`]).
+fn pull(period: f64, n: f64, w: f64, a: f64, d: f64, bell: f64) -> f64 {
     let lips = period * PULL * d * d / (n + PULL_ORDER + PULL_DAMPING * d * d);
     let delay = pole_phase_delay(a, w);
     let dispersion: f64 = (2..=PARTIALS)
@@ -126,7 +131,39 @@ fn pull(period: f64, n: f64, w: f64, a: f64, d: f64) -> f64 {
             weight * (delay - pole_phase_delay(a, m * w))
         })
         .sum();
-    lips + dispersion
+    lips + bell * dispersion
+}
+
+/// How many times over the bell's dispersion is made up in a loop at `factor` times the sample
+/// rate, as measured on this model: the bell's pole there is the one with the same corner in Hz,
+/// and draws a note further than its delays alone say.
+fn bell_weight(factor: Option<OversamplingFactor>) -> f64 {
+    match factor {
+        None => 1.0,
+        Some(OversamplingFactor::X2) => 1.3,
+        Some(OversamplingFactor::X4) => 1.5,
+        Some(_) => 1.7,
+    }
+}
+
+/// The pole at `factor` times the sample rate with the corner `pole` has at the sample rate.
+fn bell_pole(pole: f64, factor: Option<OversamplingFactor>) -> f64 {
+    match factor {
+        None => pole,
+        Some(factor) => -<f64 as Real>::powf(-pole, 1.0 / factor.get() as f64),
+    }
+}
+
+/// The gain on `1 - H`, what the bell radiates, at `factor` times the sample rate, for a bell of
+/// pole `pole` at the sample rate. At low frequencies `1 - H` rises as `r / (1 - r)` per radian a
+/// frame, `r = -pole`, and the two loops' poles and frames differ: this makes the rise per Hz the
+/// same. It is at most 1, and 1 at the sample rate.
+fn radiation(pole: f64, factor: Option<OversamplingFactor>) -> f64 {
+    let (r, there) = (-pole, -bell_pole(pole, factor));
+    match factor {
+        Some(factor) if r > 0.0 => factor.get() as f64 * r * (1.0 - there) / ((1.0 - r) * there),
+        _ => 1.0,
+    }
 }
 
 /// The passive bore as the tail bound reads it: `L(u) = g u^M I(u) H(u) D(u)`, `I` the
@@ -230,18 +267,48 @@ impl ClosedBore {
 /// towards the next move the bore's length with them by a few cents where that nearest one changes.
 ///
 /// With the lips set by [`lip_for`](BrassControls::lip_for) for harmonics 1 to 8 of a bore from 55
-/// to 466 Hz, up to 2 kHz, with the default damping and a bell pole from -0.8 to 0, the note is
-/// within 3.5 cents of the harmonic at mouth pressures from 0.2 to 4, at 44.1, 48 and 96 kHz. The
-/// pressure itself moves it under 3.5 cents. A bell darker than -0.8 is outside that bound. A looser
-/// lip pulls further than the bore makes up: within 9 cents at a damping of 0.1 and 45 at 0.2,
-/// where the fundamental of a 55 Hz bore under a loud blow is over 30 sharp.
+/// to 466 Hz, with the default damping and a bell pole from -0.8 to 0, the note is within 3.5 cents
+/// of the harmonic at mouth pressures from 0.2 to 4, at 44.1, 48 and 96 kHz, at the factor
+/// [`new`](Self::new) takes and at a higher one. The pressure itself moves it under 3.5 cents, and
+/// under 6 in an oversampled loop with a bell pole under -0.5. A bell darker than -0.8 is outside
+/// that bound, as is a bore over 466 Hz. A looser lip pulls further than the bore makes up: within
+/// 9 cents at a damping of 0.1 and 45 at 0.2, where the fundamental of a 55 Hz bore under a loud
+/// blow is over 30 sharp.
 ///
-/// The note is there half a second after the pressure starts for a bore from 116.5 Hz up, and two
-/// seconds after for a lower one.
+/// The note is there half a second after the pressure starts for a bore from 116.5 Hz up (0.6 s in
+/// an oversampled loop), and two seconds after for a lower one.
 ///
-/// Lips set by `lip_for` for a bore up to 233 Hz sound harmonics up to the twelfth. Higher up the neighbours are so close
-/// that they may sound the one below, as the fourteenth of a 116.5 Hz bore does. Lips set off the
-/// note by a little lip it sharp or flat; far off it they lock to another harmonic.
+/// Lips set by `lip_for` for a bore up to 233 Hz sound harmonics up to the twelfth. Higher up the
+/// neighbours are so close that they may sound the one below, as the fourteenth of a 116.5 Hz bore
+/// does. Lips set off the note by a little lip it sharp or flat; far off it they lock to another
+/// harmonic.
+///
+/// # Oversampling
+///
+/// In a loop at the sample rate, lips of a damping of 0.02 have a gap high on the eighth harmonic,
+/// where a period is under some 26 frames: at a pressure of 0.2 the note does not speak from
+/// 1.86 kHz to 2 kHz at 48 kHz (from 1.7 kHz at 44.1 kHz), though at 96 kHz it does. So
+/// [`new`](Self::new) runs the loop at the smallest factor whose period at the highest pitch `h`
+/// of the range (at most `fs / 8`, the highest the model plays) is at least 26.1 frames:
+///
+/// | `h / fs`                | `h` at 48 kHz    | Factor |
+/// |-------------------------|------------------|--------|
+/// | up to 1/26.1            | up to 1839 Hz    | 1      |
+/// | over 1/26.1, to 2/26.1  | to 3678 Hz       | 2      |
+/// | over 2/26.1, to 1/8     | to 6000 Hz       | 4      |
+///
+/// With it the eighth harmonic of sharp lips speaks all the way up, within 6 cents (4 for a bore up
+/// to 466 Hz). The factor 8 is there to ask for, through
+/// [`with_oversampling`](Self::with_oversampling).
+///
+/// Above a factor of 1 the whole loop runs at `N fs`. The mouth pressure of a frame is read once
+/// and is the same for its `N` steps, and their `N` outputs come down to one through the
+/// half-bands of [`tutti_dsp_fir::Oversampling`], which delay the output by
+/// [`latency`](Self::latency) frames. The bell keeps the corner in Hz that its pole has at the
+/// sample rate, and the level it radiates, so the factor does not change the tone: the first twelve
+/// partials of a low note are within 1 dB of theirs at a factor of 1. With a bell pole under
+/// -0.5 the eighth harmonic of the highest bores needs a pressure of 0.5 to speak at a factor of 4.
+/// The cost of a frame grows faster than `N`.
 ///
 /// A note needs a mouth pressure to speak: at the default damping the instrument is silent at 0.04
 /// and speaks at 0.12, and at a damping of 0.2 it is silent at 0.08 and speaks at 0.2. Under more
@@ -264,19 +331,25 @@ impl ClosedBore {
 /// The fourth harmonic of a B-flat bore, blown at a steady pressure:
 ///
 /// ```
-/// use tutti_dsp_waveguide::{Brass, BrassControls, LowestPitch};
-/// use tutti_units::SampleRate;
+/// use tutti_dsp_waveguide::{Brass, BrassControls, HighestPitch, LowestPitch};
+/// use tutti_units::{Hz, SampleRate};
 ///
-/// let mut horn = Brass::<f32>::new(LowestPitch::DEFAULT, SampleRate::HZ_48000);
+/// let highest = HighestPitch::new(Hz::new(1_200.0)).unwrap();
+/// let mut horn = Brass::<f32>::new(LowestPitch::DEFAULT, highest, SampleRate::HZ_48000);
 /// horn.retarget(&BrassControls::DEFAULT);
 /// let mut block = vec![0.5f32; 4_800];
 /// horn.process(&mut block);
 /// assert!(block.iter().all(|y| y.is_finite()) && block[4_000..].iter().any(|&y| y != 0.0));
 /// ```
 #[derive(Clone, Debug)]
-pub struct Brass<F: Real> {
+pub struct Brass<F: Float> {
+    /// The rate the loop runs at: the sample rate times the factor.
     rate: SampleRate,
     lowest: LowestPitch,
+    /// The highest pitch: that of the range, at most an eighth of the sample rate.
+    highest: Hz,
+    /// The way down from the loop's rate; `None` where the loop runs at the sample rate.
+    decimator: Option<Decimator<F>>,
     bore: DelayLine<F>,
     interpolator: Interpolator<F>,
     reflect: FirstOrder<F>,
@@ -284,6 +357,9 @@ pub struct Brass<F: Real> {
     /// The DC blocker's pole and gain, its last input and its last output.
     pole: F,
     gain: F,
+    /// The gain on the radiated wave that gives an oversampled loop's the level the bell's has at
+    /// the sample rate: see [`radiation`].
+    radiate: F,
     last: F,
     blocked: F,
     lips: SvfCoefficients<F>,
@@ -298,12 +374,61 @@ pub struct Brass<F: Real> {
     tail: Cell<Option<(Db, Tail)>>,
 }
 
-impl<F: Real> Brass<F> {
-    /// Creates a silent instrument at [`BrassControls::DEFAULT`] whose bore goes down to `lowest`
-    /// at `rate`. Allocates the bore, a line of the loop of the lowest pitch, so call it when
-    /// setting up and not from a real-time audio callback.
+/// The shortest period of the highest note, in frames of the loop, that [`Brass::new`] takes: just
+/// over the 25.9 under which lips of a damping of 0.02 have a gap.
+const SHORTEST_PERIOD: f64 = 26.1;
+
+/// The factor [`Brass::new`] takes for a range that ends at `highest` at `rate`: the smallest
+/// whose loop holds [`SHORTEST_PERIOD`] frames a period there.
+fn factor_for(highest: Hz, rate: SampleRate) -> Option<OversamplingFactor> {
+    let period = rate.get() / highest.get();
+    if period >= SHORTEST_PERIOD {
+        None
+    } else if 2.0 * period >= SHORTEST_PERIOD {
+        Some(OversamplingFactor::X2)
+    } else {
+        Some(OversamplingFactor::X4)
+    }
+}
+
+/// The highest pitch of a range ending at `highest` that the model plays at `rate`: `rate / 8`.
+fn playable(highest: HighestPitch, rate: SampleRate) -> Hz {
+    Hz::new(highest.get().get().min(rate.get() / 8.0))
+}
+
+impl<F: Float> Brass<F> {
+    /// Creates a silent instrument at [`BrassControls::DEFAULT`] whose pitch goes from `lowest` to
+    /// `highest` at `rate`, oversampled as far as that range asks (see
+    /// [Oversampling](#oversampling)). Allocates the bore, a line of the loop of the lowest pitch,
+    /// and the half-bands, so call it when setting up and not from a real-time audio callback.
+    ///
+    /// # Panics
+    ///
+    /// When `rate` times the factor is not a finite rate.
     #[must_use]
-    pub fn new(lowest: LowestPitch, rate: SampleRate) -> Self {
+    pub fn new(lowest: LowestPitch, highest: HighestPitch, rate: SampleRate) -> Self {
+        let factor = factor_for(playable(highest, rate), rate);
+        Self::with_oversampling(lowest, highest, rate, factor)
+    }
+
+    /// As [`new`](Self::new), with the loop at `factor` times `rate` whatever the range asks for
+    /// (`None` is the sample rate itself). A factor under the range's own leaves a gap on its
+    /// highest notes.
+    ///
+    /// # Panics
+    ///
+    /// When `rate` times `factor` is not a finite rate.
+    #[must_use]
+    pub fn with_oversampling(
+        lowest: LowestPitch,
+        highest: HighestPitch,
+        rate: SampleRate,
+        factor: Option<OversamplingFactor>,
+    ) -> Self {
+        let highest = playable(highest, rate);
+        let times = factor.map_or(1, OversamplingFactor::get);
+        let rate = SampleRate::new(rate.get() * times as f64)
+            .expect("a sample rate times at most 8 is a sample rate");
         let longest = lowest.longest_period(rate).get();
         // `longest` is at most `MAX_CAPACITY`, so the cast cannot wrap; a period is at least 8.
         // The blocker's lead and the pull the line makes up are each under a twentieth of a period, so
@@ -312,12 +437,15 @@ impl<F: Real> Brass<F> {
         let mut brass = Self {
             rate,
             lowest,
+            highest,
+            decimator: factor.map(Decimator::new),
             bore: DelayLine::new(Samples::new(capacity)),
             interpolator: Interpolator::SILENT,
             reflect: FirstOrder::IDENTITY,
             reflect_state: FirstOrderState::default(),
             pole: F::ZERO,
             gain: F::ZERO,
+            radiate: F::ONE,
             last: F::ZERO,
             blocked: F::ZERO,
             lips: SvfCoefficients::IDENTITY,
@@ -337,18 +465,40 @@ impl<F: Real> Brass<F> {
         brass
     }
 
+    /// The factor the loop runs at over the sample rate; `None` for 1.
+    #[must_use]
+    pub fn oversampling(&self) -> Option<OversamplingFactor> {
+        self.decimator.as_ref().map(Decimator::factor)
+    }
+
+    /// How late the output is, in frames of the sample rate: the delay of the half-bands, the same
+    /// at every pitch, and zero at a factor of 1.
+    #[must_use]
+    pub fn latency(&self) -> Latency {
+        self.decimator
+            .as_ref()
+            .map_or(Latency::ZERO, Decimator::latency)
+    }
+
     /// Takes `controls` at once; the bore's contents and the lips' motion are kept, so a slide that
     /// moves the pitch by more than a fraction of a semitone at once is not click-free.
     pub fn retarget(&mut self, controls: &BrassControls) {
-        let a = controls.reflection.get();
-        let period = period(controls.frequency, self.lowest, self.rate, 2);
+        let factor = self.oversampling();
+        let a = bell_pole(controls.reflection.get(), factor);
+        let frequency = controls.frequency.get();
+        let frequency = if frequency.is_finite() && frequency > self.highest.get() {
+            self.highest
+        } else {
+            controls.frequency
+        };
+        let period = period(frequency, self.lowest, self.rate, 2);
         let w = TAU / period;
         let pole = <f64 as Real>::exp(-w / BLOCKER_UNDER);
-        let nyquist_eighth = self.rate.get() / 8.0;
+        let top = self.highest.get();
         let lip = controls.lip.get();
         let lowest = self.rate.get() / self.lowest.longest_period(self.rate).get();
         let lip = if lip.is_finite() && lip > 0.0 {
-            lip.clamp(lowest.min(nyquist_eighth), nyquist_eighth)
+            lip.clamp(lowest.min(top), top)
         } else {
             lowest
         };
@@ -365,7 +515,14 @@ impl<F: Real> Brass<F> {
         // The bell's delay is under a quarter of the note's period, so at least 4 frames are left.
         let rest = period - pole_phase_delay(a, wn)
             + lead / wn
-            + pull(period, n, wn, a, controls.damping.get());
+            + pull(
+                period,
+                n,
+                wn,
+                a,
+                controls.damping.get(),
+                bell_weight(factor),
+            );
         let whole = <f64 as Real>::floor(rest);
         let weight = linear_weight(rest - whole, wn);
         let whole = whole as usize;
@@ -377,6 +534,7 @@ impl<F: Real> Brass<F> {
             a1: F::from_design(a),
         };
         self.pole = F::from_design(pole);
+        self.radiate = F::from_design(radiation(controls.reflection.get(), factor));
         self.gain = F::from_design(0.5 * (1.0 + pole));
         let q = Q::clamped(1.0 / controls.damping.get());
         self.lips = Svf::lowpass_clamped(Hz::new(lip), q, self.rate).into();
@@ -394,7 +552,10 @@ impl<F: Real> Brass<F> {
     /// `floor` of the largest mouth pressure it took, for the controls last taken. The result may
     /// be longer than the true ring-out but never shorter.
     ///
-    /// The frames count from the first of no pressure. The bound takes the lips as giving back
+    /// The frames count from the first of no pressure, at the sample rate. Above a factor of 1 the
+    /// figure is the loop's, to a floor lower by the most the half-bands can gain, plus the
+    /// [`latency`](Self::latency) again for the second half of their response. As every [`Tail`],
+    /// it does not count the latency itself. The bound takes the lips as giving back
     /// everything that reaches them and the bell's whole band as radiated. Open lips absorb, and
     /// the bell radiates little of what is slowest to die, so after a steady blow at a pressure of
     /// 1 it is 7 to 35 times the ring that is left above -60 or -120 dB
@@ -405,10 +566,11 @@ impl<F: Real> Brass<F> {
     /// # Examples
     ///
     /// ```
-    /// use tutti_dsp_waveguide::{Brass, LowestPitch};
-    /// use tutti_units::{Db, SampleRate, Tail};
+    /// use tutti_dsp_waveguide::{Brass, HighestPitch, LowestPitch};
+    /// use tutti_units::{Db, Hz, SampleRate, Tail};
     ///
-    /// let mut horn = Brass::<f32>::new(LowestPitch::DEFAULT, SampleRate::HZ_48000);
+    /// let highest = HighestPitch::new(Hz::new(1_200.0)).unwrap();
+    /// let mut horn = Brass::<f32>::new(LowestPitch::DEFAULT, highest, SampleRate::HZ_48000);
     /// horn.tick(0.5);
     /// assert_eq!(horn.tail(Db::new(-60.0)), Tail::Unknown);
     /// horn.tick(0.0);
@@ -424,18 +586,21 @@ impl<F: Real> Brass<F> {
         {
             return tail;
         }
-        let tail = self.bound.tail(floor);
+        let floor_of_loop = self.decimator.as_ref().map_or(floor, |d| floor - d.gain());
+        let tail = self.bound.tail(floor_of_loop);
+        let tail = self.decimator.as_ref().map_or(tail, |d| d.tail(tail));
         self.tail.set(Some((floor, tail)));
         tail
     }
 
     /// Whether every state the next frame reads is exactly 0: the bore, the interpolator, the bell
-    /// filter, the DC blocker and the lips' motion. No pressure then gives exactly 0 out for ever at
+    /// filter, the DC blocker, the lips' motion and the half-bands. No pressure then gives exactly 0 out for ever at
     /// the controls the instrument has, and [`advance`](Self::advance) is the same as running it,
     /// bit for bit. Under flush-to-zero (the renderer's) a ring comes to rest.
     #[must_use]
     pub fn is_at_rest(&self) -> bool {
-        self.bore.is_at_rest()
+        self.decimator.as_ref().is_none_or(Decimator::is_at_rest)
+            && self.bore.is_at_rest()
             && self.interpolator.is_at_rest()
             && self.reflect_state == FirstOrderState::default()
             && self.last == F::ZERO
@@ -456,6 +621,9 @@ impl<F: Real> Brass<F> {
     /// Silences the bore and stills the lips. The controls are kept.
     pub fn reset(&mut self) {
         self.blowing = false;
+        if let Some(decimator) = &mut self.decimator {
+            decimator.reset();
+        }
         self.bore.reset();
         self.interpolator.reset();
         self.reflect_state = FirstOrderState::default();
@@ -476,6 +644,25 @@ impl<F: Real> Brass<F> {
     /// radiated from the bell.
     #[inline]
     pub fn tick(&mut self, pressure: F) -> F {
+        self.blowing = pressure != F::ZERO;
+        let Some(factor) = self.oversampling() else {
+            return self.step(pressure);
+        };
+        // The frames of the loop in this one: the factor is at most 8.
+        let mut high = [F::ZERO; OversamplingFactor::X8.get()];
+        for y in &mut high[..factor.get()] {
+            *y = self.step(pressure);
+        }
+        let mut frames = high.into_iter();
+        match &mut self.decimator {
+            Some(decimator) => decimator.tick(|| frames.next().unwrap_or(F::ZERO)),
+            None => high[0],
+        }
+    }
+
+    /// One frame of the loop.
+    #[inline]
+    fn step(&mut self, pressure: F) -> F {
         let arriving = self
             .interpolator
             .tick(self.bore.loop_tap(self.tap, InterpolationMode::Nearest));
@@ -489,7 +676,6 @@ impl<F: Real> Brass<F> {
             blocked
         };
         let back = F::from_design(BORE_GAIN) * self.blocked;
-        self.blowing = pressure != F::ZERO;
         // The pressure across the lips with no flow, and the flow `x` it drives through the
         // opening: the root of `x = k sign(d - x) sqrt(|d - x|)`, never more than `d`.
         let drive = pressure - back - back;
@@ -500,7 +686,7 @@ impl<F: Real> Brass<F> {
         let flow = if drive < F::ZERO { -flow } else { flow };
         self.bore.push(back + flow);
         self.lift = self.lips.tick(&mut self.lip_state, drive - flow);
-        arriving - reflected
+        (arriving - reflected) * self.radiate
     }
 
     /// Runs the mouth pressures in `block` through the instrument in place, and resets it if a NaN

@@ -1,7 +1,7 @@
 //! The per-sample cost of the strings and the clarinet: one block of 512 frames at `f32` and `f64`, a
 //! Karplus-Strong string and a waveguide string at 220 Hz and 48 kHz, ringing on a noise burst, a
-//! bowed string at a steady bow (at the sample rate and oversampled 2, 4 and 8 times), and a clarinet and a
-//! brass at a steady blow.
+//! bowed string at a steady bow and a brass at a steady blow (each at the sample rate and oversampled
+//! 2, 4 and 8 times), and a clarinet at a steady blow.
 
 use std::hint::black_box;
 
@@ -75,17 +75,24 @@ fn bench_strings<F: Float>(c: &mut Criterion, name: &str) {
             sum
         });
     });
-    let mut brass = Brass::<F>::new(LowestPitch::DEFAULT, rate);
-    brass.retarget(&BrassControls::DEFAULT);
-    group.bench_function("brass", |b| {
-        b.iter(|| {
-            let mut sum = F::ZERO;
-            for _ in 0..FRAMES {
-                sum += brass.tick(black_box(F::from_design(0.5)));
-            }
-            sum
+    for (label, factor) in [
+        ("brass", None),
+        ("brass_2x", Some(OversamplingFactor::X2)),
+        ("brass_4x", Some(OversamplingFactor::X4)),
+        ("brass_8x", Some(OversamplingFactor::X8)),
+    ] {
+        let mut brass = Brass::<F>::with_oversampling(LowestPitch::DEFAULT, highest, rate, factor);
+        brass.retarget(&BrassControls::DEFAULT);
+        group.bench_function(label, |b| {
+            b.iter(|| {
+                let mut sum = F::ZERO;
+                for _ in 0..FRAMES {
+                    sum += brass.tick(black_box(F::from_design(0.5)));
+                }
+                sum
+            });
         });
-    });
+    }
     group.finish();
 }
 

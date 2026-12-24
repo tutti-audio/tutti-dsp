@@ -32,9 +32,9 @@ param = ["dep:tutti-param"]
 # `Hz`, `Seconds`, `SampleRate`, `AllPassCoefficient`, `PerTripDecay`, `Normalized`, `Tail` and
 # `Real`: the controls of a string and the float math it is generic over.
 tutti-units.workspace = true
-# `Float`, the format of a bowed string, and `PlanesMut`, what its down-sampler writes.
+# `Float`, the format of a bowed string and a brass, and `PlanesMut`, what its down-sampler writes.
 tutti-buffers.workspace = true
-# `Oversampling`, the half-bands an oversampled bowed string comes down through.
+# `Oversampling`, the half-bands an oversampled bowed string or brass comes down through.
 tutti-dsp-fir.workspace = true
 # `DelayLine` (the loop's whole delay and the rails), `AllPassFilter` (the tuning all-pass),
 # `loop_gain` (the gain a decay time makes) and `MAX_CAPACITY` (the longest loop a lowest pitch may

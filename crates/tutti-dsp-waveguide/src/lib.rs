@@ -28,8 +28,9 @@
 //!   missing apex (Benade 1988) and the compliance of a reed: all the harmonics of its pitch, and
 //!   the octave as its second register. [`DoubleReed`] is a quasi-static double reed
 //!   ([`DoubleReedFlow`]; Almeida, Vergez and Caussé 2007) on it, as an oboe or a bassoon is.
-//! - [`LowestPitch`] sizes the lines of all of them, [`HighestPitch`] ends a double reed's range and a
-//!   bowed string's, for which it chooses how far it is oversampled, and [`StringTuning`] is how a loop of one period is
+//! - [`LowestPitch`] sizes the lines of all of them, [`HighestPitch`] ends the range of a double
+//!   reed, a bowed string and a brass, and chooses how far the last two are oversampled, and
+//!   [`StringTuning`] is how a loop of one period is
 //!   split into whole frames of delay and a first-order all-pass.
 //!
 //! The strings are [`DelayLine`](tutti_dsp_delay_line::DelayLine)s and an
@@ -38,7 +39,7 @@
 //! at the fundamental and the phase delay of the all-pass add up to it. A [`BowedString`] takes a
 //! linear interpolator in the all-pass's place ([`BowedTuning`]), since the bow locks to the delay of
 //! every harmonic; its stick and slip still fall on whole frames, so for high notes it runs its loop at
-//! 2 or 4 times the sample rate (see [`BowedString`]). A pitch is clamped between
+//! 2 or 4 times the sample rate (see [`BowedString`]), as a [`Brass`] does for the lips' sake. A pitch is clamped between
 //! the string's lowest and the highest its tuning designs (`fs / 6` for a [`KarplusStrong`] and
 //! `fs / 8` for a [`WaveguideString`] and a [`BowedString`]). The loop of a [`Clarinet`] inverts the
 //! wave once per trip, so the trip is half a period (the loop's phase is a half turn at the
@@ -68,7 +69,7 @@
 //! The crate is `no_std` and uses `alloc` for the lines. It depends on `tutti-units`,
 //! `tutti-dsp-delay-line` (the lines and the all-pass), `tutti-dsp-interpolation`,
 //! `tutti-dsp-section` (the loss filter), `tutti-dsp-noise` (a flute's breath),
-//! `tutti-dsp-fir` and `tutti-buffers` (an oversampled bowed string's half-bands) and
+//! `tutti-dsp-fir` and `tutti-buffers` (the half-bands of an oversampled bowed string or brass) and
 //! `tutti-dsp-lti` (the tail floor).
 //!
 //! # Features
