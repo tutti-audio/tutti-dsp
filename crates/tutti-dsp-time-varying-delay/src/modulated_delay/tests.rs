@@ -1855,6 +1855,59 @@ fn a_locate_moves_the_read_no_faster_than_the_stated_bound() {
     }
 }
 
+/// `locate`'s bound, read off the delay itself: a ramp `x[n] = n` read linearly gives `n - d`, so
+/// a frame's step is 1 less the delay's. Over 10 ms of depth about 15 ms, the widest jumps (the
+/// wave's trough to its peak and back), again in mid-glide and twice in a frame, the delay moves at
+/// most `s + DELAY_SLEW` frames a frame, `s = D 2 sin(pi rate / fs)` the sweep's own step. With
+/// the sweep still both ends of the bound are reached.
+#[test]
+fn a_locate_moves_the_delay_no_further_than_the_stated_bound() {
+    let slew = tutti_dsp_delay_line::DELAY_SLEW;
+    let depth = 480.0;
+    // The glide of an offset of 2 over 480 frames of depth.
+    let n = 7_680;
+    for rate in [0.0, 1.0, -20.0, 1_000.0, 24_000.0] {
+        let line = DelayTime::new(Seconds::new(0.03)).unwrap();
+        let layout = ModulatedDelayLayout::new(ChannelCount::MONO, RATE, line, Samples::new(16));
+        let settings = sweep(0.015, 0.01, rate, 0.0);
+        let mut delay = ModulatedDelay::<f64>::new(&layout, &settings);
+        let own = depth * 2.0 * (core::f64::consts::PI * f64::abs(rate) / RATE.get()).sin();
+        let jumps = [
+            (2_000, 0.75),
+            (2_000 + n + 10, 0.25),
+            (2_000 + 2 * n + 20, 0.75),
+            (2_000 + 2 * n + 20 + n / 3, 0.25),
+            (2_000 + 2 * n + 20 + n / 3, 0.75),
+            (2_000 + 2 * n + 21 + n / 3, 0.25),
+        ];
+        let (mut last, mut least, mut most) = (0.0, f64::MAX, f64::MIN);
+        for frame in 0..2_000 + 4 * n {
+            for &(_, to) in jumps.iter().filter(|(at, _)| *at == frame) {
+                delay.locate(to);
+            }
+            let y = run(&mut delay, &[frame as f64], 1)[0];
+            // Past the longest delay, where the line is full.
+            if frame > 1_500 {
+                let moved = 1.0 - (y - last);
+                least = least.min(moved);
+                most = most.max(moved);
+            }
+            last = y;
+        }
+        let bound = own + slew + 1e-6;
+        assert!(
+            -bound <= least && most <= bound,
+            "rate {rate}: {least}..{most} past {bound}"
+        );
+        if rate == 0.0 {
+            assert!(
+                most > 0.999 * slew && least < -0.999 * slew,
+                "{least}..{most}"
+            );
+        }
+    }
+}
+
 /// After the glide the delay is that of the new position, exactly, in each channel: 2 of offset on
 /// 48 frames of depth is at most 768 frames.
 #[test]

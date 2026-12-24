@@ -242,7 +242,7 @@ fn a_swept_chain_never_gains_energy_at_audio_rate() {
     }
 }
 
-/// The swept loop is the operator `g z^-1 A` with `A` a contraction, so the energy of its output is
+/// The swept loop is the operator `g z^-1 A` with `A` a contraction, so the norm of its output is
 /// at most `1 / (1 - g)` of the input's, for the greatest feedback, at every sweep rate and chain length.
 #[test]
 fn the_swept_loop_is_bounded_at_audio_rate() {
@@ -754,10 +754,10 @@ fn largest_step(every: Option<usize>, hz: f64, feedback: f64) -> (f64, f64) {
     (step(&y[4_800..]), step(&x))
 }
 
-/// A locate does not step the output: the largest step is within 5% of what the sweep makes by
-/// itself, at low and high frequencies and feedback up to 0.9, whenever the locates come.
+/// The sample step measured, at the points `locate`'s docs name and no others: the largest is
+/// within 5% of what the sweep makes by itself. It is a measurement, not a bound.
 #[test]
-fn a_locate_steps_the_output_no_further_than_the_sweep_does() {
+fn a_locate_steps_the_output_no_further_than_the_sweep_does_at_the_measured_points() {
     for hz in [100.0, 1_000.0, 5_000.0] {
         for feedback in [0.0, 0.5, 0.9] {
             let (still, _) = largest_step(None, hz, feedback);
@@ -770,6 +770,136 @@ fn a_locate_steps_the_output_no_further_than_the_sweep_does() {
             }
         }
     }
+}
+
+/// The coefficient `c` of a one-stage phaser at the frame it runs: the chain silenced, an impulse
+/// gives `c`. Returns the natural logarithm of the break frequency and the stage's angle.
+fn break_of_a_frame(phaser: &mut Phaser<f64>) -> (f64, f64) {
+    phaser.reset();
+    let c = run(phaser, &[1.0], 1)[0];
+    let g = (1.0 + c) / (1.0 - c);
+    let f = g.atan() * RATE.get() / core::f64::consts::PI;
+    (f.ln(), c.acos())
+}
+
+/// `locate`'s bound: from one frame to the next `ln f` moves at most `p + d + v`, `p` the LFO's
+/// own step of the sweep, `d` the depth ramp's, and `v = ln(max / min) / n`; the stage's angle at
+/// most `K / 2` times that. The sweep is `min + (max - min) depth (1 + sin(2 pi phase)) / 2`. The
+/// jumps are trough to peak and back, again in mid-glide, twice in a frame and on the depth's ramp;
+/// the sweeps still, slow, backwards, at audio rate and at half the rate; the ranges up to the
+/// widest a phaser takes. With the sweep still the largest step is within 1% of the bound, so the
+/// figure is not a loose one.
+#[test]
+fn a_locate_moves_the_break_frequency_no_further_than_the_stated_bound() {
+    let top = SweepRange::ceiling(RATE).get();
+    for (min, max) in [(200.0, 4_000.0), (20.0, top), (1.0, top)] {
+        let x = core::f64::consts::TAU * max / RATE.get();
+        let k = x / x.sin();
+        let ln_s = |phase: f64, depth: f64| {
+            let u = (core::f64::consts::TAU * phase.rem_euclid(1.0)).sin();
+            (min + (max - min) * depth * (1.0 + u) / 2.0).ln()
+        };
+        for steps in [16, 4_800] {
+            // 50 ms at 48 kHz, or the layout's steps where they are longer.
+            let n = steps.max(2_400);
+            let v = (max / min).ln() / n as f64;
+            for rate in [0.0, 1.0, -7.0, 1_000.0, 24_000.0] {
+                let layout = PhaserLayout::new(
+                    ChannelCount::MONO,
+                    RATE,
+                    stages(1),
+                    range(min, max),
+                    Samples::new(steps),
+                )
+                .unwrap();
+                let mut phaser = Phaser::<f64>::new(&layout, &controls(rate, 1.0, 0.0));
+                let jumps = [
+                    (1, 0.75),
+                    (n + 10, 0.25),
+                    (2 * n + 20, 0.75),
+                    (2 * n + 20 + n / 3, 0.25),
+                    (2 * n + 20 + n / 3, 0.75),
+                    (2 * n + 21 + n / 3, 0.25),
+                    (3 * n + 5, 0.1),
+                ];
+                // The depth goes from 1 to 0.25 over `steps` frames, from the frame `3 n`.
+                let depth = |frame: usize| {
+                    let k = (frame + 1).saturating_sub(3 * n).min(steps);
+                    1.0 - 0.75 * k as f64 / steps as f64
+                };
+                // The frame the phase was last set at, and to what.
+                let (mut set, mut to) = (0, 0.0);
+                let phase = |set: usize, to: f64, frame: usize| {
+                    to + (frame - set) as f64 * rate / RATE.get()
+                };
+                let mut last = break_of_a_frame(&mut phaser);
+                let mut largest = 0.0f64;
+                for frame in 1..5 * n {
+                    let (before, was) = (depth(frame - 1), phase(set, to, frame));
+                    let previous = phase(set, to, frame - 1);
+                    for &(_, at) in jumps.iter().filter(|(when, _)| *when == frame) {
+                        phaser.locate(at);
+                        (set, to) = (frame, at);
+                    }
+                    if frame == 3 * n {
+                        phaser.retarget(&controls(rate, 0.25, 0.0));
+                    }
+                    let now = break_of_a_frame(&mut phaser);
+                    let at = phase(set, to, frame);
+                    let own = (ln_s(was, before) - ln_s(previous, before)).abs()
+                        + (ln_s(at, depth(frame)) - ln_s(at, before)).abs();
+                    let moved = (now.0 - last.0).abs();
+                    let turned = (now.1 - last.1).abs();
+                    let case =
+                        format!("{min}..{max} Hz, {steps} steps, rate {rate}, frame {frame}");
+                    assert!(moved <= own + v + 1e-6, "{case}: {moved} over {own} + {v}");
+                    assert!(
+                        turned <= k * (own + v) / 2.0 + 1e-6,
+                        "{case}: {turned} over {k} ({own} + {v}) / 2"
+                    );
+                    largest = largest.max(moved);
+                    last = now;
+                }
+                if rate == 0.0 {
+                    assert!(largest >= 0.99 * v, "{min}..{max}: {largest} under {v}");
+                }
+            }
+        }
+    }
+}
+
+/// The figures `locate`'s docs give for the default range at 48 kHz and for `K` at the ceiling: a
+/// still sweep located from its trough to its peak turns the stage by no more than 0.00066 radians
+/// a frame (and by 0.00053 at the most, its angle moving less than half as fast as `ln g` away
+/// from a quarter of the rate).
+#[test]
+fn the_default_range_turns_a_stage_by_the_stated_figure() {
+    let layout = PhaserLayout::new(
+        ChannelCount::MONO,
+        RATE,
+        stages(1),
+        SweepRange::DEFAULT,
+        Samples::new(16),
+    )
+    .unwrap();
+    let mut phaser = Phaser::<f64>::new(&layout, &controls(0.0, 1.0, 0.0));
+    phaser.locate(0.75);
+    phaser.jump_to_target();
+    phaser.locate(0.25);
+    let mut last = break_of_a_frame(&mut phaser).1;
+    let mut largest = 0.0f64;
+    for _ in 0..2_400 {
+        let angle = break_of_a_frame(&mut phaser).1;
+        largest = largest.max((angle - last).abs());
+        last = angle;
+    }
+    assert!((0.000_53..0.000_66).contains(&largest), "{largest}");
+    // `K v / 2` for a stage's angle and `4 K v` for the phase of four stages.
+    let x = core::f64::consts::TAU * 4_000.0 / RATE.get();
+    let kv = x / x.sin() * 20f64.ln() / 2_400.0;
+    assert!(kv / 2.0 <= 0.000_66 && 4.0 * kv <= 0.005_3, "{kv}");
+    let x = SweepRange::NYQUIST_FRACTION * core::f64::consts::PI;
+    assert!((x / x.sin() - 9.15).abs() < 0.005);
 }
 
 /// After the 50 ms of glide the sweep is that of the new position, exactly: with the states of

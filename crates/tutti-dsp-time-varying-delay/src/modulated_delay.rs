@@ -302,16 +302,24 @@ impl<F: Float> ModulatedDelay<F> {
     /// [`advance`](Self::advance) does not do. A `cycles` that is not finite is ignored.
     /// Allocates nothing.
     ///
-    /// **It does not click.** The delay does not jump: the wave that sweeps it glides to the new
-    /// position, kept as an offset from the new wave that falls in a line to 0 over `n` frames. `n`
-    /// is the longest of the layout's `steps`, 10 ms, and what keeps the delay moving, on top of
-    /// the sweep's own motion, at no more than [`DELAY_SLEW`] frames a frame: `e d / DELAY_SLEW`,
-    /// with `e <= 2` the offset and `d` the depth in frames (of the ramp, and of the last frame
-    /// run; [offsets](ModulatedDelaySignals) that deepen the sweep during the glide raise the speed
-    /// in proportion). So the read passes over the line as a moving centre does, a pitch bend, and
-    /// with a linear read and no feedback a sample steps at most `1 + DELAY_SLEW + s` times the
-    /// input's largest step, `s` the sweep's own speed. After `n` frames the delay is that of the
-    /// new position, exactly. [`jump_to_target`](Self::jump_to_target) goes there at once.
+    /// **The delay does not jump.** The wave that sweeps it glides to the new position, kept as
+    /// an offset `o` from the new wave that falls in a line to 0 over `n` frames. `n` is the
+    /// longest of the layout's `steps`, 10 ms, and `|o| D / DELAY_SLEW`, with `|o| <= 2` and `D`
+    /// the depth in frames (the greatest of the ramp's, its target and the last frame's). After
+    /// `n` frames the delay is that of the new position, exactly.
+    /// [`jump_to_target`](Self::jump_to_target) goes there at once.
+    ///
+    /// **The bound on a frame's step**, to rounding: from one frame to the next the delay moves at
+    /// most `s + DELAY_SLEW` frames, `s` the step of its own motion (the centre's step, the depth
+    /// in frames times the wave's, and the depth's step). Proof: the delay is the centre plus the
+    /// depth times `u + o` clamped to `-1..=1`; a clamp moves no two values apart, and `o` falls
+    /// by `|o| / n <= DELAY_SLEW / D` a frame, the frame of the locate included. So with a linear
+    /// read and no feedback the read passes over the line as a moving centre does, a pitch bend,
+    /// and a sample steps at most `1 + s + DELAY_SLEW` times the input's largest step: the line
+    /// read linearly is a broken line no steeper than that step, and the read moves along it by at
+    /// most `1 + s + DELAY_SLEW` frames. A depth deepened after the locate, past `D`, by a
+    /// [retarget](Self::retarget) or by [offsets](ModulatedDelaySignals), raises `DELAY_SLEW` in
+    /// this bound in proportion.
     pub fn locate(&mut self, cycles: f64) {
         if !cycles.is_finite() {
             return;

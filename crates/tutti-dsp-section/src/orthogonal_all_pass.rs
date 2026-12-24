@@ -15,8 +15,8 @@ use crate::{FirstOrder, Section};
 /// [`FirstOrder::tick`] is an all-pass only while its coefficient holds still. With the coefficient
 /// designed again every frame, an all-pass swept at an audio rate in a feedback loop (a phaser)
 /// leaves any bound and reaches an infinity within a block; this form is lossless at every frame,
-/// so a loop of gain `g` around a chain of them has an output whose energy is at most `1 / (1 - g)`
-/// of the input's.
+/// so a loop of gain `g` around a chain of them has an output whose norm (the root of its energy)
+/// is at most `1 / (1 - g)` of the input's.
 ///
 /// The two coefficients are one design, a pair on the unit circle with `r >= 0`: the only way to
 /// make one is [`new`](Self::new) (and [`IDENTITY`](Self::IDENTITY)), so the pair stays on the unit

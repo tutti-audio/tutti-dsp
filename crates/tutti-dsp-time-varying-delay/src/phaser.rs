@@ -226,8 +226,8 @@ impl Default for PhaserControls {
 /// has the transfer function `(c + z^-1) / (1 + c z^-1)` of [`FirstOrder::allpass`](tutti_dsp_section::FirstOrder::allpass) at a frozen `c`
 /// and keeps `y^2 + s'^2 = x^2 + s^2` at every frame, so a chain never gains energy however `c` moves, at
 /// audio rate too. The loop through the feedback is then the operator `g z^-1 A`, with `A` a
-/// contraction, whose gain is at most `g < 1`: the energy of the output is at most `1 / (1 - g)`
-/// times the input's, for any sweep. The direct-form section ([`FirstOrder::tick`](tutti_dsp_section::FirstOrder::tick)) does not give that:
+/// contraction, whose gain is at most `g < 1`: the norm of the output (the root of its energy) is at
+/// most `1 / (1 - g)` times the input's, for any sweep. The direct-form section ([`FirstOrder::tick`](tutti_dsp_section::FirstOrder::tick)) does not give that:
 /// its state obeys `s' = (1 - c^2) x - c s`, which is bounded without feedback but is not lossless, and
 /// in a loop at feedback 0.99 under an LFO of 1 to 24 kHz it overflows. A modulated
 /// second-order filter is a state-variable filter instead
@@ -430,18 +430,42 @@ impl<F: Float> Phaser<F> {
     /// [`advance`](Self::advance) does not do. A `cycles` that is not finite is ignored.
     /// Allocates nothing.
     ///
-    /// **It does not click.** The break frequency does not jump: it glides to the new position of
-    /// the sweep. The ratio of the old frequency to the new is kept as an offset of its logarithm,
-    /// which falls in a line to 0 over `n` frames, the larger of the layout's `steps` and 50 ms,
-    /// so on top of the sweep's own motion the break frequency moves at most
-    /// `v = ln(max / min) / n` nepers a frame (`min..max` the [`SweepRange`]). A first-order
-    /// all-pass turns its phase by at most 1 radian a neper of its break frequency, so the glide
-    /// bends a sine's phase by at most `stages * v` radians a frame: 0.008 for four stages over
-    /// the default range at 48 kHz, under a 100 Hz sine's own 0.013. The largest sample step of a
-    /// sine after a locate stays within 5% of the largest the sweep makes without one (measured
-    /// from 100 Hz to 5 kHz at feedback up to 0.9). After `n` frames the sweep is that of the new
-    /// position, exactly; what the states took up on the way rings out as the chain's ring does.
+    /// **The break frequency does not jump.** It glides to the new position of the sweep: the
+    /// ratio of the old frequency to the new is kept as an offset `o` of its natural logarithm,
+    /// which falls in a line to 0 over `n` frames, the larger of the layout's `steps` and 50 ms.
+    /// After `n` frames the sweep is that of the new position, exactly.
     /// [`jump_to_target`](Self::jump_to_target) goes there at once.
+    ///
+    /// **The bound on a frame's step**, whenever the locates come, to rounding. Write `s` for the
+    /// sweep's frequency (of the LFO's phase and the depth's ramp), `f` for the break frequency,
+    /// `min..max` for the [`SweepRange`] and `v = ln(max / min) / n`. Then from one frame to the
+    /// next `ln f` moves at most `p + d + v`: `p` the step of `ln s` the LFO's phase makes by
+    /// itself (on the frame of a locate, the step it would have made without it), `d` the step the
+    /// depth's ramp makes, and `v` more. Proof: `ln f` is `ln s + o` clamped to the range. A
+    /// locate takes `o` from two frequencies of the range, the one the next frame had and the new
+    /// one, so `|o| <= ln(max / min)`, and `o` falls by `|o| / n <= v` a frame, the frame of the
+    /// locate included. A clamp moves no two values apart.
+    ///
+    /// **What that is in a stage.** With `g = tan(pi f / fs)`, `d ln g / d ln f = x / sin x` for
+    /// `x = 2 pi f / fs`, which rises with `f`, so it is at most `K`, its value at `max`. A
+    /// stage's coefficients are `c = tanh(ln g / 2)` and `r = sqrt(1 - c^2)`, the cosine and sine
+    /// of an angle that moves by `sech(ln g / 2) / 2 <= 1 / 2` a unit of `ln g`, and its phase at
+    /// any one frequency moves by at most 1 radian a unit of `ln g`. So on top of the sweep's own
+    /// motion a locate moves the angle by at most `K v / 2` radians a frame (`c` and `r` by no
+    /// more each), and the phase of the chain, frozen at each frame, by at most `stages * K v`.
+    /// Over the default range at 48 kHz, `n` = 2400 and `K = pi / 3`: the angle moves at most
+    /// 0.00066 radians a frame and the phase of four stages 0.0053, under a 100 Hz sine's own
+    /// 0.013. At the [`ceiling`](SweepRange::ceiling) `K` is 9.15.
+    ///
+    /// **The output's sample step has no proven bound.** The bound above is of the coefficients;
+    /// what the output does also turns on what the states hold as they move, which the lossless
+    /// stage bounds in energy and not from one sample to the next, and on the resonance of the
+    /// feedback, which a glide carries across the input. It is measured at these points and no
+    /// others: four stages over the default range at 48 kHz, the LFO at 1 Hz and full depth, a
+    /// sine of 100 Hz, 1 kHz or 5 kHz, feedback 0, 0.5 or 0.9, and a locate every 144 or every
+    /// 1200 frames, at the frame `48 b`, to `0.37 b + 0.5` cycles. There the largest sample step
+    /// with the locates is within 5% of the largest without them. Elsewhere it can be many times
+    /// that, a still sweep (rate 0) above all, which has no motion of its own to compare with.
     pub fn locate(&mut self, cycles: f64) {
         if !cycles.is_finite() {
             return;
