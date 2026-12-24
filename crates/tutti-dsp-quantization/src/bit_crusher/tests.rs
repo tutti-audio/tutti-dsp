@@ -308,3 +308,32 @@ fn an_f32_crusher_is_quantize_of_the_captured_input() {
         assert_eq!(got, want, "frame {k}");
     }
 }
+
+/// Both controls moving every four frames: the position in the hold is kept, so a longer hold
+/// goes on repeating the value it has, a shorter one captures at once, and the value is
+/// quantized at the depth of the period it is read in.
+#[test]
+fn controls_that_move_every_period_keep_the_captured_value_and_the_hold_position() {
+    // Levels per unit of `b` bits are `2^(b-1)`.
+    let periods: [(f64, f64, [f64; 4], [f64; 4]); 4] = [
+        // Captures at frames 0 and 3, on eighths.
+        (4.0, 3.0, [0.02, 0.14, 0.26, 0.38], [0.0, 0.0, 0.0, 0.375]),
+        // 0.38 on quarters, and a hold of 8 keeps it.
+        (3.0, 8.0, [0.8, 0.9, 1.0, 0.7], [0.5, 0.5, 0.5, 0.5]),
+        // Past a hold of 2 already, so frame 8 captures; sixteenths.
+        (
+            5.0,
+            2.0,
+            [0.9, 0.44, 0.19, 0.07],
+            [0.875, 0.875, 0.1875, 0.1875],
+        ),
+        // Every frame, on the levels -1, 0 and 1.
+        (1.0, 1.0, [0.6, -0.7, 0.2, -0.9], [1.0, -1.0, 0.0, -1.0]),
+    ];
+    let mut crusher = crusher(ChannelCount::MONO, 8.0, 1.0);
+    for (period, (bits, hold, input, want)) in periods.into_iter().enumerate() {
+        crusher.retarget(&controls(bits, hold));
+        let got = run(&mut crusher, &mono(input.to_vec()), 4);
+        assert_eq!(got[0], want, "period {period}");
+    }
+}
