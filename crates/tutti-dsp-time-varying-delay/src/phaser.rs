@@ -460,6 +460,23 @@ impl<F: Float> Phaser<F> {
         }
     }
 
+    /// Sets the LFOs to `cycles` cycles since the start, each channel's spread with it, as
+    /// [`locate`](Self::locate) does, with no glide of its own: the states, the control ramps and
+    /// the glide of an earlier `locate` run on. A `cycles` that is not finite is ignored.
+    /// Allocates nothing.
+    ///
+    /// For an effect that follows a song: called with the song's position at every frame, the sweep
+    /// is exactly there, or, after a `locate` across a jump of the song, glides onto it. Where the
+    /// position is not the one the LFOs have, the sweep steps.
+    pub fn follow(&mut self, cycles: f64) {
+        if !cycles.is_finite() {
+            return;
+        }
+        for (c, lfo) in self.lfos.iter_mut().enumerate() {
+            lfo.locate(cycles + c as f64 * self.spread);
+        }
+    }
+
     /// Moves the phaser on by `frames` frames of silence without running them, in constant time:
     /// each LFO and each control ramp is where `frames` frames of [`process`](Self::process) would
     /// leave it, and every chain and its feedback are silenced.

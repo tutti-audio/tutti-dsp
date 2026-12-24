@@ -823,6 +823,67 @@ fn locate_puts_the_wave_at_a_position_and_leaves_the_depth() {
     );
 }
 
+/// The gain over `frames` frames of a source of ones, `before` called with each frame's number.
+fn stepped(
+    t: &mut Tremolo,
+    frames: usize,
+    mut before: impl FnMut(&mut Tremolo, usize),
+) -> Vec<f64> {
+    let w = ChannelCount::MONO;
+    (0..frames)
+        .map(|n| {
+            before(t, n);
+            render(w, w, &[1.0f64], 1, |_, b| t.still(b).unwrap())[0]
+        })
+        .collect()
+}
+
+/// Following every frame, the wave reads each position given, to the bit of a `locate` whose glide
+/// is ended.
+#[test]
+fn following_every_frame_reads_the_wave_at_each_position() {
+    let fresh = || tremolo(ChannelCount::MONO, LfoWave::Sine, &controls(100.0, 0.8));
+    // Positions the LFO's own rate does not give.
+    let at = |n: usize| (n * n % 977) as f64 / 977.0;
+    let got = stepped(&mut fresh(), 400, |t, n| t.follow(at(n)));
+    let want = stepped(&mut fresh(), 400, |t, n| {
+        t.locate(at(n));
+        t.jump_to_target();
+    });
+    assert_eq!(bits(&got), bits(&want));
+    for (n, &y) in got.iter().enumerate() {
+        let gain = 1.0 - 0.8 * (1.0 - (TAU * at(n)).sin()) / 2.0;
+        assert!((y - gain).abs() < 1e-12, "frame {n}: {y}");
+    }
+}
+
+/// A depth on its ramp goes on as it does with no `follow`.
+#[test]
+fn following_leaves_the_depth_on_its_ramp() {
+    // 750 Hz at 48 kHz is 64 frames a cycle, so each position is exact.
+    let start = || {
+        let mut t = tremolo(ChannelCount::MONO, LfoWave::Sine, &controls(750.0, 0.2));
+        t.retarget(&controls(750.0, 0.9));
+        t
+    };
+    let followed = stepped(&mut start(), 64, |t, n| t.follow(n as f64 / 64.0));
+    let ran = stepped(&mut start(), 64, |_, _| {});
+    assert_eq!(bits(&followed), bits(&ran));
+}
+
+/// A glide of a `locate` in flight ends where it would with no `follow`.
+#[test]
+fn following_leaves_a_glide_in_flight() {
+    let start = || {
+        let mut t = tremolo(ChannelCount::MONO, LfoWave::Sine, &controls(750.0, 0.9));
+        t.locate(0.25);
+        t
+    };
+    let followed = stepped(&mut start(), 600, |t, n| t.follow(0.25 + n as f64 / 64.0));
+    let ran = stepped(&mut start(), 600, |_, _| {});
+    assert_eq!(bits(&followed), bits(&ran));
+}
+
 /// The largest step from one frame to the next of the gain, over 100 ms of a tremolo of `wave` at
 /// 5 Hz and full depth that is located half a cycle and more away every `every` frames. `drive`
 /// is a depth offset of every frame.

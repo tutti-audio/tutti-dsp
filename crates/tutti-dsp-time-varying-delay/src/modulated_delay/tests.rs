@@ -1732,6 +1732,71 @@ fn locate_puts_the_sweep_at_a_position_and_keeps_the_lines_and_the_spread() {
     assert_ne!(bits(&got[..500]), bits(&got[500..]), "the channel spread");
 }
 
+/// A stereo output of `input` run a frame at a time, `before` called with each frame's number.
+fn stepped(
+    delay: &mut ModulatedDelay<f64>,
+    input: &[f64],
+    mut before: impl FnMut(&mut ModulatedDelay<f64>, usize),
+) -> Vec<u64> {
+    input
+        .iter()
+        .enumerate()
+        .flat_map(|(n, &x)| {
+            before(delay, n);
+            let y = run(delay, &[x, x], 1);
+            [y[0].to_bits(), y[1].to_bits()]
+        })
+        .collect()
+}
+
+/// Following every frame, each channel's sweep reads each position given, its spread with it, to
+/// the bit of a `locate` whose glide is ended.
+#[test]
+fn following_every_frame_reads_the_sweep_at_each_position() {
+    let fresh = || {
+        let swung = sweep(0.002, 0.001, 100.0, 0.3);
+        fresh_delay(ChannelCount::STEREO, 0.01, quarter(), &swung)
+    };
+    let at = |n: usize| (n * n % 977) as f64 / 977.0;
+    let x = noise(600, 1);
+    let got = stepped(&mut fresh(), &x, |d, n| d.follow(at(n)));
+    let want = stepped(&mut fresh(), &x, |d, n| {
+        d.locate(at(n));
+        d.jump_to_target();
+    });
+    assert_eq!(got, want);
+    assert_ne!(got, stepped(&mut fresh(), &x, |_, _| {}));
+}
+
+/// Controls on their ramps go on as they do with no `follow`.
+#[test]
+fn following_leaves_the_controls_on_their_ramps() {
+    // 750 Hz at 48 kHz is 64 frames a cycle, so each position is exact.
+    let start = || {
+        let from = sweep(0.002, 0.0005, 750.0, 0.1);
+        let mut d = fresh_delay(ChannelCount::STEREO, 0.01, quarter(), &from);
+        d.retarget(&sweep(0.003, 0.001, 750.0, 0.6));
+        d
+    };
+    let x = noise(600, 1);
+    let followed = stepped(&mut start(), &x, |d, n| d.follow(n as f64 / 64.0));
+    assert_eq!(followed, stepped(&mut start(), &x, |_, _| {}));
+}
+
+/// A glide of a `locate` in flight ends where it would with no `follow`.
+#[test]
+fn following_leaves_a_glide_in_flight() {
+    let start = || {
+        let swung = sweep(0.002, 0.001, 750.0, 0.3);
+        let mut d = fresh_delay(ChannelCount::STEREO, 0.01, quarter(), &swung);
+        d.locate(0.5);
+        d
+    };
+    let x = noise(1_200, 1);
+    let followed = stepped(&mut start(), &x, |d, n| d.follow(0.5 + n as f64 / 64.0));
+    assert_eq!(followed, stepped(&mut start(), &x, |_, _| {}));
+}
+
 /// The largest step of a 997 Hz sine through a sweep of 1 ms either side of 3 ms at 3 Hz, located
 /// half a cycle and more away every `every` blocks, and the input's largest step. `drive` is a
 /// centre offset in seconds of every frame.

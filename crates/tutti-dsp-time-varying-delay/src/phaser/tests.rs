@@ -655,6 +655,71 @@ fn locate_puts_the_sweep_at_a_position_and_keeps_the_states_and_the_spread() {
     assert_ne!(bits(&got[..500]), bits(&got[500..]), "the channel spread");
 }
 
+/// A stereo output of `input` run a frame at a time, `before` called with each frame's number.
+fn stepped(
+    phaser: &mut Phaser<f64>,
+    input: &[f64],
+    mut before: impl FnMut(&mut Phaser<f64>, usize),
+) -> Vec<u64> {
+    input
+        .iter()
+        .enumerate()
+        .flat_map(|(n, &x)| {
+            before(phaser, n);
+            let y = run(phaser, &[x, x], 1);
+            [y[0].to_bits(), y[1].to_bits()]
+        })
+        .collect()
+}
+
+/// A stereo phaser of four stages over 200 Hz to 4 kHz.
+fn swung(rate: f64, depth: f64, feedback: f64) -> Phaser<f64> {
+    let to = controls(rate, depth, feedback);
+    fresh_phaser(ChannelCount::STEREO, 4, range(200.0, 4_000.0), &to)
+}
+
+/// Following every frame, each channel's sweep reads each position given, its spread with it, to
+/// the bit of a `locate` whose glide is ended.
+#[test]
+fn following_every_frame_reads_the_sweep_at_each_position() {
+    let at = |n: usize| (n * n % 977) as f64 / 977.0;
+    let x = noise(600, 1);
+    let got = stepped(&mut swung(100.0, 0.8, 0.3), &x, |p, n| p.follow(at(n)));
+    let want = stepped(&mut swung(100.0, 0.8, 0.3), &x, |p, n| {
+        p.locate(at(n));
+        p.jump_to_target();
+    });
+    assert_eq!(got, want);
+    assert_ne!(got, stepped(&mut swung(100.0, 0.8, 0.3), &x, |_, _| {}));
+}
+
+/// Controls on their ramps go on as they do with no `follow`.
+#[test]
+fn following_leaves_the_controls_on_their_ramps() {
+    // 750 Hz at 48 kHz is 64 frames a cycle, so each position is exact.
+    let start = || {
+        let mut p = swung(750.0, 0.2, 0.1);
+        p.retarget(&controls(750.0, 0.9, 0.6));
+        p
+    };
+    let x = noise(600, 1);
+    let followed = stepped(&mut start(), &x, |p, n| p.follow(n as f64 / 64.0));
+    assert_eq!(followed, stepped(&mut start(), &x, |_, _| {}));
+}
+
+/// A glide of a `locate` in flight ends where it would with no `follow`.
+#[test]
+fn following_leaves_a_glide_in_flight() {
+    let start = || {
+        let mut p = swung(750.0, 0.9, 0.3);
+        p.locate(0.5);
+        p
+    };
+    let x = noise(1_200, 1);
+    let followed = stepped(&mut start(), &x, |p, n| p.follow(0.5 + n as f64 / 64.0));
+    assert_eq!(followed, stepped(&mut start(), &x, |_, _| {}));
+}
+
 /// The largest step of a sine through a phaser of four stages sweeping the whole default range at
 /// 1 Hz, located half a cycle and more away every `every` blocks, and the input's largest step.
 fn largest_step(every: Option<usize>, hz: f64, feedback: f64) -> (f64, f64) {

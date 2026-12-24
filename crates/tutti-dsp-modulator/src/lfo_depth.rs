@@ -137,6 +137,14 @@ impl LfoDepth {
         self.glide.retarget_in(0.0, self.glide_frames);
     }
 
+    /// Puts the LFO at `cycles` with no glide of its own: a glide in flight and the depth's ramp
+    /// run on. A `cycles` that is not finite is ignored.
+    pub(crate) fn follow(&mut self, cycles: f64) {
+        if cycles.is_finite() {
+            self.lfo.locate(cycles);
+        }
+    }
+
     /// Puts the LFO back at the start of its wave at once; the depth keeps its target.
     pub(crate) fn restart(&mut self) {
         self.lfo.restart();

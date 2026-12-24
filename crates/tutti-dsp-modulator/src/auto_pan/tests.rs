@@ -51,6 +51,62 @@ fn gains(pan: &mut AutoPan, frames: usize) -> (Vec<f64>, Vec<f64>) {
     )
 }
 
+/// The left and right gains over `frames` frames, `before` called with each frame's number.
+fn stepped(
+    pan: &mut AutoPan,
+    frames: usize,
+    mut before: impl FnMut(&mut AutoPan, usize),
+) -> Vec<u64> {
+    (0..frames)
+        .flat_map(|n| {
+            before(pan, n);
+            let (left, right) = gains(pan, 1);
+            [left[0].to_bits(), right[0].to_bits()]
+        })
+        .collect()
+}
+
+/// Following every frame, the wave reads each position given, to the bit of a `locate` whose glide
+/// is ended.
+#[test]
+fn following_every_frame_reads_the_wave_at_each_position() {
+    let fresh = || pan(LfoWave::Sine, &controls(100.0, 0.8));
+    let at = |n: usize| (n * n % 977) as f64 / 977.0;
+    let got = stepped(&mut fresh(), 400, |p, n| p.follow(at(n)));
+    let want = stepped(&mut fresh(), 400, |p, n| {
+        p.locate(at(n));
+        p.jump_to_target();
+    });
+    assert_eq!(got, want);
+    // The wave moved: the gains are not those of the LFO run on at its rate.
+    assert_ne!(got, stepped(&mut fresh(), 400, |_, _| {}));
+}
+
+/// A depth on its ramp goes on as it does with no `follow`.
+#[test]
+fn following_leaves_the_depth_on_its_ramp() {
+    // 750 Hz at 48 kHz is 64 frames a cycle, so each position is exact.
+    let start = || {
+        let mut p = pan(LfoWave::Sine, &controls(750.0, 0.2));
+        p.retarget(&controls(750.0, 0.9));
+        p
+    };
+    let followed = stepped(&mut start(), 64, |p, n| p.follow(n as f64 / 64.0));
+    assert_eq!(followed, stepped(&mut start(), 64, |_, _| {}));
+}
+
+/// A glide of a `locate` in flight ends where it would with no `follow`.
+#[test]
+fn following_leaves_a_glide_in_flight() {
+    let start = || {
+        let mut p = pan(LfoWave::Sine, &controls(750.0, 0.9));
+        p.locate(0.25);
+        p
+    };
+    let followed = stepped(&mut start(), 600, |p, n| p.follow(0.25 + n as f64 / 64.0));
+    assert_eq!(followed, stepped(&mut start(), 600, |_, _| {}));
+}
+
 /// The equal-power law: the squares of the two gains sum to 1 at every frame of every sweep, at
 /// any depth, so the power of a source in both channels does not move.
 #[test]

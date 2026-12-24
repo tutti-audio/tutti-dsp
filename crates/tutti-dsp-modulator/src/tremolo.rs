@@ -153,6 +153,17 @@ impl Tremolo {
         self.swing.locate(cycles);
     }
 
+    /// Sets the LFO to `cycles` cycles since the start of its wave, as [`locate`](Self::locate)
+    /// does, with no glide of its own: the depth's ramp and the glide of an earlier `locate` run
+    /// on. A `cycles` that is not finite is ignored.
+    ///
+    /// For a tremolo that follows a song: called with the song's position at every frame, the wave
+    /// is exactly there, or, after a `locate` across a jump of the song, glides onto it. Where the
+    /// position is not the one the LFO has, the gain steps.
+    pub fn follow(&mut self, cycles: f64) {
+        self.swing.follow(cycles);
+    }
+
     /// Puts the LFO back at the start of its wave. The depth keeps its target.
     pub fn restart(&mut self) {
         self.swing.restart();
