@@ -308,6 +308,33 @@ impl<F: Float + FftFloat> PitchShifter<F> {
         (required, output)
     }
 
+    /// Moves a silent stream on by `frames` frames, as [`process`](Self::process) with `frames`
+    /// frames of silent input and as many of output would, without the transforms: what follows is
+    /// what it would be, bit for bit. For a shifter at a stretch of 1, given nothing but silence for at least
+    /// [`latency`](Self::latency) and [`tail`](Self::tail) frames (or since a
+    /// [`reset`](Self::reset)), so that all it was given has come out; on one that still rings what
+    /// is left is lost. Allocates nothing, and takes time linear in `frames`.
+    pub fn advance(&mut self, frames: Samples) {
+        let hop = self.vocoder.stft.hop();
+        let mut ran = false;
+        for _ in 0..frames.get() {
+            let base = Real::floor(self.read) as usize;
+            while self.vocoder.stft.finished_frames() < base + LOOKAHEAD + 1 {
+                let slot = self.vocoder.stft.frames_run() % self.steps.len();
+                self.steps[slot] = self.ratio;
+                let extra = (self.vocoder.stft.finished_frames() as f64 - self.read) / self.ratio;
+                self.vocoder.stft.skip_silent_frame(extra);
+                ran = true;
+            }
+            self.read += self.steps[(base / hop) % self.steps.len()];
+            self.vocoder.stft.tick(1);
+        }
+        self.vocoder.stft.skip_silent_input(frames.get());
+        if ran {
+            self.vocoder.lock.silence();
+        }
+    }
+
     /// Fills `output` from `input`, as far as the input reaches.
     ///
     /// Frames are taken from `input` as the output needs them; what the output does not need is

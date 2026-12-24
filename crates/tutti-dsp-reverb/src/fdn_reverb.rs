@@ -755,6 +755,17 @@ impl<F: Float> FdnReverb<F> {
     /// within `1e-5` cycles of the exact phase after `2^40` chunks, at a rate of up to 5 Hz and a
     /// sample rate of 8 kHz or more.
     pub fn advance(&mut self, frames: Samples) {
+        self.advance_counting(frames);
+    }
+
+    /// The frames of the current chunk already run.
+    #[cfg(feature = "fft")]
+    pub(crate) fn chunk_into(&self) -> usize {
+        self.chunks.frames_run_of_chunk()
+    }
+
+    /// [`advance`](Self::advance), returning the chunk starts crossed.
+    pub(crate) fn advance_counting(&mut self, frames: Samples) -> usize {
         let starts = self.chunks.advance(frames.get());
         // The chunks before the last two only move what drifts by itself; those two are begun as `process`
         // begins them, for the coefficients and for the span the next chunk's first frames read across.
@@ -775,6 +786,7 @@ impl<F: Float> FdnReverb<F> {
             }
             self.begin_chunk(false);
         }
+        starts
     }
 
     /// Whether every state the next frame reads is exactly 0: the lines' contents and the shelves.

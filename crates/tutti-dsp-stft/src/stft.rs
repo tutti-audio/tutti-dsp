@@ -715,6 +715,38 @@ impl<F: Float + FftFloat> Stft<F> {
 
     /// Analyses the frame at `start`, hands its spectra to `hook`, and overlap-adds the result,
     /// finishing one hop of output.
+    /// The next frame of a silent stream: the cursors and the overlap-add's squared windows move
+    /// as [`run_next`](Self::run_next) over zeros moves them.
+    pub(crate) fn skip_silent_frame(&mut self, extra: f64) {
+        let mut slip = self.clock.slip;
+        let start = self.place(self.cursor.last_start, 0, extra, &mut slip);
+        self.clock.slip = slip;
+        let hop = self.hop();
+        let mask = self.energy.len() - 1;
+        for (i, &w) in self.window.iter().enumerate() {
+            self.energy[(self.cursor.finished + i) & mask] += w * w;
+        }
+        for t in self.cursor.finished..self.cursor.finished + hop {
+            self.energy[t & mask] = F::ZERO;
+        }
+        self.cursor.last_start = Some(start);
+        self.cursor.finished += hop;
+        self.cursor.frames += 1;
+    }
+
+    /// Takes `frames` frames of silent input into a stream that holds nothing but silence.
+    pub(crate) fn skip_silent_input(&mut self, frames: usize) {
+        for ring in self
+            .input
+            .iter_mut()
+            .chain(&mut self.sum)
+            .chain(&mut self.finished)
+        {
+            ring.fill(F::ZERO);
+        }
+        self.cursor.fed += frames;
+    }
+
     fn run_frame<H>(&mut self, start: usize, hook: &mut H)
     where
         H: FnMut(FrameContext, GridViewMut<'_, Complex<F>, Bin>),

@@ -45,6 +45,15 @@ const BETWEEN_PHASES: f64 = 1.02;
 /// delays follow from it. A frame cannot step past its window, so an interval far down is moved up
 /// as [`PitchShifter::shift`] says.
 ///
+/// **Rest.** A shimmer comes to an exact rest: once [`is_at_rest`](Self::is_at_rest), silent input
+/// gives exactly zero out for ever, and [`advance`](Self::advance) stands for the silence. It gets
+/// there under flush-to-zero, as the reverb does, for any decay but a lossless or frozen one. With
+/// an input of peak 1 it is at rest no later than the [`tail`](Self::tail) to the lines'
+/// [`negligible`](tutti_dsp_section::negligible) word (a floor of -380 dB in `f32`, -3000 dB in
+/// `f64`), plus twice the longest line, the shelves' fall from that word to the smallest float (a
+/// few thousand frames at a low crossover of 100 Hz or more) and
+/// [`rest_frames`](Self::rest_frames) after the input stops.
+///
 /// After a [`reset`](Self::reset) (and at the start) the shifted part is silent for the first
 /// window of the shifter's output, the frames that analysis frames from before the stream would
 /// have covered.
@@ -114,6 +123,11 @@ struct Feedback<F: Float + FftFloat> {
     lead_in: usize,
     /// Whether a NaN or an infinity has been in the feedback since the last reset.
     poisoned: bool,
+    /// The frames of exactly zero feedback in a row, counted up to `rest_after`.
+    silent: usize,
+    /// The frames of zero feedback after which the delayed feedback and the shifter are silent:
+    /// `delay` and the shifter's tail.
+    rest_after: usize,
 }
 
 /// The delay, in frames, and the bounds of a shifter at the frequency ratio `ratio`.
@@ -225,6 +239,8 @@ impl<F: Float + FftFloat> Shimmer<F> {
         let delay = CHUNK + shifter.latency().get().get();
         reverb.set_loop_delay(Samples::new(delay + bounds.spread));
         reverb.bound_by_energy();
+        // Past the latency and the tail of the shifter, all it was given has come out.
+        let rest_after = delay + shifter.tail().samples().map_or(0, Samples::get);
         let half = F::from_design(0.5);
         Ok(Self {
             reverb,
@@ -241,6 +257,8 @@ impl<F: Float + FftFloat> Shimmer<F> {
                 mute: bounds.lead_in,
                 lead_in: bounds.lead_in,
                 poisoned: false,
+                silent: rest_after,
+                rest_after,
             },
         })
     }
@@ -325,6 +343,38 @@ impl<F: Float + FftFloat> Shimmer<F> {
         self.feedback.reset();
     }
 
+    /// Whether every state the next frame reads is exactly 0: the reverb's lines and shelves
+    /// ([`FdnReverb::is_at_rest`]), the delayed feedback and what the shifter has still to give.
+    /// Silent input then gives exactly 0 out for ever, and [`advance`](Self::advance) is the same
+    /// as running the silence, bit for bit. A comparison a line and two more.
+    ///
+    /// The [type docs](Self#rest) say how long it takes to get there.
+    #[must_use]
+    pub fn is_at_rest(&self) -> bool {
+        self.feedback.silent >= self.feedback.rest_after && self.reverb.is_at_rest()
+    }
+
+    /// The frames of exactly zero feedback after which the delayed feedback and the shifter are
+    /// silent: [`loop_delay`](Self::loop_delay) and the shifter's
+    /// [tail](PitchShifter::tail). [`is_at_rest`](Self::is_at_rest) is true no sooner than this
+    /// after the lines go silent.
+    #[must_use]
+    pub fn rest_frames(&self) -> Samples {
+        Samples::new(self.feedback.rest_after)
+    }
+
+    /// Moves a shimmer [at rest](Self::is_at_rest) on by `frames` frames without running them, to
+    /// where `frames` frames of silent input through [`process`](Self::process) would leave it, bit
+    /// for bit: [`FdnReverb::advance`], the amount's ramp and the shifter's stream. No transform is
+    /// run; the time taken is linear in `frames`, a few operations a frame. A shimmer that still
+    /// rings is not moved on by this.
+    pub fn advance(&mut self, frames: Samples) {
+        let into = self.reverb.chunk_into();
+        let starts = self.reverb.advance_counting(frames);
+        let lines = self.lines();
+        self.feedback.advance(frames.get(), into, starts, lines);
+    }
+
     /// The processing latency: none, as the reverb's. The delay of the feedback is in the loop.
     #[must_use]
     pub fn latency(&self) -> Latency {
@@ -381,6 +431,24 @@ impl<F: Float + FftFloat> Feedback<F> {
         self.delayed.fill(F::ZERO);
         self.mute = self.lead_in;
         self.poisoned = false;
+        self.silent = self.rest_after;
+    }
+
+    /// The silent stretch of `frames` frames, from `into` frames into a chunk with `starts` chunk
+    /// starts in it.
+    fn advance(&mut self, frames: usize, into: usize, starts: usize, lines: usize) {
+        if starts > 0 {
+            self.amount.advance(Samples::new(starts));
+            self.share = self.amount.now();
+        }
+        self.at = (self.at + frames % (self.delayed.len() / lines)) % (self.delayed.len() / lines);
+        // The shifter takes a chunk at each chunk's end.
+        let shifted = (into + frames) / CHUNK * CHUNK;
+        if shifted > 0 {
+            self.shifter.advance(Samples::new(shifted));
+            self.shifted.fill(F::ZERO);
+            self.mute -= self.mute.min(shifted);
+        }
     }
 
     /// One frame of the reverb's feedback `f`, one word a line, `into` frames into its chunk.
@@ -392,6 +460,11 @@ impl<F: Float + FftFloat> Feedback<F> {
         let lines = f.len();
         let dry_share = F::ONE - self.share;
         let dry = &mut self.delayed[self.at * lines..][..lines];
+        self.silent = if f.iter().all(|&f| f == F::ZERO) {
+            (self.silent + 1).min(self.rest_after)
+        } else {
+            0
+        };
         for (i, (f, dry)) in f.iter_mut().zip(dry).enumerate() {
             self.taken[i * CHUNK + into] = *f;
             let out = dry_share * *dry + self.share * self.scale * self.shifted[i * CHUNK + into];

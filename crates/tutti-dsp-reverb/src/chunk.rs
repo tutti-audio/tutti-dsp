@@ -49,6 +49,12 @@ impl Chunks {
         Self { into: 0 }
     }
 
+    /// The frames of the current chunk already run.
+    #[cfg(feature = "fft")]
+    pub(crate) fn frames_run_of_chunk(&self) -> usize {
+        self.into
+    }
+
     /// Moves the count on by `frames` frames as running them would and returns how many chunk
     /// starts they cross: the number of times [`each`](Self::each) would call with `starts` true.
     pub(crate) fn advance(&mut self, frames: usize) -> usize {

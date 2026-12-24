@@ -7,8 +7,8 @@ use tutti_units::{Mix, SampleRate, Samples};
 
 const RATE: SampleRate = SampleRate::HZ_48000;
 
-/// Processing, retargeting, resetting (by a NaN in the input too) and asking the tail allocate
-/// nothing.
+/// Processing, retargeting, resetting (by a NaN in the input too), advancing and asking the tail
+/// and the rest allocate nothing.
 #[test]
 fn a_shimmer_runs_without_allocating() {
     let window = StftGeometry::new(
@@ -38,6 +38,8 @@ fn a_shimmer_runs_without_allocating() {
             shimmer.process(&mut block).unwrap();
             let _ = (shimmer.tail(TAIL_FLOOR), shimmer.loop_delay());
             let _ = (shimmer.interval(), shimmer.shifter_gain_bound());
+            let _ = (shimmer.is_at_rest(), shimmer.rest_frames());
+            shimmer.advance(Samples::new(100));
             if round == 70 {
                 shimmer.reset();
                 shimmer.jump_to_target();

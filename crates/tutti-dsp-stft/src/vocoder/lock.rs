@@ -110,6 +110,12 @@ impl<F: Float + FftFloat> PhaseLock<F> {
     /// Rotates the bins of every channel of the frame in hand so its partials continue where the
     /// last frame's left off after the synthesis hop `hop`: the phase handling of the vocoder,
     /// run as the hook of the transform.
+    /// The state a silent frame leaves: no phase to carry on, and primed.
+    pub(crate) fn silence(&mut self) {
+        self.reset();
+        self.primed = true;
+    }
+
     pub(crate) fn rotate(
         &mut self,
         frame: &FrameContext,

@@ -691,3 +691,41 @@ fn a_shifters_impulse_response_is_exactly_zero_past_the_tail() {
         }
     }
 }
+
+/// `advance` leaves a silent shifter where `process` over the silence does: what comes after is
+/// the same, bit for bit, from a reset and after a signal has come out, at whole and other ratios
+/// and over stretches that end anywhere in a hop.
+#[test]
+fn advancing_a_silent_shifter_is_processing_the_silence() {
+    let run = |shifter: &mut PitchShifter<f64>, input: &[f64]| {
+        let mut out = vec![0.0; input.len()];
+        for (x, y) in input.chunks(32).zip(out.chunks_mut(32)) {
+            shifter
+                .process(Planes::mono(x), PlanesMut::mono(y))
+                .unwrap();
+        }
+        out
+    };
+    let after = noise(2_048, 5);
+    for cents in [1_200.0, 700.0, -500.0] {
+        for (before, skipped) in [(0, 640), (0, 32), (1_000, 32), (1_000, 4_096), (333, 7_776)] {
+            let mut ran = PitchShifter::<f64>::new(ChannelCount::MONO, geometry(512, 128));
+            ran.retarget(StretchFactor::UNITY, shift(cents));
+            ran.reset();
+            if before > 0 {
+                run(&mut ran, &noise(before, 2));
+                run(&mut ran, &[0.0; 4_096]);
+            }
+            let mut advanced = ran.clone();
+            run(&mut ran, &vec![0.0; skipped]);
+            advanced.advance(Samples::new(skipped));
+            let want = run(&mut ran, &after);
+            assert!(want.iter().any(|&y| y != 0.0));
+            assert_eq!(
+                run(&mut advanced, &after),
+                want,
+                "{cents} cents, {before} then {skipped}"
+            );
+        }
+    }
+}

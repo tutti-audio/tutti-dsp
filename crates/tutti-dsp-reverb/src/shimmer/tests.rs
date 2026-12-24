@@ -377,3 +377,104 @@ fn a_non_finite_input_and_a_reset_leave_a_new_shimmer() {
     cleared.reset();
     assert_eq!(run(&mut cleared, &after, 512), want);
 }
+
+/// The frames of silence, in blocks of 32, after `x` until the shimmer is at rest.
+fn frames_to_rest(shimmer: &mut Shimmer<f32>, x: &[f32], within: usize) -> usize {
+    let mut out = [0.0f32; 32];
+    let mut run32 = |shimmer: &mut Shimmer<f32>, x: &[f32]| {
+        let mut b = Block::new(Planes::mono(x), PlanesMut::mono(&mut out[..x.len()])).unwrap();
+        shimmer.process(&mut b).unwrap();
+    };
+    for x in x.chunks(32) {
+        run32(shimmer, x);
+    }
+    let mut frames = 0;
+    while !shimmer.is_at_rest() {
+        run32(shimmer, &[0.0; 32]);
+        frames += 32;
+        assert!(frames <= within, "still ringing after {within} frames");
+    }
+    frames
+}
+
+fn single(layout: &FdnLayout, amount: f64, t60: f64) -> Shimmer<f32> {
+    let mut shimmer = Shimmer::new(layout, RATE, interval(1_200.0), geometry(512, 128)).unwrap();
+    shimmer.retarget(&controls(t60)).unwrap();
+    shimmer.set_amount(Mix::new(amount).unwrap());
+    shimmer.jump_to_target();
+    shimmer
+}
+
+/// Lines far shorter than the loop's delay, so that they are often empty while the delayed
+/// feedback and the shifter still ring.
+fn short_lines() -> FdnLayout {
+    let lengths = [7, 11, 13, 17].map(|m| core::num::NonZeroUsize::new(m).unwrap());
+    FdnLayout::new(lengths.to_vec()).with_width(ChannelCount::MONO)
+}
+
+fn floats(x: Vec<f64>) -> Vec<f32> {
+    x.into_iter().map(|v| v as f32).collect()
+}
+
+/// A shimmer comes to rest within the stated bound, and from there silence gives exact zeros.
+#[test]
+fn a_shimmer_at_rest_gives_exact_silence_and_gets_there_in_the_stated_time() {
+    flush_denormals::with_no_denormals(|| {
+        for (layout, amount) in [(layout(), 1.0), (layout(), 0.0), (short_lines(), 0.5)] {
+            let mut shimmer = single(&layout, amount, 0.1);
+            assert!(shimmer.is_at_rest());
+            let longest = layout.lengths().iter().map(|m| m.get()).max().unwrap();
+            let Tail::Finite(tail) = shimmer.tail(Db::new(-380.0)) else {
+                panic!("{:?}", shimmer.tail(Db::new(-380.0)));
+            };
+            // 4 000 frames of the shelves' fall.
+            let within = tail.get() + 2 * longest + 4_000 + shimmer.rest_frames().get();
+            let x = floats(noise(2_000, 3));
+            let frames = frames_to_rest(&mut shimmer, &x, within);
+            assert!(frames >= shimmer.rest_frames().get(), "{frames}");
+            let mut out = vec![0.0f32; 8_192];
+            let silence = vec![0.0f32; 8_192];
+            let mut b = Block::new(Planes::mono(&silence), PlanesMut::mono(&mut out)).unwrap();
+            shimmer.process(&mut b).unwrap();
+            assert!(out.iter().all(|&y| y == 0.0), "{amount}");
+            assert!(shimmer.is_at_rest());
+        }
+    });
+}
+
+/// `advance` leaves a shimmer at rest where running the silence does: what comes after is the same,
+/// bit for bit, whatever the stretch advanced and with a ramp in flight.
+#[test]
+fn advancing_a_shimmer_at_rest_is_running_the_silence() {
+    flush_denormals::with_no_denormals(|| {
+        let x = floats(noise(1_500, 8));
+        let after = floats(padded(noise(1_500, 9), 8_000));
+        for skipped in [0, 5, 32, 131, 1_000, 12_345] {
+            let mut ran = single(&short_lines(), 0.5, 0.1);
+            let mut frames = frames_to_rest(&mut ran, &x, 100_000);
+            // Leave the chunk in the middle.
+            let odd = |shimmer: &mut Shimmer<f32>, n: usize| {
+                let silence = vec![0.0f32; n];
+                let mut out = vec![0.0f32; n];
+                let mut b = Block::new(Planes::mono(&silence), PlanesMut::mono(&mut out)).unwrap();
+                shimmer.process(&mut b).unwrap();
+            };
+            odd(&mut ran, 17);
+            frames += 17;
+            ran.set_amount(Mix::new(0.9).unwrap());
+            let mut advanced = ran.clone();
+            odd(&mut ran, skipped);
+            advanced.advance(Samples::new(skipped));
+            assert!(advanced.is_at_rest(), "{frames}");
+            let run32 = |shimmer: &mut Shimmer<f32>| {
+                let mut out = vec![0.0f32; after.len()];
+                let mut b = Block::new(Planes::mono(&after), PlanesMut::mono(&mut out)).unwrap();
+                shimmer.process(&mut b).unwrap();
+                out
+            };
+            let (want, got) = (run32(&mut ran), run32(&mut advanced));
+            assert!(want.iter().any(|&y| y != 0.0));
+            assert_eq!(got, want, "{skipped} frames skipped");
+        }
+    });
+}
