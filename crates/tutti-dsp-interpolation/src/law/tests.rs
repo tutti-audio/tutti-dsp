@@ -4,9 +4,9 @@
 use tutti_units::Normalized;
 
 use super::Law;
-use crate::{Curvature, Exponent};
+use crate::{Curvature, Decades, Exponent};
 
-const LAWS: [Law; 9] = [
+const LAWS: [Law; 10] = [
     Law::Linear,
     Law::Hold,
     Law::PowerIn(Exponent::new(2.0).unwrap()),
@@ -16,6 +16,7 @@ const LAWS: [Law; 9] = [
     Law::Exp(Curvature::new(3.0).unwrap()),
     Law::Exp(Curvature::new(-2.5).unwrap()),
     Law::Smootherstep,
+    Law::Logarithmic(Decades::new(2.4).unwrap()),
 ];
 
 fn normalized(t: f64) -> Normalized {
@@ -211,6 +212,7 @@ fn every_law_meets_its_closed_form() {
             S::PowerInOut(p) => 1.0 - (2.0 - 2.0 * t).powf(p.get()) / 2.0,
             S::Exp(k) => ((k.get() * t).exp() - 1.0) / (k.get().exp() - 1.0),
             S::Smootherstep => t * t * t * (6.0 * t * t - 15.0 * t + 10.0),
+            S::Logarithmic(d) => (1.0 + t.ln() / (d.get() * core::f64::consts::LN_10)).max(0.0),
         }
     };
     let shapes = [
@@ -226,6 +228,8 @@ fn every_law_meets_its_closed_form() {
         S::Exp(Curvature::new(5.0).unwrap()),
         S::Smootherstep,
         S::Exp(Curvature::new(-3.0).unwrap()),
+        S::Logarithmic(Decades::new(2.4).unwrap()),
+        S::Logarithmic(Decades::new(4.8).unwrap()),
     ];
     for s in shapes {
         let mut prev = 0.0f64;
@@ -276,8 +280,55 @@ fn exp_midpoint_and_fractional_power_meet_their_closed_forms() {
     assert!((got - want).abs() < 1e-16, "0.5^2.5: {got} vs {want}");
 }
 
+/// SoundFont 2.04's modulator full scale (§8.4.1: 960 cB), in decades of an amplitude squared.
+const SQUARE_LAW_96_DB: Law = Law::Logarithmic(Decades::new(96.0 / 40.0).unwrap());
+
+/// The convex source type of SoundFont 2.04 §8.2.4 at controller values out of 127, against
+/// `1 + (20 / 96) log10(value^2 / max^2)`, and the points a decade and two decades down, which
+/// are `1 - 5/12` and `1 - 10/12`. Two decades and a half down is below the floor.
+#[test]
+fn logarithmic_is_the_soundfont_convex_source_curve() {
+    for value in 1..=127u32 {
+        let t = f64::from(value) / 127.0;
+        let want = (1.0 + 20.0 / 96.0 * (t * t).log10()).max(0.0);
+        let got = eval(SQUARE_LAW_96_DB, t);
+        assert!((got - want).abs() < 1e-14, "at {value}: {got} vs {want}");
+    }
+    assert!((eval(SQUARE_LAW_96_DB, 0.1) - 7.0 / 12.0).abs() < 1e-15);
+    assert!((eval(SQUARE_LAW_96_DB, 0.01) - 1.0 / 6.0).abs() < 1e-15);
+    assert_eq!(eval(SQUARE_LAW_96_DB, 10f64.powf(-2.5)), 0.0);
+    assert!(eval(SQUARE_LAW_96_DB, 10f64.powf(-2.3)) > 0.0);
+}
+
+/// The concave source type is the convex one with start and end reversed (§8.2.4), so
+/// `1 - g(1 - t)` is `-(20 / 96) log10((max - value)^2 / max^2)`, clipped to 1.
+#[test]
+fn the_mirror_of_logarithmic_is_the_soundfont_concave_source_curve() {
+    for value in 0..=127u32 {
+        let t = f64::from(value) / 127.0;
+        let rest = f64::from(127 - value) / 127.0;
+        let want = (-20.0 / 96.0 * (rest * rest).log10()).min(1.0);
+        let got = 1.0 - eval(SQUARE_LAW_96_DB, 1.0 - t);
+        assert!((got - want).abs() < 1e-14, "at {value}: {got} vs {want}");
+    }
+}
+
+/// SoundFont 2.04 §8.1.2, the envelope attack: applied to a decibel parameter the result is
+/// linear in amplitude. With a full scale of 96 dB (§9.1.7) the level `g` is `96 (g - 1)` dB,
+/// whose amplitude is the progress itself, down to the floor at -96 dB.
+#[test]
+fn logarithmic_on_a_decibel_scale_is_linear_in_amplitude() {
+    let law = Law::Logarithmic(Decades::new(96.0 / 20.0).unwrap());
+    for t in [1e-4, 0.001, 0.25, 0.5, 0.75, 0.999] {
+        let decibels = 96.0 * (eval(law, t) - 1.0);
+        let amplitude = 10f64.powf(decibels / 20.0);
+        assert!((amplitude - t).abs() < 1e-12 * t, "at {t}: {amplitude}");
+    }
+    assert_eq!(eval(law, 1e-5), 0.0);
+}
+
 /// Every shape of law at both extremes of its parameter, for the `f32` tests.
-const EVERY_SHAPE: [Law; 14] = [
+const EVERY_SHAPE: [Law; 18] = [
     Law::Linear,
     Law::Hold,
     Law::PowerIn(Exponent::new(2.0).unwrap()),
@@ -292,6 +343,11 @@ const EVERY_SHAPE: [Law; 14] = [
     Law::Exp(Curvature::new(64.0).unwrap()),
     Law::Exp(Curvature::new(-64.0).unwrap()),
     Law::Smootherstep,
+    Law::Logarithmic(Decades::new(2.4).unwrap()),
+    Law::Logarithmic(Decades::new(4.8).unwrap()),
+    // Outside what an `f32` holds: 0 in it, and saturated.
+    Law::Logarithmic(Decades::new(1e-300).unwrap()),
+    Law::Logarithmic(Decades::new(1e300).unwrap()),
 ];
 
 const GRID: usize = 1024;
@@ -386,12 +442,14 @@ fn a_law_round_trips_and_refuses_a_bad_parameter() {
         Law::PowerInOut(Exponent::new(2.5).unwrap()),
         Law::Exp(Curvature::new(-3.0).unwrap()),
         Law::Smootherstep,
+        Law::Logarithmic(Decades::new(2.4).unwrap()),
     ] {
         let json = serde_json::to_string(&law).unwrap();
         assert_eq!(serde_json::from_str::<Law>(&json).unwrap(), law, "{json}");
     }
     assert!(serde_json::from_str::<Law>(r#"{"PowerIn":0.0}"#).is_err());
     assert!(serde_json::from_str::<Law>(r#"{"Exp":65.0}"#).is_err());
+    assert!(serde_json::from_str::<Law>(r#"{"Logarithmic":0.0}"#).is_err());
 }
 
 fn assert_send_sync_copy<T: Send + Sync + Copy + 'static>() {}
@@ -402,4 +460,5 @@ fn a_law_and_its_parameters_are_send_sync_and_copy() {
     assert_send_sync_copy::<Law>();
     assert_send_sync_copy::<Curvature>();
     assert_send_sync_copy::<Exponent>();
+    assert_send_sync_copy::<Decades>();
 }

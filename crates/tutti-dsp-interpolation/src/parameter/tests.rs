@@ -1,4 +1,4 @@
-//! The range contract for the two parameters.
+//! The range contract for the three parameters.
 
 use tutti_test_support::range_contract::{RangeContract, check_range_contract};
 
@@ -32,5 +32,19 @@ fn a_curvature_takes_exactly_the_finite_floats_within_64() {
     assert_eq!(
         format!("{:?}", Curvature::try_from(100.0).unwrap_err()),
         "OutOfRange<Curvature>(100.0)"
+    );
+}
+
+#[test]
+fn decades_take_exactly_the_finite_positive_floats() {
+    check_range_contract(&RangeContract {
+        new: Decades::new,
+        get: Decades::get,
+        valid: &[f64::MIN_POSITIVE, 0.5, 2.4, 4.8, 1e300],
+        invalid: &[0.0, -0.0, -2.4, f64::MIN, NAN, INF, -INF],
+    });
+    assert_eq!(
+        format!("{:?}", Decades::try_from(0.0).unwrap_err()),
+        "OutOfRange<Decades>(0.0)"
     );
 }

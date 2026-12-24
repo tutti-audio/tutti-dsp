@@ -17,8 +17,9 @@
 //! [`Ramp`] takes a whole number of steps.
 //!
 //! [`Law`] is the shape of a move from one value to another: linear, a hold, a power curve, an
-//! exponential or a smoothstep S-curve, read at a progress from 0 to 1. [`Exponent`] and [`Curvature`]
-//! are the range-checked parameters of its power and exponential variants.
+//! exponential, a logarithmic curve or a smoothstep S-curve, read at a progress from 0 to 1.
+//! [`Exponent`], [`Curvature`] and [`Decades`] are the range-checked parameters of its power,
+//! exponential and logarithmic variants.
 //!
 //! [`BreakpointCurve`] is a curve over musical time: breakpoints ([`Breakpoint`]) on the beat
 //! timeline with a [`Law`] from each to the next, read at a beat.
@@ -40,7 +41,8 @@
 //!
 //! # Features
 //!
-//! - `serde` (off by default): `Serialize` and `Deserialize` of `Law`, `Offset`, `Exponent`, `Curvature`, `FadeLaw`,
+//! - `serde` (off by default): `Serialize` and `Deserialize` of `Law`, `Offset`, `Exponent`, `Curvature`, `Decades`,
+//!   `FadeLaw`,
 //!   `BreakpointCurve` and `Breakpoint` (checked as they are read back), the range-checked `Steps` and the settings of
 //!   the windowed-sinc kernel. It enables no `std`.
 //!
@@ -84,7 +86,7 @@ pub use law::Law;
 pub use lerp::{Lerp, Position, lerp, lerp_step, step_distance};
 pub use modulation::Modulation;
 pub use offset::Offset;
-pub use parameter::{Curvature, Exponent};
+pub use parameter::{Curvature, Decades, Exponent};
 pub use progress::FrameProgress;
 pub use ramp::{Ramp, RampBlock, Steps};
 pub use windowed_sinc::WindowedSinc;

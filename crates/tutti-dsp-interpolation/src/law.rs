@@ -1,6 +1,6 @@
 use tutti_units::{Normalized, Real};
 
-use crate::{Curvature, Exponent};
+use crate::{Curvature, Decades, Exponent};
 
 /// The shape of a move from one value to another.
 ///
@@ -11,7 +11,8 @@ use crate::{Curvature, Exponent};
 /// Results are bit for bit the same on every platform, because the powers and exponentials use a
 /// pure-Rust maths library.
 ///
-/// A variant's parameter is a checked type ([`Exponent`], [`Curvature`]) that cannot hold a
+/// A variant's parameter is a checked type ([`Exponent`], [`Curvature`], [`Decades`]) that cannot
+/// hold a
 /// value the law cannot evaluate, so evaluating a law never gives NaN.
 ///
 /// # Examples
@@ -52,6 +53,40 @@ pub enum Law {
     /// `6t^5 - 15t^4 + 10t^3` (Ken Perlin's "smootherstep"): an S-curve with zero slope and zero
     /// curvature at both ends.
     Smootherstep,
+    /// `max(0, 1 + log10(t) / d)` with `0` at `t = 0`: the level of `t` on a logarithmic scale
+    /// that spans `d` decades below 1 (see [`Decades`]). It is `0` up to `t = 10^-d` and then
+    /// rises fast and ever more slowly. On a scale of `R` decibels it is the level of an
+    /// amplitude `t` for `d = R / 20`, and of an amplitude `t^2` for `d = R / 40`.
+    ///
+    /// # SoundFont 2.04
+    ///
+    /// SoundFont calls this curve *convex*, and its mirror `1 - g(1 - t)`, which is
+    /// `min(1, -log10(1 - t) / d)`, *concave*. The mirror is this law read backwards, so it has
+    /// no variant of its own.
+    ///
+    /// ## The modulator source types: `d = 96 / 40`
+    ///
+    /// §8.2.4 says of the concave type that it "follows variations of the mathematical equation:
+    /// `output = log(sqrt(value^2)/(max value)^2)`", and of the convex type that it "is the same
+    /// curve as the concave curve, except the start and end points are reversed". The equation as
+    /// printed does not run from 0 to 1, so it is not clear by itself. The reading here takes the
+    /// rest from the specification: the glossary says a concave source's shape "is that of the
+    /// amplitude squared characteristic", and the default modulator of §8.4.1 gives the concave
+    /// curve a full scale of "960 cB (or 96 dB) of attenuation". So the concave output is
+    /// `-(20 / 96) * log10(value^2 / max^2)`, clipped to 1, which is the mirror of this law with
+    /// `d = 96 / 40 = 2.4`, and the convex output is this law itself.
+    ///
+    /// ## The envelope attack: `d = 96 / 20`
+    ///
+    /// §9.1.7 says an envelope "rises in a convex curve to a value of one during the attack
+    /// phase". §8.1.2, `attackModEnv`, says of that curve: "the attack is “convex”; the curve is
+    /// nominally such that when applied to a decibel or semitone parameter, the result is linear
+    /// in amplitude or Hz respectively" (`attackVolEnv` says the same of the decibel volume).
+    /// Linear in amplitude on a decibel parameter of 96 dB full scale (§9.1.7) is
+    /// `1 + 20 * log10(t) / 96`, which is this law with `d = 4.8`. That is half the decades of
+    /// the modulator source type of the same name. The semitone half of the sentence holds only
+    /// nominally: no one curve makes a pitch linear in Hz at every depth of modulation.
+    Logarithmic(Decades),
 }
 
 impl Law {
@@ -115,6 +150,15 @@ impl Law {
                 }
             }
             Self::Smootherstep => t * t * t * (t * (t * R::lit(6.0) - R::lit(15.0)) + R::lit(10.0)),
+            Self::Logarithmic(decades) => {
+                // A `d` too small for `R` is 0 in it, and `log10(1) / 0` is not a number.
+                if t == one {
+                    one
+                } else {
+                    // At `t = 0` this is minus infinity, which the clamp below makes 0.
+                    one + t.log10() / R::from_unit(decades)
+                }
+            }
             Self::Exp(k) => {
                 let k: R = R::from_unit(k);
                 // `expm1` is accurate down to the smallest `k`; only 0 is `0 / 0`.
