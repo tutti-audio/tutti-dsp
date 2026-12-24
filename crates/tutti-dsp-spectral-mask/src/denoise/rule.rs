@@ -47,6 +47,14 @@ impl<L: GainLaw> DecisionRule<L> {
         self.floor
     }
 
+    pub(crate) const fn set_smoothing(&mut self, smoothing: Smoothing) {
+        self.state.set_smoothing(smoothing);
+    }
+
+    pub(crate) const fn set_floor(&mut self, floor: SpectralFloor) {
+        self.floor = floor;
+    }
+
     #[must_use]
     pub(crate) fn bins(&self) -> ColumnCount<Bin> {
         self.state.bins()

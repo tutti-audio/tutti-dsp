@@ -757,3 +757,24 @@ fn the_tail_covers_the_ring_out_and_a_hop_less_does_not() {
         "the longest ring-out is {longest}"
     );
 }
+
+/// A setting changed through `rule_mut` applies to a running stream: raising the floor to 1 makes
+/// every gain 1, so from a window on the output is the input, one latency late.
+#[test]
+fn a_rule_changed_while_the_stream_runs_applies_from_the_next_frames() {
+    let input = noise(16 * WINDOW, 21);
+    let profile = profile_of(&noise(16 * WINDOW, 22));
+    let mut running = denoiser(subtraction(20.0, 0.0), &profile);
+    let (before, after) = input.split_at(8 * WINDOW);
+    let first = run(&mut running, before, 700);
+    assert!(
+        rms(&first[2 * WINDOW..]) < 0.5 * rms(before),
+        "the rule bites"
+    );
+    running
+        .rule_mut()
+        .set_floor(SpectralFloor::new(1.0).unwrap());
+    let second = run(&mut running, after, 700);
+    let want = delayed(&input, WINDOW);
+    assert_all_within(&second, &want[8 * WINDOW..], 2 * WINDOW, 1e-9);
+}

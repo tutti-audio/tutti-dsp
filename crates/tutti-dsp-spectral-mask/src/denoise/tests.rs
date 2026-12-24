@@ -520,3 +520,59 @@ fn the_log_spectral_rule_runs_in_f32() {
     .unwrap();
     assert!((f64::from(gain[0]) - 0.557_967_136_6).abs() < 1e-6);
 }
+
+/// A setting changed on a subtraction is in the gains of the next frame: `1 - alpha N / X`.
+#[test]
+fn a_subtraction_takes_new_settings() {
+    let mut changed = rule(1.0, 0.0);
+    changed.set_over_subtraction(OverSubtraction::new(2.0).unwrap());
+    assert!((changed.gain(4.0, 1.0) - 0.5).abs() < 1e-12);
+    changed.set_floor(SpectralFloor::new(0.75).unwrap());
+    assert_eq!(changed.gain(4.0, 1.0), 0.75);
+    assert_eq!(changed, rule(2.0, 0.75));
+}
+
+/// A new smoothing and floor apply from the next frame, to the a-priori SNR the rule carries from
+/// the frame before. With the noise at 1, a bin of 3 (`gamma = 9`) under smoothing 0.5 has
+/// `xi = 4`, so the Wiener gain is 0.8 and `0.64 * 9 = 5.76` is kept; a bin of 1 (`gamma = 1`)
+/// under smoothing 0.9 then has `xi = 0.9 * 5.76`.
+#[test]
+fn a_decision_directed_rule_keeps_its_state_across_new_settings() {
+    let bins = ColumnCount::new(1);
+    let smoothing = |v| Smoothing::new(v).unwrap();
+    let floor = |v| SpectralFloor::new(v).unwrap();
+    macro_rules! gain {
+        ($rule:ident, $noisy:expr) => {{
+            let (noisy, noise, mut gains) = ([$noisy], [1.0f64], [0.0f64]);
+            $rule
+                .gains(
+                    Spectrum::new(&noisy),
+                    Spectrum::new(&noise),
+                    SpectrumMut::new(&mut gains),
+                )
+                .unwrap();
+            gains[0]
+        }};
+    }
+    let mut wiener = Wiener::new(bins, smoothing(0.5), floor(0.0));
+    assert!((gain!(wiener, 3.0) - 0.8).abs() < 1e-12);
+    wiener.set_smoothing(smoothing(0.9));
+    assert_eq!(wiener.smoothing(), smoothing(0.9));
+    let priori = 0.9 * 5.76;
+    assert!((gain!(wiener, 1.0) - priori / (1.0 + priori)).abs() < 1e-12);
+    wiener.set_floor(floor(0.95));
+    assert_eq!(gain!(wiener, 1.0), 0.95);
+
+    // The log-spectral rule against one built with the new settings and fed the same first frame.
+    let mut changed = LogSpectralAmplitude::new(bins, smoothing(0.5), floor(0.0));
+    let mut kept = changed.clone();
+    let mut fresh = LogSpectralAmplitude::new(bins, smoothing(0.9), floor(0.0));
+    let first = gain!(changed, 3.0);
+    assert_eq!(gain!(kept, 3.0), first);
+    changed.set_smoothing(smoothing(0.9));
+    let after = gain!(changed, 1.0);
+    assert_ne!(after, gain!(kept, 1.0), "the new smoothing is in force");
+    assert_ne!(after, gain!(fresh, 1.0), "the state before it stays");
+    changed.set_floor(floor(0.95));
+    assert_eq!(gain!(changed, 1.0), 0.95);
+}

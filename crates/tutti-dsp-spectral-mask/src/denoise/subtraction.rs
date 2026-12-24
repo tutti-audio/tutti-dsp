@@ -71,6 +71,16 @@ impl SpectralSubtraction {
         self.floor
     }
 
+    /// Subtracts the noise `over_subtraction` times from the next frame on. Allocates nothing.
+    pub const fn set_over_subtraction(&mut self, over_subtraction: OverSubtraction) {
+        self.over_subtraction = over_subtraction;
+    }
+
+    /// Takes `floor` as the lowest gain from the next frame on. Allocates nothing.
+    pub const fn set_floor(&mut self, floor: SpectralFloor) {
+        self.floor = floor;
+    }
+
     /// The gain of a bin of magnitude `noisy` against noise of magnitude `noise` (finite, not
     /// negative).
     #[must_use]

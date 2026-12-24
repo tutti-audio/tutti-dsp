@@ -69,6 +69,18 @@ impl Wiener {
         self.rule.floor()
     }
 
+    /// Smooths the a-priori SNR by `smoothing` from the next frame on. What the rule keeps of the
+    /// frame before stays. Allocates nothing.
+    pub const fn set_smoothing(&mut self, smoothing: Smoothing) {
+        self.rule.set_smoothing(smoothing);
+    }
+
+    /// Takes `floor` as the lowest gain from the next frame on. What the rule keeps of the frame
+    /// before stays. Allocates nothing.
+    pub const fn set_floor(&mut self, floor: SpectralFloor) {
+        self.rule.set_floor(floor);
+    }
+
     /// The bins the rule is for.
     #[must_use]
     pub fn bins(&self) -> ColumnCount<Bin> {

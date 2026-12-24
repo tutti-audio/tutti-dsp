@@ -38,6 +38,10 @@ impl DecisionDirected {
         self.smoothing
     }
 
+    pub(super) const fn set_smoothing(&mut self, smoothing: Smoothing) {
+        self.smoothing = smoothing;
+    }
+
     pub(super) fn bins(&self) -> ColumnCount<Bin> {
         ColumnCount::new(self.previous.len())
     }

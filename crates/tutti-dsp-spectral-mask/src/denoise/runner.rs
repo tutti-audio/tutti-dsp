@@ -119,6 +119,14 @@ impl<F: Float + FftFloat, R: GainRule, N: NoiseSource<F>> Denoiser<F, R, N> {
         &self.state.rule
     }
 
+    /// The gain rule, to change its settings while the stream runs: the next analysis frame is
+    /// given its gains by the rule as it is then, with the state it keeps. A rule put in its place
+    /// that cannot take the bins of the geometry leaves each frame as it is, counted in
+    /// [`passed`](Self::passed).
+    pub fn rule_mut(&mut self) -> &mut R {
+        &mut self.state.rule
+    }
+
     /// The frames from an input impulse to its output: the transform's window.
     #[must_use]
     pub fn latency(&self) -> Latency {
