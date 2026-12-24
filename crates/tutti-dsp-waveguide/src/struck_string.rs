@@ -2,12 +2,15 @@ use core::cell::Cell;
 
 use tutti_buffers::Float;
 use tutti_dsp_fir::OversamplingFactor;
-use tutti_units::{Cents, Db, Hz, Latency, Normalized, Real, SampleRate, Seconds, Tail, Unit};
+use tutti_units::{
+    Amplitude, Cents, Db, Hz, Latency, Normalized, Real, SampleRate, Seconds, Tail, Unit,
+};
 
 use crate::decimator::Decimator;
 use crate::hammer::{Hammer, HammerControls, StrikeSpeed, StringImpedance};
 use crate::loop_bound::{LoopBound, joined_tail};
 use crate::stiffness::Inharmonicity;
+use crate::stored::{self, Chain, Stored};
 use crate::string_loss::StringLoss;
 use crate::tuning::{HighestPitch, LowestPitch};
 use crate::waveguide_string::{WaveguideControls, WaveguideString};
@@ -256,6 +259,8 @@ pub struct StruckString<F: Float> {
     decimator: Option<Decimator<F>>,
     /// The floor and the answer of the last [`tail`](Self::tail), for the strings as they are.
     tail: Cell<Option<(Db, Tail)>>,
+    /// The circle of the stored-energy figure.
+    circle: Cell<Option<f64>>,
 }
 
 impl<F: Float> StruckString<F> {
@@ -314,6 +319,7 @@ impl<F: Float> StruckString<F> {
             round_trip: 0,
             decimator: factor.map(Decimator::new),
             tail: Cell::new(None),
+            circle: Cell::new(None),
         };
         note.retarget(&StruckControls::DEFAULT);
         note
@@ -387,6 +393,7 @@ impl<F: Float> StruckString<F> {
         self.load = StringImpedance::new(strings * z).unwrap_or(controls.impedance);
         self.share = 1.0 / (strings * z);
         self.tail.set(None);
+        self.circle.set(None);
     }
 
     /// Throws a hammer of `hammer` at `speed` at the strings, from the next frame, whether they
@@ -545,6 +552,52 @@ impl<F: Float> StruckString<F> {
         let tail = self.free_tail(&self.controls, floor);
         self.tail.set(Some((floor, tail)));
         tail
+    }
+
+    /// Returns how long the sound the note holds now rings once no hammer is on it, until nothing
+    /// it can still output is above `level`, a force (an amplitude of 1.0 is 1 N), whatever blows
+    /// made it. [`tail`](Self::tail) is the longest ring after any blow of a largest force of 1;
+    /// this is the one of the strings as they are, [`Tail::None`] once they can no longer reach
+    /// `level`. Never shorter than the true ring-out. [`Tail::Unknown`] while a hammer is on its
+    /// way or on the strings.
+    ///
+    /// The bridge never adds energy, and it takes the same weight from each string, so the sum of
+    /// the strings' weighted energies (the `stored` module's proof) falls at the rate of the one
+    /// that falls slowest. It reads every frame on the rails once, some two periods a string, so
+    /// ask it once a block.
+    ///
+    /// The strings' output is a force in newtons, so `level` is one too: an
+    /// [`Amplitude`] of 1.0 is 1 N. It is not the `floor` of
+    /// [`tail`](Self::tail), a level in decibels under the largest force of a blow; their types
+    /// keep the two apart.
+    #[must_use]
+    pub fn tail_now(&self, level: Amplitude) -> Tail {
+        if !self.hammer.is_free() {
+            return Tail::Unknown;
+        }
+        let level_of_loop = self
+            .decimator
+            .as_ref()
+            .map_or(level, |d| d.level_of_loop(level));
+        let tail = self.stored().tail(level_of_loop);
+        self.decimator
+            .as_ref()
+            .map_or(tail, |d| d.drained_tail(tail))
+    }
+
+    /// What the strings hold, for [`tail_now`](Self::tail_now).
+    pub(crate) fn stored(&self) -> Stored {
+        let mut chains: [Chain<'_, F>; MOST] = core::array::from_fn(|_| Chain::new());
+        for (chain, string) in chains.iter_mut().zip(self.strings.iter().flatten()) {
+            *chain = string.bridge_chain();
+        }
+        let chains = &chains[..self.count.get()];
+        let s = self.circle.get().unwrap_or_else(|| {
+            let s = stored::circle(chains, 0.0);
+            self.circle.set(Some(s));
+            s
+        });
+        stored::bound(chains, s, 0.0, self.push.into())
     }
 
     /// Returns what [`tail`](Self::tail) would return after [`retarget`](Self::retarget) with

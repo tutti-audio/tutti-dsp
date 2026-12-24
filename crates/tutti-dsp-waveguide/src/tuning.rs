@@ -1,3 +1,4 @@
+use crate::stored::{Chain, Section, Stage};
 use core::f64::consts::TAU;
 use core::num::NonZeroUsize;
 
@@ -300,6 +301,23 @@ impl<F: Real> Interpolator<F> {
         let (newer, older) = (at[self.frames], at[self.frames + 1]);
         self.past = [x, self.past[0]];
         newer + self.weight * (older - newer)
+    }
+
+    /// Adds the interpolator to a stored-energy chain, and returns the place of its state: for a
+    /// delay `u^k ((1 - a) + a u)`, `k` frames and the section whose state is `a` times the input
+    /// before.
+    pub(crate) fn stages(&self, chain: &mut Chain<'_, F>) -> usize {
+        let a: f64 = self.weight.into();
+        if self.frames > 0 {
+            chain.push(Stage::Frame(self.past[0].into()));
+        }
+        let before: f64 = self.past[self.frames].into();
+        let section = Section {
+            a: 0.0,
+            b: a,
+            d: 1.0 - a,
+        };
+        chain.push(Stage::One(section, a * before))
     }
 
     pub(crate) fn reset(&mut self) {

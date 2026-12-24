@@ -5,14 +5,15 @@ use core::num::NonZeroUsize;
 use tutti_dsp_delay_line::{AllPassFilter, AllPassForm, DelayLine, InterpolationMode, loop_gain};
 use tutti_dsp_section::{FirstOrder, FirstOrderState};
 use tutti_units::{
-    AllPassCoefficient, Db, Hz, Normalized, PerTripDecay, ReadPosition, Real, SampleRate, Samples,
-    Seconds, Tail,
+    AllPassCoefficient, Amplitude, Db, Hz, Normalized, PerTripDecay, ReadPosition, Real,
+    SampleRate, Samples, Seconds, Tail,
 };
 
 use crate::glide::Glide;
 use crate::loop_bound::{Entry, Fraction, LoopBound};
 use crate::stiffness::{self, Dispersion, Inharmonicity, SECTIONS};
 use crate::still_bow::StillBow;
+use crate::stored::{self, Chain, Read, Section, Stage, Stored};
 use crate::string_loss::{ENDS_DELAY, LossDesign, StringLoss};
 use crate::tuning::{
     BowedTuning, Interpolator, LowestPitch, StringTuning, period, two_point_average,
@@ -193,6 +194,9 @@ pub struct WaveguideString<F> {
     tail: Cell<Option<(Db, Tail)>>,
     /// The same for [`still_bow_tail`](Self::still_bow_tail).
     still_tail: Cell<Option<(Db, Tail)>>,
+    /// The circles of the stored-energy figures, of the loop and of a still bow's two sides.
+    circle: Cell<Option<f64>>,
+    still_circle: Cell<Option<f64>>,
 }
 
 impl<F: Real> WaveguideString<F> {
@@ -232,6 +236,7 @@ impl<F: Real> WaveguideString<F> {
                 AllPassCoefficient::NEUTRAL,
             ),
             dispersion: Dispersion::new(),
+            coefficient: 0.0,
         });
         string.retarget(&WaveguideControls {
             loss: StringLoss::OnePole { high_decay: None },
@@ -280,6 +285,8 @@ impl<F: Real> WaveguideString<F> {
             bound: LoopBound::SILENT,
             tail: Cell::new(None),
             still_tail: Cell::new(None),
+            circle: Cell::new(None),
+            still_circle: Cell::new(None),
         };
         string.retarget(&WaveguideControls::DEFAULT);
         string
@@ -364,6 +371,7 @@ impl<F: Real> WaveguideString<F> {
         self.dispersion.retarget(coefficient);
         if let (Some(struck), Some(split)) = (&mut self.struck, design.split) {
             struck.allpass.retarget(split.bridge);
+            struck.coefficient = split.bridge.get();
             struck.dispersion.share(SECTIONS - split.nut_sections);
             struck.dispersion.retarget(coefficient);
             self.dispersion.share(split.nut_sections);
@@ -395,6 +403,8 @@ impl<F: Real> WaveguideString<F> {
         self.bound = Self::bound_of(rho, &design);
         self.tail.set(None);
         self.still_tail.set(None);
+        self.circle.set(None);
+        self.still_circle.set(None);
     }
 
     /// The split of a loop of `period` frames at `controls`: the loss, the dispersion all-pass,
@@ -772,6 +782,238 @@ impl<F: Real> WaveguideString<F> {
         tail
     }
 
+    /// Returns how long the sound the string holds now rings with no further input, until nothing it
+    /// can still output is above `level`, an absolute linear amplitude of the output (1.0 is
+    /// the output value 1, whatever was put in).
+    /// Where [`tail`](Self::tail) is the longest ring of any input of peak 1, and
+    /// [`tail_at`](Self::tail_at) that of other controls, this is the one of the string as it is:
+    /// [`Tail::None`] once it can no longer reach `level`, and shorter as it rings down. The result
+    /// may be longer than the true ring-out but never shorter.
+    ///
+    /// The figure takes the frames on the two rails, the filters' states and the rigid bridge of
+    /// [`tick`](Self::tick), with the weighted energy of the `stored` module's proof. It reads every
+    /// stored frame once, some two periods, so ask it once a block and not once a frame.
+    /// [`Tail::Unknown`] while a glide is on its way.
+    ///
+    /// ```
+    /// use tutti_dsp_waveguide::{LowestPitch, WaveguideString};
+    /// use tutti_units::{Db, SampleRate, Tail};
+    ///
+    /// let mut s = WaveguideString::<f64>::new(LowestPitch::DEFAULT, SampleRate::HZ_48000);
+    /// let floor = Db::new(-60.0);
+    /// let level = floor.to_amplitude();
+    /// assert_eq!(s.tail_now(level), Tail::None);
+    /// s.tick(1.0);
+    /// let ring = s.tail_now(level).samples().unwrap();
+    /// assert!(ring < s.tail(floor).samples().unwrap());
+    /// ```
+    ///
+    /// The `floor` of [`tail`](Self::tail) is not a level for this:
+    ///
+    /// ```compile_fail
+    /// use tutti_dsp_waveguide::{LowestPitch, WaveguideString};
+    /// use tutti_units::{Db, SampleRate};
+    ///
+    /// let s = WaveguideString::<f64>::new(LowestPitch::DEFAULT, SampleRate::HZ_48000);
+    /// let _ = s.tail_now(Db::new(-60.0));
+    /// ```
+    ///
+    /// `level` is not the `floor` of [`tail`](Self::tail), which is in decibels under the peak of
+    /// the input: their types keep the two apart.
+    #[must_use]
+    pub fn tail_now(&self, level: Amplitude) -> Tail {
+        if self.glide.is_moving() {
+            return Tail::Unknown;
+        }
+        self.stored().tail(level)
+    }
+
+    /// What the loop holds, for [`tail_now`](Self::tail_now).
+    pub(crate) fn stored(&self) -> Stored {
+        let chains = [self.chain()];
+        let s = self.circle.get().unwrap_or_else(|| {
+            let s = stored::circle(&chains, 0.0);
+            self.circle.set(Some(s));
+            s
+        });
+        stored::bound(&chains, s, 0.0, 1.0)
+    }
+
+    /// Whether a glide is on its way, under which no figure holds.
+    pub(crate) fn is_gliding(&self) -> bool {
+        self.glide.is_moving()
+    }
+
+    /// What the two sides of a still bow hold.
+    pub(crate) fn still_stored(&self) -> Stored {
+        let chains = self.sides();
+        let s = self.still_circle.get().unwrap_or_else(|| {
+            let s = stored::circle(&chains, 0.0);
+            self.still_circle.set(Some(s));
+            s
+        });
+        stored::bound(&chains, s, 0.0, 1.0)
+    }
+
+    /// The word the line of the tuning all-pass of coefficient `g` holds, as its section.
+    fn all_pass_stage<'a>(filter: &AllPassFilter<F>, g: f64) -> Stage<'a, F> {
+        let word: f64 = filter
+            .read(
+                ReadPosition::from_samples(Samples::new(0)),
+                InterpolationMode::Nearest,
+            )
+            .into();
+        Stage::One(Section::lattice(g), (1.0 - g * g) * word)
+    }
+
+    /// What a wave passes from the nut's end of the left rail to the start of the right one.
+    fn push_nut(&self, chain: &mut Chain<'_, F>) {
+        // The one-pole's nut is rigid: its filter is the identity and holds nothing.
+        if matches!(self.loss, LossDesign::Average) {
+            let state = self.nut_state.get().into();
+            chain.push(Stage::One(Section::of(&self.nut_loss), state));
+        }
+        chain.push(Stage::Gain(self.nut_gain.into()));
+        match &self.interpolator {
+            Some(interpolator) => {
+                interpolator.stages(chain);
+            }
+            None => {
+                if let Some(stage) = self.dispersion.stage() {
+                    chain.push(stage);
+                }
+                let g = self.tuning.coefficient().get();
+                chain.push(Self::all_pass_stage(&self.allpass, g));
+            }
+        }
+    }
+
+    /// What a wave passes at the bridge: the loss filter, whose place is returned, and the gain.
+    fn push_bridge(&self, chain: &mut Chain<'_, F>) -> usize {
+        let state = self.bridge_state.get().into();
+        let at = chain.push(Stage::One(Section::of(&self.bridge_loss), state));
+        chain.push(Stage::Gain(self.bridge_gain.into()));
+        at
+    }
+
+    /// A struck string's filters between the bridge and the left rail.
+    fn push_struck(&self, chain: &mut Chain<'_, F>) {
+        if let Some(struck) = &self.struck {
+            if let Some(stage) = struck.dispersion.stage() {
+                chain.push(stage);
+            }
+            chain.push(Self::all_pass_stage(&struck.allpass, struck.coefficient));
+        }
+    }
+
+    /// The loop from the bridge round to the bridge, as a chain that reads the pickup.
+    fn chain(&self) -> Chain<'_, F> {
+        let mut chain = Chain::new();
+        self.push_struck(&mut chain);
+        let left = chain.push(Stage::Line {
+            line: &self.left,
+            from: 0,
+            len: self.rail,
+        });
+        self.push_nut(&mut chain);
+        let right = chain.push(Stage::Line {
+            line: &self.right,
+            from: 0,
+            len: self.rail,
+        });
+        self.push_bridge(&mut chain);
+        chain.read(
+            0,
+            Read::Word {
+                stage: right,
+                age: self.pick_at,
+            },
+            1.0,
+        );
+        chain.read(
+            1,
+            Read::Word {
+                stage: left,
+                age: self.rail - self.pick_at,
+            },
+            1.0,
+        );
+        chain
+    }
+
+    /// The two sides of the excitation position, each from there to its end and back.
+    fn sides(&self) -> [Chain<'_, F>; 2] {
+        let (rail, e, pick) = (self.rail, self.excite_at, self.pick_at);
+        // Past the position on the left rail, the nut's side, and short of it on the right one.
+        let mut nut = Chain::new();
+        let nut_left = nut.push(Stage::Line {
+            line: &self.left,
+            from: rail - e,
+            len: e,
+        });
+        self.push_nut(&mut nut);
+        let nut_right = nut.push(Stage::Line {
+            line: &self.right,
+            from: 0,
+            len: e,
+        });
+        let mut bridge = Chain::new();
+        let bridge_right = bridge.push(Stage::Line {
+            line: &self.right,
+            from: e,
+            len: rail - e,
+        });
+        self.push_bridge(&mut bridge);
+        let bridge_left = bridge.push(Stage::Line {
+            line: &self.left,
+            from: 0,
+            len: rail - e,
+        });
+        let word = |stage, age| Read::Word { stage, age };
+        if pick < e {
+            nut.read(0, word(nut_right, pick), 1.0);
+        } else {
+            bridge.read(0, word(bridge_right, pick - e), 1.0);
+        }
+        if pick > e {
+            bridge.read(1, word(bridge_left, rail - pick), 1.0);
+        } else {
+            nut.read(1, word(nut_left, e - pick), 1.0);
+        }
+        [nut, bridge]
+    }
+
+    /// The chain of a struck string at its bridge, from the junction round to it, and the output it
+    /// reads: the wave that reaches the bridge next.
+    pub(crate) fn bridge_chain(&self) -> Chain<'_, F> {
+        let mut chain = Chain::new();
+        self.push_struck(&mut chain);
+        chain.push(Stage::Line {
+            line: &self.left,
+            from: 0,
+            len: self.rail,
+        });
+        self.push_nut(&mut chain);
+        let right = chain.push(Stage::Line {
+            line: &self.right,
+            from: 0,
+            len: self.rail,
+        });
+        let filter = self.push_bridge(&mut chain);
+        let gain: f64 = self.bridge_gain.into();
+        // The bridge's wave is `gain (d x + v)`, `x` the oldest word of the right rail.
+        chain.read(
+            0,
+            Read::Word {
+                stage: right,
+                age: self.rail - 1,
+            },
+            gain * Into::<f64>::into(self.bridge_loss.b0),
+        );
+        chain.read(1, Read::State { stage: filter }, gain);
+        chain
+    }
+
     /// The tail of this string under a bow at the excitation position that presses and does not
     /// move, as [`StillBow`] bounds it; `Unknown` on a glide.
     pub(crate) fn still_bow_tail(&self, floor: Db) -> Tail {
@@ -833,6 +1075,8 @@ impl<F: Real> WaveguideString<F> {
 struct Struck<F> {
     allpass: AllPassFilter<F>,
     dispersion: Dispersion<F>,
+    /// The coefficient of the all-pass.
+    coefficient: f64,
 }
 
 /// Where a struck string's loop is cut.

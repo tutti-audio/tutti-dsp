@@ -1,9 +1,12 @@
 use tutti_buffers::Float;
 use tutti_dsp_fir::OversamplingFactor;
-use tutti_units::{Db, Hz, Latency, Normalized, Real, SampleRate, Samples, Seconds, Tail, Unit};
+use tutti_units::{
+    Amplitude, Db, Hz, Latency, Normalized, Real, SampleRate, Samples, Seconds, Tail, Unit,
+};
 
 use crate::decimator::Decimator;
 use crate::stiffness::Inharmonicity;
+use crate::stored::Stored;
 use crate::string_loss::StringLoss;
 use crate::tuning::{BowedTuning, HighestPitch, LowestPitch};
 use crate::waveguide_string::{StringTaps, WaveguideControls, WaveguideString};
@@ -508,6 +511,42 @@ impl<F: Float> BowedString<F> {
             Bow::Lifted => self.string.tail(floor_of_loop),
         };
         self.decimator.as_ref().map_or(tail, |d| d.tail(tail))
+    }
+
+    /// Returns how long the sound the string holds now rings while the bow gives it nothing, until
+    /// nothing it can still output is above `level`, an absolute linear amplitude of the output (1.0 is
+    /// the output value 1, whatever was put in), as
+    /// [`WaveguideString::tail_now`](crate::WaveguideString::tail_now). With the bow lifted the
+    /// string is that one; with a bow that presses and does not move, the bow takes energy or passes
+    /// it between the two sides of the string, and each side is bounded alone. Never shorter than
+    /// the true ring-out. [`Tail::Unknown`] while the bow moves or a glide is on its way.
+    ///
+    /// Above a factor of 1 the figure adds the frames the half-bands hold. It reads every stored
+    /// frame once, so ask it once a block.
+    ///
+    /// `level` is not the `floor` of [`tail`](Self::tail), which is in decibels under the peak of
+    /// the input: their types keep the two apart.
+    #[must_use]
+    pub fn tail_now(&self, level: Amplitude) -> Tail {
+        let level_of_loop = self
+            .decimator
+            .as_ref()
+            .map_or(level, |d| d.level_of_loop(level));
+        if self.bow == Bow::Moving || self.string.is_gliding() {
+            return Tail::Unknown;
+        }
+        let tail = self.stored().tail(level_of_loop);
+        self.decimator
+            .as_ref()
+            .map_or(tail, |d| d.drained_tail(tail))
+    }
+
+    /// What the string holds, for [`tail_now`](Self::tail_now), under the bow as it is.
+    pub(crate) fn stored(&self) -> Stored {
+        match self.bow {
+            Bow::Lifted => self.string.stored(),
+            Bow::Still | Bow::Moving => self.string.still_stored(),
+        }
     }
 }
 

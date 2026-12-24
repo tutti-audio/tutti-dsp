@@ -135,6 +135,7 @@ mod serde_tests;
 mod shut_bore;
 mod stiffness;
 mod still_bow;
+mod stored;
 mod stretch;
 mod string_loss;
 mod struck_string;

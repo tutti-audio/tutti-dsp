@@ -1,6 +1,9 @@
 use super::*;
 use assert_no_alloc::assert_no_alloc;
 use tutti_dsp_fixtures::noise;
+use tutti_units::{Db, Samples, Tail};
+
+use crate::testing::rings_to;
 
 const FACTORS: [OversamplingFactor; 3] = [
     OversamplingFactor::X2,
@@ -136,5 +139,31 @@ fn a_frame_allocates_nothing() {
             }
             d.reset();
         });
+    }
+}
+
+#[test]
+fn a_drained_tail_covers_what_the_half_bands_still_hold() {
+    let floor = Db::new(-200.0);
+    for factor in FACTORS {
+        let fed = noise(960 * 8, 3);
+        let mut d = Decimator::<f64>::new(factor);
+        run(&mut d, 960, |n| fed[n]);
+        // A source that still gives `source` frames of the loop, and none after.
+        for source in [0, 1, 640] {
+            let loop_tail = match source {
+                0 => Tail::None,
+                _ => Tail::Finite(Samples::new(source)),
+            };
+            let now = d.drained_tail(loop_tail);
+            let y = run(
+                &mut d.clone(),
+                4_800,
+                |n| if n < source { fed[n] } else { 0.0 },
+            );
+            let ring = rings_to(&y, 1.0, floor);
+            let frames = now.samples().expect("a finite tail").get();
+            assert!(ring < frames, "{factor:?}, {source}: {ring} past {frames}");
+        }
     }
 }

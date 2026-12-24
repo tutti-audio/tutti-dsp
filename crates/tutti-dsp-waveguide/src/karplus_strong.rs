@@ -5,14 +5,15 @@ use core::num::NonZeroUsize;
 use tutti_dsp_delay_line::{AllPassFilter, AllPassForm, DelayLine, InterpolationMode, loop_gain};
 use tutti_dsp_section::{FirstOrder, FirstOrderState};
 use tutti_units::{
-    AllPassCoefficient, Db, Hz, PerTripDecay, ReadPosition, Real, SampleRate, Samples, Seconds,
-    Tail,
+    AllPassCoefficient, Amplitude, Db, Hz, PerTripDecay, ReadPosition, Real, SampleRate, Samples,
+    Seconds, Tail,
 };
 
 use crate::dynamics::DynamicsBandwidth;
 use crate::glide::Glide;
 use crate::loop_bound::{Entry, Fraction, LoopBound};
 use crate::stiffness::{self, Dispersion, Inharmonicity};
+use crate::stored::{self, Chain, Read, Section, Stage, Stored};
 use crate::stretch::DecayStretch;
 use crate::tuning::{LowestPitch, StringTuning, period};
 
@@ -141,6 +142,8 @@ pub struct KarplusStrong<F> {
     bound: LoopBound,
     /// The floor and the answer of the last [`tail`](Self::tail), for the loops as they are.
     tail: Cell<Option<(Db, Tail)>>,
+    /// The circle of the stored-energy figure.
+    circle: Cell<Option<f64>>,
 }
 
 /// The frames of the line a glide runs the loss filter and the all-passes over again where it
@@ -189,6 +192,7 @@ impl<F: Real> KarplusStrong<F> {
             glide: Glide::new(longest),
             bound: LoopBound::SILENT,
             tail: Cell::new(None),
+            circle: Cell::new(None),
         };
         string.retarget(&KarplusStrongControls::DEFAULT);
         string
@@ -258,6 +262,7 @@ impl<F: Real> KarplusStrong<F> {
         self.dispersion.retarget(design.fit.map(|f| f.coefficient));
         self.bound = self.bound_of(controls, rho, &design);
         self.tail.set(None);
+        self.circle.set(None);
         self.tuning = design.tuning;
         self.allpass.retarget(self.tuning.coefficient());
         self.tap = ReadPosition::from_samples(Samples::new(self.tuning.whole().get()));
@@ -447,6 +452,87 @@ impl<F: Real> KarplusStrong<F> {
         let tail = self.bound.tail(floor);
         self.tail.set(Some((floor, tail)));
         tail
+    }
+
+    /// Returns how long the sound the string holds now rings with no further input, until nothing it
+    /// can still output is above `level`, an absolute linear amplitude of the output (1.0 is
+    /// the output value 1, whatever was put in).
+    /// Where [`tail`](Self::tail) is the longest ring of any input of peak 1, and
+    /// [`tail_at`](Self::tail_at) that of other controls, this is the one of the string as it is:
+    /// [`Tail::None`] once it can no longer reach `level`, and shorter as it rings down. The result
+    /// may be longer than the true ring-out but never shorter.
+    ///
+    /// The figure takes the frames of the loop, the filters' states and the dynamics low-pass's,
+    /// with the weighted energy of the `stored` module's proof: what the low-pass still gives, `v
+    /// r^m` for its state `v` and pole `r`, enters a loop of gain product `q < 1`, which adds
+    /// `q^2 v^2 / ((1 - q) (1 - r^2 s^2))` to the storage, since `(e + y)^2 <= e^2 / (1 - q) + y^2 /
+    /// q`. It reads every stored frame once, a period, so ask it once a block and not once a frame.
+    /// [`Tail::Unknown`] while a glide is on its way.
+    ///
+    /// `level` is not the `floor` of [`tail`](Self::tail), which is in decibels under the peak of
+    /// the input: their types keep the two apart.
+    #[must_use]
+    pub fn tail_now(&self, level: Amplitude) -> Tail {
+        if self.glide.is_moving() {
+            return Tail::Unknown;
+        }
+        self.stored().tail(level)
+    }
+
+    /// What the string holds, for [`tail_now`](Self::tail_now).
+    pub(crate) fn stored(&self) -> Stored {
+        let mut chain = Chain::new();
+        let line = chain.push(Stage::Line {
+            line: &self.line,
+            from: 0,
+            len: self.tuning.whole().get(),
+        });
+        chain.push(Stage::One(
+            Section::of(&self.loss),
+            self.loss_state.get().into(),
+        ));
+        if let Some(stage) = self.dispersion.stage() {
+            chain.push(stage);
+        }
+        let g = self.tuning.coefficient().get();
+        let word: f64 = self
+            .allpass
+            .read(
+                ReadPosition::from_samples(Samples::new(0)),
+                InterpolationMode::Nearest,
+            )
+            .into();
+        chain.push(Stage::One(Section::lattice(g), (1.0 - g * g) * word));
+        chain.push(Stage::Gain(self.gain.into()));
+        // The output is the frame pushed last.
+        chain.read(
+            0,
+            Read::Word {
+                stage: line,
+                age: 0,
+            },
+            1.0,
+        );
+        let chains = [chain];
+        let r: f64 = -Into::<f64>::into(self.dynamics.a1);
+        let s = self.circle.get().unwrap_or_else(|| {
+            let s = stored::circle(&chains, r.abs());
+            self.circle.set(Some(s));
+            s
+        });
+        let v: f64 = self.dynamics_state.get().into();
+        let front = if v == 0.0 {
+            0.0
+        } else {
+            let q = <f64 as Real>::exp(stored::ln_gain(&chains[0], s.max(1.0)));
+            let left = (1.0 - q) * (1.0 - r * r * s * s);
+            if left > 0.0 {
+                q * q * v * v / left
+            } else {
+                f64::INFINITY
+            }
+        };
+        stored::bound(&chains, s, front, 1.0)
     }
 
     /// Returns what [`tail`](Self::tail) would return after [`retarget`](Self::retarget) with

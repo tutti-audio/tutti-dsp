@@ -1,3 +1,4 @@
+use crate::stored::{Section, Stage};
 use core::f64::consts::TAU;
 
 use tutti_dsp_section::{FirstOrder, FirstOrderState};
@@ -111,6 +112,15 @@ impl<F: Real> Dispersion<F> {
 
     pub(crate) fn is_finite(&self) -> bool {
         self.states.iter().all(|s| s.get().is_finite())
+    }
+
+    /// The cascade as a stage of a stored-energy chain; `None` for a bypass.
+    pub(crate) fn stage<'a>(&self) -> Option<Stage<'a, F>> {
+        (self.active && self.count > 0).then(|| Stage::Cascade {
+            section: Section::of(&self.section),
+            states: core::array::from_fn(|i| self.states[i].get().into()),
+            count: self.count,
+        })
     }
 
     #[inline]

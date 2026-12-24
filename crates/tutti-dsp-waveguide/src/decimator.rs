@@ -88,6 +88,11 @@ impl<F: Float> Decimator<F> {
         self.gain
     }
 
+    /// The level the loop's output has to be under for the half-bands' to be under `level`.
+    pub(crate) fn level_of_loop(&self, level: Amplitude) -> Amplitude {
+        Amplitude::clamped(level.get() / self.gain.to_amplitude().get())
+    }
+
     /// The tail of the output of a source whose own, in higher-rate frames, is `source`: its frames
     /// at the sample rate, and the second half of the half-bands' response.
     pub(crate) fn tail(&self, source: Tail) -> Tail {
@@ -104,6 +109,23 @@ impl<F: Float> Decimator<F> {
     }
 
     /// One frame of the output from `factor` calls of `step`, each a frame at the higher rate.
+    /// The tail of the output, from now, of a loop whose own, from now and to the floor less
+    /// [`gain`](Self::gain), is `source`: past the loop's the half-bands run on until every frame
+    /// they hold is one from after it.
+    pub(crate) fn drained_tail(&self, source: Tail) -> Tail {
+        match source {
+            Tail::None if self.is_at_rest() => Tail::None,
+            Tail::None => Tail::Finite(Samples::new(self.flush)),
+            Tail::Finite(frames) => Tail::Finite(Samples::new(
+                frames
+                    .get()
+                    .div_ceil(self.factor.get())
+                    .saturating_add(self.flush),
+            )),
+            other => other,
+        }
+    }
+
     #[inline]
     pub(crate) fn tick(&mut self, mut step: impl FnMut() -> F) -> F {
         let one = Samples::new(1);
