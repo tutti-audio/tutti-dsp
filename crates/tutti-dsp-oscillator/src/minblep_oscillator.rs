@@ -131,6 +131,7 @@ impl MinBlepOscillator {
     /// Returns the next sample and advances the phase by `step`, in `F`.
     #[inline]
     pub fn tick<F: Real>(&mut self, step: OscillatorStep<F>) -> F {
+        let step = step.forward();
         let phase = self.phase;
         let y = naive(self.wave, phase.get()) + self.blep.tick();
         let inc = step.step.get();
@@ -222,6 +223,7 @@ impl MinBlepSynced {
     /// `F`.
     #[inline]
     pub fn tick<F: Real>(&mut self, master: OscillatorStep<F>, slave: OscillatorStep<F>) -> F {
+        let (master, slave) = (master.forward(), slave.forward());
         let from = self.slave.get();
         let y = naive(self.wave, from) + self.blep.tick();
         let inc = slave.step.get();

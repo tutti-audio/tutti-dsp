@@ -267,9 +267,6 @@ impl LfoWave {
     /// [`Oscillator`](crate::Oscillator) does. It can leave `-1..=1` by a little; the caller clamps.
     fn banded_at(self, cycle: i64, phase: RunningPhase, step: PhaseStep) -> f64 {
         let ideal = self.value_in_cycle(cycle, phase).get();
-        // The correction is a function of the distance to the jump in steps, so a phase that runs
-        // backwards is corrected by the magnitude of its step.
-        let step = PhaseStep::new((step.get() as i64).unsigned_abs());
         let jump = |edge: u64| near::<f64>(phase, edge, step).map(blep);
         match self {
             Self::Sine | Self::Triangle | Self::SmoothRandom { .. } => ideal,
@@ -596,7 +593,6 @@ impl Lfo {
             |_, phase| level(index(phase)),
             |_, phase, step| {
                 let k = index(phase);
-                let step = PhaseStep::new((step.get() as i64).unsigned_abs());
                 let mut y = level(k);
                 if let Some(x) = near::<f64>(phase, edge(k), step).filter(|&x| x >= 0.0) {
                     y += (level(k) - level(k + n - 1)) * blep(x);
@@ -709,8 +705,7 @@ fn ended(
     step: PhaseStep,
     ideal: &impl Fn(i64, RunningPhase) -> f64,
 ) -> Option<f64> {
-    let magnitude = PhaseStep::new((step.get() as i64).unsigned_abs());
-    if let Some(x) = near::<f64>(phase, 0, magnitude) {
+    if let Some(x) = near::<f64>(phase, 0, step) {
         // The whole-cycle boundary the phase is near.
         let boundary = cycle.saturating_add(i64::from(x < 0.0));
         if boundary == count {

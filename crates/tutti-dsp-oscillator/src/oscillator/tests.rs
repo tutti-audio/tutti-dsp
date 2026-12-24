@@ -1,7 +1,15 @@
 use super::*;
+use crate::{
+    Blit, BlitOscillator, BlitWave, MinBlepOscillator, MinBlepSynced, MinBlepTable, MinBlepWave,
+    SyncedOscillator,
+};
 use core::f64::consts::{PI, TAU};
+use core::num::NonZeroUsize;
+use std::sync::Arc;
 use tutti_dsp_fixtures::amplitude_at;
+use tutti_units::Normalized;
 use tutti_units::SampleRate;
+use tutti_units::Samples;
 use tutti_units::{Hz, Phase};
 use tutti_units::{PhaseIncrement, PhaseStep, RunningPhase};
 
@@ -348,4 +356,174 @@ fn advance_is_the_ticks_it_stands_for() {
             }
         }
     }
+}
+
+const WAVES: [OscillatorWave; 4] = [
+    OscillatorWave::Sine,
+    OscillatorWave::Saw,
+    OscillatorWave::Square,
+    OscillatorWave::Triangle,
+];
+
+fn signed(hz: f64) -> OscillatorStep<f64> {
+    OscillatorStep::signed(Hz::new(hz), RATE)
+}
+
+/// **A signed step from 0 Hz up is the plain step, bit for bit**, and beyond the Nyquist either
+/// way it is the Nyquist.
+#[test]
+fn a_signed_step_is_the_plain_step_from_zero_up_and_stops_at_the_nyquist() {
+    for hz in [
+        0.0,
+        1e-9,
+        0.1,
+        440.0,
+        12_345.678,
+        24_000.0,
+        30_000.0,
+        f64::NAN,
+        f64::INFINITY,
+    ] {
+        assert_eq!(signed(hz), OscillatorStep::new(Hz::new(hz), RATE), "{hz}");
+        let narrow = OscillatorStep::<f32>::signed(Hz::new(hz), RATE);
+        assert_eq!(narrow, OscillatorStep::new(Hz::new(hz), RATE), "{hz}");
+    }
+    assert_eq!(signed(-30_000.0), signed(-24_000.0));
+    assert_eq!(signed(-f64::INFINITY), signed(0.0));
+}
+
+/// **Below 0 Hz a wave runs backwards**, which each wave's symmetry reads off the forward one: the
+/// sine, saw and square are odd in the phase and the triangle even. The sine is `sin(-2 pi f t)`.
+#[test]
+fn below_zero_hertz_a_wave_runs_backwards() {
+    for hz in [100.0, 1_234.5, 9_000.0] {
+        for wave in WAVES {
+            let sign = if wave == OscillatorWave::Triangle {
+                1.0
+            } else {
+                -1.0
+            };
+            let mut ahead = Oscillator::new(wave);
+            let mut back = Oscillator::new(wave);
+            for n in 0..2_000 {
+                let want: f64 = sign * ahead.tick(signed(hz));
+                let got: f64 = back.tick(signed(-hz));
+                assert!(
+                    (got - want).abs() < 1e-12,
+                    "{wave:?} {hz} frame {n}: {got} {want}"
+                );
+                if wave == OscillatorWave::Sine {
+                    let exact = libm::sin(-TAU * hz * f64::from(n) / 48_000.0);
+                    assert!((got - exact).abs() < 1e-9, "{hz} frame {n}: {got} {exact}");
+                }
+            }
+        }
+    }
+}
+
+/// **A skip backwards lands where the ticks do.**
+#[test]
+fn advancing_backwards_is_ticking_backwards() {
+    let mut ticked = Oscillator::new(OscillatorWave::Saw);
+    let mut skipped = ticked;
+    for _ in 0..1_000 {
+        let _: f64 = ticked.tick(signed(-777.0));
+    }
+    skipped.advance(signed(-777.0), Samples::new(1_000));
+    assert_eq!(ticked, skipped);
+}
+
+/// **A pulse run backwards is the pulse of the other width, negated.**
+#[test]
+fn a_pulse_runs_backwards() {
+    let (quarter, rest) = (
+        Normalized::new(0.25).unwrap(),
+        Normalized::new(0.75).unwrap(),
+    );
+    let mut back = crate::PulseOscillator::new();
+    let mut ahead = crate::PulseOscillator::new();
+    for n in 0..1_000 {
+        let got: f64 = back.tick(signed(-1_234.5), quarter);
+        let want: f64 = -ahead.tick(signed(1_234.5), rest);
+        assert!((got - want).abs() < 1e-12, "frame {n}: {got} {want}");
+    }
+}
+
+/// **The oscillators that run forwards only stop on a step backwards.**
+#[test]
+fn a_step_backwards_stops_the_forward_only_oscillators() {
+    let table = Arc::new(MinBlepTable::new(&[0.0, 1.0], NonZeroUsize::MIN).unwrap());
+    let render = |hz: f64| {
+        let mut sync = SyncedOscillator::new(OscillatorWave::Saw);
+        let mut train = Blit::new();
+        let mut blit = BlitOscillator::new(BlitWave::Saw);
+        let mut blep = MinBlepOscillator::new(MinBlepWave::Saw, Arc::clone(&table));
+        let mut synced = MinBlepSynced::new(MinBlepWave::Saw, Arc::clone(&table));
+        let mut out = Vec::new();
+        // Forwards, then the step under test, then forwards again: a phase that moved in between
+        // would show.
+        for n in 0..300 {
+            let step = signed(if (77..200).contains(&n) { hz } else { 1_000.0 });
+            out.push([
+                sync.tick(step, step),
+                train.tick(step),
+                blit.tick(step),
+                blep.tick(step),
+                synced.tick(step, step),
+            ]);
+        }
+        out
+    };
+    assert_eq!(render(-3_000.0), render(0.0));
+}
+
+/// **A phase offset is phase modulation**: `sin(2 pi (fc t + d sin(2 pi fm t)))`, sample by
+/// sample (J. Chowning, 1973, with `d` the index over `2 pi`).
+#[test]
+fn an_offset_sine_is_the_phase_modulated_sine() {
+    let (fc, fm, d) = (1_000.0, 300.0, 0.4);
+    let mut sine = Oscillator::new(OscillatorWave::Sine);
+    for n in 0..2_000 {
+        let t = f64::from(n) / 48_000.0;
+        let offset = d * libm::sin(TAU * fm * t);
+        let got: f64 = sine.tick_modulated(signed(fc), PhaseIncrement::new(offset));
+        let exact = libm::sin(TAU * (fc * t + offset));
+        assert!((got - exact).abs() < 1e-9, "frame {n}: {got} {exact}");
+    }
+}
+
+/// **An offset that ramps is a change of frequency**, edges and their corrections with it: at
+/// 3 kHz with a ramp of `g` the output is the oscillator at `3000 + g` Hz, through 0 Hz too. The
+/// frequencies are binary fractions of the rate, so the two phases agree count for count. The
+/// first sample, which has no offset before it, is left out.
+#[test]
+fn a_ramped_offset_is_a_change_of_frequency_with_its_corrections() {
+    for g in [1_500.0, -1_500.0, -4_500.0] {
+        for wave in WAVES {
+            let mut modulated = Oscillator::new(wave);
+            let mut plain = Oscillator::new(wave);
+            for n in 0..200 {
+                let offset = PhaseIncrement::new(f64::from(n) * g / 48_000.0);
+                let got: f64 = modulated.tick_modulated(signed(3_000.0), offset);
+                let want: f64 = plain.tick(signed(3_000.0 + g));
+                if n > 0 {
+                    assert_eq!(got, want, "{wave:?} ramp {g} frame {n}");
+                }
+            }
+        }
+    }
+}
+
+/// **The first offset after a start is read as standing**: a saw started on an offset is the saw
+/// started at that phase, and `restart` forgets the offset.
+#[test]
+fn a_first_offset_is_a_starting_phase() {
+    let offset = PhaseIncrement::new(0.99);
+    let mut modulated = Oscillator::new(OscillatorWave::Saw);
+    let _: f64 = modulated.tick_modulated(signed(3_000.0), PhaseIncrement::new(0.3));
+    modulated.restart();
+    let mut placed = Oscillator::with_phase(OscillatorWave::Saw, Phase::wrapped(0.99).unwrap());
+    let got: f64 = modulated.tick_modulated(signed(3_000.0), offset);
+    let want: f64 = placed.tick(signed(3_000.0));
+    assert!((got - want).abs() < 1e-12, "{got} {want}");
 }

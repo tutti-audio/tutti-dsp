@@ -15,6 +15,11 @@
 //! floating-point drift however long the oscillator runs. Where a type parameter `F` appears it is
 //! `f32` or `f64`, the type of the samples.
 //!
+//! [`OscillatorStep::signed`] takes a frequency below 0 Hz, which runs the phase backwards, as
+//! linear FM through 0 Hz asks, and [`Oscillator::tick_modulated`] reads the wave at an offset
+//! from its phase, which is phase modulation. [`Oscillator`] and [`PulseOscillator`] run either
+//! way; the others run forwards, and a step backwards stops them.
+//!
 //! A phase is a position on the timeline and not signal state, so no oscillator here has a
 //! `reset`: `restart` goes back to the start, with whatever the wave keeps of its own past.
 //!

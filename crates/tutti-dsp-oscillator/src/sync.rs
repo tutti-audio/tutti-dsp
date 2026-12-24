@@ -81,6 +81,7 @@ impl SyncedOscillator {
     /// `F`.
     #[inline]
     pub fn tick<F: Real>(&mut self, master: OscillatorStep<F>, slave: OscillatorStep<F>) -> F {
+        let (master, slave) = (master.forward(), slave.forward());
         // The reset is a step of height `to - from` and a corner of the slope's change, at the
         // master's wrap: `x` samples after it (negative before it).
         let wrap = near::<F>(self.master, 0, master.step);

@@ -110,6 +110,7 @@ impl Blit {
     /// Returns the next sample of the train and advances the phase by `step`, in `F`.
     #[inline]
     pub fn tick<F: Real>(&mut self, step: OscillatorStep<F>) -> F {
+        let step = step.forward();
         let y = train(self.phase, step.step);
         self.phase = self.phase.wrapping_add(step.step);
         F::from_design(y)
@@ -251,6 +252,7 @@ impl BlitOscillator {
     /// Returns the next sample and advances the phase by `step`, in `F`.
     #[inline]
     pub fn tick<F: Real>(&mut self, step: OscillatorStep<F>) -> F {
+        let step = step.forward();
         let phase = self.phase;
         self.phase = phase.wrapping_add(step.step);
         let leak = Self::LEAK;

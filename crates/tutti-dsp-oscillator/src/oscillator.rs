@@ -43,14 +43,23 @@ pub(crate) fn blamp<F: Real>(x: F) -> F {
     u * u * u / F::lit(6.0)
 }
 
-/// How far `phase` is from the discontinuity at the phase count `edge`, in steps of `step`
-/// (`-1..1`), when it is within one step of it. The distance is the wrapping difference of two
+/// The size of a step, whichever way it goes: a [`PhaseStep`] above half a cycle is one that runs
+/// backwards by the rest of the cycle.
+#[inline]
+pub(crate) fn magnitude(step: PhaseStep) -> u64 {
+    (step.get() as i64).unsigned_abs()
+}
+
+/// How far `phase` is from the discontinuity at the phase count `edge`, in steps of the size of
+/// `step` (`-1..1`), when it is within one step of it. The correction of an edge is a function of
+/// that distance alone, since the kernel is symmetric in time, so a phase that runs backwards is
+/// corrected as one that runs forwards. The distance is the wrapping difference of two
 /// exact counts and the quotient is formed from counts, so the position is exact whatever
 /// the width of `F`, to which it is converted once.
 #[inline]
 pub(crate) fn near<F: Real>(phase: RunningPhase, edge: u64, step: PhaseStep) -> Option<F> {
     let distance = i128::from(phase.get().wrapping_sub(edge) as i64);
-    let step = i128::from(step.get());
+    let step = i128::from(magnitude(step));
     (-step <= distance && distance < step).then(|| F::from_design(distance as f64 / step as f64))
 }
 
@@ -79,6 +88,9 @@ pub(crate) fn at_count(count: u64) -> RunningPhase {
     RunningPhase::ZERO.wrapping_add(PhaseStep::new(count))
 }
 
+/// The phase counts in a cycle.
+const CYCLE: f64 = 18_446_744_073_709_551_616.0;
+
 /// The phase count of the half cycle.
 pub(crate) const HALF: u64 = 1 << 63;
 
@@ -89,7 +101,9 @@ pub(crate) const HALF: u64 = 1 << 63;
 /// being modulated, with [`new`](Self::new).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct OscillatorStep<F: Real> {
+    /// The advance, wrapping: a step backwards is a cycle less its size.
     pub(crate) step: PhaseStep,
+    /// The size of the advance in cycles, never negative.
     pub(crate) cycles: F,
 }
 
@@ -97,7 +111,8 @@ impl<F: Real> OscillatorStep<F> {
     /// Returns the step for `frequency` at `rate`.
     ///
     /// A frequency below 0 Hz, or NaN or infinite, stops the phase. A frequency above half the
-    /// sample rate (Nyquist) is limited to it.
+    /// sample rate (Nyquist) is limited to it. A frequency that may go through 0 Hz, as in linear
+    /// FM, takes [`signed`](Self::signed).
     ///
     /// ```
     /// use tutti_dsp_oscillator::OscillatorStep;
@@ -120,6 +135,52 @@ impl<F: Real> OscillatorStep<F> {
         Self {
             step: PhaseStep::from(cycles),
             cycles: F::from_unit(cycles),
+        }
+    }
+
+    /// Returns the step for a frequency with a sign at `rate`: below 0 Hz the phase runs
+    /// backwards, as linear FM through 0 Hz asks. A frequency beyond half the sample rate either
+    /// way is limited to it, and NaN or infinite stops the phase. From 0 Hz up it is
+    /// [`new`](Self::new).
+    ///
+    /// [`Oscillator`] and [`PulseOscillator`](crate::PulseOscillator) run either way. The
+    /// oscillators whose state is a history of the way there (hard sync, BLIT and minBLEP) run
+    /// forwards only, and a step backwards stops them.
+    ///
+    /// ```
+    /// use tutti_dsp_oscillator::{Oscillator, OscillatorStep, OscillatorWave};
+    /// use tutti_units::{Hz, SampleRate};
+    ///
+    /// let rate = SampleRate::HZ_48000;
+    /// let back = OscillatorStep::<f64>::signed(Hz::new(-12_000.0), rate);
+    /// let mut sine = Oscillator::new(OscillatorWave::Sine);
+    /// assert_eq!(sine.tick(back), 0.0);
+    /// // A quarter cycle before the start: the trough.
+    /// assert!((sine.tick(back) + 1.0).abs() < 1e-12);
+    /// ```
+    #[inline]
+    #[must_use]
+    pub fn signed(frequency: Hz, rate: SampleRate) -> Self {
+        let cycles =
+            PhaseIncrement::from_frequency(Hz::finite(frequency.get()).unwrap_or(Hz::ZERO), rate)
+                .clamp(-PhaseIncrement::NYQUIST, PhaseIncrement::NYQUIST);
+        Self {
+            step: PhaseStep::from(cycles),
+            cycles: F::from_design(cycles.get().abs()),
+        }
+    }
+
+    /// This step, or a stopped one for a step backwards: what an oscillator that runs forwards
+    /// only takes.
+    #[inline]
+    pub(crate) fn forward(self) -> Self {
+        if self.step.get() > HALF {
+            Self {
+                step: PhaseStep::ZERO,
+                cycles: F::ZERO,
+            }
+        } else {
+            self
         }
     }
 }
@@ -166,6 +227,9 @@ impl<F: Real> OscillatorStep<F> {
 pub struct Oscillator {
     wave: OscillatorWave,
     phase: RunningPhase,
+    /// The offset of the last [`tick_modulated`](Self::tick_modulated), which the next one takes
+    /// its speed from.
+    offset: Option<PhaseStep>,
 }
 
 impl Oscillator {
@@ -175,6 +239,7 @@ impl Oscillator {
         Self {
             wave,
             phase: RunningPhase::ZERO,
+            offset: None,
         }
     }
 
@@ -185,6 +250,7 @@ impl Oscillator {
         Self {
             wave,
             phase: RunningPhase::at(phase),
+            offset: None,
         }
     }
 
@@ -194,9 +260,11 @@ impl Oscillator {
         self.wave
     }
 
-    /// Sets the phase back to 0.
+    /// Sets the phase back to 0 and forgets the offset of the last
+    /// [`tick_modulated`](Self::tick_modulated).
     pub fn restart(&mut self) {
         self.phase = RunningPhase::ZERO;
+        self.offset = None;
     }
 
     /// Returns the next sample and advances the phase by `step`.
@@ -210,6 +278,46 @@ impl Oscillator {
         let phase = self.phase;
         let y = corrected(self.wave, phase, step);
         self.phase = phase.wrapping_add(step.step);
+        y
+    }
+
+    /// Returns the sample at the phase plus `offset` cycles and advances the phase by `step`:
+    /// phase modulation, with `offset` the modulator's value times the index over `2π`. The offset
+    /// moves what is read and never the phase, so an offset back at 0 is back on the carrier. Any
+    /// size and sign of offset is taken modulo a cycle; NaN or infinite reads as 0.
+    ///
+    /// The corrections of a saw, square or triangle are as wide as the way the read phase has
+    /// moved since the last call: `step` plus the change of the offset, taken modulo a cycle to
+    /// the nearer side. The first call after [`new`](Self::new) or [`restart`](Self::restart)
+    /// takes `step` alone. A sine has no edge and is exact.
+    ///
+    /// ```
+    /// use tutti_dsp_oscillator::{Oscillator, OscillatorStep, OscillatorWave};
+    /// use tutti_units::{Hz, PhaseIncrement, SampleRate};
+    ///
+    /// let step = OscillatorStep::<f64>::new(Hz::ZERO, SampleRate::HZ_48000);
+    /// let mut sine = Oscillator::new(OscillatorWave::Sine);
+    /// assert_eq!(sine.tick_modulated(step, PhaseIncrement::new(0.25)), 1.0);
+    /// assert_eq!(sine.tick_modulated(step, PhaseIncrement::new(-0.25)), -1.0);
+    /// ```
+    #[inline]
+    pub fn tick_modulated<F: Real>(
+        &mut self,
+        step: OscillatorStep<F>,
+        offset: PhaseIncrement,
+    ) -> F {
+        let offset = PhaseStep::from(offset);
+        let moved = offset
+            .get()
+            .wrapping_sub(self.offset.map_or(offset.get(), PhaseStep::get));
+        let velocity = PhaseStep::new(step.step.get().wrapping_add(moved));
+        let read = OscillatorStep {
+            step: velocity,
+            cycles: F::from_design(magnitude(velocity) as f64 / CYCLE),
+        };
+        let y = corrected(self.wave, self.phase.wrapping_add(offset), read);
+        self.phase = self.phase.wrapping_add(step.step);
+        self.offset = Some(offset);
         y
     }
 
