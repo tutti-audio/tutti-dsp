@@ -888,8 +888,8 @@ fn is_high<F: Real>(x: F, high: bool) -> bool {
 /// [`process`](Self::process) renders one level per frame from a gate and a trigger signal and an
 /// offset signal for each stage control ([`EnvelopeSignals`]). A control side that keeps the gate
 /// itself calls [`start`](Self::start), [`retrigger`](Self::retrigger) and
-/// [`release`](Self::release) and reads [`level`](Self::level) between calls of
-/// [`advance`](Self::advance).
+/// [`release`](Self::release) (and [`recapture`](Self::recapture), for a damper pedal) and reads
+/// [`level`](Self::level) between calls of [`advance`](Self::advance).
 ///
 /// # A design that changes while a stage runs
 ///
@@ -960,6 +960,38 @@ impl Envelope {
     /// Releases from the current level. An idle envelope stays idle.
     pub fn release(&mut self) {
         self.enter(EnvelopeStage::Release, self.level());
+    }
+
+    /// Takes a releasing envelope back to its decay and sustain, as a damper pedal pressed after
+    /// the key is up catches a piano's string (General MIDI 2, section 3.3.7).
+    ///
+    /// It acts only in the [release](EnvelopeStage::Release) and only while the level is above the
+    /// sustain level. The envelope then decays from the level it is at, at the decay's curve and
+    /// [pace](EnvelopePace), and holds at the sustain level; the level does not jump. Where a
+    /// decibel decay ends above the sustain level (its floor) and the level is at or below that
+    /// floor, there is no decay left to run, and the level moves to the sustain level over 5 ms.
+    ///
+    /// Otherwise it does nothing. A release at or below the sustain level falls on: the section
+    /// says to ignore the pedal there, so an organ's note, released from its sustain, is not
+    /// caught, and a piano's, whose sustain level is zero, is. In the delay, attack, hold, decay
+    /// or sustain the note has not been released, and the section leaves a sounding note as it
+    /// is; an idle envelope's level, zero, is not above any sustain level.
+    ///
+    /// The caught note sustains until [`release`](Self::release) releases it again, from the level
+    /// it is then at. It reads the gate of [`process`](Self::process) as before: a gate already
+    /// low gives no further release edge. A limit set by [`release_within`](Self::release_within)
+    /// still holds for that release. Which notes the pedal reaches (not a rhythm channel's) is
+    /// the caller's. Allocates nothing.
+    pub fn recapture(&mut self) {
+        let level = self.level().get();
+        if self.leg.stage() != EnvelopeStage::Release || level <= self.design.sustain {
+            return;
+        }
+        if level <= self.design.decay_end() {
+            self.glide_to_sustain();
+        } else {
+            self.begin(self.design.moving_leg(EnvelopeStage::Decay, level), 0.0);
+        }
     }
 
     /// Releases within `time` at the longest: the release to come, or the one running, is

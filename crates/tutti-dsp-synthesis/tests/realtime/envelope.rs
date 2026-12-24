@@ -68,6 +68,8 @@ fn an_envelope_runs_its_stages_without_allocating() {
                 std::hint::black_box(envelope.level());
             }
             envelope.release();
+            envelope.recapture();
+            envelope.release();
             envelope.release_within(Seconds::new(0.001));
             envelope.advance(Samples::new(500));
             envelope.retrigger();

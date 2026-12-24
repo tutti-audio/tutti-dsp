@@ -1543,3 +1543,123 @@ fn a_release_from_within_a_shaped_decay_follows_the_same_curve() {
     }
     assert!(envelope.is_idle());
 }
+
+/// Attack 480, decay 960, release 1440 frames; sustain a quarter; straight lines at the full-scale
+/// pace.
+fn damped(sustain: f64) -> EnvelopeStages {
+    EnvelopeStages::new(secs(480.0), secs(960.0), normalized(sustain), secs(1440.0))
+}
+
+/// An envelope released as its attack ends, `into` frames on: the level is `1 - into / 1440`.
+fn releasing(stages: &EnvelopeStages, into: usize) -> Envelope {
+    let mut envelope = runner(stages);
+    envelope.advance(frames(480));
+    envelope.release();
+    envelope.advance(frames(into));
+    envelope
+}
+
+fn assert_level(envelope: &Envelope, want: f64, at: &str) {
+    let got = envelope.level().get();
+    assert!((got - want).abs() < 1e-12, "{at}: {got}, not {want}");
+}
+
+/// Recaptured above the sustain level, the envelope decays from the level it is at, a 960th a
+/// frame, to the sustain level and stays; a release then falls from there. A piano's sustain of
+/// zero is caught from any level.
+#[test]
+fn a_recapture_above_the_sustain_level_decays_to_it() {
+    for sustain in [0.25, 0.0] {
+        let mut envelope = releasing(&damped(sustain), 360);
+        let level = 0.75;
+        assert_level(&envelope, level, "releasing");
+        envelope.recapture();
+        assert_eq!(envelope.stage(), EnvelopeStage::Decay);
+        assert_level(&envelope, level, "continuous");
+        envelope.advance(frames(96));
+        assert_level(&envelope, level - 96.0 / 960.0, "decaying");
+        let left = ceil((level - 0.1 - sustain) * 960.0);
+        assert_eq!(frame_of(&mut envelope, EnvelopeStage::Sustain), left);
+        envelope.advance(frames(10_000));
+        assert_level(&envelope, sustain, "sustaining");
+
+        envelope.release();
+        envelope.advance(frames(96));
+        assert_level(
+            &envelope,
+            (sustain - 96.0 / 1440.0).max(0.0),
+            "released again",
+        );
+    }
+}
+
+/// At the stage pace the recaptured decay takes the whole decay time from where it starts.
+#[test]
+fn a_recaptured_decay_keeps_its_pace() {
+    let mut envelope = releasing(&damped(0.25).with_decay_pace(EnvelopePace::Stage), 360);
+    envelope.recapture();
+    envelope.advance(frames(480));
+    assert_level(&envelope, 0.5, "half way");
+    assert_eq!(frame_of(&mut envelope, EnvelopeStage::Sustain), 480);
+}
+
+/// A recapture changes nothing at or below the sustain level, from an organ's released sustain,
+/// in a stage before the release, or idle.
+#[test]
+fn a_recapture_is_ignored_where_nothing_is_to_catch() {
+    let unchanged = |mut envelope: Envelope, at: &str| {
+        let mut other = envelope.clone();
+        envelope.recapture();
+        for n in 0..3_000 {
+            assert_eq!(envelope.stage(), other.stage(), "{at}, frame {n}");
+            assert_eq!(envelope.level(), other.level(), "{at}, frame {n}");
+            envelope.advance(frames(1));
+            other.advance(frames(1));
+        }
+    };
+    // Released, below the sustain level.
+    unchanged(releasing(&damped(0.25), 1_200), "below");
+    // An organ: released from its sustain, then at that level and under it.
+    for into in [0, 100] {
+        let mut organ = runner(&damped(0.8));
+        organ.advance(frames(2_000));
+        organ.release();
+        organ.advance(frames(into));
+        unchanged(organ, "organ");
+    }
+    for (frames_in, stage) in [
+        (100, EnvelopeStage::Delay),
+        (300, EnvelopeStage::Attack),
+        (800, EnvelopeStage::Hold),
+        (1_200, EnvelopeStage::Decay),
+        (3_000, EnvelopeStage::Sustain),
+    ] {
+        let mut envelope = runner(&stages());
+        envelope.advance(frames(frames_in));
+        assert_eq!(envelope.stage(), stage);
+        unchanged(envelope, "not released");
+    }
+    let mut idle = releasing(&damped(0.0), 2_000);
+    assert!(idle.is_idle());
+    idle.recapture();
+    assert!(idle.is_idle());
+}
+
+/// A decibel decay ends at its floor, here 12 dB down, above the sustain level. A release caught
+/// between the two has no decay left to fall along, and glides down to the sustain level over 5 ms
+/// without rising to the floor.
+#[test]
+fn a_recapture_under_a_decay_floor_glides_to_the_sustain_level() {
+    let mut envelope = releasing(&damped(0.1).with_decay_curve(db_linear(12.0)), 1_200);
+    let level = 1.0 - 1_200.0 / 1_440.0;
+    let floor = Db::new(-12.0).to_amplitude().get();
+    assert!(level > 0.1 && level < floor);
+    assert_level(&envelope, level, "releasing");
+    envelope.recapture();
+    assert_level(&envelope, level, "continuous");
+    envelope.advance(frames(120));
+    assert_level(&envelope, (level + 0.1) / 2.0, "half way");
+    envelope.advance(frames(120));
+    assert_level(&envelope, 0.1, "sustaining");
+    assert_eq!(envelope.stage(), EnvelopeStage::Sustain);
+}
