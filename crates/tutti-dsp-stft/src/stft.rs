@@ -181,7 +181,7 @@ pub struct Stft<F: Float + FftFloat> {
     scratch: Vec<Complex<F>>,
     /// One frame in the time domain.
     frame: Vec<F>,
-    /// One spectrum per channel: the frames of the grid are the channels.
+    /// One spectrum per channel of the wider side: the frames of the grid are the channels.
     spectra: Grid<Complex<F>, Bin>,
     /// The input, one ring per channel, indexed by timeline sample modulo its length.
     input: Vec<Vec<F>>,
@@ -205,6 +205,7 @@ impl<F: Float + FftFloat> fmt::Debug for Stft<F> {
         f.debug_struct("Stft")
             .field("geometry", &self.geometry)
             .field("channels", &self.input.len())
+            .field("outputs", &self.sum.len())
             .finish_non_exhaustive()
     }
 }
@@ -217,7 +218,23 @@ impl<F: Float + FftFloat> Stft<F> {
     /// size and wherever it falls on the hop.
     #[must_use]
     pub fn new(width: ChannelCount, geometry: ColaGeometry) -> Self {
-        Self::with_finished_len(width, geometry, geometry.hop().get(), 0)
+        Self::with_outputs(width, width, geometry)
+    }
+
+    /// A transform that reads `inputs` channels and writes `outputs` on `geometry`, so a hook can
+    /// make several signals from one analysis of its input, or one from several.
+    ///
+    /// The hook's `spectra` has one row per channel of the wider side. The first `inputs` rows
+    /// hold the input's spectra and those past them are zero, and the first `outputs` rows are
+    /// what the inverse transform makes the output from. With `inputs` equal to `outputs` this is
+    /// [`new`](Self::new).
+    #[must_use]
+    pub fn with_outputs(
+        inputs: ChannelCount,
+        outputs: ChannelCount,
+        geometry: ColaGeometry,
+    ) -> Self {
+        Self::build(inputs, outputs, geometry, geometry.hop().get(), 0)
     }
 
     /// A transform whose finished-output ring holds `finished_len` frames (rounded up to a power
@@ -228,10 +245,20 @@ impl<F: Float + FftFloat> Stft<F> {
         finished_len: usize,
         lead: usize,
     ) -> Self {
+        Self::build(width, width, geometry, finished_len, lead)
+    }
+
+    fn build(
+        inputs: ChannelCount,
+        outputs: ChannelCount,
+        geometry: ColaGeometry,
+        finished_len: usize,
+        lead: usize,
+    ) -> Self {
         let cola = geometry;
         let geometry = geometry.geometry();
         let (length, hop) = (geometry.length().get(), geometry.hop().get());
-        let width = width.count();
+        let (inputs, outputs) = (inputs.count(), outputs.count());
         let mut planner = RealFftPlanner::<F>::new();
         let forward = planner.plan_fft_forward(length);
         let inverse = planner.plan_fft_inverse(length);
@@ -256,14 +283,14 @@ impl<F: Float + FftFloat> Stft<F> {
             inverse,
             scratch,
             frame: vec![F::ZERO; length],
-            spectra: Grid::filled(zero, FrameCount::new(width), geometry.bins()),
+            spectra: Grid::filled(zero, FrameCount::new(inputs.max(outputs)), geometry.bins()),
             input: vec![
                 vec![F::ZERO; (3 * length + 2 * hop + 8 + lead).next_power_of_two()];
-                width
+                inputs
             ],
-            sum: vec![vec![F::ZERO; length.next_power_of_two()]; width],
+            sum: vec![vec![F::ZERO; length.next_power_of_two()]; outputs],
             energy: vec![F::ZERO; length.next_power_of_two()],
-            finished: vec![vec![F::ZERO; finished_len.max(hop).next_power_of_two()]; width],
+            finished: vec![vec![F::ZERO; finished_len.max(hop).next_power_of_two()]; outputs],
             energy_floor: F::from_design(1e-3 * full),
             window,
             lead,
@@ -403,7 +430,7 @@ impl<F: Float + FftFloat> Stft<F> {
     /// Reads `input`, writes `output`, and calls `hook(frame, spectra)` once for every analysis
     /// frame, between the forward and the inverse transform, as far as the input reaches.
     /// `frame` counts the frames since the last [`reset`](Self::reset); `spectra` has one row per
-    /// channel, and the edits the hook makes to it are what the inverse transform sees.
+    /// channel ([`with_outputs`](Self::with_outputs) says which when the two sides differ), and the edits the hook makes to it are what the inverse transform sees.
     ///
     /// Frames are taken from `input` as the output needs them; what the output does not need is
     /// kept up to the ring's room (about three windows) and counted in
@@ -419,8 +446,9 @@ impl<F: Float + FftFloat> Stft<F> {
     ///
     /// # Errors
     ///
-    /// [`BlockMismatch::Input`] or [`BlockMismatch::Output`] when `input` or `output` is not
-    /// [`width`](Self::width) channels. Nothing is processed then.
+    /// [`BlockMismatch::Input`] when `input` is not [`width`](Self::width) channels and
+    /// [`BlockMismatch::Output`] when `output` is not [`output_width`](Self::output_width).
+    /// Nothing is processed then.
     pub fn process<H>(
         &mut self,
         input: Planes<'_, F>,
@@ -478,7 +506,7 @@ impl<F: Float + FftFloat> Stft<F> {
             self.read_out(output, produced, n);
             produced += n;
         }
-        let width = self.input.len();
+        let width = self.sum.len();
         for c in 0..output.channels().count() {
             let silent = if c < width { produced } else { 0 };
             output.plane_mut(c)[silent..].fill(F::ZERO);
@@ -584,7 +612,7 @@ impl<F: Float + FftFloat> Stft<F> {
     ///
     /// # Errors
     ///
-    /// [`BlockMismatch::Output`] when `output` is not [`width`](Self::width) channels. Nothing is
+    /// [`BlockMismatch::Output`] when `output` is not [`output_width`](Self::output_width) channels. Nothing is
     /// processed then.
     pub fn finish<H>(
         &mut self,
@@ -711,6 +739,8 @@ impl<F: Float + FftFloat> Stft<F> {
                 spectrum.fill(Complex::new(F::ZERO, F::ZERO));
             }
         }
+        // The rows past the input's were left as the last inverse transform used them.
+        self.spectra.as_mut_slice()[self.input.len() * bins..].fill(Complex::new(F::ZERO, F::ZERO));
         hook(
             FrameContext {
                 index: FrameIndex::new(self.cursor.frames),
@@ -734,11 +764,11 @@ impl<F: Float + FftFloat> Stft<F> {
         let bins = self.geometry.bins().get();
         let norm = F::from_design(1.0 / length as f64);
         let mask = self.energy.len() - 1;
-        for (c, spectrum) in self
+        for (spectrum, sum) in self
             .spectra
             .as_mut_slice()
             .chunks_exact_mut(bins)
-            .enumerate()
+            .zip(&mut self.sum)
         {
             // A real signal's DC and Nyquist bins are real: a hook may leave them complex, and
             // the inverse takes their real part.
@@ -754,7 +784,7 @@ impl<F: Float + FftFloat> Stft<F> {
                 self.frame.fill(F::ZERO);
             }
             for (i, (&x, &w)) in self.frame.iter().zip(&self.window).enumerate() {
-                self.sum[c][(self.cursor.finished + i) & mask] += x * norm * w;
+                sum[(self.cursor.finished + i) & mask] += x * norm * w;
             }
         }
         for (i, &w) in self.window.iter().enumerate() {
@@ -862,10 +892,17 @@ impl<F: Float + FftFloat> Stft<F> {
         self.input[0].len() - self.cursor.fed.saturating_sub(next)
     }
 
-    /// The channels of every block this stream takes and writes.
+    /// The channels of every block this stream takes, and writes unless it was built by
+    /// [`with_outputs`](Self::with_outputs).
     #[must_use]
     pub fn width(&self) -> ChannelCount {
         ChannelCount::clamped(self.input.len())
+    }
+
+    /// The channels of every block this stream writes.
+    #[must_use]
+    pub fn output_width(&self) -> ChannelCount {
+        ChannelCount::clamped(self.sum.len())
     }
 
     /// Refuses a block read of other channels than the stream's.
@@ -882,9 +919,9 @@ impl<F: Float + FftFloat> Stft<F> {
     /// Refuses a block written of other channels than the stream's.
     pub(crate) fn check_output(&self, output: &PlanesMut<'_, F>) -> Result<(), BlockMismatch> {
         match output.channels() {
-            found if found == self.width() => Ok(()),
+            found if found == self.output_width() => Ok(()),
             found => Err(BlockMismatch::Output {
-                expected: self.width(),
+                expected: self.output_width(),
                 found,
             }),
         }

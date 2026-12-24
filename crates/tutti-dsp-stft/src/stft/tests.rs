@@ -488,3 +488,83 @@ fn the_frames_of_a_stretched_stream_reach_the_vocoders_tail() {
         }
     }
 }
+
+/// One analysed channel makes two outputs: the input as it is, and a second row the hook fills
+/// from the first. The rows past the input's are zero when the hook gets them, every frame.
+#[test]
+fn a_hook_makes_two_outputs_from_one_input() {
+    let (length, hop) = (256, 64);
+    let input = noise(4_096, 17);
+    let mut stft = Stft::<f64>::with_outputs(
+        ChannelCount::MONO,
+        ChannelCount::STEREO,
+        cola(length, hop, CosineWindow::HANN),
+    );
+    assert_eq!(
+        (stft.width(), stft.output_width()),
+        (ChannelCount::MONO, ChannelCount::STEREO)
+    );
+    let mut output = vec![0.0; 2 * input.len()];
+    stft.process(
+        Planes::mono(&input),
+        PlanesMut::new(&mut output, ChannelCount::STEREO).unwrap(),
+        |_, mut spectra| {
+            let bins = spectra.columns().get();
+            let (first, second) = spectra.as_mut_slice().split_at_mut(bins);
+            assert!(second.iter().all(|c| c.re == 0.0 && c.im == 0.0));
+            for (to, from) in second.iter_mut().zip(first) {
+                *to = Complex::new(0.5 * from.re, 0.5 * from.im);
+            }
+        },
+    )
+    .unwrap();
+    let (first, second) = output.split_at(input.len());
+    for n in length..input.len() {
+        assert!((first[n] - input[n - length]).abs() <= 1e-10, "frame {n}");
+        assert!(
+            (second[n] - 0.5 * input[n - length]).abs() <= 1e-10,
+            "frame {n}"
+        );
+    }
+    assert_eq!(
+        stft.process(
+            Planes::mono(&input),
+            PlanesMut::mono(&mut output[..input.len()]),
+            |_, _| {},
+        ),
+        Err(BlockMismatch::Output {
+            expected: ChannelCount::STEREO,
+            found: ChannelCount::MONO,
+        })
+    );
+}
+
+/// Two analysed channels make one output, from the rows the hook leaves in the first.
+#[test]
+fn a_hook_makes_one_output_from_two_inputs() {
+    let (length, hop) = (256, 64);
+    let input = noise(2 * 4_096, 19);
+    let mut stft = Stft::<f64>::with_outputs(
+        ChannelCount::STEREO,
+        ChannelCount::MONO,
+        cola(length, hop, CosineWindow::HANN),
+    );
+    let mut output = vec![0.0; 4_096];
+    stft.process(
+        Planes::new(&input, ChannelCount::STEREO).unwrap(),
+        PlanesMut::mono(&mut output),
+        |_, mut spectra| {
+            let bins = spectra.columns().get();
+            let (first, second) = spectra.as_mut_slice().split_at_mut(bins);
+            for (to, from) in first.iter_mut().zip(second) {
+                *to = Complex::new(to.re + from.re, to.im + from.im);
+            }
+        },
+    )
+    .unwrap();
+    let (left, right) = input.split_at(4_096);
+    for n in length..4_096 {
+        let want = left[n - length] + right[n - length];
+        assert!((output[n] - want).abs() <= 1e-10, "frame {n}");
+    }
+}
