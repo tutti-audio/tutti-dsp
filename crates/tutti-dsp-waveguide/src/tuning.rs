@@ -320,6 +320,11 @@ impl<F: Real> Interpolator<F> {
         chain.push(Stage::One(section, a * before))
     }
 
+    /// The input `age` frames before the last, 0 or 1.
+    pub(crate) fn past(&self, age: usize) -> F {
+        self.past[age]
+    }
+
     pub(crate) fn reset(&mut self) {
         self.past = [F::ZERO; 2];
     }

@@ -1,4 +1,4 @@
-use tutti_units::{Db, Hz, Real, SampleRate, Samples, Tail, Unit};
+use tutti_units::{Amplitude, Db, Hz, Real, SampleRate, Samples, Tail, Unit};
 
 use crate::conical_bore::{ApexRatio, ConeControls, ConicalBore, RadiationLoss};
 use crate::tuning::{HighestPitch, LowestPitch};
@@ -275,7 +275,7 @@ impl Default for DoubleReedControls {
 /// ```
 #[derive(Clone, Debug)]
 pub struct DoubleReed<F: Real> {
-    bore: ConicalBore<F>,
+    pub(crate) bore: ConicalBore<F>,
     reed: DoubleReedFlow,
     /// Whether the mouth pressure of the last frame was not 0.
     blowing: bool,
@@ -325,6 +325,23 @@ impl<F: Real> DoubleReed<F> {
             Tail::Unknown
         } else {
             self.bore.tail(floor)
+        }
+    }
+
+    /// Returns how long the sound the reed holds now rings while it is not blown, until nothing it
+    /// can still output is above `level`, an absolute linear amplitude of the output (1.0 is
+    /// the output value 1, whatever was put in): its bore's
+    /// [`tail_now`](ConicalBore::tail_now), since with no mouth pressure the reed's flow is never
+    /// against the pressure across it. [`Tail::Unknown`] while blown.
+    ///
+    /// `level` is not the `floor` of [`tail`](Self::tail), which is in decibels under the peak of
+    /// the input: their types keep the two apart.
+    #[must_use]
+    pub fn tail_now(&self, level: Amplitude) -> Tail {
+        if self.blowing {
+            Tail::Unknown
+        } else {
+            self.bore.tail_now(level)
         }
     }
 

@@ -5,11 +5,14 @@ use tutti_buffers::Float;
 use tutti_dsp_delay_line::{DelayLine, InterpolationMode};
 use tutti_dsp_fir::OversamplingFactor;
 use tutti_dsp_section::{FirstOrder, FirstOrderState, Svf, SvfCoefficients, SvfState, negligible};
-use tutti_units::{Db, Hz, Latency, Q, ReadPosition, Real, SampleRate, Samples, Tail, Unit};
+use tutti_units::{
+    Amplitude, Db, Hz, Latency, Q, ReadPosition, Real, SampleRate, Samples, Tail, Unit,
+};
 
 use crate::clarinet::{ReflectionPole, pole_phase_delay};
 use crate::decimator::Decimator;
 use crate::loop_bound::{largest_circle, shortest_tail};
+use crate::stored::{self, Chain, Read, Section, Stage, Stored};
 use crate::tuning::{HighestPitch, Interpolator, LowestPitch, linear_weight, period};
 
 /// The damping of the lips, the reciprocal `1 / Q` of the quality factor of their resonance: from
@@ -372,6 +375,8 @@ pub struct Brass<F: Float> {
     blowing: bool,
     /// The floor and the answer of the last [`tail`](Self::tail), for the bore as it is.
     tail: Cell<Option<(Db, Tail)>>,
+    /// The circle of the stored-energy figure.
+    circle: Cell<Option<f64>>,
 }
 
 /// The shortest period of the highest note, in frames of the loop, that [`Brass::new`] takes: just
@@ -460,6 +465,7 @@ impl<F: Float> Brass<F> {
             },
             blowing: false,
             tail: Cell::new(None),
+            circle: Cell::new(None),
         };
         brass.retarget(&BrassControls::DEFAULT);
         brass
@@ -545,6 +551,7 @@ impl<F: Float> Brass<F> {
             block: pole,
         };
         self.tail.set(None);
+        self.circle.set(None);
     }
 
     /// Returns [`Tail::Unknown`] while the instrument is blown (the last frame's mouth pressure was
@@ -591,6 +598,90 @@ impl<F: Float> Brass<F> {
         let tail = self.decimator.as_ref().map_or(tail, |d| d.tail(tail));
         self.tail.set(Some((floor, tail)));
         tail
+    }
+
+    /// Returns how long the sound the instrument holds now rings while it is not blown, until
+    /// nothing it can still output is above `level`, an absolute linear amplitude of the output (1.0 is
+    /// the output value 1, whatever was put in).
+    /// [`tail`](Self::tail) is the longest ring after any blow; this is the one of the bore as it
+    /// is, [`Tail::None`] once it can no longer reach `level`. Never shorter than the true
+    /// ring-out. [`Tail::Unknown`] while blown.
+    ///
+    /// With no mouth pressure the lips' flow is `lambda` of the pressure across them for some
+    /// `lambda` from 0 to 1, whatever the lips do, so the mouthpiece gives back `1 - 2 lambda` of
+    /// the wave: a gain that changes and is never above 1. The rest of the loop is linear, and the
+    /// figure takes the frames in the bore, the interpolator and the two filters, with the weighted
+    /// energy of the `stored` module's proof. Above a factor of 1 it adds the frames the
+    /// half-bands hold. It reads every stored frame once, a period, so ask it once a block.
+    ///
+    /// `level` is not the `floor` of [`tail`](Self::tail), which is in decibels under the peak of
+    /// the input: their types keep the two apart.
+    #[must_use]
+    pub fn tail_now(&self, level: Amplitude) -> Tail {
+        if self.blowing {
+            return Tail::Unknown;
+        }
+        let level_of_loop = self
+            .decimator
+            .as_ref()
+            .map_or(level, |d| d.level_of_loop(level));
+        let tail = self.stored().tail(level_of_loop);
+        self.decimator
+            .as_ref()
+            .map_or(tail, |d| d.drained_tail(tail))
+    }
+
+    /// What the loop holds, for [`tail_now`](Self::tail_now).
+    pub(crate) fn stored(&self) -> Stored {
+        let mut chain = Chain::new();
+        let whole = self.bound.whole;
+        let bore = chain.push(Stage::Line {
+            line: &self.bore,
+            from: 0,
+            len: whole,
+        });
+        let interpolator = self.interpolator.stages(&mut chain);
+        let reflect = chain.push(Stage::One(
+            Section::of(&self.reflect),
+            self.reflect_state.get().into(),
+        ));
+        // The blocker `y = g (x - x') + c y'`, whose state is `c y' - g x'`.
+        let (g, c): (f64, f64) = (self.gain.into(), self.pole.into());
+        let section = Section {
+            a: c,
+            b: g * (c - 1.0),
+            d: g,
+        };
+        let state = c * Into::<f64>::into(self.blocked) - g * Into::<f64>::into(self.last);
+        chain.push(Stage::One(section, state));
+        chain.push(Stage::Gain(BORE_GAIN));
+        // The output is `(1 - d) x - v` for the reflection filter, `x` the interpolated wave.
+        let radiate: f64 = self.radiate.into();
+        let through = (1.0 - Into::<f64>::into(self.reflect.b0)) * radiate;
+        let a: f64 = self.interpolator.weight.into();
+        chain.read(
+            0,
+            Read::Word {
+                stage: bore,
+                age: whole - 1,
+            },
+            through * (1.0 - a),
+        );
+        chain.read(
+            1,
+            Read::State {
+                stage: interpolator,
+            },
+            through,
+        );
+        chain.read(2, Read::State { stage: reflect }, radiate);
+        let chains = [chain];
+        let s = self.circle.get().unwrap_or_else(|| {
+            let s = stored::circle(&chains, 0.0);
+            self.circle.set(Some(s));
+            s
+        });
+        stored::bound(&chains, s, 0.0, 1.0)
     }
 
     /// Whether every state the next frame reads is exactly 0: the bore, the interpolator, the bell

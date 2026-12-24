@@ -1,4 +1,5 @@
-//! The bound on a ring-out from the energy a loop stores now, which each `tail_now` states.
+//! The bound on a ring-out from the energy a loop stores now, which every `tail_now` of this crate
+//! states. A clarinet and a conical bore, whose reeds are not linear, add proofs of their own.
 //!
 //! Once nothing drives an instrument, what it can still give is what its state holds. A loop here is
 //! a chain of stages, each taking what the one before gives: stored frames of a delay line, first

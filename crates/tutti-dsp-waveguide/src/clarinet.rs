@@ -4,10 +4,11 @@ use core::num::NonZeroUsize;
 use tutti_dsp_delay_line::{AllPassFilter, AllPassForm, DelayLine, InterpolationMode};
 use tutti_dsp_section::{FirstOrder, FirstOrderState};
 use tutti_units::{
-    AllPassCoefficient, Db, Hz, ReadPosition, Real, SampleRate, Samples, Tail, Unit,
+    AllPassCoefficient, Amplitude, Db, Hz, ReadPosition, Real, SampleRate, Samples, Tail, Unit,
 };
 
-use crate::shut_bore::ShutBore;
+use crate::shut_bore::{ShutBore, StateCircle};
+use crate::stored::{self, Chain, Read, Section, Stage, Stored};
 use crate::tuning::{LowestPitch, StringTuning, period};
 
 /// The corner `hc` of a [`ReedTable`]: the smallest pressure difference at which the reed is shut,
@@ -246,6 +247,8 @@ pub struct Clarinet<F> {
     blowing: bool,
     /// The floor and the answer of the last [`tail`](Self::tail), for the bore as it is.
     tail: Cell<Option<(Db, Tail)>>,
+    /// The circle of the figure from the state.
+    circle: Cell<Option<Option<StateCircle>>>,
 }
 
 impl<F: Real> Clarinet<F> {
@@ -281,6 +284,7 @@ impl<F: Real> Clarinet<F> {
             },
             blowing: false,
             tail: Cell::new(None),
+            circle: Cell::new(None),
         };
         clarinet.retarget(&ClarinetControls::DEFAULT);
         clarinet
@@ -323,6 +327,7 @@ impl<F: Real> Clarinet<F> {
             pole: -a,
         };
         self.tail.set(None);
+        self.circle.set(None);
     }
 
     /// Returns [`Tail::Unknown`] while the clarinet is blown (the last frame's mouth pressure was not
@@ -368,6 +373,99 @@ impl<F: Real> Clarinet<F> {
         let tail = self.bound.tail(floor);
         self.tail.set(Some((floor, tail)));
         tail
+    }
+
+    /// Returns how long the sound the clarinet holds now rings while it is not blown, until
+    /// nothing it can still output is above `level`, an absolute linear amplitude of the output (1.0 is
+    /// the output value 1, whatever was put in).
+    /// [`tail`](Self::tail) is the longest ring after any blow of a mouth pressure of 1; this is
+    /// the one of the bore as it is, [`Tail::None`] once it can no longer reach `level`. Never
+    /// shorter than the true ring-out. [`Tail::Unknown`] while blown.
+    ///
+    /// With no mouth pressure the reed gives back at most the wave that reaches it, so the energy
+    /// of the frames in the bore, the all-pass and the reflection filter never grows, and the output
+    /// is never past what that energy allows: the reading is [`Tail::None`] from there. Until
+    /// then it is the circle criterion of the `shut_bore` module with the past taken from the same
+    /// state, which falls as slowly as [`tail`](Self::tail) does and so says a long time, however
+    /// soon the bore is in fact quiet. It reads every stored frame three times, so ask it once a
+    /// block.
+    ///
+    /// `level` is not the `floor` of [`tail`](Self::tail), which is in decibels under the peak of
+    /// the input: their types keep the two apart.
+    #[must_use]
+    pub fn tail_now(&self, level: Amplitude) -> Tail {
+        if self.blowing {
+            return Tail::Unknown;
+        }
+        self.stored().tail(level)
+    }
+
+    /// What the bore holds, for [`tail_now`](Self::tail_now): the figure of the `shut_bore` module
+    /// on its circle, and the energy bound on the unit circle, which holds for good.
+    pub(crate) fn stored(&self) -> Stored {
+        let circle = self.circle.get().unwrap_or_else(|| {
+            let circle = self.bound.state_circle();
+            self.circle.set(Some(circle));
+            circle
+        });
+        let g = self.tuning.coefficient().get();
+        let word: f64 = self
+            .allpass
+            .read(
+                ReadPosition::from_samples(Samples::new(0)),
+                InterpolationMode::Nearest,
+            )
+            .into();
+        let state = (1.0 - g * g) * word;
+        let reflect = Section::of(&self.reflect);
+        let v: f64 = self.reflect_state.get().into();
+        let len = self.tuning.whole().get();
+        // The chain of the trip from the line to a last filter and its state.
+        let trip = |last: Section, state_of_last: f64| {
+            let mut chain = Chain::new();
+            let line = chain.push(Stage::Line {
+                line: &self.line,
+                from: 0,
+                len,
+            });
+            let allpass = chain.push(Stage::One(Section::lattice(g), state));
+            let filter = chain.push(Stage::One(last, state_of_last));
+            (chain, line, allpass, filter)
+        };
+        // The output is `(1 - d) a - v` for the reflection filter, `a` the all-pass's output.
+        let through = 1.0 - reflect.d;
+        let (mut chain, line, allpass, filter) = trip(reflect, v);
+        chain.read(
+            0,
+            Read::Word {
+                stage: line,
+                age: len - 1,
+            },
+            -g * through,
+        );
+        chain.read(1, Read::State { stage: allpass }, through);
+        chain.read(2, Read::State { stage: filter }, 1.0);
+        let ever = stored::bound(&[chain], 1.0, 0.0, 1.0).most;
+        let Some(circle) = circle else {
+            return Stored {
+                most: f64::INFINITY,
+                circle: 1.0,
+                ever,
+            };
+        };
+        // `1 - H`, whose state is that of `H` with the sign turned.
+        let opposite = Section {
+            a: reflect.a,
+            b: -reflect.b,
+            d: through,
+        };
+        let storage = |last, v| stored::measure(&[trip(last, v).0], circle.s).0;
+        let (out, back) = (storage(opposite, -v), storage(reflect, v));
+        Stored {
+            most: <f64 as Real>::sqrt(out) + circle.out * <f64 as Real>::sqrt(back) / circle.margin,
+            circle: circle.s,
+            ever,
+        }
     }
 
     /// Whether every state the next frame reads is exactly 0: the bore, the tuning all-pass and the

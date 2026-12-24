@@ -64,6 +64,17 @@
 //! of frames: the loop's period moves in a straight line, and the loop is redesigned every 16
 //! frames, with its memory rebuilt from the line where the whole delay changes, so the output has
 //! no step larger than the string's own.
+//! Both of those are ceilings over every input. `tail_now(level)` is the figure of the sound an
+//! instrument holds now: how long it rings with nothing more put in, until it is under `level`. It
+//! is read from the energy of the lines and filters, so it is
+//! [`Tail::None`](tutti_units::Tail) once they can no longer reach the level, far sooner than the
+//! ceiling for most instruments. Its `level` is an absolute
+//! [`Amplitude`](tutti_units::Amplitude) of the output (1.0 is the output value 1, or 1 N for a
+//! struck string), where the `floor` of `tail` is a [`Db`](tutti_units::Db) under the input's peak.
+//! Like `tail` it is never short of the true ring-out, and `Tail::Unknown` while the instrument is
+//! blown, bowed with a moving bow, under a hammer or in a glide. It reads every stored frame, up to
+//! three times, so it is a figure to ask once a block.
+//!
 //! While a glide is on its way a string's `tail` is `Tail::Unknown`: the loop changes in time and the
 //! bound is for one that does not. From the frame the glide arrives it is the figure at the target.
 //! `advance` moves a glide on as running silent frames would, for a stretch skipped while `is_at_rest`.

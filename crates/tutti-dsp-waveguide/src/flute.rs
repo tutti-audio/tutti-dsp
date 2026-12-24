@@ -5,11 +5,12 @@ use tutti_dsp_delay_line::{DelayLine, InterpolationMode};
 use tutti_dsp_noise::{Noise, NoiseColour};
 use tutti_dsp_section::{FirstOrder, FirstOrderState};
 use tutti_units::{
-    Db, Hz, Normalized, ReadPosition, Real, SampleRate, SampleSpan, Samples, Tail, Unit,
+    Amplitude, Db, Hz, Normalized, ReadPosition, Real, SampleRate, SampleSpan, Samples, Tail, Unit,
 };
 
 use crate::clarinet::{ReflectionPole, pole_phase_delay};
 use crate::loop_bound::{largest_circle, shortest_tail};
+use crate::stored::{self, Chain, Read, Section, Stage, Stored};
 use crate::tuning::{Interpolator, LowestPitch, linear_weight, period};
 
 /// The delay of the air jet as a fraction of the period of the pitch: from 0.05 to 1.
@@ -230,6 +231,8 @@ pub struct Flute<F: Real> {
     blowing: bool,
     /// The floor and the answer of the last [`tail`](Self::tail), for the bore as it is.
     tail: Cell<Option<(Db, Tail)>>,
+    /// The circle of the stored-energy figure.
+    circle: Cell<Option<f64>>,
 }
 
 impl<F: Real> Flute<F> {
@@ -261,6 +264,7 @@ impl<F: Real> Flute<F> {
             },
             blowing: false,
             tail: Cell::new(None),
+            circle: Cell::new(None),
         };
         flute.retarget(&FluteControls::DEFAULT);
         flute
@@ -293,6 +297,7 @@ impl<F: Real> Flute<F> {
             noise: controls.noise.get(),
         };
         self.tail.set(None);
+        self.circle.set(None);
     }
 
     /// Returns [`Tail::Unknown`] while the flute is blown (the last frame's mouth pressure was not
@@ -331,6 +336,71 @@ impl<F: Real> Flute<F> {
         let tail = self.bound.tail(floor);
         self.tail.set(Some((floor, tail)));
         tail
+    }
+
+    /// Returns how long the sound the flute holds now rings while it is not blown, until nothing it
+    /// can still output is above `level`, an absolute linear amplitude of the output (1.0 is
+    /// the output value 1, whatever was put in). [`tail`](Self::tail)
+    /// is the longest ring after any blow; this is the one of the bore as it is, [`Tail::None`]
+    /// once it can no longer reach `level`. Never shorter than the true ring-out.
+    /// [`Tail::Unknown`] while blown.
+    ///
+    /// With no breath the jet is off and the loop is linear. The figure takes the frames in the
+    /// bore, the interpolator and the reflection filter, with the weighted energy of the `stored`
+    /// module's proof; the jet's line is written and not read. It reads every stored frame once, a
+    /// period, so ask it once a block.
+    ///
+    /// `level` is not the `floor` of [`tail`](Self::tail), which is in decibels under the peak of
+    /// the input: their types keep the two apart.
+    #[must_use]
+    pub fn tail_now(&self, level: Amplitude) -> Tail {
+        if self.blowing {
+            return Tail::Unknown;
+        }
+        self.stored().tail(level)
+    }
+
+    /// What the loop holds, for [`tail_now`](Self::tail_now).
+    pub(crate) fn stored(&self) -> Stored {
+        let mut chain = Chain::new();
+        let whole = self.bound.whole;
+        let bore = chain.push(Stage::Line {
+            line: &self.bore,
+            from: 0,
+            len: whole,
+        });
+        let interpolator = self.interpolator.stages(&mut chain);
+        let reflect = chain.push(Stage::One(
+            Section::of(&self.reflect),
+            self.reflect_state.get().into(),
+        ));
+        chain.push(Stage::Gain(BORE_GAIN));
+        // The output is `(1 - d) x - v` for the reflection filter, `x` the interpolated wave.
+        let through = 1.0 - Into::<f64>::into(self.reflect.b0);
+        let a: f64 = self.interpolator.weight.into();
+        chain.read(
+            0,
+            Read::Word {
+                stage: bore,
+                age: whole - 1,
+            },
+            through * (1.0 - a),
+        );
+        chain.read(
+            1,
+            Read::State {
+                stage: interpolator,
+            },
+            through,
+        );
+        chain.read(2, Read::State { stage: reflect }, 1.0);
+        let chains = [chain];
+        let s = self.circle.get().unwrap_or_else(|| {
+            let s = stored::circle(&chains, 0.0);
+            self.circle.set(Some(s));
+            s
+        });
+        stored::bound(&chains, s, 0.0, 1.0)
     }
 
     /// Whether every state the next frame reads is exactly 0: the bore, the jet, the interpolator

@@ -2,7 +2,7 @@
 //! Karplus-Strong string and a waveguide string at 220 Hz and 48 kHz, ringing on a noise burst, a
 //! bowed string at a steady bow and a brass at a steady blow (each at the sample rate and oversampled
 //! 2, 4 and 8 times), a clarinet at a steady blow, and a struck note of three strings ringing and
-//! struck once a block.
+//! struck once a block; and one `tail_now` of each instrument after a note.
 
 use std::hint::black_box;
 
@@ -10,11 +10,11 @@ use criterion::{Criterion, criterion_group, criterion_main};
 use tutti_buffers::Float;
 use tutti_dsp_fir::OversamplingFactor;
 use tutti_dsp_waveguide::{
-    BowedControls, BowedString, Brass, BrassControls, Clarinet, ClarinetControls, HammerControls,
-    HighestPitch, KarplusStrong, KarplusStrongControls, LowestPitch, StrikeSpeed, StringCount,
-    StruckString, WaveguideControls, WaveguideString,
+    BowedControls, BowedString, Brass, BrassControls, Clarinet, ClarinetControls, DoubleReed,
+    Flute, HammerControls, HighestPitch, KarplusStrong, KarplusStrongControls, LowestPitch,
+    StrikeSpeed, StringCount, StruckString, WaveguideControls, WaveguideString,
 };
-use tutti_units::{Hz, Normalized, SampleRate};
+use tutti_units::{Db, Hz, Normalized, SampleRate};
 
 const FRAMES: usize = 512;
 
@@ -116,9 +116,67 @@ fn bench_strings<F: Float>(c: &mut Criterion, name: &str) {
     group.finish();
 }
 
+/// One reading of the tail from the state, of each instrument ringing after a note, at the longest
+/// loop its controls here give: the cost a graph pays once a block.
+fn bench_tail_now(c: &mut Criterion) {
+    let rate = SampleRate::HZ_48000;
+    let lowest = LowestPitch::DEFAULT;
+    let highest = HighestPitch::new(Hz::new(1_000.0)).unwrap();
+    let level = Db::new(-60.0).to_amplitude();
+    let mut group = c.benchmark_group("tail_now_f64");
+
+    macro_rules! reading {
+        ($name:literal, $instrument:ident, $play:expr, $silence:expr) => {{
+            for _ in 0..4_800 {
+                $play;
+            }
+            $silence;
+            group.bench_function($name, |b| {
+                b.iter(|| black_box(&$instrument).tail_now(black_box(level)));
+            });
+        }};
+    }
+
+    let mut karplus = KarplusStrong::<f64>::new(lowest, rate);
+    reading!(
+        "karplus_strong",
+        karplus,
+        karplus.tick(0.5),
+        karplus.tick(0.0)
+    );
+    let mut string = WaveguideString::<f64>::new(lowest, rate);
+    reading!(
+        "waveguide_string",
+        string,
+        string.tick(0.01),
+        string.tick(0.0)
+    );
+    let mut bowed = BowedString::<f64>::new(lowest, highest, rate);
+    let force = Normalized::new(0.9).unwrap();
+    reading!(
+        "bowed_string",
+        bowed,
+        bowed.tick(0.2, force),
+        bowed.tick(0.0, force)
+    );
+    let mut clarinet = Clarinet::<f64>::new(lowest, rate);
+    reading!("clarinet", clarinet, clarinet.tick(0.6), clarinet.tick(0.0));
+    let mut flute = Flute::<f64>::new(lowest, rate);
+    reading!("flute", flute, flute.tick(0.6), flute.tick(0.0));
+    let mut brass = Brass::<f64>::new(lowest, highest, rate);
+    reading!("brass", brass, brass.tick(0.6), brass.tick(0.0));
+    let mut reed = DoubleReed::<f64>::new(lowest, highest, rate);
+    reading!("double_reed", reed, reed.tick(0.6), reed.tick(0.0));
+    let mut struck = StruckString::<f64>::new(lowest, highest, StringCount::Three, rate);
+    struck.strike(&HammerControls::DEFAULT, StrikeSpeed::new(2.0).unwrap());
+    reading!("struck_string_three", struck, struck.tick(), struck.tick());
+    group.finish();
+}
+
 fn benches(c: &mut Criterion) {
     bench_strings::<f32>(c, "f32");
     bench_strings::<f64>(c, "f64");
+    bench_tail_now(c);
 }
 
 criterion_group!(group, benches);

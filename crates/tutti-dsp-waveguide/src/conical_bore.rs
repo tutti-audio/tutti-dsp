@@ -3,10 +3,11 @@ use core::f64::consts::{PI, TAU};
 
 use tutti_dsp_delay_line::{DelayLine, InterpolationMode};
 use tutti_dsp_section::{FirstOrder, FirstOrderState, negligible};
-use tutti_units::{Db, Hz, ReadPosition, Real, SampleRate, Samples, Tail, Unit};
+use tutti_units::{Amplitude, Db, Hz, ReadPosition, Real, SampleRate, Samples, Tail, Unit};
 
 use crate::clarinet::pole_phase_delay;
 use crate::loop_bound::{largest_circle, shortest_tail};
+use crate::stored::Stored;
 use crate::tuning::{HighestPitch, Interpolator, LowestPitch, linear_weight};
 
 /// The apex ratio `b = x0 / (x0 + L)` of a truncated cone: the length `x0` of the missing apex over
@@ -204,6 +205,13 @@ impl ConeBound {
         asked + cells <= <f64 as Real>::ln(1.0 - d)
     }
 
+    /// The circle the figure of a bore's state is taken at, near the largest the bore decays on.
+    fn state_circle(&self) -> f64 {
+        let nearest = (1.0 / self.leak).min(1.0 / <f64 as Real>::sqrt(self.pole));
+        let reach = largest_circle(nearest, |s| self.decays_by(s));
+        1.0 + 0.999 * (reach - 1.0)
+    }
+
     /// The tail to `floor`, a ratio of the largest mouth pressure. The bound is this.
     ///
     /// **The state.** Write `h_j` for the wave that went into the line `j` frames ago, `y` for the
@@ -356,6 +364,8 @@ pub struct ConicalBore<F: Real> {
     bound: ConeBound,
     /// The floor and the answer of the last [`tail`](Self::tail), for the bore as it is.
     tail: Cell<Option<(Db, Tail)>>,
+    /// The circle of the figure from the state.
+    circle: Cell<Option<f64>>,
 }
 
 impl<F: Real> ConicalBore<F> {
@@ -392,6 +402,7 @@ impl<F: Real> ConicalBore<F> {
                 compliance: 0.0,
             },
             tail: Cell::new(None),
+            circle: Cell::new(None),
         };
         bore.retarget(&ConeControls::DEFAULT);
         bore
@@ -445,6 +456,7 @@ impl<F: Real> ConicalBore<F> {
             compliance: c,
         };
         self.tail.set(None);
+        self.circle.set(None);
     }
 
     /// Returns how long the bore rings once the mouth pressure of its reed is 0, until nothing it
@@ -468,6 +480,64 @@ impl<F: Real> ConicalBore<F> {
         let tail = self.bound.tail(floor);
         self.tail.set(Some((floor, tail)));
         tail
+    }
+
+    /// Returns how long the sound the bore holds now rings with no mouth pressure and a passive
+    /// reed, until nothing it can still output is above `level`, an absolute linear amplitude of the output (1.0 is
+    /// the output value 1, whatever was put in). [`tail`](Self::tail) is the longest ring after any blow of a mouth pressure of 1; this is
+    /// the one of the bore as it is, [`Tail::None`] once it can no longer reach `level`. Never
+    /// shorter than the true ring-out, for any passive reed from now.
+    ///
+    /// The figure is `sqrt(a V / X)` of [`tail`](Self::tail)'s proof with `V` read from the state:
+    /// the output is at most that now, and `V` falls by `r^2` a frame. It reads every stored frame
+    /// once, a period, so ask it once a block. It takes no account of whether the reed is still
+    /// blown: that is the caller's, as [`DoubleReed`](crate::DoubleReed) does.
+    ///
+    /// `level` is not the `floor` of [`tail`](Self::tail), which is in decibels under the peak of
+    /// the input: their types keep the two apart.
+    #[must_use]
+    pub fn tail_now(&self, level: Amplitude) -> Tail {
+        self.stored().tail(level)
+    }
+
+    /// What the bore holds, for [`tail_now`](Self::tail_now): the norm `V` of the proof, with the
+    /// line's `h_(N+1)` the interpolator's last input and `y` the low-pass's state over its pole.
+    pub(crate) fn stored(&self) -> Stored {
+        let bound = &self.bound;
+        let s = self.circle.get().unwrap_or_else(|| {
+            let s = bound.state_circle();
+            self.circle.set(Some(s));
+            s
+        });
+        // Under the unit circle no weight is right; at it they still tell silence.
+        let s = s.max(1.0);
+        let square = s * s;
+        let x = <f64 as Real>::exp(bound.ln_line(s).0);
+        let (a, f) = (bound.pole, bound.weight);
+        let last: f64 = self.interpolator.past(0).into();
+        let mut v = x * f * square * last * last;
+        let mut weight = x * ((1.0 - f) * square + f * square * square);
+        for age in (0..bound.whole).rev() {
+            let h: f64 = self.line.read_whole(Samples::new(age)).into();
+            v += weight * h * h;
+            weight *= square;
+        }
+        let state: f64 = self.reflect_state.get().into();
+        if state != 0.0 {
+            v += x * square * state * state / (a * (1.0 - a));
+        }
+        let (flow, pressure): (f64, f64) = (self.flow.into(), self.pressure.into());
+        let z = flow + 0.5 * bound.inertance * pressure;
+        if z != 0.0 {
+            v += z * z / (2.0 * bound.inertance);
+        }
+        v += 0.5 * bound.compliance * square * pressure * pressure;
+        let most = <f64 as Real>::sqrt(a * v / x);
+        Stored {
+            most,
+            circle: s,
+            ever: most,
+        }
     }
 
     /// Whether every state the next frame reads is exactly 0: the line, the interpolator, the open

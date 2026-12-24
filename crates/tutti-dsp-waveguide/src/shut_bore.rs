@@ -37,6 +37,22 @@
 //! that is at the floor of `P`. The shortest over the circles is searched as `loop_bound`'s is.
 //!
 //! A line that writes a negligible word as 0 only shrinks `rho`, which stays in its sector.
+//!
+//! **The tail from the state.** For [`Clarinet::tail_now`](crate::Clarinet::tail_now) the past is
+//! not the worst one but the one the bore holds. From now, with no mouth pressure, `y = G w + z`
+//! with `z` the trip's answer to what the line, the all-pass and the filter hold, so `||w|| <= ||z||
+//! / d` by the lemma, and the output is `z_o + O w`, `z_o` the output's answer to the same state
+//! and `O = (1 - H) A u^N`. A chain with no input obeys `y(n)^2 <= U(n) - s^2 U(n+1)` by the
+//! inequality of the `stored` module, so `||z||^2 <= U_z` and `||z_o||^2 <= U_o`, the storages of
+//! the chain line, all-pass, `H`, and of the chain line, all-pass, `1 - H`. Then one frame `n` of
+//! the output is at most `s^-n (sqrt(U_o) + o sqrt(U_z) / d)`.
+//!
+//! That falls as slowly as the ceiling does, and `1 / d` is large. A second figure holds at the
+//! unit circle: there the frames of delay, the all-pass and `H` each have `gamma = 1` and `rho` is
+//! at most 1, so the storage `U` of the trip's chain never grows (the `stored` module's junction
+//! rule, with the reed as the junction), and the output, which reads that chain, is at most
+//! `sqrt(U sum c_j^2 / W_j)` at every frame from now. It gives no time, only the frame from which
+//! the bore is under the floor for good.
 
 use core::f64::consts::PI;
 
@@ -61,6 +77,15 @@ pub(crate) struct ShutBore {
     pub(crate) tuning: f64,
     /// The magnitude `b` of the reflection filter's pole.
     pub(crate) pole: f64,
+}
+
+/// What the figure of a bore's state takes from its circle `s`: the supremum `o` of the output's
+/// transfer from `w` and the margin `d`.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct StateCircle {
+    pub(crate) s: f64,
+    pub(crate) out: f64,
+    pub(crate) margin: f64,
 }
 
 /// The figures of one circle: the natural logs of `g` and `o`, and the margin `d`, at most 0 where
@@ -95,6 +120,24 @@ impl ShutBore {
             ln_out: ln_delay + <f64 as Real>::ln(b * (1.0 + s) / (1.0 - b * s)),
             margin,
         }
+    }
+
+    /// The circle the figure of a bore's state is taken at, nine tenths of the way to the largest
+    /// with a margin, with the circle's `o` and `d`. `None` where no circle has a margin: a bore
+    /// that loses nothing.
+    pub(crate) fn state_circle(&self) -> Option<StateCircle> {
+        if self.pole.is_nan() || self.pole <= 0.0 || self.pole >= 1.0 {
+            return None;
+        }
+        let pole = (1.0 / self.pole).min(1.0 / self.tuning.max(f64::MIN_POSITIVE));
+        let reach = largest_circle(pole, |s| self.circle(s).margin > 0.0);
+        let s = 1.0 + 0.9 * (reach - 1.0);
+        let circle = self.circle(s);
+        (s > 1.0 && circle.margin > 0.0).then(|| StateCircle {
+            s,
+            out: <f64 as Real>::exp(circle.ln_out),
+            margin: circle.margin,
+        })
     }
 
     /// The tail to `floor`: the frames after the mouth pressure stops past which the output is under

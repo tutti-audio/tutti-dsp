@@ -7,9 +7,11 @@ use tutti_units::{Amplitude, Cents, Db, Hz, Normalized, SampleRate, Samples, Sec
 use super::*;
 use crate::testing::rings_to;
 use crate::{
-    BowedControls, BowedString, BridgeCoupling, CaptureVelocity, HammerControls, HighestPitch,
-    Inharmonicity, KarplusStrong, KarplusStrongControls, LowestPitch, StrikeSpeed, StringCount,
-    StringLoss, StruckControls, StruckString, WaveguideControls, WaveguideString,
+    BowedControls, BowedString, Brass, BrassControls, BridgeCoupling, CaptureVelocity, Clarinet,
+    ClarinetControls, ConicalBore, DoubleReed, DoubleReedControls, Flute, FluteControls,
+    HammerControls, HighestPitch, Inharmonicity, KarplusStrong, KarplusStrongControls, LowestPitch,
+    ReflectionPole, StrikeSpeed, StringCount, StringLoss, StruckControls, StruckString,
+    WaveguideControls, WaveguideString,
 };
 
 const RATE: SampleRate = SampleRate::HZ_48000;
@@ -176,6 +178,140 @@ fn a_waveguide_string_is_bounded_from_every_state() {
     }
 }
 
+#[test]
+fn a_clarinet_is_bounded_from_every_state() {
+    for (f, pole) in [(220.0, -0.7), (880.0, -0.3), (110.0, -0.9)] {
+        let controls = ClarinetControls {
+            frequency: Hz::new(f),
+            reflection: ReflectionPole::new(pole).unwrap(),
+            ..ClarinetControls::DEFAULT
+        };
+        let period = (48_000.0 / f) as usize;
+        for (k, x) in excitations(period).iter().enumerate() {
+            let mut c = Clarinet::<f64>::new(LowestPitch::DEFAULT, RATE);
+            c.retarget(&controls);
+            x.iter().for_each(|&x| {
+                c.tick(x);
+            });
+            if k % 2 == 1 {
+                c.retarget(&ClarinetControls {
+                    frequency: Hz::new(f * 1.21),
+                    ..controls
+                });
+            }
+            assert_bounds(
+                "clarinet",
+                &mut c,
+                30 * period,
+                false,
+                Clarinet::stored,
+                |c| c.tick(0.0),
+            );
+        }
+    }
+}
+
+#[test]
+fn a_flute_is_bounded_from_every_state() {
+    for f in [220.0, 1_300.0] {
+        let controls = FluteControls {
+            frequency: Hz::new(f),
+            ..FluteControls::DEFAULT
+        };
+        let period = (48_000.0 / f) as usize;
+        for (k, x) in excitations(period).iter().enumerate() {
+            let mut flute = Flute::<f64>::new(LowestPitch::DEFAULT, RATE);
+            flute.retarget(&controls);
+            x.iter().for_each(|&x| {
+                flute.tick(x);
+            });
+            if k % 2 == 1 {
+                flute.retarget(&FluteControls {
+                    frequency: Hz::new(f * 0.81),
+                    ..controls
+                });
+            }
+            assert_bounds("flute", &mut flute, 20 * period, true, Flute::stored, |f| {
+                f.tick(0.0)
+            });
+        }
+    }
+}
+
+fn brass_controls(bore: f64, note: u32) -> BrassControls {
+    BrassControls {
+        frequency: Hz::new(bore),
+        lip: BrassControls::lip_for(Hz::new(bore * f64::from(note))),
+        ..BrassControls::DEFAULT
+    }
+}
+
+fn brass(factor: Option<OversamplingFactor>) -> Brass<f64> {
+    let highest = HighestPitch::new(Hz::new(1_000.0)).unwrap();
+    Brass::with_oversampling(LowestPitch::DEFAULT, highest, RATE, factor)
+}
+
+#[test]
+fn a_brass_is_bounded_from_every_state() {
+    for (bore, note) in [(110.0, 3), (233.0, 2)] {
+        let period = (48_000.0 / bore) as usize;
+        for x in excitations(period) {
+            let mut b = brass(None);
+            b.retarget(&brass_controls(bore, note));
+            x.iter().for_each(|&x| {
+                b.tick(x);
+            });
+            assert_bounds("brass", &mut b, 20 * period, true, Brass::stored, |b| {
+                b.tick(0.0)
+            });
+        }
+    }
+}
+
+#[test]
+fn a_reed_on_a_cone_is_bounded_from_every_state() {
+    for f in [220.0, 660.0] {
+        let controls = DoubleReedControls {
+            frequency: Hz::new(f),
+            ..DoubleReedControls::DEFAULT
+        };
+        let period = (48_000.0 / f) as usize;
+        let highest = HighestPitch::new(Hz::new(1_000.0)).unwrap();
+        for (k, x) in excitations(period).iter().enumerate() {
+            let mut reed = DoubleReed::<f64>::new(LowestPitch::DEFAULT, highest, RATE);
+            reed.retarget(&controls);
+            x.iter().for_each(|&x| {
+                reed.tick(x);
+            });
+            let mut bore: ConicalBore<f64> = reed.bore.clone();
+            assert_bounds(
+                "cone",
+                &mut bore,
+                20 * period,
+                true,
+                ConicalBore::stored,
+                |b| b.tick(|open, _| open),
+            );
+            // Any passive reed: it lets through a part of the pressure that changes each frame.
+            let mut bore = reed.bore.clone();
+            let shares = noise(20 * period, k as u64);
+            let mut n = 0;
+            assert_bounds(
+                "cone under a moving reed",
+                &mut bore,
+                20 * period,
+                true,
+                ConicalBore::stored,
+                |b| {
+                    let t = shares[n].abs();
+                    n += 1;
+                    b.tick(|open, _| t * open)
+                },
+            );
+        }
+    }
+}
+
 fn bowed(factor: Option<OversamplingFactor>, f: f64) -> BowedString<f64> {
     let highest = HighestPitch::new(Hz::new(1_500.0)).unwrap();
     let mut s = BowedString::with_oversampling(LowestPitch::DEFAULT, highest, RATE, factor);
@@ -291,6 +427,17 @@ fn assert_reading_covers(what: &str, now: Tail, y: &[f64], floor: Db) {
 fn the_reading_of_an_oversampled_instrument_covers_its_half_bands() {
     let floor = Db::new(-60.0);
     let factor = Some(OversamplingFactor::X4);
+    let mut b = brass(factor);
+    b.retarget(&brass_controls(220.0, 3));
+    for blown in [1, 480, 9_600] {
+        (0..blown).for_each(|_| {
+            b.tick(0.6);
+        });
+        b.tick(0.0);
+        let now = b.tail_now(floor.to_amplitude());
+        let y: Vec<f64> = (0..48_000).map(|_| b.tick(0.0)).collect();
+        assert_reading_covers("brass", now, &y, floor);
+    }
     let force = Normalized::new(0.5).unwrap();
     let mut s = bowed(factor, 220.0);
     for bowed in [30, 480, 9_600] {
@@ -314,13 +461,23 @@ fn the_reading_of_an_oversampled_instrument_covers_its_half_bands() {
 #[test]
 fn a_silent_instrument_has_no_tail_and_one_being_played_has_an_unknown_one() {
     let floor = Db::new(-60.0);
+    let highest = HighestPitch::new(Hz::new(1_000.0)).unwrap();
     let mut karplus = KarplusStrong::<f64>::new(LowestPitch::DEFAULT, RATE);
     let mut string = WaveguideString::<f64>::new(LowestPitch::DEFAULT, RATE);
+    let mut clarinet = Clarinet::<f64>::new(LowestPitch::DEFAULT, RATE);
+    let mut flute = Flute::<f64>::new(LowestPitch::DEFAULT, RATE);
+    let mut reed = DoubleReed::<f64>::new(LowestPitch::DEFAULT, highest, RATE);
+    let mut b = brass(None);
     let mut bow = bowed(None, 220.0);
     let mut s = struck(StringCount::Two, None, 220.0);
     for tail in [
         karplus.tail_now(floor.to_amplitude()),
         string.tail_now(floor.to_amplitude()),
+        clarinet.tail_now(floor.to_amplitude()),
+        flute.tail_now(floor.to_amplitude()),
+        reed.tail_now(floor.to_amplitude()),
+        reed.bore.tail_now(floor.to_amplitude()),
+        b.tail_now(floor.to_amplitude()),
         bow.tail_now(floor.to_amplitude()),
         s.tail_now(floor.to_amplitude()),
     ] {
@@ -331,16 +488,24 @@ fn a_silent_instrument_has_no_tail_and_one_being_played_has_an_unknown_one() {
     let mut plucked = WaveguideString::<f64>::new(LowestPitch::DEFAULT, RATE);
     plucked.tick(1.0);
     assert_eq!(plucked.tail_now(Amplitude::SILENT), Tail::Unbounded);
+    clarinet.tick(0.5);
+    flute.tick(0.5);
+    reed.tick(0.5);
+    b.tick(0.5);
     bow.tick(0.2, Normalized::MAX);
     s.strike(&HammerControls::DEFAULT, StrikeSpeed::new(1.0).unwrap());
+    karplus.retarget_in(&self::karplus(330.0, 1.0, 0.0), Samples::new(480));
+    assert_eq!(karplus.tail_now(floor.to_amplitude()), Tail::Unknown);
     for tail in [
+        clarinet.tail_now(floor.to_amplitude()),
+        flute.tail_now(floor.to_amplitude()),
+        reed.tail_now(floor.to_amplitude()),
+        b.tail_now(floor.to_amplitude()),
         bow.tail_now(floor.to_amplitude()),
         s.tail_now(floor.to_amplitude()),
     ] {
         assert_eq!(tail, Tail::Unknown);
     }
-    karplus.retarget_in(&self::karplus(330.0, 1.0, 0.0), Samples::new(480));
-    assert_eq!(karplus.tail_now(floor.to_amplitude()), Tail::Unknown);
     string.retarget_in(&waveguide(330.0, 1.0, 0.3), Samples::new(480));
     assert_eq!(string.tail_now(floor.to_amplitude()), Tail::Unknown);
 }
@@ -384,6 +549,7 @@ fn play<I>(i: &mut I, mut tick: impl FnMut(&mut I, usize)) {
 
 #[test]
 fn the_reading_is_done_far_sooner_than_the_ceiling() {
+    let highest = HighestPitch::new(Hz::new(1_000.0)).unwrap();
     let force = Normalized::new(0.5).unwrap();
 
     let mut k = KarplusStrong::<f64>::new(LowestPitch::DEFAULT, RATE);
@@ -409,6 +575,60 @@ fn the_reading_is_done_far_sooner_than_the_ceiling() {
         WaveguideString::tail,
         WaveguideString::tail_now,
         |w| w.tick(0.0),
+        5,
+    );
+
+    let mut c = Clarinet::<f64>::new(LowestPitch::DEFAULT, RATE);
+    play(&mut c, |c, _| {
+        c.tick(0.6);
+    });
+    assert_done_sooner(
+        "clarinet",
+        &mut c,
+        Clarinet::tail,
+        Clarinet::tail_now,
+        |c| c.tick(0.0),
+        800,
+    );
+
+    // The flute's ceiling is near its ring already.
+    let mut f = Flute::<f64>::new(LowestPitch::DEFAULT, RATE);
+    play(&mut f, |f, _| {
+        f.tick(0.6);
+    });
+    assert_done_sooner(
+        "flute",
+        &mut f,
+        Flute::tail,
+        Flute::tail_now,
+        |f| f.tick(0.0),
+        1,
+    );
+
+    let mut r = DoubleReed::<f64>::new(LowestPitch::DEFAULT, highest, RATE);
+    play(&mut r, |r, _| {
+        r.tick(0.6);
+    });
+    assert_done_sooner(
+        "reed",
+        &mut r,
+        DoubleReed::tail,
+        DoubleReed::tail_now,
+        |r| r.tick(0.0),
+        8,
+    );
+
+    let mut b = brass(None);
+    b.retarget(&brass_controls(220.0, 3));
+    play(&mut b, |b, _| {
+        b.tick(0.6);
+    });
+    assert_done_sooner(
+        "brass",
+        &mut b,
+        Brass::tail,
+        Brass::tail_now,
+        |b| b.tick(0.0),
         5,
     );
 
