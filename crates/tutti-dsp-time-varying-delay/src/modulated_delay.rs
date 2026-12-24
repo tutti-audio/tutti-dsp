@@ -82,6 +82,12 @@ pub struct ModulatedDelaySignals<'a, F> {
 /// control's ramped value, and the LFOs' phase at a frame is the sum of the steps of the frames
 /// before it.
 ///
+/// **A cubic or higher Lagrange read is stable under every sweep only while the sum of its weights'
+/// magnitudes times the feedback is under 1** (a cubic read: a feedback under 0.8). Past that, a
+/// sweep at an audio rate, or [signals](ModulatedDelaySignals) that move the delay as fast, can make
+/// the loop grow without limit; a [`Linear`](InterpolationMode::Linear) or
+/// [`Nearest`](InterpolationMode::Nearest) read cannot, at any feedback the effect takes.
+///
 /// **The loop** is [`DelayLine::tick`]: the feedback tap is read one frame nearer than the delay
 /// before the push and the output at the delay after it, so the loop's period is the delay. A delay
 /// of less than a frame reads between the newest frame and the one before; a delay past the line
@@ -406,8 +412,10 @@ impl<F: Float> ModulatedDelay<F> {
     /// stretches the signal, so a read with negative weights (cubic, or Lagrange of order 2 or more) may keep
     /// more of the peak in a pass than the feedback, up to the sum of its weights' absolute values
     /// (5/4 for a cubic read). Where that sum times the feedback is 1 or more (a cubic read at 0.8 and
-    /// over) no length for the ring-out is proven (it fades, as the feedback is under 1), and the tail is
-    /// [`Tail::Unknown`]; [`is_at_rest`](Self::is_at_rest) says when it is over. A sweep that stays on its
+    /// over) there is no length for the ring-out, and the tail is [`Tail::Unknown`]: under a slow
+    /// sweep it fades, but a sweep at an audio rate can make the loop grow in silence without limit
+    /// (at 48 kHz, half the sample rate at a feedback of 0.85, or 2.4 kHz at 0.99).
+    /// [`is_at_rest`](Self::is_at_rest) says when a ring is over. A sweep that stays on its
     /// centre (no depth, no centre moving) is a delay at rest, whose reads are bounded through their
     /// response at every feedback.
     ///

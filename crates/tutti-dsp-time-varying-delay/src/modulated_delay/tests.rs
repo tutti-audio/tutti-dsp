@@ -1938,3 +1938,73 @@ fn after_the_glide_the_delay_is_at_the_new_position() {
         bits(&run(&mut aligned, &next, 500))
     );
 }
+
+/// A burst of noise into a delay swept at an audio rate, then `frames` frames of silence: the peak
+/// of the output while the input ran and over the last 500 frames.
+fn burst_and_ring(mode: InterpolationMode, s: &Sweep, frames: usize) -> (f64, f64) {
+    let mut delay = fresh_delay_reading(ChannelCount::MONO, 0.001, Phase::START, mode, s);
+    delay.locate(0.25);
+    delay.jump_to_target();
+    let mut x = noise(64, 3);
+    x.resize(64 + frames, 0.0);
+    let out = run(&mut delay, &x, 64);
+    let peak = |y: &[f64]| y.iter().fold(0.0f64, |m, v| m.max(v.abs()));
+    (peak(&out[..64]), peak(&out[out.len() - 500..]))
+}
+
+/// No bound exists for a moving cubic read where the sum of its weights' magnitudes times the
+/// feedback is over 1: swept at an audio rate, at half the sample rate with a feedback of 0.85 and
+/// at a twentieth of it with 0.99, the loop does not ring down at all but grows without limit after
+/// its input has stopped. Its figure is unknown, not finite. The same sweeps through a linear read,
+/// whose weights keep no more than the feedback, fall under the floor.
+#[test]
+fn a_cubic_read_swept_fast_at_a_high_feedback_grows_in_silence() {
+    let frames = 1.0 / RATE.get();
+    for (centre, depth, rate, feedback) in [(6.0, 1.5, 24_000.0, 0.85), (9.0, 5.0, 2_400.0, 0.99)] {
+        let s = sweep(centre * frames, depth * frames, rate, feedback);
+        let (input, late) = burst_and_ring(InterpolationMode::CubicHermite, &s, 4_000);
+        assert!(late > 100.0 * input, "{rate} Hz: {input} then {late}");
+        let delay = fresh_delay_reading(
+            ChannelCount::MONO,
+            0.001,
+            Phase::START,
+            InterpolationMode::CubicHermite,
+            &s,
+        );
+        assert_eq!(delay.tail(TAIL_FLOOR), Tail::Unknown);
+        let (input, late) = burst_and_ring(InterpolationMode::Linear, &s, 40_000);
+        assert!(late < 1e-3 * input, "{rate} Hz linear: {late}");
+    }
+}
+
+/// Just under that line (a feedback of 0.79 keeps at most 0.9875 of the peak a pass) the figure is
+/// finite and covers the same audio-rate sweeps.
+#[test]
+fn a_cubic_read_swept_fast_under_the_line_is_covered() {
+    let frames = 1.0 / RATE.get();
+    for rate in [24_000.0, 2_400.0] {
+        let s = sweep(6.0 * frames, 1.5 * frames, rate, 0.79);
+        let mut delay = fresh_delay_reading(
+            ChannelCount::MONO,
+            0.001,
+            Phase::START,
+            InterpolationMode::CubicHermite,
+            &s,
+        );
+        delay.locate(0.25);
+        delay.jump_to_target();
+        let Tail::Finite(tail) = delay.tail(TAIL_FLOOR) else {
+            panic!("finite");
+        };
+        let mut x = noise(64, 3);
+        x.resize(64 + tail.get() + 500, 0.0);
+        let out = run(&mut delay, &x, 64);
+        assert_tail_covers(
+            &format!("{rate} Hz"),
+            &x[..64],
+            tail.get(),
+            TAIL_FLOOR,
+            &[&out],
+        );
+    }
+}

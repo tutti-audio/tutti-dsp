@@ -61,11 +61,13 @@ pub fn echo_train_to_input(trip: f64, spread: usize, taps: usize, gain: f64, flo
 /// as `trip + spread`: a pass takes at most that many frames, so the frames past `(1 + n)` of them
 /// hold only paths of more than `n` trips, which is one trip fewer than the sum covers.
 ///
-/// Where `k gain` is 1 or more the bound does not fall. No other is known for a read that moves at an
-/// unlimited rate (the passes of a worst path may all land at the fraction where the read weighs
-/// most, and a path of cancelling weights is not excluded), so the answer is [`Tail::Unknown`]: the
-/// ring does fade at a gain under 1, but no length is claimed that is not proven. For a cubic read
-/// that is a gain of 0.8 and over, and for the highest Lagrange orders 0.672 and over. A gain of 0 is
+/// Where `k gain` is 1 or more the bound does not fall, and none exists for every trajectory of the
+/// delay: moved at an audio rate, each new frame can be read through the weights that add up what the
+/// line holds, and the loop grows in silence without limit (a cubic read swept at half the sample
+/// rate at a gain of 0.85, or at 2.4 kHz at 0.99, both at 48 kHz). The answer is [`Tail::Unknown`]:
+/// a delay that moves slowly may well fade, but no length is claimed that is not proven, and a
+/// faster one may not fade at all. For a cubic read that is a gain of 0.8 and over, and for the
+/// highest Lagrange orders 0.672 and over. A gain of 0 is
 /// the first echo alone, and a gain of 1 or more never fades.
 ///
 /// # Examples
