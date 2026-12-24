@@ -22,6 +22,8 @@
 //!   slots.
 //! - [`Granular`] is a cloud of windowed grains read from a [`GrainSource`], started at the onsets a
 //!   [`GrainScheduler`] draws from its [`GrainSettings`].
+//! - [`PointEnvelope`] is an envelope of points: per segment a time, a level and a shape, with a
+//!   sustain point and a repeat.
 //! - [`Envelope`] is the delay, attack, hold, decay, sustain and release envelope: an
 //!   [`EnvelopeDesign`] of [`EnvelopeStages`] and [`EnvelopeCurve`]s (a straight line, a dB line or a
 //!   [`tutti_dsp_interpolation::Law`]), whose [`EnvelopeLeg`] of a stage is the closed form and the per-frame step a
@@ -100,6 +102,7 @@ mod fof;
 mod formant;
 mod granular;
 mod modal;
+mod point_envelope;
 mod rotor;
 #[cfg(all(test, feature = "serde"))]
 mod serde_tests;
@@ -123,6 +126,9 @@ pub use fof::{Fof, FofControls};
 pub use formant::{FORMANTS, Formant, FormantControls, FormantFilter, Formants, Voice, Vowel};
 pub use granular::{GrainScheduler, GrainSettings, GrainSource, GrainStart, Granular, MaxGrains};
 pub use modal::{MAX_MODES, ModalBank, ModalControls, ModalSignals, Mode, ModeCount, Modes};
+pub use point_envelope::{
+    EnvelopePoint, EnvelopePoints, PointEnvelope, PointError, PointRepeat, PointStage, SegmentShape,
+};
 pub use vosim::{PulseCount, Vosim, VosimControls};
 #[cfg(feature = "fft")]
 pub use wavetable::{TableSize, Wavetable, WavetableError, WavetableOscillator, WavetableStep};

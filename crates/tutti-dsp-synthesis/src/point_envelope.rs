@@ -1,0 +1,560 @@
+use alloc::vec::Vec;
+use core::num::NonZeroU32;
+
+use tutti_dsp_interpolation::Law;
+use tutti_units::{Bipolar, Real, SampleRate, Samples, Seconds};
+
+use crate::envelope::{END_TOLERANCE, GLIDE, exact_frames};
+
+/// The shape of the move along one segment of a [`PointEnvelope`]: a progress (0 to 1) to the
+/// fraction of the way from the level before to the point's.
+///
+/// [`Law`] is one; a curve read from a table is another. The segment's end is the point's level
+/// whatever the shape gives there, and a level the shape takes outside `-1..=1` is limited to it;
+/// a fraction that is not a number counts as 0.
+pub trait SegmentShape: Copy + PartialEq {
+    /// The fraction of the way at `progress`.
+    fn at(self, progress: f64) -> f64;
+}
+
+impl SegmentShape for Law {
+    #[inline]
+    fn at(self, progress: f64) -> f64 {
+        self.eval_in(progress)
+    }
+}
+
+/// One point of a [`PointEnvelope`]: the level it reaches and how.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EnvelopePoint<S = Law> {
+    /// The time of the segment from the point before (from silence, or from the level a note
+    /// starts at, for the first). Zero takes no frame.
+    pub time: Seconds,
+    /// The level the segment ends at.
+    pub level: Bipolar,
+    /// The shape of the segment that ends here.
+    pub shape: S,
+}
+
+/// The repeat of a [`PointEnvelope`]'s segments while the key is down.
+///
+/// The envelope that reaches the sustain point goes on again from the point after `from`, up to
+/// the sustain point, starting from the level it is at: no step.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PointRepeat {
+    /// The index of the point the repeated segments start at. It is before the sustain point.
+    pub from: usize,
+    /// How many times they repeat, or `None` for as long as the key is down. The envelope rests
+    /// at the sustain point after the last.
+    pub times: Option<NonZeroU32>,
+}
+
+/// The points of a [`PointEnvelope`], in order, borrowed: it copies them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EnvelopePoints<'a, S = Law> {
+    /// The points, of which there is at least one.
+    pub points: &'a [EnvelopePoint<S>],
+    /// The index of the point the envelope rests at until the release, or `None` to run through
+    /// every point whatever the key does.
+    pub sustain: Option<usize>,
+    /// The repeat, which needs a sustain point.
+    pub repeat: Option<PointRepeat>,
+}
+
+/// Why a list of points was refused. A refused list changes nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum PointError {
+    /// There are no points.
+    #[error("an envelope of no points")]
+    Empty,
+    /// There are more points than the envelope was built for.
+    #[error("{points} points do not fit an envelope of {capacity}")]
+    TooMany {
+        /// How many points the list has.
+        points: usize,
+        /// How many the envelope takes.
+        capacity: usize,
+    },
+    /// The sustain point is not one of the points.
+    #[error("sustain point {sustain} is past {points} points")]
+    SustainPastPoints {
+        /// The sustain index asked for.
+        sustain: usize,
+        /// How many points there are.
+        points: usize,
+    },
+    /// A repeat with no sustain point, or one that starts at or after it.
+    #[error("a repeat from point {from} does not start before a sustain point")]
+    RepeatNotBeforeSustain {
+        /// The repeat's first point.
+        from: usize,
+    },
+}
+
+/// A segment as it runs.
+#[derive(Clone, Copy, Debug)]
+struct Segment<S> {
+    start: f64,
+    end: f64,
+    /// The frames from `start` to `end`.
+    frames: f64,
+    /// The point's own frames, of which `frames` is a share after a rewrite.
+    nominal: f64,
+    shape: Option<S>,
+}
+
+impl<S: SegmentShape> Segment<S> {
+    fn level_after(&self, elapsed: f64) -> f64 {
+        if elapsed >= self.frames * (1.0 - END_TOLERANCE) {
+            return self.end;
+        }
+        let progress = elapsed / self.frames;
+        let way = self.shape.map_or(progress, |shape| shape.at(progress));
+        let way = if way.is_finite() { way } else { 0.0 };
+        (self.start + (self.end - self.start) * way).clamp(-1.0, 1.0)
+    }
+}
+
+/// Where a [`PointEnvelope`] is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PointStage {
+    /// On the segment that ends at this point.
+    Moving(usize),
+    /// At the sustain point, until the release.
+    Sustain(usize),
+    /// Past the last segment: the level stays.
+    Finished,
+}
+
+/// A stored point, in frames.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Stored<S> {
+    frames: f64,
+    level: f64,
+    shape: S,
+}
+
+/// An envelope of points: each segment moves from the level before to a point's level over the
+/// point's time, along its own shape.
+///
+/// The envelope starts at silence and runs through the points in order. At the sustain point it
+/// rests until [`release`](Self::release), which goes on to the segment after it from the level
+/// it is at; a release that comes before the sustain point goes there at once. With a
+/// [`PointRepeat`] it goes round the segments before the sustain point instead of resting, while
+/// the key is down. Past the last point the level stays where that point left it. A retrigger
+/// starts again from the current level.
+///
+/// A segment of zero time takes no frame, and a repeat whose segments together take less than one
+/// frame is not taken. A time is kept exactly, as a count of frames that may be fractional, and a
+/// whole count of frames is read at each step, so any chunking of the same frames reads the same
+/// levels, bit for bit.
+///
+/// # Points that change while it sounds
+///
+/// [`retarget`](Self::retarget) takes new points at any frame, and the level does not jump. A
+/// segment whose time alone changes keeps the fraction of the way it is along; one whose level or
+/// shape changes runs on from the current level over what was left of its time. A rewritten segment
+/// never moves faster than the whole scale in 5 ms, unless it keeps its end and was already on its
+/// way to end sooner. A resting level that changes moves to the new one over 5 ms.
+///
+/// [`new`](Self::new) allocates; nothing after it does.
+///
+/// # Examples
+///
+/// ```
+/// use tutti_dsp_interpolation::Law;
+/// use tutti_dsp_synthesis::{EnvelopePoint, EnvelopePoints, PointEnvelope, PointStage};
+/// use tutti_units::{Bipolar, SampleRate, Samples, Seconds};
+///
+/// let point = |time, level| EnvelopePoint {
+///     time: Seconds::new(time),
+///     level: Bipolar::new(level).unwrap(),
+///     shape: Law::Linear,
+/// };
+/// let points = [point(0.01, 1.0), point(0.01, 0.5), point(0.02, 0.0)];
+/// let mut envelope = PointEnvelope::new(8, SampleRate::new(1_000.0).unwrap());
+/// envelope.start(EnvelopePoints { points: &points, sustain: Some(1), repeat: None })?;
+/// envelope.advance(Samples::new(100));
+/// assert_eq!(envelope.stage(), PointStage::Sustain(1));
+/// assert_eq!(envelope.level().get(), 0.5);
+/// envelope.release();
+/// envelope.advance(Samples::new(10));
+/// assert_eq!(envelope.level().get(), 0.25);
+/// # Ok::<(), tutti_dsp_synthesis::PointError>(())
+/// ```
+#[derive(Clone, Debug)]
+pub struct PointEnvelope<S = Law> {
+    rate: SampleRate,
+    capacity: usize,
+    points: Vec<Stored<S>>,
+    sustain: Option<usize>,
+    repeat: Option<PointRepeat>,
+    stage: PointStage,
+    segment: Segment<S>,
+    /// How far into the segment its first frame is.
+    lead: f64,
+    /// The whole frames since that first one.
+    count: u64,
+    released: bool,
+    repeated: u32,
+}
+
+impl<S: SegmentShape> PointEnvelope<S> {
+    /// A finished envelope at silence, with room for `capacity` points, at `rate`.
+    #[must_use]
+    pub fn new(capacity: usize, rate: SampleRate) -> Self {
+        Self {
+            rate,
+            capacity,
+            points: Vec::with_capacity(capacity),
+            sustain: None,
+            repeat: None,
+            stage: PointStage::Finished,
+            segment: Segment {
+                start: 0.0,
+                end: 0.0,
+                frames: f64::INFINITY,
+                nominal: f64::INFINITY,
+                shape: None,
+            },
+            lead: 0.0,
+            count: 0,
+            released: false,
+            repeated: 0,
+        }
+    }
+
+    fn load(&mut self, given: EnvelopePoints<'_, S>) -> Result<(), PointError> {
+        let count = given.points.len();
+        if count == 0 {
+            return Err(PointError::Empty);
+        }
+        if count > self.capacity {
+            return Err(PointError::TooMany {
+                points: count,
+                capacity: self.capacity,
+            });
+        }
+        if let Some(sustain) = given.sustain.filter(|&s| s >= count) {
+            return Err(PointError::SustainPastPoints {
+                sustain,
+                points: count,
+            });
+        }
+        if let Some(repeat) = given.repeat
+            && given.sustain.is_none_or(|sustain| repeat.from >= sustain)
+        {
+            return Err(PointError::RepeatNotBeforeSustain { from: repeat.from });
+        }
+        let rate = self.rate;
+        self.points.clear();
+        self.points.extend(given.points.iter().map(|point| Stored {
+            frames: exact_frames(point.time, rate),
+            level: point.level.get(),
+            shape: point.shape,
+        }));
+        self.sustain = given.sustain;
+        self.repeat = given.repeat;
+        Ok(())
+    }
+
+    /// Takes `points` and starts from silence, with the key down.
+    ///
+    /// # Errors
+    ///
+    /// A [`PointError`], which changes nothing.
+    pub fn start(&mut self, points: EnvelopePoints<'_, S>) -> Result<(), PointError> {
+        self.load(points)?;
+        self.begin_at(0.0);
+        Ok(())
+    }
+
+    /// Starts again from the current level, with the key down. Before a
+    /// [`start`](Self::start) it does nothing.
+    pub fn retrigger(&mut self) {
+        if !self.points.is_empty() {
+            self.begin_at(self.level().get());
+        }
+    }
+
+    fn begin_at(&mut self, level: f64) {
+        self.released = false;
+        self.repeated = 0;
+        self.enter(0, level);
+    }
+
+    /// Lets the key go: the envelope goes on past the sustain point from the level it is at. A
+    /// second release, or a release with no sustain point, does nothing.
+    pub fn release(&mut self) {
+        if self.released {
+            return;
+        }
+        self.released = true;
+        let Some(sustain) = self.sustain else {
+            return;
+        };
+        let before = match self.stage {
+            PointStage::Moving(at) => at <= sustain,
+            PointStage::Sustain(_) => true,
+            PointStage::Finished => false,
+        };
+        if before {
+            self.enter(sustain + 1, self.level().get());
+        }
+    }
+
+    /// Takes `points` from this frame on, with the level where it is: see
+    /// [the rules](Self#points-that-change-while-it-sounds). The sustain point and repeat it
+    /// is given apply from here on; points it is given that are equal to those it has change
+    /// nothing. Allocates nothing.
+    ///
+    /// # Errors
+    ///
+    /// A [`PointError`], which changes nothing.
+    pub fn retarget(&mut self, points: EnvelopePoints<'_, S>) -> Result<(), PointError> {
+        let before = match self.stage {
+            PointStage::Moving(at) => self.points.get(at).copied(),
+            PointStage::Sustain(_) | PointStage::Finished => None,
+        };
+        self.load(points)?;
+        match self.stage {
+            PointStage::Sustain(at) => {
+                if self.sustain == Some(at) && !self.released {
+                    self.glide_to(self.points[at].level);
+                } else {
+                    self.after(at, self.level().get());
+                }
+            }
+            PointStage::Finished => {
+                if let Some(last) = self.points.last() {
+                    self.glide_to(last.level);
+                }
+            }
+            // An equal point leaves its segment as it is, a glide it was rewritten to included.
+            PointStage::Moving(at) => {
+                if self.points.get(at).copied() != before {
+                    self.rewrite(at);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn glide_frames(&self) -> f64 {
+        exact_frames(GLIDE, self.rate)
+    }
+
+    /// Moves a resting level to `to`, keeping the stage.
+    fn glide_to(&mut self, to: f64) {
+        let level = self.level().get();
+        if self.segment.end == to {
+            return;
+        }
+        self.segment = Segment {
+            start: level,
+            end: to,
+            frames: self.glide_frames().max(1.0),
+            nominal: f64::INFINITY,
+            shape: None,
+        };
+        (self.lead, self.count) = (0.0, 0);
+    }
+
+    fn rewrite(&mut self, at: usize) {
+        let level = self.level().get();
+        let elapsed = self.lead + self.count as f64;
+        let old = self.segment;
+        let Some(&point) = self.points.get(at) else {
+            self.finish(level);
+            return;
+        };
+        let way = if old.frames > 0.0 {
+            (elapsed / old.frames).clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        let share = if old.nominal > 0.0 && old.nominal.is_finite() {
+            (old.frames / old.nominal).min(1.0)
+        } else {
+            1.0
+        };
+        let same = point.level == old.end && old.shape == Some(point.shape);
+        let (mut frames, mut start, mut lead) = if same {
+            let frames = share * point.frames;
+            (frames, old.start, way * frames)
+        } else {
+            ((1.0 - way) * share * point.frames, level, 0.0)
+        };
+        let now = if same {
+            Segment {
+                start,
+                frames,
+                shape: Some(point.shape),
+                ..old
+            }
+            .level_after(lead)
+        } else {
+            level
+        };
+        // Never faster than the whole scale in the glide. A segment that keeps its end and was
+        // already on its way to end sooner may.
+        let mut least = (point.level - now).abs() * self.glide_frames();
+        if point.level == old.end {
+            least = least.min(old.frames - elapsed);
+        }
+        let mut shape = Some(point.shape);
+        if frames - lead < least {
+            (frames, start, lead, shape) = (least, now, 0.0, None);
+        }
+        self.segment = Segment {
+            start,
+            end: point.level,
+            frames,
+            nominal: point.frames,
+            shape,
+        };
+        (self.lead, self.count) = (lead, 0);
+        if self.is_segment_over(lead) {
+            self.after(at, point.level);
+        }
+    }
+
+    fn is_segment_over(&self, elapsed: f64) -> bool {
+        elapsed >= self.segment.frames * (1.0 - END_TOLERANCE)
+    }
+
+    /// Whether the repeated segments take a frame or more.
+    fn repeat_takes_time(&self, from: usize, sustain: usize) -> bool {
+        self.points[from + 1..=sustain]
+            .iter()
+            .map(|point| point.frames)
+            .sum::<f64>()
+            >= 1.0
+    }
+
+    /// The segment that follows the one ending at point `at`, from `level`.
+    fn after(&mut self, at: usize, level: f64) {
+        if !self.released && self.sustain == Some(at) {
+            if let Some(repeat) = self.repeat
+                && repeat.times.is_none_or(|n| self.repeated < n.get())
+                && self.repeat_takes_time(repeat.from, at)
+            {
+                self.repeated = self.repeated.saturating_add(1);
+                self.enter(repeat.from + 1, level);
+                return;
+            }
+            self.stage = PointStage::Sustain(at);
+            self.rest_at(level);
+            return;
+        }
+        self.enter(at + 1, level);
+    }
+
+    fn rest_at(&mut self, level: f64) {
+        self.segment = Segment {
+            start: level,
+            end: level,
+            frames: f64::INFINITY,
+            nominal: f64::INFINITY,
+            shape: None,
+        };
+        (self.lead, self.count) = (0.0, 0);
+    }
+
+    fn finish(&mut self, level: f64) {
+        self.stage = PointStage::Finished;
+        self.rest_at(level);
+    }
+
+    /// Enters the segment that ends at point `at` from `level`, passing over those of no time.
+    fn enter(&mut self, mut at: usize, level: f64) {
+        let mut level = level;
+        while let Some(&point) = self.points.get(at) {
+            if point.frames > 0.0 {
+                self.stage = PointStage::Moving(at);
+                self.segment = Segment {
+                    start: level,
+                    end: point.level,
+                    frames: point.frames,
+                    nominal: point.frames,
+                    shape: Some(point.shape),
+                };
+                (self.lead, self.count) = (0.0, 0);
+                return;
+            }
+            level = point.level;
+            if !self.released && self.sustain == Some(at) {
+                // A repeat of no time is not taken, so this rests.
+                return self.after(at, level);
+            }
+            at += 1;
+        }
+        self.finish(level);
+    }
+
+    /// Moves on by `frames`. It leaves the envelope as that many calls of one frame would, bit for
+    /// bit. A resting envelope is only counted on; a moving one costs a bisection for each
+    /// segment it passes.
+    pub fn advance(&mut self, frames: Samples) {
+        let mut left = frames.get() as u64;
+        loop {
+            let reach = self.count.saturating_add(left);
+            if !self.is_segment_over(self.lead + reach as f64) {
+                self.count = reach;
+                return;
+            }
+            let (mut low, mut end) = (self.count, reach);
+            while low < end {
+                let mid = low + (end - low) / 2;
+                if self.is_segment_over(self.lead + mid as f64) {
+                    end = mid;
+                } else {
+                    low = mid + 1;
+                }
+            }
+            left -= end - self.count;
+            let over = (self.lead + end as f64 - self.segment.frames).max(0.0);
+            let level = self.segment.end;
+            match self.stage {
+                PointStage::Moving(at) => {
+                    self.after(at, level);
+                    if matches!(self.stage, PointStage::Moving(_)) {
+                        self.lead = over;
+                    }
+                }
+                // The end of a glide of a resting level.
+                PointStage::Sustain(_) | PointStage::Finished => self.rest_at(level),
+            }
+        }
+    }
+
+    /// Writes the level of each frame and moves on.
+    pub fn process<F: Real>(&mut self, levels: &mut [F]) {
+        for out in levels {
+            *out = F::from_design(self.level().get());
+            self.advance(Samples::new(1));
+        }
+    }
+
+    /// The level now.
+    #[must_use]
+    pub fn level(&self) -> Bipolar {
+        Bipolar::clamped(self.segment.level_after(self.lead + self.count as f64))
+    }
+
+    /// Where the envelope is.
+    #[must_use]
+    pub fn stage(&self) -> PointStage {
+        self.stage
+    }
+
+    /// Whether every segment has run.
+    #[must_use]
+    pub fn is_finished(&self) -> bool {
+        self.stage == PointStage::Finished
+    }
+}
+
+#[cfg(test)]
+mod tests;

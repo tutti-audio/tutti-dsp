@@ -4,10 +4,10 @@
 use assert_no_alloc::assert_no_alloc;
 use tutti_dsp_interpolation::{Curvature, Exponent, Law, Modulation, Offset};
 use tutti_dsp_synthesis::{
-    Envelope, EnvelopeCurve, EnvelopeDesign, EnvelopeSignals, EnvelopeStage, EnvelopeStages,
-    EnvelopeStep,
+    Envelope, EnvelopeCurve, EnvelopeDesign, EnvelopePoint, EnvelopePoints, EnvelopeSignals,
+    EnvelopeStage, EnvelopeStages, EnvelopeStep, PointEnvelope, PointRepeat,
 };
-use tutti_units::{Amplitude, Db, Normalized, SampleRate, Samples, Seconds};
+use tutti_units::{Amplitude, Bipolar, Db, Normalized, SampleRate, Samples, Seconds};
 
 #[test]
 fn an_envelope_runs_its_stages_without_allocating() {
@@ -81,4 +81,42 @@ fn an_envelope_runs_its_stages_without_allocating() {
         std::hint::black_box(attack.level_at(Samples::new(100)));
         std::hint::black_box(leg.level_at(Samples::new(100)));
     });
+}
+
+#[test]
+fn a_point_envelope_runs_and_takes_new_points_without_allocating() {
+    let point = |time, level| EnvelopePoint {
+        time: Seconds::new(time),
+        level: Bipolar::new(level).unwrap(),
+        shape: Law::Smootherstep,
+    };
+    let points = [point(0.001, 1.0), point(0.001, 0.25), point(0.002, 0.0)];
+    let moved = [point(0.002, 0.5), point(0.001, 0.25), point(0.002, 0.0)];
+    let given = |points| EnvelopePoints {
+        points,
+        sustain: Some(1),
+        repeat: Some(PointRepeat {
+            from: 0,
+            times: None,
+        }),
+    };
+    let mut envelope = PointEnvelope::new(4, SampleRate::HZ_48000);
+    let mut levels = [0.0f32; 64];
+    assert_no_alloc(|| {
+        envelope.start(given(&points)).unwrap();
+        for block in 0..16 {
+            if block == 2 {
+                envelope.retarget(given(&moved)).unwrap();
+            }
+            if block == 8 {
+                envelope.release();
+            }
+            if block == 9 {
+                envelope.retrigger();
+                envelope.release();
+            }
+            envelope.process(&mut levels);
+        }
+    });
+    assert!(envelope.is_finished());
 }

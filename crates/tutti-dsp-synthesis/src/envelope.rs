@@ -8,17 +8,17 @@ const NO_FRAME: f64 = 1e-12;
 
 /// `time` at `rate` as a count of frames, exactly and so possibly fractional; a negative or
 /// non-finite time is none.
-fn exact_frames(time: Seconds, rate: SampleRate) -> f64 {
+pub(crate) fn exact_frames(time: Seconds, rate: SampleRate) -> f64 {
     SampleSpan::from_seconds(time, rate).map_or(0.0, SampleSpan::get)
 }
 
 /// A relative tolerance on a leg's length: a leg whose elapsed frames are within it of its
 /// length has ended, so a rounding error in a product never costs a frame.
-const END_TOLERANCE: f64 = 1e-12;
+pub(crate) const END_TOLERANCE: f64 = 1e-12;
 
 /// The frames a rewritten stage takes over the whole scale at the least, and the time a sustain
 /// level moves to a new one: 5 ms.
-const GLIDE: Seconds = Seconds::new(0.005);
+pub(crate) const GLIDE: Seconds = Seconds::new(0.005);
 
 /// A gate or a trigger frame at or above this is high, and one below it is low.
 const THRESHOLD: f64 = 0.5;
