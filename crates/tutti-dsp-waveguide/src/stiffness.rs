@@ -32,6 +32,20 @@ const FITTED: usize = 8;
 ///
 /// [`new`](Self::new) refuses a value outside `[0, 0.05]` and never clamps.
 ///
+/// # A change of the value
+///
+/// A string takes a new `B` through its `retarget`, so a caller that reads it from a control can
+/// retarget at every block: an unchanged `B` changes nothing of the sound, and a string at rest
+/// that takes a new one sounds, bit for bit, as a string that had it from the start. A new `B` on a
+/// sounding string is not click-free, in [`retarget`](crate::WaveguideString::retarget) and in
+/// [`retarget_in`](crate::WaveguideString::retarget_in) alike (a glide moves the pitch and takes
+/// the stiffness at once): the dispersion all-passes and the length of the rails change in one
+/// frame. A change of a fraction of a per cent goes unnoticed, but a step of some per cent of `B` can be heard as a click, so
+/// keep a note's `B` while it sounds and give it the new one once it is at rest.
+///
+/// With the `param` feature it is a `tutti_param::ParamValue`, so it can be a
+/// `tutti_param::Param`.
+///
 /// # Examples
 ///
 /// ```
@@ -45,6 +59,11 @@ const FITTED: usize = 8;
 #[unit(range(min = 0.0, max = 0.05, neutral = 0.0))]
 #[cfg_attr(feature = "serde", unit(Serde))]
 pub struct Inharmonicity(f64);
+
+#[cfg(feature = "param")]
+impl tutti_param::ParamValue for Inharmonicity {
+    type Encoding = tutti_param::ByUnit;
+}
 
 impl Inharmonicity {
     /// An ideal string, `B = 0`: the default.

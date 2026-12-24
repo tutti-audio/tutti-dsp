@@ -23,7 +23,7 @@ rustdoc-args = ["--cfg", "docsrs"]
 # `Serialize` and `Deserialize` of the string, clarinet, flute, brass, cone and double-reed controls, the bow and reed
 # tables, the double reed's flow, and the range-checked values they hold. Off by default, and it enables no `std`.
 serde = ["dep:serde", "tutti-units/serde"]
-# `ApexRatio`, `JetRatio`, `LipDamping`, `PressureRecovery`, `RadiationLoss`, `ReedAperture` and
+# `ApexRatio`, `Inharmonicity`, `JetRatio`, `LipDamping`, `PressureRecovery`, `RadiationLoss`, `ReedAperture` and
 # `ReflectionPole` as the values of a `tutti_param::Param`, so each can be a
 # control another thread writes. Off by default, and it enables no `std`.
 param = ["dep:tutti-param"]

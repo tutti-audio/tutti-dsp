@@ -92,8 +92,8 @@
 //! # Features
 //!
 //! - `serde` (off by default): `Serialize` and `Deserialize` of the string, clarinet, flute, brass, cone and double-reed controls, the bow and reed tables, the double reed's flow, and the range-checked values they hold. It enables no `std`.
-//! - `param` (off by default): `ApexRatio`, `JetRatio`, `LipDamping`, `PressureRecovery`,
-//!   `RadiationLoss`, `ReedAperture` and `ReflectionPole` are each a `tutti_param::ParamValue`, so each can be a `tutti_param::Param`. It enables no `std`.
+//! - `param` (off by default): `ApexRatio`, `Inharmonicity`, `JetRatio`, `LipDamping`,
+//!   `PressureRecovery`, `RadiationLoss`, `ReedAperture` and `ReflectionPole` are each a `tutti_param::ParamValue`, so each can be a `tutti_param::Param`. It enables no `std`.
 //!
 //! # Examples
 //!
