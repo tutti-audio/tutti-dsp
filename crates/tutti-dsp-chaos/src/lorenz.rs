@@ -48,6 +48,24 @@ impl Lorenz {
         Self { sigma, rho, beta }
     }
 
+    /// The coefficient `sigma`.
+    #[must_use]
+    pub const fn sigma(&self) -> Coefficient {
+        self.sigma
+    }
+
+    /// The coefficient `rho`.
+    #[must_use]
+    pub const fn rho(&self) -> Coefficient {
+        self.rho
+    }
+
+    /// The coefficient `beta`.
+    #[must_use]
+    pub const fn beta(&self) -> Coefficient {
+        self.beta
+    }
+
     /// The classical system, `sigma = 10`, `rho = 28`, `beta = 8/3`.
     #[must_use]
     pub const fn classical() -> Self {

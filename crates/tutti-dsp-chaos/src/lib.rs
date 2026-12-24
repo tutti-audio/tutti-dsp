@@ -32,6 +32,7 @@
 //! # Features
 //!
 //! - `serde` (off by default): `Serialize` and `Deserialize` of the range-checked parameters and of the maps and flows built from them. It enables no `std`.
+//! - `param` (off by default): `LogisticRate`, `HenonA`, `HenonB`, `Coefficient` and `StepSize` are each a `tutti_param::ParamValue`, so each can be a `tutti_param::Param`. It enables no `std`.
 //!
 //! # Examples
 //!

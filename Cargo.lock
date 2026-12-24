@@ -844,6 +844,7 @@ dependencies = [
  "assert_no_alloc",
  "serde",
  "serde_json",
+ "tutti-param",
  "tutti-test-support",
  "tutti-units",
 ]

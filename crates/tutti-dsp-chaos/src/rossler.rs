@@ -42,6 +42,24 @@ impl Rossler {
         Self { a, b, c }
     }
 
+    /// The coefficient `a`.
+    #[must_use]
+    pub const fn a(&self) -> Coefficient {
+        self.a
+    }
+
+    /// The coefficient `b`.
+    #[must_use]
+    pub const fn b(&self) -> Coefficient {
+        self.b
+    }
+
+    /// The coefficient `c`.
+    #[must_use]
+    pub const fn c(&self) -> Coefficient {
+        self.c
+    }
+
     /// The classical system, `a = 0.2`, `b = 0.2`, `c = 5.7`.
     #[must_use]
     pub const fn classical() -> Self {

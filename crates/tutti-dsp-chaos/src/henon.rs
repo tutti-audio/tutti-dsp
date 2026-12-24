@@ -43,6 +43,18 @@ impl Henon {
     pub const fn new(a: HenonA, b: HenonB) -> Self {
         Self { a, b }
     }
+
+    /// The parameter `a`.
+    #[must_use]
+    pub const fn a(&self) -> HenonA {
+        self.a
+    }
+
+    /// The parameter `b`.
+    #[must_use]
+    pub const fn b(&self) -> HenonB {
+        self.b
+    }
 }
 
 impl<F: Real> ChaosMap<F, 2> for Henon {

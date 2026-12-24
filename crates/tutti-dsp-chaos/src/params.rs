@@ -69,3 +69,31 @@ pub struct Coefficient(f64);
 #[cfg_attr(feature = "serde", unit(Serde))]
 #[unit(range(min = f64::MIN_POSITIVE, max = 0.1, neutral = 0.01))]
 pub struct StepSize(f64);
+
+/// Each parameter is a param in its own number: a write outside its range, or a NaN, is refused.
+#[cfg(feature = "param")]
+mod param {
+    use tutti_param::{ByUnit, ParamValue};
+
+    use super::{Coefficient, HenonA, HenonB, LogisticRate, StepSize};
+
+    impl ParamValue for LogisticRate {
+        type Encoding = ByUnit;
+    }
+
+    impl ParamValue for HenonA {
+        type Encoding = ByUnit;
+    }
+
+    impl ParamValue for HenonB {
+        type Encoding = ByUnit;
+    }
+
+    impl ParamValue for Coefficient {
+        type Encoding = ByUnit;
+    }
+
+    impl ParamValue for StepSize {
+        type Encoding = ByUnit;
+    }
+}

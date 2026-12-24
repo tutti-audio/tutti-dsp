@@ -486,3 +486,54 @@ fn a_retarget_keeps_the_start_inside_the_bound() {
     }
     assert_eq!(orbit.resets(), 1);
 }
+
+/// Each map and flow reads back the coefficients it was built with, each from its own place.
+#[test]
+fn the_coefficients_of_a_map_and_a_flow_read_back() {
+    let c = |v| Coefficient::new(v).unwrap();
+    let (a, b) = (HenonA::new(1.1).unwrap(), HenonB::new(0.2).unwrap());
+    let henon = Henon::new(a, b);
+    assert_eq!((henon.a(), henon.b()), (a, b));
+
+    let lorenz = Lorenz::new(c(2.0), c(3.0), c(4.0));
+    assert_eq!(
+        (lorenz.sigma(), lorenz.rho(), lorenz.beta()),
+        (c(2.0), c(3.0), c(4.0))
+    );
+
+    let rossler = Rossler::new(c(5.0), c(6.0), c(7.0));
+    assert_eq!(
+        (rossler.a(), rossler.b(), rossler.c()),
+        (c(5.0), c(6.0), c(7.0))
+    );
+}
+
+#[cfg(feature = "param")]
+#[test]
+fn a_parameter_is_a_param_value_with_its_own_range() {
+    use tutti_param::{Param, ParamValue};
+
+    /// A write lands in the param; the range's edge is a value and what is past it is not.
+    fn check<P: ParamValue + core::fmt::Debug>(start: P, next: P, edge: f64, past: f64) {
+        let control = Param::new(start);
+        let reader = control.clone();
+        control.store(next);
+        assert_eq!(reader.load(), next);
+        assert_eq!(P::checked_from_cell(next.to_cell()), Some(next));
+        assert!(P::checked_from_cell(edge).is_some());
+        assert_eq!(P::checked_from_cell(past), None);
+        assert_eq!(P::checked_from_cell(f64::NAN), None);
+        assert_eq!(P::from_cell(past).to_cell(), edge);
+    }
+
+    let rate = |v| LogisticRate::new(v).unwrap();
+    check(rate(1.0), rate(3.5), 4.0, 4.1);
+    let a = |v| HenonA::new(v).unwrap();
+    check(a(1.0), a(1.4), 2.0, 2.1);
+    let b = |v| HenonB::new(v).unwrap();
+    check(b(0.1), b(0.3), 1.0, 1.1);
+    let c = |v| Coefficient::new(v).unwrap();
+    check(c(1.0), c(28.0), 1000.0, 1000.5);
+    let h = |v| StepSize::new(v).unwrap();
+    check(h(0.01), h(0.005), 0.1, 0.2);
+}
