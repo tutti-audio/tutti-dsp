@@ -1,6 +1,6 @@
 use tutti_buffers::{
     AmbisonicFormat, AmbisonicNormalization, AmbisonicOrder, AmbisonicOrdering, ChannelIndex,
-    SoundSystem, SpeakerArrangement,
+    Planes, PlanesMut, SoundSystem, SpeakerArrangement,
 };
 use tutti_dsp_fixtures::noise;
 use tutti_units::{Azimuth, Direction, Elevation};
@@ -870,4 +870,184 @@ fn ambisonic_orders_narrow_widen_and_the_2d_scales_convert_only_to_themselves() 
             "{a:?} to {b:?}"
         );
     }
+}
+
+/// One format under test and the harmonics of its channels, as `(degree, index)` in channel order.
+struct Listed {
+    name: String,
+    map: ChannelMap,
+    fuma: bool,
+    channels: Vec<(i32, i32)>,
+}
+
+/// The harmonic of a Furse-Malham channel letter.
+fn lettered(letter: char) -> (i32, i32) {
+    match letter {
+        'W' => (0, 0),
+        'X' => (1, 1),
+        'Y' => (1, -1),
+        'Z' => (1, 0),
+        'R' => (2, 0),
+        'S' => (2, 1),
+        'T' => (2, -1),
+        'U' => (2, 2),
+        'V' => (2, -2),
+        'K' => (3, 0),
+        'L' => (3, 1),
+        'M' => (3, -1),
+        'N' => (3, 2),
+        'O' => (3, -2),
+        'P' => (3, 3),
+        'Q' => (3, -3),
+        _ => unreachable!("no such channel"),
+    }
+}
+
+/// Furse-Malham's gain over SN3D: MaxN with `W` at -3 dB (D. Malham, "Higher order Ambisonic
+/// systems").
+fn fuma_over_sn3d(harmonic: (i32, i32)) -> f64 {
+    match (harmonic.0, harmonic.1.abs()) {
+        (0, 0) => M,
+        (1, _) | (2 | 3, 0) => 1.0,
+        (2, _) => 2.0 / 3f64.sqrt(),
+        (3, 1) => (45.0f64 / 32.0).sqrt(),
+        (3, 2) => 3.0 / 5f64.sqrt(),
+        (3, 3) => (8.0f64 / 5.0).sqrt(),
+        _ => unreachable!("Furse-Malham stops at third order"),
+    }
+}
+
+/// AmbiX of orders 1 to 3, and every Furse-Malham format of those orders. The letters of each are the
+/// table of "The AMB Ambisonic File Format" (R. Dobson,
+/// <http://dream.cs.bath.ac.uk/researchdev/wave-ex/bformat.html>), by horizontal and vertical order; equal orders are
+/// the full-sphere B-format.
+fn listed_formats() -> Vec<Listed> {
+    let order = |n| AmbisonicOrder::new(n).unwrap();
+    let amb = [
+        (1, 0, "WXY"),
+        (1, 1, "WXYZ"),
+        (2, 0, "WXYUV"),
+        (2, 1, "WXYZUV"),
+        (2, 2, "WXYZRSTUV"),
+        (3, 0, "WXYUVPQ"),
+        (3, 1, "WXYZUVPQ"),
+        (3, 2, "WXYZRSTUVPQ"),
+        (3, 3, "WXYZRSTUVKLMNOPQ"),
+    ];
+    let mut formats: Vec<Listed> = amb
+        .iter()
+        .map(|&(h, v, letters)| Listed {
+            name: format!("FuMa ({h}, {v})"),
+            map: ChannelMap::Ambisonic(AmbisonicFormat::fuma_mixed(order(h), order(v)).unwrap()),
+            fuma: true,
+            channels: letters.chars().map(lettered).collect(),
+        })
+        .collect();
+    for n in 1..=3 {
+        formats.push(Listed {
+            name: format!("AmbiX {n}"),
+            map: ChannelMap::Ambisonic(AmbisonicFormat::ambix(order(n))),
+            fuma: false,
+            // ACN order: the degrees ascending, the indices ascending within each.
+            channels: (0..=i32::from(n))
+                .flat_map(|l| (-l..=l).map(move |m| (l, m)))
+                .collect(),
+        });
+    }
+    formats
+}
+
+/// The channel of `dst` that channel `k` of `src` feeds, and its gain, or `None` when `dst` does not
+/// store that harmonic.
+fn fed(src: &Listed, dst: &Listed, k: usize) -> Option<(usize, f64)> {
+    let harmonic = src.channels[k];
+    let j = dst.channels.iter().position(|&h| h == harmonic)?;
+    let over_sn3d = |f: &Listed| {
+        if f.fuma {
+            fuma_over_sn3d(harmonic)
+        } else {
+            1.0
+        }
+    };
+    Some((j, over_sn3d(dst) / over_sn3d(src)))
+}
+
+/// Every pair of AmbiX, B-format and mixed-order formats of orders 1 to 3: an input of one channel
+/// comes out on the one channel that stores its harmonic, at the ratio of the two scales, and nowhere
+/// when the destination does not store it.
+#[test]
+fn one_component_comes_out_on_its_own_channel_of_every_format() {
+    let formats = listed_formats();
+    for src in &formats {
+        for dst in &formats {
+            let pair = format!("{} to {}", src.name, dst.name);
+            let f = fold(&src.map, &dst.map);
+            assert_eq!(f.inputs().count(), src.channels.len(), "{pair}");
+            assert_eq!(f.outputs().count(), dst.channels.len(), "{pair}");
+            for k in 0..src.channels.len() {
+                let mut input = vec![0.0; src.channels.len()];
+                input[k] = 1.0;
+                let mut output = vec![f64::NAN; dst.channels.len()];
+                let mut block = Block::new(
+                    Planes::new(&input, f.inputs()).unwrap(),
+                    PlanesMut::new(&mut output, f.outputs()).unwrap(),
+                )
+                .unwrap();
+                f.process(&mut block).unwrap();
+                let want = fed(src, dst, k);
+                for (j, &got) in output.iter().enumerate() {
+                    let gain = match want {
+                        Some((to, gain)) if to == j => gain,
+                        _ => 0.0,
+                    };
+                    near(got, gain, &format!("{pair}, input {k}, output {j}"));
+                }
+            }
+        }
+    }
+}
+
+/// A horizontal signal of second order is `W X Y U V`: `U` and `V` are read from and written to their
+/// own channels of a full-sphere set, and `Z`, `R`, `S` and `T` are silent or dropped.
+#[test]
+fn a_horizontal_format_converts_to_and_from_a_full_sphere_one() {
+    let order = |n| AmbisonicOrder::new(n).unwrap();
+    let mixed = |h| ChannelMap::Ambisonic(AmbisonicFormat::fuma_mixed(order(h), order(0)).unwrap());
+    let ambix = |n| ChannelMap::Ambisonic(AmbisonicFormat::ambix(order(n)));
+    let fuma = ChannelMap::Ambisonic(AmbisonicFormat::fuma(order(2)).unwrap());
+    let (r2, u) = (core::f64::consts::SQRT_2, 3f64.sqrt() / 2.0);
+    let check = |src: &ChannelMap, dst: &ChannelMap, want: &[f64]| {
+        // Input channel `i` carries `i + 1`, so each output names the channel it was read from.
+        let f = fold(src, dst);
+        let input: Vec<f64> = (1..=f.inputs().count()).map(|i| i as f64).collect();
+        let mut output = vec![f64::NAN; f.outputs().count()];
+        let mut block = Block::new(
+            Planes::new(&input, f.inputs()).unwrap(),
+            PlanesMut::new(&mut output, f.outputs()).unwrap(),
+        )
+        .unwrap();
+        f.process(&mut block).unwrap();
+        assert_eq!(output.len(), want.len());
+        for (j, (&got, &want)) in output.iter().zip(want).enumerate() {
+            near(got, want, &format!("{src:?} to {dst:?}, output {j}"));
+        }
+    };
+    // `W Y Z X V T R S U` from `W X Y U V`.
+    check(
+        &mixed(2),
+        &ambix(2),
+        &[r2, 3.0, 0.0, 2.0, 5.0 * u, 0.0, 0.0, 0.0, 4.0 * u],
+    );
+    check(
+        &mixed(2),
+        &fuma,
+        &[1.0, 2.0, 3.0, 0.0, 0.0, 0.0, 0.0, 4.0, 5.0],
+    );
+    check(&mixed(1), &ambix(1), &[r2, 3.0, 0.0, 2.0]);
+    check(
+        &ambix(2),
+        &mixed(2),
+        &[1.0 / r2, 4.0, 2.0, 9.0 / u, 5.0 / u],
+    );
+    check(&fuma, &mixed(2), &[1.0, 2.0, 3.0, 8.0, 9.0]);
 }

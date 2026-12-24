@@ -166,17 +166,19 @@ type Rows = Vec<Vec<(usize, f64)>>;
 ///   names no speaker says nothing about where it goes. A caller that wants channels by index says so
 ///   with [`from_routes`](Self::from_routes).
 /// - **Ambisonic** sets are not speaker feeds. One converts into another by harmonic, by the AmbiX and
-///   Furse-Malham conventions. A channel is one real spherical harmonic, named by its ACN index
-///   `n = l² + l + m` (degree `l`, `m` in `-l..=l`). A format stores the harmonics in an order
-///   ([`AmbisonicOrdering`](tutti_buffers::AmbisonicOrdering)) and scales each by a normalization
-///   ([`AmbisonicNormalization`]); a conversion reads every destination harmonic from the source
-///   channel that holds it, times the ratio of the two scales, or silence where the source has no
-///   such harmonic. FuMa channels are reordered to ACN; SN3D, N3D, MaxN and FuMa scales are
-///   rescaled (N3D is SN3D times `√(2l+1)` for degree `l`; MaxN peaks at one per harmonic; FuMa is MaxN
-///   with W at -3 dB); orders above the destination's are dropped and orders it has beyond the
-///   source's are zero-filled. A 2D normalization ([`Sn2d`](AmbisonicNormalization::Sn2d),
-///   [`N2d`](AmbisonicNormalization::N2d)) converts only to itself, otherwise
-///   [`FoldError::PlanarNormalization`]. Speakers to ambisonic or back is
+///   Furse-Malham conventions. A channel is one real spherical harmonic, named by its ACN number
+///   `n = l² + l + m` (degree `l`, `m` in `-l..=l`). A format lists the harmonics it stores, in channel
+///   order ([`AmbisonicFormat::components`](tutti_buffers::AmbisonicFormat::components)), and scales
+///   each by a normalization ([`AmbisonicNormalization`]). A conversion reads every destination channel
+///   from the source channel that holds its harmonic, times the ratio of the two scales, or silence
+///   where the source has no such harmonic; a source harmonic the destination does not store is
+///   dropped. That covers an order above or below the other's and the mixed-order Furse-Malham formats
+///   ([`AmbisonicFormat::fuma_mixed`](tutti_buffers::AmbisonicFormat::fuma_mixed)), which above their
+///   vertical order store only the two horizontal harmonics (`|m| = l`) of each order. SN3D, N3D, MaxN
+///   and FuMa scales are rescaled (N3D is SN3D times `√(2l+1)` for degree `l`; MaxN peaks at one per
+///   harmonic; FuMa is MaxN with W at -3 dB). A 2D normalization
+///   ([`Sn2d`](AmbisonicNormalization::Sn2d), [`N2d`](AmbisonicNormalization::N2d)) converts only to
+///   itself, otherwise [`FoldError::PlanarNormalization`]. Speakers to ambisonic or back is
 ///   [`FoldError::AmbisonicMismatch`].
 /// - **Not silent.** A source channel the destination has no place for is [`FoldError::Unplaced`]; an
 ///   [`Unknown`](Speaker::Unknown) speaker is [`FoldError::UnknownSpeaker`] (unless the two maps are

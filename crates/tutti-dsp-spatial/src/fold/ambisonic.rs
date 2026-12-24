@@ -1,21 +1,10 @@
 use alloc::vec::Vec;
 
-use tutti_buffers::{AmbisonicFormat, AmbisonicNormalization, AmbisonicOrdering};
+use tutti_buffers::{AmbisonicFormat, AmbisonicNormalization};
 use tutti_units::Real;
 
 use super::{FoldError, Rows};
 use crate::ambisonic::{degree_of, n3d_over_sn3d};
-
-/// The ACN index carried by FuMa channel `i` (`W X Y Z R S T U V K L M N O P Q`).
-///
-/// Furse-Malham exists to third order, the highest an
-/// [`AmbisonicOrder`](tutti_buffers::AmbisonicOrder) holds, so no format asks for a FuMa channel past
-/// `Q`.
-const FUMA_TO_ACN: [usize; 16] = [0, 3, 1, 2, 6, 7, 5, 8, 4, 12, 13, 11, 14, 10, 15, 9];
-
-/// The FuMa channel holding ACN harmonic `n`: the inverse of [`FUMA_TO_ACN`] (`W Y Z X V T R S U Q O M K
-/// L N P` in ACN order).
-const ACN_TO_FUMA: [usize; 16] = [0, 2, 3, 1, 8, 6, 4, 5, 7, 15, 13, 11, 9, 10, 12, 14];
 
 /// The square of MaxN's gain over SN3D, as a ratio, per ACN harmonic: the reciprocal of the square of
 /// the harmonic's peak over the sphere. Degrees 0 and 1 peak at one; degree 2 is `4/3` except `R` (1);
@@ -79,25 +68,12 @@ impl Scale {
     }
 }
 
-/// The ACN harmonic stored in channel `i` of `ordering`.
-fn acn(ordering: AmbisonicOrdering, i: usize) -> usize {
-    match ordering {
-        AmbisonicOrdering::Acn => i,
-        AmbisonicOrdering::FuMa => FUMA_TO_ACN[i],
-    }
-}
-
-/// The channel of `ordering` that holds ACN harmonic `n`.
-fn channel(ordering: AmbisonicOrdering, n: usize) -> usize {
-    match ordering {
-        AmbisonicOrdering::Acn => n,
-        AmbisonicOrdering::FuMa => ACN_TO_FUMA[n],
-    }
-}
-
-/// One destination channel per harmonic of `dst`: the source channel holding it scaled by the ratio of
-/// the two normalizations, or silent past the source's order. Orders above the destination's are not
-/// read.
+/// One destination channel per component of `dst`, in its channel order: the source channel that
+/// holds the same harmonic (the same ACN number) scaled by the ratio of the two normalizations, or
+/// silent where the source has no such component. A source component that `dst` lacks is not read.
+///
+/// The two formats list their own [`components`](AmbisonicFormat::components), so a mixed-order
+/// format, which leaves some harmonics of its order out, is placed like any other.
 ///
 /// A 2D normalization ([`Sn2d`](AmbisonicNormalization::Sn2d), [`N2d`](AmbisonicNormalization::N2d)) is
 /// defined for the horizontal harmonics only, while the set holds every channel of its order; it
@@ -122,15 +98,17 @@ pub(super) fn rows(src: AmbisonicFormat, dst: AmbisonicFormat) -> Result<Rows, F
             }
         }
     };
-    let src_width = src.channels().count();
-    Ok((0..dst.channels().count())
-        .map(|j| {
-            let n = acn(dst.ordering(), j);
-            if n >= src_width {
+    let sources = src.components();
+    Ok(dst
+        .components()
+        .map(|component| {
+            let n = component.acn();
+            let Some(source) = sources.clone().position(|s| s.acn() == n) else {
                 return Vec::new();
-            }
+            };
+            let n = usize::from(n);
             let gain = scales.map_or(1.0, |(f, t)| t.over_sn3d(n) / f.over_sn3d(n));
-            alloc::vec![(channel(src.ordering(), n), gain)]
+            alloc::vec![(source, gain)]
         })
         .collect())
 }

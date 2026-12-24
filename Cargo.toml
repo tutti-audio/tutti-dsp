@@ -59,8 +59,8 @@ tutti-units = { git = "https://github.com/tutti-audio/tutti-units", rev = "e06be
 tutti-test-support = { git = "https://github.com/tutti-audio/tutti-units", rev = "e06bea403988b546cde1eea78549bc8bce67276e" }
 tutti-music = { git = "https://github.com/tutti-audio/tutti-units", rev = "e06bea403988b546cde1eea78549bc8bce67276e", version = "0.1.0", default-features = false }
 tutti-param = { git = "https://github.com/tutti-audio/tutti-units", rev = "e06bea403988b546cde1eea78549bc8bce67276e", version = "0.1.0" }
-tutti-buffers = { git = "https://github.com/tutti-audio/tutti-buffers", rev = "e3444dea79eb4f3964fd3b64b7ca33a6bdfb7774", version = "0.1.0", default-features = false }
-tutti-spectrum = { git = "https://github.com/tutti-audio/tutti-buffers", rev = "e3444dea79eb4f3964fd3b64b7ca33a6bdfb7774", version = "0.1.0", default-features = false }
+tutti-buffers = { git = "https://github.com/tutti-audio/tutti-buffers", rev = "9be8a30988d1e00bd15badb3729aaed8b0aa5b26", version = "0.1.0", default-features = false }
+tutti-spectrum = { git = "https://github.com/tutti-audio/tutti-buffers", rev = "9be8a30988d1e00bd15badb3729aaed8b0aa5b26", version = "0.1.0", default-features = false }
 # `Serialize` and `Deserialize` behind each crate's opt-in `serde` feature; `alloc` keeps the `no_std` crates `no_std`.
 serde = { version = "1.0.230", default-features = false, features = ["derive", "alloc"] }
 # The renderer's flush-to-zero, which the tests of what comes to rest run under; a dev-dependency only.
