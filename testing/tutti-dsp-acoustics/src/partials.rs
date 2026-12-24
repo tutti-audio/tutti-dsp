@@ -64,13 +64,15 @@ pub struct Partial {
 
 impl Partial {
     /// The time to fall 60 dB read as H.-M. Lehtonen et al. read it (JASA 122, 2007, section
-    /// III A): one straight line fitted to the first `span` of the level, from its largest.
-    /// `None` for a level that does not fall or that is lost within two windows.
+    /// III): one straight line fitted by least squares to the first `span` seconds of the level,
+    /// taken here from its largest. The whole span is fitted, through the nulls of a beat too: a
+    /// level that falls under a null comes back, so the partial's end is not looked for, and one
+    /// that reaches a recording's noise within `span` reads as longer than it is.
+    /// `None` for a level that does not fall or has under two windows in the span.
     #[must_use]
     pub fn t60_over(&self, span: Seconds) -> Option<Seconds> {
-        let fitted = &self.levels[self.fitted.clone()];
-        let end = fitted.partition_point(|l| l.time <= span.get());
-        let fit = line(&fitted[..end])?;
+        let end = self.levels.partition_point(|l| l.time <= span.get());
+        let fit = line(self.levels.get(self.fitted.start..end)?)?;
         (fit.rate > 0.0).then(|| Seconds::new(60.0 / fit.rate))
     }
 
@@ -380,6 +382,23 @@ mod tests {
             "{:?}",
             got.decay
         );
+    }
+
+    /// Two sines 0.2 Hz apart that each fall 10 dB/s, a T60 of 6 s, beat to a null at 2.5 s that
+    /// is over 60 dB under the start. Over the whole beat period of 5 s the beat is as much down as
+    /// up about its middle, so the line through it falls as the sines do.
+    #[test]
+    fn a_beats_null_is_not_the_partials_end() {
+        let signal: Vec<f64> = (0..(5.5 * FS) as usize)
+            .map(|i| {
+                let t = i as f64 / FS;
+                let each = 0.5 * 10f64.powf(-10.0 * t / 20.0);
+                each * ((TAU * 440.0 * t).sin() + (TAU * 440.2 * t).sin())
+            })
+            .collect();
+        let got = &found(&signal, 440.0, 1)[0];
+        let t60 = got.t60_over(Seconds::new(5.0)).unwrap().get();
+        assert!((t60 / 6.0 - 1.0).abs() < 0.03, "{t60}");
     }
 
     /// The fit ends where the partial is 60 dB down: a floor after it does not flatten the rate.
