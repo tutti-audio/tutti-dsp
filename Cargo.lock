@@ -1098,6 +1098,11 @@ dependencies = [
 name = "tutti-dsp-sample"
 version = "0.1.0"
 dependencies = [
+ "assert_no_alloc",
+ "thiserror",
+ "tutti-buffers",
+ "tutti-dsp-interpolation",
+ "tutti-dsp-window",
  "tutti-test-support",
  "tutti-units",
 ]

@@ -1,17 +1,44 @@
-//! Reading a stored sample at a fractional position that moves by a rate.
+//! Reading a stored sample at a fractional position that moves by a rate, and looping it: the
+//! read of a sampler or a wavetable voice.
 //!
 //! After Julius O. Smith, *Digital Audio Resampling Home Page*,
-//! <https://ccrma.stanford.edu/~jos/resample/>. A *frame* is one sample of every channel.
-//! [`ReadRate`] is how far the position moves for each output frame, in frames of the sample.
+//! <https://ccrma.stanford.edu/~jos/resample/>, and, for the loop points and sample modes, the
+//! SoundFont 2.04 specification (sections 6.3, 7.10, 8.1.2 and 9.1.2). A *frame* is one sample of
+//! every channel.
 //!
-//! It depends on `tutti-units`, is `no_std` and has no `unsafe`.
+//! - A [`SampleLayout`] says which part of a sample plays and how: a region, a [`LoopMode`] (none,
+//!   continuous, or until the release, with or without a [`Crossfade`]) and a [`Direction`]. A
+//!   layout that does not fit its sample is refused when it is built.
+//! - A [`SampleReader`] is a position on a layout. [`read`](SampleReader::read) fills a block from
+//!   a view of the sample, at a [`ReadRate`] and a per-frame
+//!   [`Modulation`](tutti_dsp_interpolation::Modulation), by an [`Interpolation`].
+//! - A [`BandLimit`] is the tabulated windowed sinc of [`Interpolation::Sinc`].
+//!
+//! It does not do voices, envelopes, gain, channel mapping, transport or streaming.
+//!
+//! **Aliasing.** Linear and cubic interpolation do not band-limit: read at a rate of 2.0137, a
+//! component at 0.3 cycles per frame of the sample folds, having lost only 2.7 dB (linear) or
+//! 1.1 dB (cubic). A [`BandLimit`] removes it up to the rate it is built for, and aliases above that.
+//!
+//! Only [`BandLimit::new`] allocates. A read allocates, locks and waits for nothing, and the work
+//! of each frame has a bound fixed when its interpolation is built. The crate is `no_std` (with
+//! `alloc`), has no `unsafe`, and depends on `tutti-units`, `tutti-buffers` and
+//! `tutti-dsp-interpolation`.
 #![forbid(unsafe_code)]
 #![cfg_attr(not(test), no_std)]
 #![deny(missing_docs)]
 
-mod rate;
+extern crate alloc;
 
+mod band_limit;
+mod layout;
+mod rate;
+mod reader;
+
+pub use band_limit::{BandLimit, BandLimitError};
+pub use layout::{Crossfade, Direction, LayoutError, Loop, LoopError, LoopMode, SampleLayout};
 pub use rate::ReadRate;
+pub use reader::{Interpolation, Read, ReadError, SamplePoint, SampleReader};
 
 // The README's examples are compiled as tests.
 #[cfg(doctest)]

@@ -3,13 +3,37 @@
 [![license](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
 [![rust 1.100+](https://img.shields.io/badge/rust-1.100%2B-orange.svg)](https://github.com/tutti-audio/tutti-dsp/blob/main/Cargo.toml)
 
-Reading a stored sample at a fractional position that moves by a rate (J. O. Smith, *Digital Audio Resampling*). `ReadRate` is how far the position moves for each output frame, in frames of the sample. The crate is `no_std`, has no `unsafe`, builds for `wasm32-unknown-unknown`, and depends on [`tutti-units`](https://github.com/tutti-audio/tutti-units), a git dependency pinned by revision until it is on crates.io.
+Reading a stored sample at a fractional position that moves by a rate, and looping it: the read of a sampler or a wavetable voice (J. O. Smith, *Digital Audio Resampling*; the loop points and sample modes of SoundFont 2.04).
+
+A `SampleLayout` says which part of a sample plays and how: a region, a `LoopMode` (none, continuous, or until the release, with or without a crossfade) and a direction. A layout that does not fit its sample is refused when it is built. A `SampleReader` is a position on a layout: it reads a view of the sample (float, `i16`, `I24` or `i32`) into a block, at a `ReadRate` and a per-frame offset of it, by linear, cubic or windowed-sinc interpolation (`BandLimit`). It does not do voices, envelopes, gain, channel mapping, transport or streaming.
 
 ```rust
-use tutti_dsp_sample::ReadRate;
+use tutti_buffers::{Planes, PlanesMut};
+use tutti_dsp_interpolation::{Modulation, Offset};
+use tutti_dsp_sample::{Interpolation, Loop, LoopMode, ReadRate, SampleLayout, SampleReader};
+use tutti_units::Samples;
 
-assert_eq!(ReadRate::new(0.5).map(ReadRate::get), Some(0.5));
+let sample = [0.0f32, 0.25, 0.5, 0.75];
+let layout = SampleLayout::new(Samples::new(4))?
+    .with_loop(LoopMode::Continuous(Loop::new(Samples::ZERO..Samples::new(4))?))?;
+let mut reader = SampleReader::new(layout);
+
+let still = [0.0f32; 4];
+let mut out = [0.0f32; 4];
+reader.read(
+    Planes::mono(&sample),
+    Interpolation::Linear,
+    ReadRate::new(2.0).unwrap(),
+    Modulation { law: Offset::Octaves, frames: &still },
+    &mut PlanesMut::mono(&mut out),
+)?;
+assert_eq!(out, [0.0, 0.5, 0.0, 0.5]);
+# Ok::<(), Box<dyn std::error::Error>>(())
 ```
+
+Linear and cubic interpolation do not band-limit: above a rate of 1, content past the output's Nyquist frequency folds. A windowed sinc (`BandLimit`) removes it up to the highest rate it is built for, and aliases above that.
+
+The crate is `no_std` (with `alloc`), has no `unsafe`, builds for `wasm32-unknown-unknown`, and depends on [`tutti-units`](https://github.com/tutti-audio/tutti-units), [`tutti-buffers`](https://github.com/tutti-audio/tutti-buffers) and `tutti-dsp-interpolation`. The tutti crates outside this repository are git dependencies pinned by revision until they are on crates.io.
 
 ## Minimum Rust version
 

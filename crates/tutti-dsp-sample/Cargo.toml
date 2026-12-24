@@ -15,9 +15,20 @@ exclude.workspace = true
 workspace = true
 
 [dependencies]
-# The `Unit` derive of the range-checked `ReadRate`.
+# `ReadPosition`, `Samples`, `Real` and the `Unit` derive of the range-checked `ReadRate`.
 tutti-units.workspace = true
+# `Planes`, `PlanesMut`, `BlockMismatch`, `Float`, `Sample` and `I24`: what a reader reads, writes
+# and refuses.
+tutti-buffers.workspace = true
+# `lerp`, `cubic_hermite`, `WindowedSinc`, `FadeLaw` and `Modulation`.
+tutti-dsp-interpolation.workspace = true
+# The `Error` derive of the crate's errors, with core's `Error`.
+thiserror.workspace = true
 
 [dev-dependencies]
+# `CosineWindow`, the taper of a `WindowedSinc` the tests and examples build.
+tutti-dsp-window.workspace = true
+# The allocation gate of a read: the test binary installs `AllocDisabler`.
+assert_no_alloc.workspace = true
 # `check_range_contract`, the check of a range-checked type.
 tutti-test-support.workspace = true
