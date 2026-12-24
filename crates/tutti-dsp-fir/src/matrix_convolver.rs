@@ -50,7 +50,7 @@ pub enum MatrixResponseError {
 /// of line. Their lengths are their own.
 #[derive(Clone, Debug)]
 pub struct MatrixResponse<F: Float + FftFloat> {
-    id: u64,
+    id: usize,
     inputs: ChannelCount,
     outputs: ChannelCount,
     /// Input-major: path `(i, o)` is `paths[i * outputs + o]`.

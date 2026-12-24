@@ -502,6 +502,26 @@ fn a_fade_reaches_every_channel() {
     }
 }
 
+/// A response built after the one the convolver is on was dropped is another response, wherever
+/// its allocation lands: a call refuses it and a swap moves to it.
+#[test]
+fn a_response_built_after_a_dropped_one_is_not_taken_for_it() {
+    let x = noise(64, 35);
+    let a = spectra::<f64>(&noise(60, 36), 16, false);
+    let mut convolver = Convolver::new(ChannelCount::MONO, SampleRate::HZ_48000, &a).unwrap();
+    drop(a);
+    let b = spectra::<f64>(&noise(60, 37), 16, false);
+    assert!(!convolver.is_on(&b));
+    let mut y = vec![0.0; x.len()];
+    let mut block = Block::new(Planes::mono(&x), PlanesMut::mono(&mut y)).unwrap();
+    assert_eq!(
+        convolver.process(&b, &mut block),
+        Err(ConvolveError::NotCurrent)
+    );
+    convolver.fade_to(&b, Samples::ZERO).unwrap();
+    assert_eq!(bits(&run(&mut convolver, &b, &x, 16)), bits(&fresh(&b, &x)));
+}
+
 /// A second response while a fade is under way is refused and changes nothing; the one faded to, or
 /// a swap after the fade, is taken.
 #[test]

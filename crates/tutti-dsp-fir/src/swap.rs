@@ -2,16 +2,25 @@
 //! reads, the fade from one to the other and the errors of both.
 
 use alloc::sync::Arc;
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicUsize, Ordering};
 
 use tutti_buffers::{BlockMismatch, ChannelCount, Float};
 use tutti_units::{Latency, SampleRate, Samples};
 
 use crate::{FftFloat, MatrixResponse, PartitionedResponse};
 
-/// A number no other response of the process has, by which a convolver knows which one it is on.
-pub(crate) fn next_id() -> u64 {
-    static NEXT: AtomicU64 = AtomicU64::new(0);
+/// A number by which a convolver knows which response it is on, one for each response built (a
+/// clone keeps its original's).
+///
+/// The convolver keeps the number after the response is dropped. An address would not do, since
+/// the next response may be allocated at it, and a shared handle could be the last one and free on
+/// the audio thread.
+///
+/// The count wraps: `usize::MAX + 1` responses after one, a response gets its number again, and a
+/// convolver still on the first would take the later one for it. That is 2^32 responses, each
+/// transformed as it is built, on a 32-bit target.
+pub(crate) fn next_id() -> usize {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
     // The numbers only have to differ: no other memory is ordered by them.
     NEXT.fetch_add(1, Ordering::Relaxed)
 }
@@ -315,7 +324,7 @@ impl<'a, R> From<(&'a Arc<R>, &'a Arc<R>)> for Responses<'a, R> {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Fade {
     /// The response faded from.
-    outgoing: u64,
+    outgoing: usize,
     /// The frames of the fade gone by, under `len`.
     done: usize,
     len: usize,
@@ -342,7 +351,7 @@ impl Fade {
 /// path shares.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ResponseState {
-    current: u64,
+    current: usize,
     pub(crate) fade: Option<Fade>,
     /// The side of each channel's two output buffers that the current response's output is in; the
     /// outgoing one's is in the other.
@@ -350,7 +359,7 @@ pub(crate) struct ResponseState {
 }
 
 impl ResponseState {
-    pub(crate) fn new(current: u64) -> Self {
+    pub(crate) fn new(current: usize) -> Self {
         Self {
             current,
             fade: None,
@@ -358,12 +367,16 @@ impl ResponseState {
         }
     }
 
-    pub(crate) fn is_on(&self, id: u64) -> bool {
+    pub(crate) fn is_on(&self, id: usize) -> bool {
         self.current == id
     }
 
     /// Whether a call over `current` and `outgoing` can run.
-    pub(crate) fn check(&self, current: u64, outgoing: Option<u64>) -> Result<(), ConvolveError> {
+    pub(crate) fn check(
+        &self,
+        current: usize,
+        outgoing: Option<usize>,
+    ) -> Result<(), ConvolveError> {
         if current != self.current {
             return Err(ConvolveError::NotCurrent);
         }
@@ -377,7 +390,7 @@ impl ResponseState {
 
     /// Fades to the response `id`, over `frames` frames. The caller has checked its shape, and then
     /// re-forms the front side of every channel from it.
-    pub(crate) fn fade_to(&mut self, id: u64, frames: usize) {
+    pub(crate) fn fade_to(&mut self, id: usize, frames: usize) {
         self.fade = (frames > 0).then_some(Fade {
             outgoing: self.current,
             done: 0,

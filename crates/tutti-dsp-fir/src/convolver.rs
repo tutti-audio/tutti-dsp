@@ -78,7 +78,7 @@ pub const MAX_PARTITION: usize = 1 << 20;
 /// ```
 #[derive(Clone)]
 pub struct PartitionedResponse<F: Float + FftFloat> {
-    pub(crate) id: u64,
+    pub(crate) id: usize,
     rate: SampleRate,
     partition: usize,
     response_len: usize,
