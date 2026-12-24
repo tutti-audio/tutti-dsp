@@ -3,10 +3,11 @@
 
 use assert_no_alloc::assert_no_alloc;
 use tutti_dsp_interpolation::{
-    Lerp, Position, Ramp, Steps, WindowedSinc, cubic_hermite, lagrange, lerp,
+    Breakpoint, BreakpointCurve, Law, Lerp, Position, Ramp, Steps, WindowedSinc, cubic_hermite,
+    lagrange, lerp,
 };
 use tutti_dsp_window::CosineWindow;
-use tutti_units::{ReadPosition, SampleRate, Samples, Seconds};
+use tutti_units::{Beat, ReadPosition, SampleRate, Samples, Seconds};
 
 const FRAMES: usize = 64;
 
@@ -79,4 +80,27 @@ fn every_way_to_retarget_a_ramp_runs_without_allocating() {
         }
     });
     assert!(sum.is_finite());
+}
+
+#[test]
+fn a_curve_is_read_without_allocating() {
+    let points = (0..1000)
+        .map(|i| Breakpoint {
+            at: Beat::new(f64::from(i)),
+            value: f64::from(i % 3),
+            to_next: Law::Smootherstep,
+        })
+        .collect::<Vec<_>>();
+    let curve = BreakpointCurve::try_from(points).unwrap();
+    let mut sum = 0.0;
+    assert_no_alloc(|| {
+        let mut hint = 0;
+        for i in 0..4000 {
+            // Forwards, with a leap and a return now and then.
+            let beat = Beat::new(f64::from(i % 1100) * if i % 7 == 0 { 0.5 } else { 1.0 });
+            sum += curve.value_at(beat, &mut hint);
+            sum += curve.next_point_after(beat).map_or(0.0, Beat::get);
+        }
+    });
+    assert!(sum > 0.0);
 }

@@ -20,6 +20,9 @@
 //! exponential or a smoothstep S-curve, read at a progress from 0 to 1. [`Exponent`] and [`Curvature`]
 //! are the range-checked parameters of its power and exponential variants.
 //!
+//! [`BreakpointCurve`] is a curve over musical time: breakpoints ([`Breakpoint`]) on the beat
+//! timeline with a [`Law`] from each to the next, read at a beat.
+//!
 //! [`Offset`] is how a control signal moves a control (added, in octaves or in decibels), and a
 //! [`Modulation`] is such a signal, one offset per frame, that a runner adds to a control after its own
 //! smoothing: zero is the control's value exactly, and a frame that is not finite is zero.
@@ -30,13 +33,16 @@
 //! [`WindowedSinc`] is the kernel of band-limited interpolation: a sinc low-pass tapered by a
 //! [`CosineWindow`](tutti_dsp_window::CosineWindow), evaluated at any fractional offset.
 //!
-//! Nothing here allocates, locks or waits: a ramp is read, retargeted and advanced on the audio
-//! thread, and each interpolation is a fixed number of operations. The crate is `no_std` and
-//! depends on `tutti-units`, `tutti-buffers` and `tutti-dsp-window`.
+//! Nothing read here allocates, locks or waits: a ramp is read, retargeted and advanced on the audio
+//! thread, each interpolation is a fixed number of operations, and a [`BreakpointCurve`]
+//! is read in at most a binary search of its points (building and simplifying one allocate). The crate
+//! is `no_std`, with `alloc`, and depends on `tutti-units`, `tutti-buffers` and `tutti-dsp-window`.
 //!
 //! # Features
 //!
-//! - `serde` (off by default): `Serialize` and `Deserialize` of `Law`, `Offset`, `Exponent`, `Curvature`, `FadeLaw`, the range-checked `Steps` and the settings of the windowed-sinc kernel. It enables no `std`.
+//! - `serde` (off by default): `Serialize` and `Deserialize` of `Law`, `Offset`, `Exponent`, `Curvature`, `FadeLaw`,
+//!   `BreakpointCurve` and `Breakpoint` (checked as they are read back), the range-checked `Steps` and the settings of
+//!   the windowed-sinc kernel. It enables no `std`.
 //!
 //! # Examples
 //!
@@ -55,6 +61,9 @@
 #![cfg_attr(not(test), no_std)]
 #![deny(missing_docs)]
 
+extern crate alloc;
+
+mod breakpoint;
 mod fade;
 mod hermite;
 mod lagrange;
@@ -67,6 +76,7 @@ mod progress;
 mod ramp;
 mod windowed_sinc;
 
+pub use breakpoint::{Breakpoint, BreakpointCurve, BreakpointError};
 pub use fade::FadeLaw;
 pub use hermite::cubic_hermite;
 pub use lagrange::lagrange;

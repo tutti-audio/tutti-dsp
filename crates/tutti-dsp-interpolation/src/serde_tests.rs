@@ -7,7 +7,9 @@ use serde::de::{Deserializer, IntoDeserializer, Visitor};
 use tutti_dsp_window::CosineWindow;
 use tutti_units::Samples;
 
-use crate::{FadeLaw, Steps, WindowedSinc};
+use tutti_units::Beat;
+
+use crate::{Breakpoint, BreakpointCurve, Curvature, FadeLaw, Law, Steps, WindowedSinc};
 
 fn round_trip<T>(value: &T) -> T
 where
@@ -121,4 +123,66 @@ fn a_kernel_refuses_a_non_finite_value_from_any_format() {
     assert!(read(f64::INFINITY, 8.0).is_err());
     assert!(read(1.0, f64::NAN).is_err());
     assert!(read(1.0, f64::INFINITY).is_err());
+}
+
+#[test]
+fn a_curve_reads_back_its_points() {
+    let point = |at, value, to_next| Breakpoint {
+        at: Beat::new(at),
+        value,
+        to_next,
+    };
+    let curve = BreakpointCurve::try_from(vec![
+        point(0.0, 0.5, Law::Exp(Curvature::new(-2.0).unwrap())),
+        point(2.0, -1.0, Law::Hold),
+        point(2.0, 3.0, Law::Linear),
+    ])
+    .unwrap();
+    assert_eq!(round_trip(&curve), curve);
+}
+
+#[test]
+fn a_saved_curve_is_checked_as_it_is_read() {
+    let read = |json: &str| serde_json::from_str::<BreakpointCurve>(json);
+    let ordered =
+        r#"[{"at":0.0,"value":1.0,"to_next":"Linear"},{"at":1.0,"value":2.0,"to_next":"Hold"}]"#;
+    let unsorted =
+        r#"[{"at":1.0,"value":1.0,"to_next":"Linear"},{"at":0.0,"value":2.0,"to_next":"Hold"}]"#;
+    assert!(read(ordered).is_ok());
+    let error = read(unsorted).unwrap_err().to_string();
+    assert!(error.contains("point 1 is at an earlier beat"), "{error}");
+}
+
+/// JSON cannot carry a NaN or an infinity, so the point's fields are handed over directly.
+#[test]
+fn a_saved_curve_refuses_a_non_finite_number_from_any_format() {
+    let read = |at: f64, value: f64| {
+        let fields = [
+            ("at", Field::Number(at)),
+            ("value", Field::Number(value)),
+            ("to_next", Field::Name("Linear")),
+        ];
+        let point = MapDeserializer::<_, ValueError>::new(fields.into_iter());
+        BreakpointCurve::deserialize(serde::de::value::SeqDeserializer::new(core::iter::once(
+            Point(point),
+        )))
+    };
+    assert!(read(1.0, 2.0).is_ok());
+    for x in [f64::NAN, f64::INFINITY] {
+        assert!(read(x, 2.0).is_err());
+        assert!(read(1.0, x).is_err());
+    }
+}
+
+/// One saved point, as an element of a saved curve.
+struct Point<I>(I);
+
+impl<'de, I> IntoDeserializer<'de, ValueError> for Point<I>
+where
+    I: Deserializer<'de, Error = ValueError>,
+{
+    type Deserializer = I;
+    fn into_deserializer(self) -> I {
+        self.0
+    }
 }
