@@ -35,6 +35,9 @@
 //! [`WavetableOscillator`] plays single-cycle waveforms band-limited at every pitch from a
 //! [`Wavetable`] of one level per octave, taken from levels band-limited already
 //! ([`Wavetable::from_levels`]) or, with the `fft` feature, cut out of each waveform's spectrum.
+//! A table runs backwards below 0 Hz ([`WavetableStep::signed`]), takes a phase offset for phase
+//! modulation, and is read by the [`WavetableInterpolation`] a step names; a [`WavetablePhase`] is
+//! an oscillator's phase where something else owns the table.
 //! That feature makes the crate `std` because the FFT is; without it the crate is `no_std` and uses
 //! `alloc`. It has no `unsafe`, builds for `wasm32-unknown-unknown`, and depends on `tutti-units`,
 //! `tutti-buffers`, `tutti-dsp-oscillator`, `tutti-dsp-window`,
@@ -130,7 +133,10 @@ pub use point_envelope::{
     EnvelopePoint, EnvelopePoints, PointEnvelope, PointError, PointRepeat, PointStage, SegmentShape,
 };
 pub use vosim::{PulseCount, Vosim, VosimControls};
-pub use wavetable::{TableSize, Wavetable, WavetableError, WavetableOscillator, WavetableStep};
+pub use wavetable::{
+    TableSize, Wavetable, WavetableError, WavetableInterpolation, WavetableOscillator,
+    WavetablePhase, WavetableStep,
+};
 
 // The README's examples are compiled as tests.
 #[cfg(doctest)]

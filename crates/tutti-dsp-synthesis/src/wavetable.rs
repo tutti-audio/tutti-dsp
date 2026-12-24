@@ -7,7 +7,7 @@ use alloc::vec::Vec;
 use realfft::RealFftPlanner;
 use tutti_dsp_interpolation::{cubic_hermite, lerp};
 use tutti_units::{
-    Hz, Normalized, PhaseIncrement, PhaseStep, Real, RunningPhase, SampleRate, Unit,
+    Hz, Normalized, Phase, PhaseIncrement, PhaseStep, Real, RunningPhase, SampleRate, Unit,
 };
 
 /// The samples in one waveform of a [`Wavetable`]: a power of two from 16 to 65536.
@@ -226,10 +226,60 @@ impl<F: Real> Wavetable<F> {
         4.0 / 81.0 * w * w * w + w * w * w * w / 384.0
     }
 
-    /// The sample of `level` of `waveform` at the running phase `phase`: cubic Hermite between the
-    /// four neighbours.
+    /// The lower of the two levels that a phase moving `cycles` a sample reads, and the weight of
+    /// the one above it (see [`WavetableStep`]).
+    fn levels_at(&self, cycles: f64) -> (usize, F) {
+        let top = self.levels - 1;
+        if cycles <= 0.0 {
+            return (0, F::ZERO);
+        }
+        // `log2(f / f_0) + 1`, with `f_j = fs 2^(j + 1) / n`: level `m` is the least with
+        // `f <= f_m`, and `log2(f / f_{m-1}) = log2 r - m`.
+        let r = Real::log2(cycles * self.size.get() as f64);
+        let m = Real::ceil(r - 1.0).max(0.0) as usize;
+        if m >= top {
+            (top, F::ZERO)
+        } else {
+            (m, F::from_design((r - m as f64).clamp(0.0, 1.0)))
+        }
+    }
+
+    /// The sample at `phase` of the levels and waveforms that `step` names, blended.
     #[inline]
-    fn read(&self, waveform: usize, level: usize, phase: RunningPhase) -> F {
+    fn blend(&self, phase: RunningPhase, step: WavetableStep<F>) -> F {
+        let top = self.levels - 1;
+        let last = self.waveforms - 1;
+        let on_level = |level: usize| {
+            let level = level.min(top);
+            let waveform = step.waveform.min(last);
+            let a = self.read(waveform, level, phase, step.interpolation);
+            if step.waveform_weight == F::ZERO || waveform == last {
+                a
+            } else {
+                lerp(
+                    a,
+                    self.read(waveform + 1, level, phase, step.interpolation),
+                    step.waveform_weight,
+                )
+            }
+        };
+        let low = on_level(step.level);
+        if step.level_weight == F::ZERO {
+            low
+        } else {
+            lerp(low, on_level(step.level + 1), step.level_weight)
+        }
+    }
+
+    /// The sample of `level` of `waveform` at the running phase `phase`, by `interpolation`.
+    #[inline]
+    fn read(
+        &self,
+        waveform: usize,
+        level: usize,
+        phase: RunningPhase,
+        interpolation: WavetableInterpolation,
+    ) -> F {
         let n = self.size.get();
         // The phase as `f64` cycles (53 bits, exact), times the power of two `n`: the table
         // position, whose whole part is the index and whose rest is the Hermite fraction.
@@ -238,7 +288,19 @@ impl<F: Real> Wavetable<F> {
         let t = F::from_design(position - i as f64);
         let start = (waveform * self.levels + level) * n;
         let point = |k: usize| self.data[start + (i.wrapping_add(k) & (n - 1))];
-        cubic_hermite(point(n - 1), point(0), point(1), point(2), t)
+        match interpolation {
+            WavetableInterpolation::Nearest => {
+                if position - (i as f64) < 0.5 {
+                    point(0)
+                } else {
+                    point(1)
+                }
+            }
+            WavetableInterpolation::Linear => lerp(point(0), point(1), t),
+            WavetableInterpolation::Cubic => {
+                cubic_hermite(point(n - 1), point(0), point(1), point(2), t)
+            }
+        }
     }
 }
 
@@ -250,6 +312,22 @@ fn levels(size: usize) -> usize {
 /// The harmonics level `level` of a table of `size` samples keeps.
 fn harmonics(size: usize, level: usize) -> usize {
     size >> (level + 2)
+}
+
+/// How a [`Wavetable`] is read between its samples. For a harmonic of unit amplitude, with
+/// `w = 2 pi h / N`: the sample nearest is within `w / 2` of it, a line within `w^2 / 8` and the
+/// cubic within [`interpolation_error`](Wavetable::interpolation_error).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
+pub enum WavetableInterpolation {
+    /// The sample nearest the phase.
+    Nearest,
+    /// A line between the two samples around the phase.
+    Linear,
+    /// Catmull-Rom cubic Hermite over the four around it.
+    #[default]
+    Cubic,
 }
 
 /// One sample's advance of a [`WavetableOscillator`]: the phase step, the pair of levels and their
@@ -272,6 +350,9 @@ fn harmonics(size: usize, level: usize) -> usize {
 /// The crossfade moves no phase, so a sweep through a level boundary is continuous: the output is
 /// a convex blend of two band-limited tables read at one phase.
 ///
+/// A frequency with a sign ([`signed`](Self::signed)) reads the table backwards below 0 Hz, and
+/// the levels are chosen by its size.
+///
 /// # The waveform position
 ///
 /// A table of `M` waveforms is read at a [`Normalized`] position `p`: waveform `p (M - 1)`, the two
@@ -284,6 +365,9 @@ pub struct WavetableStep<F: Real> {
     level_weight: F,
     waveform: usize,
     waveform_weight: F,
+    interpolation: WavetableInterpolation,
+    /// Whether the two levels are blended.
+    crossfade: bool,
 }
 
 impl<F: Real> WavetableStep<F> {
@@ -296,24 +380,34 @@ impl<F: Real> WavetableStep<F> {
         rate: SampleRate,
         position: Normalized,
     ) -> Self {
+        Self::clamped(table, frequency, rate, position, PhaseIncrement::ZERO)
+    }
+
+    /// The step of a frequency with a sign at `rate`: below 0 Hz the phase runs backwards, as
+    /// linear FM through 0 Hz asks. A frequency beyond half the sample rate either way is limited
+    /// to it, and one that is not finite stops the phase. From 0 Hz up it is [`new`](Self::new).
+    #[must_use]
+    pub fn signed(
+        table: &Wavetable<F>,
+        frequency: Hz,
+        rate: SampleRate,
+        position: Normalized,
+    ) -> Self {
+        Self::clamped(table, frequency, rate, position, -PhaseIncrement::NYQUIST)
+    }
+
+    /// The step of `frequency` kept from `least` to the Nyquist.
+    fn clamped(
+        table: &Wavetable<F>,
+        frequency: Hz,
+        rate: SampleRate,
+        position: Normalized,
+        least: PhaseIncrement,
+    ) -> Self {
         let cycles =
             PhaseIncrement::from_frequency(Hz::finite(frequency.get()).unwrap_or(Hz::ZERO), rate)
-                .clamp(PhaseIncrement::ZERO, PhaseIncrement::NYQUIST);
-        let n = table.size.get() as f64;
-        let top = table.levels - 1;
-        // `log2(f / f_0) + 1`, with `f_j = fs 2^(j + 1) / n`: level `m` is the least with
-        // `f <= f_m`, and `log2(f / f_{m-1}) = log2 r - m`.
-        let (level, level_weight) = if cycles.get() > 0.0 {
-            let r = Real::log2(cycles.get() * n);
-            let m = Real::ceil(r - 1.0).max(0.0) as usize;
-            if m >= top {
-                (top, 0.0)
-            } else {
-                (m, (r - m as f64).clamp(0.0, 1.0))
-            }
-        } else {
-            (0, 0.0)
-        };
+                .clamp(least, PhaseIncrement::NYQUIST);
+        let (level, level_weight) = table.levels_at(cycles.get().abs());
         let x = position.get() * (table.waveforms - 1) as f64;
         let waveform = (x as usize).min(table.waveforms - 1);
         let waveform_weight = if waveform + 1 < table.waveforms {
@@ -324,10 +418,29 @@ impl<F: Real> WavetableStep<F> {
         Self {
             step: PhaseStep::from(cycles),
             level,
-            level_weight: F::from_design(level_weight),
+            level_weight,
             waveform,
             waveform_weight: F::from_design(waveform_weight),
+            interpolation: WavetableInterpolation::Cubic,
+            crossfade: true,
         }
+    }
+
+    /// This step, read between the samples by `interpolation`; a new step reads by the cubic.
+    #[must_use]
+    pub fn with_interpolation(mut self, interpolation: WavetableInterpolation) -> Self {
+        self.interpolation = interpolation;
+        self
+    }
+
+    /// This step reading the lower of its two mip levels alone, which has no partial above the
+    /// Nyquist either: half the reads, and a sweep through a level boundary steps from one level
+    /// to the next.
+    #[must_use]
+    pub fn with_one_level(mut self) -> Self {
+        self.crossfade = false;
+        self.level_weight = F::ZERO;
+        self
     }
 
     /// The lower of the two mip levels read, and the weight of the next one above it, `0..=1`.
@@ -343,7 +456,107 @@ impl<F: Real> WavetableStep<F> {
     }
 }
 
-/// A scalar wavetable oscillator: a running phase reading a shared [`Wavetable`] at a frequency
+/// The running phase of a wavetable oscillator, without its table: what a voice keeps where
+/// something else owns the table and lends it to each call. A [`WavetableOscillator`] is one with
+/// a share in its table, and renders the same samples.
+///
+/// It is `Copy` and holds nothing to free, so an audio thread drops or replaces it freely.
+///
+/// # Examples
+///
+/// ```
+/// use tutti_dsp_synthesis::{TableSize, Wavetable, WavetablePhase, WavetableStep};
+/// use tutti_units::{Hz, Normalized, Phase, SampleRate, Unit};
+///
+/// let levels: Vec<f64> = (0..5 * 64)
+///     .map(|i| (core::f64::consts::TAU * (i % 64) as f64 / 64.0).sin())
+///     .collect();
+/// let table = Wavetable::from_levels(TableSize::new(64).unwrap(), levels).unwrap();
+/// let step = WavetableStep::new(&table, Hz::ZERO, SampleRate::HZ_48000, Normalized::MIN);
+/// let mut phase = WavetablePhase::with_phase(Phase::wrapped(0.25).unwrap());
+/// assert!((phase.tick(&table, step) - 1.0).abs() < 1e-6);
+/// ```
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct WavetablePhase {
+    phase: RunningPhase,
+    /// The offset of the last [`tick_modulated`](Self::tick_modulated), which the next one takes
+    /// its speed from.
+    offset: Option<PhaseStep>,
+}
+
+impl WavetablePhase {
+    /// At the start of a cycle.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            phase: RunningPhase::ZERO,
+            offset: None,
+        }
+    }
+
+    /// At `phase` cycles from the start.
+    #[must_use]
+    pub fn with_phase(phase: Phase) -> Self {
+        Self {
+            phase: RunningPhase::at(phase),
+            offset: None,
+        }
+    }
+
+    /// Returns the phase to 0 and forgets the offset of the last
+    /// [`tick_modulated`](Self::tick_modulated).
+    pub fn restart(&mut self) {
+        *self = Self::new();
+    }
+
+    /// The sample of `table` at the current phase, then the phase advanced by `step`. `step` is
+    /// built over that table: one built over a table with fewer levels or waveforms reads the
+    /// nearest it has.
+    #[inline]
+    pub fn tick<F: Real>(&mut self, table: &Wavetable<F>, step: WavetableStep<F>) -> F {
+        let y = table.blend(self.phase, step);
+        self.phase = self.phase.wrapping_add(step.step);
+        y
+    }
+
+    /// The sample of `table` at the phase plus `offset` cycles, then the phase advanced by `step`:
+    /// phase modulation, as `Oscillator::tick_modulated` of `tutti-dsp-oscillator`. The offset
+    /// moves what is read and never the phase; any size and sign is taken modulo a cycle, and NaN
+    /// or infinite reads as 0.
+    ///
+    /// The mip levels are those of the way the read phase has moved since the last call: `step`
+    /// plus the change of the offset, taken modulo a cycle to the nearer side. The first call
+    /// after [`new`](Self::new) or [`restart`](Self::restart) takes `step` alone, as does one
+    /// whose offset has not changed.
+    #[inline]
+    pub fn tick_modulated<F: Real>(
+        &mut self,
+        table: &Wavetable<F>,
+        step: WavetableStep<F>,
+        offset: PhaseIncrement,
+    ) -> F {
+        const CYCLE: f64 = 18_446_744_073_709_551_616.0;
+        let offset = PhaseStep::from(offset);
+        let moved = offset
+            .get()
+            .wrapping_sub(self.offset.map_or(offset.get(), PhaseStep::get));
+        let mut read = step;
+        if moved != 0 {
+            let velocity = step.step.get().wrapping_add(moved) as i64;
+            (read.level, read.level_weight) =
+                table.levels_at(velocity.unsigned_abs() as f64 / CYCLE);
+            if !step.crossfade {
+                read.level_weight = F::ZERO;
+            }
+        }
+        let y = table.blend(self.phase.wrapping_add(offset), read);
+        self.phase = self.phase.wrapping_add(step.step);
+        self.offset = Some(offset);
+        y
+    }
+}
+
+/// A scalar wavetable oscillator: a [`WavetablePhase`] reading a shared [`Wavetable`] at a frequency
 /// that may change every sample, given as a [`WavetableStep`].
 ///
 /// `Clone` shares the table and copies the phase, so a voice is built per note from one table.
@@ -353,7 +566,8 @@ impl<F: Real> WavetableStep<F> {
 /// # Interpolation and its bound
 ///
 /// A table is read by Catmull-Rom cubic Hermite interpolation ([`cubic_hermite`]) at the phase,
-/// taken exactly from the running phase's count. For a harmonic `h` of amplitude `a`, sampled at
+/// taken exactly from the running phase's count (a step may name another
+/// [`WavetableInterpolation`]). For a harmonic `h` of amplitude `a`, sampled at
 /// `N` points per cycle with `w = 2 pi h / N`, the interpolation error is at most `a E(h)` with
 /// `E(h) = (4/81) w^3 + w^4 / 384`: the Hermite basis maxima `4/27` twice, times the
 /// central-difference tangent error `w^3 / 6`, plus the Hermite remainder `w^4 / 384`. Level
@@ -385,7 +599,7 @@ impl<F: Real> WavetableStep<F> {
 #[derive(Clone, Debug)]
 pub struct WavetableOscillator<F: Real> {
     table: Arc<Wavetable<F>>,
-    phase: RunningPhase,
+    phase: WavetablePhase,
 }
 
 impl<F: Real> WavetableOscillator<F> {
@@ -394,7 +608,16 @@ impl<F: Real> WavetableOscillator<F> {
     pub fn new(table: Arc<Wavetable<F>>) -> Self {
         Self {
             table,
-            phase: RunningPhase::ZERO,
+            phase: WavetablePhase::new(),
+        }
+    }
+
+    /// An oscillator of `table` at `phase` cycles from the start.
+    #[must_use]
+    pub fn with_phase(table: Arc<Wavetable<F>>, phase: Phase) -> Self {
+        Self {
+            table,
+            phase: WavetablePhase::with_phase(phase),
         }
     }
 
@@ -404,9 +627,10 @@ impl<F: Real> WavetableOscillator<F> {
         &self.table
     }
 
-    /// Returns the phase to 0.
+    /// Returns the phase to 0 and forgets the offset of the last
+    /// [`tick_modulated`](Self::tick_modulated).
     pub fn restart(&mut self) {
-        self.phase = RunningPhase::ZERO;
+        self.phase.restart();
     }
 
     /// The sample at the current phase, then the phase advanced by `step`. `step` is built over
@@ -414,32 +638,13 @@ impl<F: Real> WavetableOscillator<F> {
     /// nearest it has.
     #[inline]
     pub fn tick(&mut self, step: WavetableStep<F>) -> F {
-        let phase = self.phase;
-        let table = &*self.table;
-        let top = table.levels - 1;
-        let last = table.waveforms - 1;
-        let on_level = |level: usize| {
-            let level = level.min(top);
-            let waveform = step.waveform.min(last);
-            let a = table.read(waveform, level, phase);
-            if step.waveform_weight == F::ZERO || waveform == last {
-                a
-            } else {
-                lerp(
-                    a,
-                    table.read(waveform + 1, level, phase),
-                    step.waveform_weight,
-                )
-            }
-        };
-        let low = on_level(step.level);
-        let y = if step.level_weight == F::ZERO {
-            low
-        } else {
-            lerp(low, on_level(step.level + 1), step.level_weight)
-        };
-        self.phase = phase.wrapping_add(step.step);
-        y
+        self.phase.tick(&self.table, step)
+    }
+
+    /// [`WavetablePhase::tick_modulated`] over this oscillator's table: phase modulation.
+    #[inline]
+    pub fn tick_modulated(&mut self, step: WavetableStep<F>, offset: PhaseIncrement) -> F {
+        self.phase.tick_modulated(&self.table, step, offset)
     }
 
     /// Renders `output.len()` frames at one `step`, overwriting `output`. Allocates nothing.
