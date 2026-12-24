@@ -36,13 +36,6 @@ fn string(c: &BowedControls) -> BowedString<f64> {
     s
 }
 
-/// One second of a steady bow, `velocity` at `force`; the last 16 384 frames are the steady state.
-fn steady(c: &BowedControls, velocity: f64, force: f64) -> Vec<f64> {
-    let mut x = vec![velocity; 48_000];
-    string(c).process(&mut x, normalized(force));
-    x[24_000..40_384].to_vec()
-}
-
 #[test]
 fn the_capture_velocity_keeps_the_range_checked_shape() {
     check_range_contract(&RangeContract {
@@ -143,25 +136,130 @@ fn a_resting_bow_damps_the_string() {
     assert!(rms(&resting[4_800..]) < 0.5 * rms(&off[4_800..]));
 }
 
-/// A bowed string sounds its tuned pitch to 3.5 cents from 55 Hz to 2.5 kHz, measured as the
-/// Hann-windowed spectrum peak of 16 384 steady frames: 60 pitches spread evenly by ratio, and 880,
-/// 1760 and 2489 Hz, whose loops are far from a whole even number of frames, and 2404.4 Hz, the
-/// furthest off in the range. A first-order all-pass
-/// for the fraction of a frame delays the harmonics of the stick-slip corner unlike the fundamental
-/// and is 17 cents off at 1760 Hz. Above 2.5 kHz the period locks toward whole frames (the rustdoc
-/// gives the figures), which no tuning of the loop takes away.
-#[test]
-fn a_bowed_string_sounds_its_tuned_pitch() {
-    let spread = (0..60).map(|i| 55.0 * (2_500.0f64 / 55.0).powf(f64::from(i) / 59.0));
+/// The error in cents of `string`, bowed with a force of 0.9 and a velocity of 0.2 at `f0`: the
+/// Hann-windowed spectrum peak of the frames from 2 s on, 40 periods of them and at least 16 384.
+/// The window counts periods: a few periods of a low note put the neighbouring partials' skirts
+/// under its peak and read it tens of cents off.
+fn pitch_error(mut string: BowedString<f64>, rate: f64, f0: f64) -> f64 {
+    string.retarget(&controls(f0, 0.9, 0.5));
+    let from = (2.0 * rate) as usize;
+    let frames = 16_384.max((40.0 * rate / f0) as usize);
+    let mut x = vec![0.2; from + frames];
+    string.process(&mut x, normalized(0.9));
+    let got = peak_near(&x[from..], TAU * f0 / rate) / TAU * rate;
+    cents(got, f0).abs()
+}
+
+/// The worst [`pitch_error`], and where, of the string [`BowedString::new`] builds for 20 Hz to
+/// `top` at `rate`, over `count` pitches spread evenly by ratio and over `also`.
+fn worst_at(rate: f64, top: f64, count: u32, also: &[f64]) -> (f64, f64) {
+    let spread = (0..count).map(|i| 20.0 * (top / 20.0).powf(f64::from(i) / f64::from(count - 1)));
     let mut worst = (0.0f64, 0.0);
-    for f0 in spread.chain([880.0, 1_760.0, 2_404.4, 2_489.0]) {
-        let tail = steady(&controls(f0, 0.9, 0.5), 0.2, 0.9);
-        let got = peak_near(&tail, TAU * f0 / 48_000.0) / TAU * 48_000.0;
-        if cents(got, f0).abs() > worst.0 {
-            worst = (cents(got, f0).abs(), f0);
+    for f0 in spread.chain(also.iter().copied()) {
+        let string = BowedString::<f64>::new(
+            LowestPitch::DEFAULT,
+            highest(top),
+            SampleRate::new(rate).unwrap(),
+        );
+        let error = pitch_error(string, rate, f0);
+        if error > worst.0 {
+            worst = (error, f0);
         }
     }
-    assert!(worst.0 < 3.5, "{} cents at {} Hz", worst.0, worst.1);
+    worst
+}
+
+/// A bowed string that is not oversampled sounds its tuned pitch to 3.5 cents from 20 Hz to where
+/// its period is 20.1 frames: pitches spread evenly by ratio, among them low notes of thousands of
+/// frames a period, and 880 and 1760 Hz, whose loops are far from a whole even number of frames.
+fn keeps_the_bound_at_one_times(rate: f64) {
+    let worst = worst_at(rate, rate / 20.1, 30, &[55.0, 880.0, 1_760.0]);
+    assert!(worst.0 < 3.5, "{rate}: {} cents at {} Hz", worst.0, worst.1);
+}
+
+/// A first-order all-pass for the fraction of a frame delays the harmonics of the stick-slip corner
+/// unlike the fundamental and is 17 cents off at 1760 Hz.
+#[test]
+fn a_bowed_string_sounds_its_tuned_pitch_at_44_1_khz() {
+    keeps_the_bound_at_one_times(44_100.0);
+}
+
+/// At 48 kHz the period is also just over 20 frames at 2404.4 Hz, the furthest off in the range,
+/// and at 2489 Hz.
+#[test]
+fn a_bowed_string_sounds_its_tuned_pitch_at_48_khz() {
+    keeps_the_bound_at_one_times(48_000.0);
+    for f0 in [2_404.4, 2_489.0] {
+        let string = single(LowestPitch::DEFAULT, SampleRate::HZ_48000);
+        let error = pitch_error(string, 48_000.0, f0);
+        assert!(error < 3.5, "{error} cents at {f0} Hz");
+    }
+}
+
+#[test]
+fn a_bowed_string_sounds_its_tuned_pitch_at_96_khz() {
+    keeps_the_bound_at_one_times(96_000.0);
+}
+
+/// The strings for the whole range a model plays, 20 Hz to `fs / 8`, keep the bound: twice
+/// oversampled to `fs / 10.05` and four times to `fs / 8`.
+fn keeps_the_bound_oversampled(rate: f64) {
+    for top in [rate / 10.05, rate / 8.0] {
+        let worst = worst_at(rate, top, 6, &[41.2, 55.0, 73.4]);
+        assert!(
+            worst.0 < 3.5,
+            "{rate}, {top}: {} cents at {} Hz",
+            worst.0,
+            worst.1
+        );
+    }
+}
+
+#[test]
+fn an_oversampled_string_keeps_its_pitch_across_the_range_at_44_1_khz() {
+    keeps_the_bound_oversampled(44_100.0);
+}
+
+#[test]
+fn an_oversampled_string_keeps_its_pitch_across_the_range_at_48_khz() {
+    keeps_the_bound_oversampled(48_000.0);
+}
+
+#[test]
+fn an_oversampled_string_keeps_its_pitch_across_the_range_at_96_khz() {
+    keeps_the_bound_oversampled(96_000.0);
+}
+
+/// The pitch of a low note is in the waveform from its attack: the period that repeats best over
+/// eight periods from 0.25 s is the tuned one to 3.5 cents, at periods of 800 to 4800 frames.
+#[test]
+fn a_low_note_keeps_its_period_from_the_attack() {
+    for rate in [44_100.0, 48_000.0, 96_000.0] {
+        for f0 in [20.0, 30.0, 41.2, 55.0] {
+            let mut s = single::<f64>(LowestPitch::DEFAULT, SampleRate::new(rate).unwrap());
+            s.retarget(&controls(f0, 0.9, 0.5));
+            let period = rate / f0;
+            let from = (0.25 * rate) as usize;
+            let mut x = vec![0.2; from + (9.1 * period) as usize];
+            s.process(&mut x, normalized(0.9));
+            let error = cents(rate / period_of(&x[from..], period), f0).abs();
+            assert!(error < 3.5, "{error} cents at {f0} Hz, {rate}");
+        }
+    }
+}
+
+/// The lag near `period` at which `x` differs least from itself, over eight periods, refined by a
+/// parabola through its neighbours.
+fn period_of(x: &[f64], period: f64) -> f64 {
+    let (low, high) = ((0.97 * period) as usize, (1.03 * period) as usize + 1);
+    let n = (8.0 * period) as usize;
+    let differ = |lag: usize| (0..n).map(|i| (x[i + lag] - x[i]).powi(2)).sum::<f64>();
+    let d: Vec<f64> = (low..=high).map(differ).collect();
+    let k = (1..d.len() - 1)
+        .min_by(|&a, &b| d[a].total_cmp(&d[b]))
+        .unwrap();
+    let (a, b, c) = (d[k - 1], d[k], d[k + 1]);
+    (low + k) as f64 + 0.5 * (a - c) / (a - 2.0 * b + c)
 }
 
 /// The bowed loop is one period at the fundamental: the rails' whole frames, the two ends' averages

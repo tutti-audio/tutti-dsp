@@ -179,8 +179,9 @@ enum Bow {
 /// pitch also depends on the delay the loop gives the harmonics; the fraction of a frame is a
 /// linear interpolator, which gives them nearly the fundamental's. At 48 kHz, bowed with a force of
 /// 0.9, a capture velocity of 0.5 and a velocity of 0.2, at 0.9 from the nut, the pitch of the
-/// loop is within 3.5 cents of the tuned one from 55 Hz to where its period is 20.1 frames
-/// (2.38 kHz), and 3.6 off over a narrow band where it is 20 (2.4 kHz).
+/// loop is within 3.5 cents of the tuned one from 20 Hz to where its period is 20.1 frames
+/// (2.38 kHz), and 3.6 off over a narrow band where it is 20 (2.4 kHz). The same holds at
+/// 44.1 and 96 kHz, up to the same period in frames.
 ///
 /// Above that the error grows, and no tuning of the loop takes it away: the bow goes from sticking
 /// to slipping on a whole frame, so a period of few frames locks near a whole number of them
@@ -188,14 +189,16 @@ enum Bow {
 ///
 /// | Period (frames) | Pitch at 48 kHz (Hz) | Largest error (cents) |
 /// |-----------------|----------------------|-----------------------|
-/// | 20.1 and longer | 55 to 2388           | 3.1                   |
+/// | 20.1 and longer | 20 to 2388           | 3.1                   |
 /// | 16 to 19        | 2500 to 3000         | 9                     |
 /// | 12 to 16        | 3000 to 4000         | 17                    |
 /// | 8 to 12         | 4000 to 6000         | 40                    |
 ///
-/// The bowing itself moves a low note too: with other forces and velocities a 40 Hz string is from
-/// 0 to 8 cents off, and with this bowing a note of well over a thousand frames a period (55 Hz at
-/// 96 kHz) is up to some 10 cents off, at any factor.
+/// A low note sounds its pitch from the attack: the waveform repeats at the tuned period. Its
+/// spectrum says so later. While the attack dies away (with a T60 of 1 s, for a second or two)
+/// the output's mean moves, and a window of a few periods has that movement under the peak of the
+/// fundamental, so it reads tens of cents from the period. To measure a low note's pitch, take the
+/// period of the waveform, or a window of some 40 periods after the attack.
 ///
 /// # Oversampling
 ///
