@@ -123,8 +123,21 @@ impl<F: Real> CombFilter<F> {
 
     /// Takes the one-pole `damping` of the loop of a feedback comb ([`OnePole::INSTANT`] is
     /// none). A feedforward comb has no loop filter, so it changes nothing for it.
+    ///
+    /// **The pole is at most [`Feedback::MAX_STABLE`]** (0.99), the same ceiling as the loop's gain:
+    /// a damping with a higher pole, or one that [holds](OnePole::HOLD), is taken as that pole. The
+    /// filter is `s[n] = (1 - d) y[n] + d s[n - 1]`, so at `d = 1` it takes nothing in and keeps
+    /// `s` for ever: the loop would write the constant `g s` into the line, in silence, and step
+    /// when the damping moved again. At the end of its range the damping is therefore the darkest
+    /// loop, a cutoff of `-ln(0.99) / 2 pi` of the sample rate (77 Hz at 48 kHz): what the filter
+    /// holds leaves it by 1% a frame, with no step.
     pub fn retarget_damping(&mut self, damping: OnePole<F>) {
-        self.damping = damping;
+        let least = 1.0 - Feedback::MAX_STABLE.get();
+        self.damping = if damping.coefficient() < F::from_design(least) {
+            OnePole::from_coefficient(least)
+        } else {
+            damping
+        };
     }
 
     /// Freezes the loop of a feedback comb or thaws it. A frozen loop runs at gain exactly one and
@@ -290,7 +303,9 @@ impl<F: Real> CombFilter<F> {
     /// the figure is `(1 + n)(D + 2)`. A damping smears every echo in time, by the law of a sum of
     /// geometric variables, and the figure is then the least frame where Chernoff's bound on that sum
     /// puts the response's absolute sum past it at the floor, which is proven for every input and
-    /// longer than the undamped figure where the pole is close to one. A frozen feedback comb never
+    /// longer than the undamped figure where the pole is close to one. Such a frame exists for every
+    /// gain and pole the comb takes, both at most 0.99 (Chernoff's sum converges for `z` near enough
+    /// 1), so a damped comb has a finite figure at every damping. A frozen feedback comb never
     /// stops: [`Tail::Unbounded`].
     #[must_use]
     pub fn tail(&self) -> Tail {
@@ -301,8 +316,8 @@ impl<F: Real> CombFilter<F> {
         }
     }
 
-    /// The tail of a feedback comb with the damping it has at `gain`: [`Tail::Unknown`] where the
-    /// bound finds no length.
+    /// The tail of a feedback comb with the damping it has at `gain`. The bound has a length for a
+    /// gain and a pole under 1, as the comb's are; [`Tail::Unknown`] is its answer for any other.
     pub(crate) fn tail_at_gain(&self, gain: f64) -> Tail {
         match echo_train_damped(
             self.delay().get() as f64,

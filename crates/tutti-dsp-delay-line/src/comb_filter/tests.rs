@@ -457,6 +457,81 @@ fn the_damping_lengthens_the_figure_past_its_group_delay_per_trip() {
     assert_eq!(ff.tail(), before);
 }
 
+/// The damping's end of the range, a one-pole that never moves (`c = 0`, a pole of 1), set while the
+/// comb sounds: the loop filter's value must still leave it, or `g s` is written into the line for
+/// ever, a constant in silence.
+#[test]
+fn a_damping_of_one_set_while_sounding_lets_the_loop_fall_silent() {
+    fn check<F: tutti_units::Real>() {
+        let mut comb = CombFilter::<F>::new(CombForm::Feedback, non_zero(10), bipolar(0.99));
+        let one = OnePole::from_coefficient(0.0);
+        for _ in 0..200 {
+            comb.tick(F::from_design(0.5));
+        }
+        comb.retarget_damping(one);
+        // The pole stops at 0.99, so the constant leaves at `c (1 - g) = 1e-4` a frame: 1e-19
+        // of full scale, `negligible` in `f32`, is under half a million frames off.
+        let mut last = F::ZERO;
+        for _ in 0..600_000 {
+            last = comb.tick(F::ZERO);
+        }
+        let level = Into::<f64>::into(last).abs();
+        assert!(level < 1e-19, "a constant {level} stays in silence");
+    }
+    check::<f32>();
+    check::<f64>();
+}
+
+/// A damping pole over [`Feedback::MAX_STABLE`] is that pole, the ceiling of the loop's gain too.
+#[test]
+fn the_damping_pole_stops_at_the_stable_gain() {
+    let run = |damping: OnePole<f64>| {
+        let mut comb = CombFilter::<f64>::new(CombForm::Feedback, non_zero(4), bipolar(0.9));
+        comb.retarget_damping(damping);
+        response(comb, 200)
+    };
+    let most = run(OnePole::from_coefficient(1.0 - Feedback::MAX_STABLE.get()));
+    assert_eq!(run(OnePole::from_coefficient(0.0)), most);
+    assert_eq!(run(OnePole::HOLD), most);
+    assert_eq!(run(OnePole::from_coefficient(1e-6)), most);
+    assert_ne!(run(OnePole::from_coefficient(0.02)), most);
+}
+
+/// With its pole under 1 every damped comb has a figure, and the figure covers the ring-out
+/// for every input of peak 1 at the far ends of both: a gain and a damping at their most, on the
+/// shortest loop and a longer one.
+#[test]
+fn a_comb_at_every_damping_has_a_tail_that_covers_it() {
+    for d in [1usize, 10, 1_000, 100_000] {
+        for g in [0.0, 1e-9, 0.5, 0.99] {
+            for one in [0.0, 1e-30, 0.25, 0.5, 0.9, 0.99, 1.0] {
+                let mut comb = CombFilter::<f64>::new(CombForm::Feedback, non_zero(d), bipolar(g));
+                comb.retarget_damping(OnePole::from_coefficient(1.0 - one));
+                assert!(
+                    matches!(comb.tail(), Tail::Finite(_)),
+                    "D {d} g {g} damping {one}"
+                );
+            }
+        }
+    }
+    for d in [1usize, 10] {
+        let mut filter = CombFilter::<f64>::new(CombForm::Feedback, non_zero(d), bipolar(0.99));
+        filter.retarget_damping(OnePole::HOLD);
+        let Tail::Finite(tail) = filter.tail() else {
+            panic!("finite");
+        };
+        let tail = tail.get();
+        let run = |x: &[f64]| {
+            let mut comb = filter.clone();
+            let mut y = x.to_vec();
+            comb.process(&mut y);
+            vec![y]
+        };
+        let h = run(&impulse::<f64>(2 * tail + 1)).remove(0);
+        assert_tail_covers_worst_input(&format!("D {d}"), &[&h], tail, TAIL_FLOOR, tail, run);
+    }
+}
+
 /// Retargeting the coefficient moves the response.
 #[test]
 fn retargeting_the_coefficient_moves_the_response() {
