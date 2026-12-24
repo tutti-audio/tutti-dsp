@@ -15,6 +15,8 @@
 //!   [`Modulation`](tutti_dsp_interpolation::Modulation), by an [`Interpolation`].
 //!   [`read_along`](SampleReader::read_along) reads at a list of [`PlaybackPosition`]s instead,
 //!   from a [`FrameAccess`], a sample that may not have all its frames in memory.
+//!   [`touched`](SampleReader::touched) says which stored frames a read of an interval of
+//!   positions asks for, as [`TouchedSpans`]: what to have in memory before reading.
 //! - A [`BandLimit`] is the tabulated windowed sinc of [`Interpolation::Sinc`].
 //!
 //! It does not do voices, envelopes, gain, channel mapping, transport or streaming.
@@ -47,6 +49,7 @@ pub use layout::{
 pub use rate::ReadRate;
 pub use reader::{
     Interpolation, PlaybackPosition, Read, ReadAlong, ReadError, SamplePoint, SampleReader,
+    TouchedSpans,
 };
 
 // The README's examples are compiled as tests.

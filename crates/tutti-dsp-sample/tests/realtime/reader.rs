@@ -89,7 +89,7 @@ fn a_read_allocates_nothing() {
     }
 }
 
-/// Reading along positions allocates nothing, with a whole sample or one with frames absent,
+/// Reading along positions and saying what a read touches allocate nothing, with a whole sample or one with frames absent,
 /// looped and crossfaded, by every interpolation.
 #[test]
 fn a_read_along_allocates_nothing() {
@@ -135,6 +135,12 @@ fn a_read_along_allocates_nothing() {
                 )
                 .unwrap();
             assert!(read.missing > Samples::ZERO);
+            let spans = reader.touched(
+                positions[0]..=positions[200],
+                interpolation,
+                ReadRate::new(1.0).unwrap(),
+            );
+            assert!(!spans.as_slice().is_empty());
         });
     }
 }

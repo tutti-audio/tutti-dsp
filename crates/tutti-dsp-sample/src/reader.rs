@@ -6,8 +6,10 @@ use crate::layout::{Path, PathLoop};
 use crate::{BandLimit, Direction, LayoutError, LoopType, ReadRate, SampleLayout};
 
 mod along;
+mod spans;
 
 pub use along::{PlaybackPosition, ReadAlong};
+pub use spans::TouchedSpans;
 
 /// One frame of a read position, in its counts.
 const FRAME: u64 = 1 << ReadPosition::FRACTION_BITS;
