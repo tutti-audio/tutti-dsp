@@ -224,22 +224,3 @@ fn a_long_f32_release_keeps_its_time_constant() {
         );
     }
 }
-
-/// The clamped pair is the checked pair where the times are valid, and a time that is negative or
-/// NaN reads as 0 and an infinite one as the longest finite time.
-#[test]
-fn clamped_ballistics_is_the_checked_pair_with_each_time_moved_into_range() {
-    let s = Seconds::new;
-    assert_eq!(clamped_ballistics(s(0.01), s(0.1)), pair(0.01, 0.1));
-    assert_eq!(clamped_ballistics(s(0.0), s(0.0)), pair(0.0, 0.0));
-    assert_eq!(clamped_ballistics(s(-1.0), s(0.1)), pair(0.0, 0.1));
-    assert_eq!(
-        clamped_ballistics(s(f64::NAN), s(f64::NEG_INFINITY)),
-        pair(0.0, 0.0)
-    );
-    assert_eq!(
-        clamped_ballistics(s(0.5), s(f64::INFINITY)),
-        pair(0.5, f64::MAX)
-    );
-    assert!(Ballistics::new(s(-1.0), s(0.1)).is_none());
-}

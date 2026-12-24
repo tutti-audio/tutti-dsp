@@ -7,7 +7,7 @@ use crate::Follower;
 use crate::common::{MAX_THRESHOLD, clamp_db, db_gain, moved, ramp_tail};
 use crate::dynamics::instant;
 use crate::error::{ControlsError, within};
-use crate::follower::{DrivenPole, clamped_ballistics};
+use crate::follower::DrivenPole;
 use crate::loudness_meter::{LoudnessMeter, SHORT_TERM_HOPS};
 use crate::weights::ChannelWeights;
 
@@ -348,7 +348,7 @@ impl<F: Float> Leveller<F> {
     /// Takes `controls` whose target, gate, boost and cut, in dB and in that order, are in range.
     fn adopt(&mut self, controls: &LevellerControls, [target, gate, max_boost, max_cut]: [f64; 4]) {
         // The follower's rising pole is the gain recovering, the release.
-        let times = clamped_ballistics(controls.times.release(), controls.times.attack());
+        let times = Ballistics::clamped(controls.times.release(), controls.times.attack());
         self.settings = Settings {
             target,
             max_boost,

@@ -146,7 +146,6 @@ pub use envelope_filter::{
 pub use error::ControlsError;
 pub use follower::{
     Detector, Follower, MeanSquare, MeanSquareDetector, Measure, Peak, PeakDetector,
-    clamped_ballistics,
 };
 pub use gate::{Gate, GateControls, GateSignals};
 pub use k_weighting::KWeighting;

@@ -7,7 +7,6 @@ use tutti_dsp_section::{OnePole, OnePoleState, ring};
 use tutti_units::{Ballistics, Db, Real, SampleRate, SampleSpan, Samples, Seconds, Tail};
 
 use crate::common::moved;
-use crate::dynamics::instant;
 use crate::key_levels;
 
 /// An envelope follower: a one-pole smoother with one time constant when its target is above the
@@ -179,35 +178,6 @@ impl<F: Real> Follower<F> {
         };
         pole.step(state, target)
     }
-}
-
-/// The [`Ballistics`] of `attack` and `release`, each moved into its range, so no pair is refused:
-/// a time that is negative or NaN reads as 0 (instant) and one that is infinite as the longest
-/// finite time. [`Ballistics::new`] returns `None` for the same values.
-///
-/// This is the clamped form of a constructor of `tutti-units`, which owns the type; it lives here
-/// until that crate has its own.
-///
-/// # Examples
-///
-/// ```
-/// use tutti_dsp_dynamics::clamped_ballistics;
-/// use tutti_units::{Ballistics, Seconds};
-///
-/// let times = clamped_ballistics(Seconds::new(f64::NAN), Seconds::new(0.2));
-/// assert_eq!(times, Ballistics::new(Seconds::ZERO, Seconds::new(0.2)).unwrap());
-/// ```
-#[must_use]
-pub fn clamped_ballistics(attack: Seconds, release: Seconds) -> Ballistics {
-    let time = |t: Seconds| {
-        Seconds::new(if t.get() > 0.0 {
-            t.get().min(f64::MAX)
-        } else {
-            0.0
-        })
-    };
-    // Both times are finite and not negative, so `new` is never `None`; the fallback is instant.
-    Ballistics::new(time(attack), time(release)).unwrap_or_else(instant)
 }
 
 /// A function from a sample to the quantity a [`Detector`] smooths.
