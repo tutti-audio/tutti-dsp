@@ -22,7 +22,7 @@
 //!   slots.
 //! - [`Granular`] is a cloud of windowed grains read from a [`GrainSource`], started at the onsets a
 //!   [`GrainScheduler`] draws from its [`GrainSettings`].
-//! - [`PointEnvelope`] is an envelope of points: per segment a time, a level and a shape, with a
+//! - [`PointEnvelope`] is an envelope of points: per segment a time, a level and a shape (one of the caller's own too), with a
 //!   sustain point and a repeat.
 //! - [`Envelope`] is the delay, attack, hold, decay, sustain and release envelope: an
 //!   [`EnvelopeDesign`] of [`EnvelopeStages`] and [`EnvelopeCurve`]s (a straight line, a dB line or a

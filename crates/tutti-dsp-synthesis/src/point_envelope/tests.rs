@@ -393,3 +393,84 @@ fn a_refused_list_changes_nothing() {
     assert_eq!(envelope.level().get(), 0.5);
     assert_eq!(envelope.stage(), PointStage::Moving(0));
 }
+
+/// A shape that is a number of the caller's table, read through the `_by` methods, at every place
+/// the envelope reads a level: the segments, a release, a retrigger and new points.
+///
+/// Curve 0 is `[0, 0.75, 1]` and curve 1 `[0, 0.25, 1]`, read by straight lines between entries,
+/// so halfway along a segment is three quarters and a quarter of its way.
+#[test]
+fn a_curve_of_the_callers_table_shapes_every_reading() {
+    let tables: Vec<[f64; 3]> = vec![[0.0, 0.75, 1.0], [0.0, 0.25, 1.0]];
+    let read = |curve: usize, progress: f64| {
+        let x = progress * 2.0;
+        let i = (x as usize).min(1);
+        let table = tables[curve];
+        table[i] + (table[i + 1] - table[i]) * (x - i as f64)
+    };
+    let given = [point(10.0, 0.8, 0_usize), point(10.0, 0.0, 1_usize)];
+    let sustained = EnvelopePoints {
+        points: &given,
+        sustain: Some(0),
+        repeat: None,
+    };
+    let start = || {
+        let mut envelope = PointEnvelope::new(8, rate());
+        envelope.start(sustained).unwrap();
+        envelope
+    };
+
+    let mut envelope = start();
+    let mut got = vec![0.0f64; 11];
+    envelope.process_by(&mut got, read);
+    let want = [
+        0.0, 0.12, 0.24, 0.36, 0.48, 0.6, 0.64, 0.68, 0.72, 0.76, 0.8,
+    ];
+    close(&got, &want, "rise");
+
+    // Released halfway up, at 0.6, it falls along curve 1: a quarter of the way at halfway.
+    let mut envelope = start();
+    envelope.advance(Samples::new(5));
+    envelope.release_by(read);
+    envelope.advance(Samples::new(5));
+    close(&[envelope.level_by(read).get()], &[0.45], "release");
+
+    // Retriggered there, it rises from 0.45 to 0.8 along curve 0.
+    envelope.retrigger_by(read);
+    envelope.advance(Samples::new(5));
+    close(&[envelope.level_by(read).get()], &[0.7125], "retrigger");
+
+    // Halfway up, at 0.6, the point's level moves to 0.2: what is left of the time runs from there.
+    let mut envelope = start();
+    envelope.advance(Samples::new(5));
+    let moved = [point(10.0, 0.2, 0_usize), given[1]];
+    envelope
+        .retarget_by(
+            EnvelopePoints {
+                points: &moved,
+                ..sustained
+            },
+            read,
+        )
+        .unwrap();
+    close(&[envelope.level_by(read).get()], &[0.6], "retarget");
+    envelope.advance(Samples::new(5));
+    close(&[envelope.level_by(read).get()], &[0.2], "retargeted");
+
+    // At rest, a new level is glided to from the level the shape left.
+    let mut envelope = start();
+    envelope.advance(Samples::new(100));
+    let rest = [point(10.0, 0.5, 0_usize), given[1]];
+    envelope
+        .retarget_by(
+            EnvelopePoints {
+                points: &rest,
+                ..sustained
+            },
+            read,
+        )
+        .unwrap();
+    close(&[envelope.level_by(read).get()], &[0.8], "glide");
+    envelope.advance(Samples::new(5));
+    close(&[envelope.level_by(read).get()], &[0.5], "glided");
+}

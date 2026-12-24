@@ -9,9 +9,12 @@ use crate::envelope::{END_TOLERANCE, GLIDE, exact_frames};
 /// The shape of the move along one segment of a [`PointEnvelope`]: a progress (0 to 1) to the
 /// fraction of the way from the level before to the point's.
 ///
-/// [`Law`] is one; a curve read from a table is another. The segment's end is the point's level
-/// whatever the shape gives there, and a level the shape takes outside `-1..=1` is limited to it;
-/// a fraction that is not a number counts as 0.
+/// [`Law`] is one. A shape that reads something of the caller's, such as a number naming a table
+/// the caller keeps, does not implement this: the envelope's `_by` methods read it through a
+/// function the caller gives (see [shapes the caller reads](PointEnvelope#shapes-the-caller-reads)).
+///
+/// The segment's end is the point's level whatever the shape gives there, and a level the shape
+/// takes outside `-1..=1` is limited to it; a fraction that is not a number counts as 0.
 pub trait SegmentShape: Copy + PartialEq {
     /// The fraction of the way at `progress`.
     fn at(self, progress: f64) -> f64;
@@ -104,13 +107,13 @@ struct Segment<S> {
     shape: Option<S>,
 }
 
-impl<S: SegmentShape> Segment<S> {
-    fn level_after(&self, elapsed: f64) -> f64 {
+impl<S: Copy> Segment<S> {
+    fn level_after(&self, elapsed: f64, read: &impl Fn(S, f64) -> f64) -> f64 {
         if elapsed >= self.frames * (1.0 - END_TOLERANCE) {
             return self.end;
         }
         let progress = elapsed / self.frames;
-        let way = self.shape.map_or(progress, |shape| shape.at(progress));
+        let way = self.shape.map_or(progress, |shape| read(shape, progress));
         let way = if way.is_finite() { way } else { 0.0 };
         (self.start + (self.end - self.start) * way).clamp(-1.0, 1.0)
     }
@@ -158,6 +161,39 @@ struct Stored<S> {
 /// never moves faster than the whole scale in 5 ms, unless it keeps its end and was already on its
 /// way to end sooner. A resting level that changes moves to the new one over 5 ms.
 ///
+/// # Shapes the caller reads
+///
+/// A shape is stored by value in each point, so one that is read from a table the caller keeps is
+/// a small value naming it, such as an index. [`level_by`](Self::level_by) and the other `_by`
+/// methods take the function that reads it, `(shape, progress) -> fraction`, which may borrow the
+/// tables: the envelope borrows nothing. A shape that is a [`SegmentShape`] reads itself, and the
+/// methods without `_by` are the `_by` ones with [`SegmentShape::at`].
+///
+/// The function is read when a level is: by [`level_by`](Self::level_by),
+/// [`process_by`](Self::process_by) and the calls that go on from the level the envelope is at,
+/// [`release_by`](Self::release_by), [`retrigger_by`](Self::retrigger_by) and
+/// [`retarget_by`](Self::retarget_by). Give each the same reading; one that reads otherwise from
+/// one call to the next moves the level at once. [`advance`](Self::advance) reads no shape.
+///
+/// ```
+/// use tutti_dsp_synthesis::{EnvelopePoint, EnvelopePoints, PointEnvelope};
+/// use tutti_units::{Bipolar, SampleRate, Samples, Seconds};
+///
+/// // Each point names a curve of `curves`, read at the nearest entry.
+/// let curves = vec![[0.0, 0.75, 1.0]];
+/// let read = |curve: usize, progress: f64| curves[curve][(progress * 2.0).round() as usize];
+/// let point = EnvelopePoint {
+///     time: Seconds::new(0.01),
+///     level: Bipolar::new(1.0).unwrap(),
+///     shape: 0_usize,
+/// };
+/// let mut envelope = PointEnvelope::new(1, SampleRate::new(1_000.0).unwrap());
+/// envelope.start(EnvelopePoints { points: &[point], sustain: None, repeat: None })?;
+/// envelope.advance(Samples::new(5));
+/// assert_eq!(envelope.level_by(read).get(), 0.75);
+/// # Ok::<(), tutti_dsp_synthesis::PointError>(())
+/// ```
+///
 /// [`new`](Self::new) allocates; nothing after it does.
 ///
 /// # Examples
@@ -200,7 +236,7 @@ pub struct PointEnvelope<S = Law> {
     repeated: u32,
 }
 
-impl<S: SegmentShape> PointEnvelope<S> {
+impl<S: Copy + PartialEq> PointEnvelope<S> {
     /// A finished envelope at silence, with room for `capacity` points, at `rate`.
     #[must_use]
     pub fn new(capacity: usize, rate: SampleRate) -> Self {
@@ -270,11 +306,10 @@ impl<S: SegmentShape> PointEnvelope<S> {
         Ok(())
     }
 
-    /// Starts again from the current level, with the key down. Before a
-    /// [`start`](Self::start) it does nothing.
-    pub fn retrigger(&mut self) {
+    /// [`retrigger`](Self::retrigger), with the shapes read by `shape`.
+    pub fn retrigger_by(&mut self, shape: impl Fn(S, f64) -> f64) {
         if !self.points.is_empty() {
-            self.begin_at(self.level().get());
+            self.begin_at(self.level_by(shape).get());
         }
     }
 
@@ -284,9 +319,8 @@ impl<S: SegmentShape> PointEnvelope<S> {
         self.enter(0, level);
     }
 
-    /// Lets the key go: the envelope goes on past the sustain point from the level it is at. A
-    /// second release, or a release with no sustain point, does nothing.
-    pub fn release(&mut self) {
+    /// [`release`](Self::release), with the shapes read by `shape`.
+    pub fn release_by(&mut self, shape: impl Fn(S, f64) -> f64) {
         if self.released {
             return;
         }
@@ -300,19 +334,20 @@ impl<S: SegmentShape> PointEnvelope<S> {
             PointStage::Finished => false,
         };
         if before {
-            self.enter(sustain + 1, self.level().get());
+            self.enter(sustain + 1, self.level_by(shape).get());
         }
     }
 
-    /// Takes `points` from this frame on, with the level where it is: see
-    /// [the rules](Self#points-that-change-while-it-sounds). The sustain point and repeat it
-    /// is given apply from here on; points it is given that are equal to those it has change
-    /// nothing. Allocates nothing.
+    /// [`retarget`](Self::retarget), with the shapes read by `shape`.
     ///
     /// # Errors
     ///
     /// A [`PointError`], which changes nothing.
-    pub fn retarget(&mut self, points: EnvelopePoints<'_, S>) -> Result<(), PointError> {
+    pub fn retarget_by(
+        &mut self,
+        points: EnvelopePoints<'_, S>,
+        shape: impl Fn(S, f64) -> f64,
+    ) -> Result<(), PointError> {
         let before = match self.stage {
             PointStage::Moving(at) => self.points.get(at).copied(),
             PointStage::Sustain(_) | PointStage::Finished => None,
@@ -321,20 +356,20 @@ impl<S: SegmentShape> PointEnvelope<S> {
         match self.stage {
             PointStage::Sustain(at) => {
                 if self.sustain == Some(at) && !self.released {
-                    self.glide_to(self.points[at].level);
+                    self.glide_to(self.points[at].level, self.level_by(&shape).get());
                 } else {
-                    self.after(at, self.level().get());
+                    self.after(at, self.level_by(&shape).get());
                 }
             }
             PointStage::Finished => {
                 if let Some(last) = self.points.last() {
-                    self.glide_to(last.level);
+                    self.glide_to(last.level, self.level_by(&shape).get());
                 }
             }
             // An equal point leaves its segment as it is, a glide it was rewritten to included.
             PointStage::Moving(at) => {
                 if self.points.get(at).copied() != before {
-                    self.rewrite(at);
+                    self.rewrite(at, &shape);
                 }
             }
         }
@@ -346,8 +381,7 @@ impl<S: SegmentShape> PointEnvelope<S> {
     }
 
     /// Moves a resting level to `to`, keeping the stage.
-    fn glide_to(&mut self, to: f64) {
-        let level = self.level().get();
+    fn glide_to(&mut self, to: f64, level: f64) {
         if self.segment.end == to {
             return;
         }
@@ -361,8 +395,8 @@ impl<S: SegmentShape> PointEnvelope<S> {
         (self.lead, self.count) = (0.0, 0);
     }
 
-    fn rewrite(&mut self, at: usize) {
-        let level = self.level().get();
+    fn rewrite(&mut self, at: usize, read: &impl Fn(S, f64) -> f64) {
+        let level = self.level_by(read).get();
         let elapsed = self.lead + self.count as f64;
         let old = self.segment;
         let Some(&point) = self.points.get(at) else {
@@ -393,7 +427,7 @@ impl<S: SegmentShape> PointEnvelope<S> {
                 shape: Some(point.shape),
                 ..old
             }
-            .level_after(lead)
+            .level_after(lead, read)
         } else {
             level
         };
@@ -529,18 +563,21 @@ impl<S: SegmentShape> PointEnvelope<S> {
         }
     }
 
-    /// Writes the level of each frame and moves on.
-    pub fn process<F: Real>(&mut self, levels: &mut [F]) {
+    /// [`process`](Self::process), with the shapes read by `shape`.
+    pub fn process_by<F: Real>(&mut self, levels: &mut [F], shape: impl Fn(S, f64) -> f64) {
         for out in levels {
-            *out = F::from_design(self.level().get());
+            *out = F::from_design(self.level_by(&shape).get());
             self.advance(Samples::new(1));
         }
     }
 
-    /// The level now.
+    /// The level now, with the shape read by `shape`.
     #[must_use]
-    pub fn level(&self) -> Bipolar {
-        Bipolar::clamped(self.segment.level_after(self.lead + self.count as f64))
+    pub fn level_by(&self, shape: impl Fn(S, f64) -> f64) -> Bipolar {
+        Bipolar::clamped(
+            self.segment
+                .level_after(self.lead + self.count as f64, &shape),
+        )
     }
 
     /// Where the envelope is.
@@ -553,6 +590,43 @@ impl<S: SegmentShape> PointEnvelope<S> {
     #[must_use]
     pub fn is_finished(&self) -> bool {
         self.stage == PointStage::Finished
+    }
+}
+
+impl<S: SegmentShape> PointEnvelope<S> {
+    /// Starts again from the current level, with the key down. Before a
+    /// [`start`](Self::start) it does nothing.
+    pub fn retrigger(&mut self) {
+        self.retrigger_by(S::at);
+    }
+
+    /// Lets the key go: the envelope goes on past the sustain point from the level it is at. A
+    /// second release, or a release with no sustain point, does nothing.
+    pub fn release(&mut self) {
+        self.release_by(S::at);
+    }
+
+    /// Takes `points` from this frame on, with the level where it is: see
+    /// [the rules](Self#points-that-change-while-it-sounds). The sustain point and repeat it
+    /// is given apply from here on; points it is given that are equal to those it has change
+    /// nothing. Allocates nothing.
+    ///
+    /// # Errors
+    ///
+    /// A [`PointError`], which changes nothing.
+    pub fn retarget(&mut self, points: EnvelopePoints<'_, S>) -> Result<(), PointError> {
+        self.retarget_by(points, S::at)
+    }
+
+    /// Writes the level of each frame and moves on.
+    pub fn process<F: Real>(&mut self, levels: &mut [F]) {
+        self.process_by(levels, S::at);
+    }
+
+    /// The level now.
+    #[must_use]
+    pub fn level(&self) -> Bipolar {
+        self.level_by(S::at)
     }
 }
 
