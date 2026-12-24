@@ -3,7 +3,7 @@ name = "tutti-dsp-synthesis"
 version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true
-description = "Sound synthesis: additive bank, modal bank and membrane modes, FM voices, Vosim and FOF formant oscillators, granular engine, multi-stage envelope, metronome click and, with the fft feature, a band-limited wavetable oscillator"
+description = "Sound synthesis: additive bank, modal bank and membrane modes, FM voices, Vosim and FOF formant oscillators, granular engine, multi-stage envelope, metronome click and a band-limited wavetable oscillator"
 license.workspace = true
 repository.workspace = true
 readme = "README.md"
@@ -24,8 +24,8 @@ rustdoc-args = ["--cfg", "docsrs"]
 # algorithm and patch, the modes, the envelope stages, the formants, the click's controls and the
 # grain, Vosim and FOF settings) with their range-checked values. Off by default, and it enables no `std`.
 serde = ["dep:serde", "tutti-units/serde", "tutti-dsp-interpolation/serde"]
-# The wavetable: building a table runs a real FFT per frame. rustfft is std only, so the feature makes
-# the crate std.
+# `Wavetable::new`: building a table from whole waveforms runs a real FFT per frame. rustfft is std
+# only, so the feature makes the crate std. A table of ready levels needs no feature.
 fft = ["dep:realfft"]
 
 [dependencies]

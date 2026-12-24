@@ -56,6 +56,19 @@ fn play(table: &Arc<Wavetable<f64>>, hz: f64, position: f64, len: usize) -> Vec<
     (0..len).map(|_| oscillator.tick(step)).collect()
 }
 
+/// **The levels of a table, read back in order, rebuild it**: what `from_levels` takes is what
+/// `new` made.
+#[test]
+fn the_levels_of_a_table_rebuild_it() {
+    let built = table(&[few_harmonics(128, 3), noise(128, 4)]);
+    let data: Vec<f64> = (0..built.waveforms())
+        .flat_map(|w| (0..built.mip_levels()).map(move |level| (w, level)))
+        .flat_map(|(w, level)| built.mip(w, level).unwrap().to_vec())
+        .collect();
+    let rebuilt = Wavetable::from_levels(built.size(), data).unwrap();
+    assert_eq!(rebuilt, *built);
+}
+
 /// **Level `j` is its waveform with the DFT bins above `K_j = N / 2^(j+2)` zeroed**: those bins
 /// are zero to the FFT's round-off, and the bins up to `K_j` are the waveform's own.
 #[test]

@@ -1,7 +1,9 @@
 use alloc::sync::Arc;
+#[cfg(feature = "fft")]
 use alloc::vec;
 use alloc::vec::Vec;
 
+#[cfg(feature = "fft")]
 use realfft::RealFftPlanner;
 use tutti_dsp_interpolation::{cubic_hermite, lerp};
 use tutti_units::{
@@ -32,6 +34,13 @@ pub enum WavetableError {
         /// The index of the waveform.
         waveform: usize,
     },
+    /// The samples given as levels are not a whole number of waveforms, each every level of the
+    /// size.
+    #[error("{samples} samples are not the mip levels of a whole number of waveforms")]
+    Levels {
+        /// The samples given.
+        samples: usize,
+    },
     /// A waveform holds a NaN or an infinity.
     #[error("waveform {waveform} holds a sample that is not finite")]
     NotFinite {
@@ -40,22 +49,26 @@ pub enum WavetableError {
     },
 }
 
-/// A set of single-cycle waveforms, band-limited at each pitch by a mip-map of levels cut with an
-/// FFT, so that each can be played at any pitch without aliasing.
+/// A set of single-cycle waveforms, band-limited at each pitch by a mip-map of levels, so that
+/// each can be played at any pitch without aliasing.
 ///
 /// The table and its separately generated envelope are after Julius O. Smith, *Spectral Audio
 /// Signal Processing*, "Wavetable Synthesis"; the band-limiting mip-map cut by FFT, the level
 /// crossfade in `log2 f` and the interpolation bound are this crate's.
 ///
-/// A table is built on the control side ([`new`](Self::new)) from one or more waveforms of `N`
-/// samples each ([`TableSize`], a power of two), and shared in an [`Arc`] by every
-/// [`WavetableOscillator`] that plays it. Each waveform is stored at `L = log2(N) - 1` levels, from
-/// the full harmonic content down to a plain sine; a [`WavetableOscillator`] picks and blends the
-/// levels for the pitch it plays (a mip-map, as in image textures). Level `j` keeps the DC bin and
-/// the harmonics `1..=K_j` with `K_j = N / 2^(j+2)` of the waveform's DFT and zeroes the bins
-/// above, by an inverse FFT of the cut spectrum (run in `f64`, narrowed once to `F`). Level 0 is a
-/// table with a factor two of oversampling over its harmonics; the top level is the fundamental
-/// alone.
+/// A table holds one or more waveforms of `N` samples each ([`TableSize`], a power of two), and is
+/// shared in an [`Arc`] by every [`WavetableOscillator`] that plays it. Each waveform is stored at
+/// `L = log2(N) - 1` levels, from the full harmonic content down to a plain sine; a
+/// [`WavetableOscillator`] picks and blends the levels for the pitch it plays (a mip-map, as in
+/// image textures). Level `j` keeps the DC bin and the harmonics `1..=K_j` with
+/// `K_j = N / 2^(j+2)` and none above. Level 0 is a table with a factor two of oversampling over
+/// its harmonics; the top level is the fundamental alone.
+///
+/// There are two ways to a table. With the `fft` feature `new` cuts the levels out of each
+/// waveform's DFT, by an inverse FFT of the cut spectrum (run in `f64`, narrowed once to `F`).
+/// [`from_levels`](Self::from_levels) takes levels that are band-limited already, needs no FFT and
+/// no `std`, and so is how a target without `std` gets a table: from levels made at build time and
+/// kept, or summed from known harmonics.
 ///
 /// A waveform is chosen by a position in `0..=1`: 0 is the first waveform and 1 the last (see
 /// [`WavetableStep`]).
@@ -69,6 +82,43 @@ pub struct Wavetable<F: Real> {
 }
 
 impl<F: Real> Wavetable<F> {
+    /// A table of levels that are band-limited already, `[waveform][level][sample]`: for each
+    /// waveform its `L = log2(N) - 1` levels from level 0 up, each `N = size` samples of one cycle.
+    /// The levels of a table, read back through [`mip`](Self::mip) in that order, rebuild it.
+    ///
+    /// That level `j` holds no harmonic above `N / 2^(j+2)` is the caller's to keep: nothing here
+    /// measures it, and a harmonic above it aliases when the level plays near its top pitch.
+    ///
+    /// # Errors
+    ///
+    /// [`WavetableError::NoWaveforms`] for no samples, [`WavetableError::Levels`] for a count that
+    /// is not a whole number of waveforms of `L N` samples, and [`WavetableError::NotFinite`] for a
+    /// sample that is not finite.
+    pub fn from_levels(size: TableSize, data: Vec<F>) -> Result<Self, WavetableError> {
+        let n = size.get();
+        let levels = levels(n);
+        let waveform_samples = levels * n;
+        if data.is_empty() {
+            return Err(WavetableError::NoWaveforms);
+        }
+        if !data.len().is_multiple_of(waveform_samples) {
+            return Err(WavetableError::Levels {
+                samples: data.len(),
+            });
+        }
+        if let Some(at) = data.iter().position(|&s| !Into::<f64>::into(s).is_finite()) {
+            return Err(WavetableError::NotFinite {
+                waveform: at / waveform_samples,
+            });
+        }
+        Ok(Self {
+            size,
+            waveforms: data.len() / waveform_samples,
+            levels,
+            data,
+        })
+    }
+
     /// The table of `waveforms`, each a single cycle of `N` samples. A table is shared between
     /// oscillators in an [`Arc`], which the caller wraps it in. This allocates and runs the
     /// transforms: call it while setting up, not from the audio callback.
@@ -77,6 +127,7 @@ impl<F: Real> Wavetable<F> {
     ///
     /// [`WavetableError`] for no waveforms, a first waveform whose length is not a [`TableSize`], a
     /// waveform of another length, or a sample that is not finite.
+    #[cfg(feature = "fft")]
     #[expect(
         clippy::missing_panics_doc,
         reason = "the transforms are planned for the waveform's length and run over buffers of it, which is all they refuse"
@@ -85,7 +136,7 @@ impl<F: Real> Wavetable<F> {
         let first = waveforms.first().ok_or(WavetableError::NoWaveforms)?;
         let size = TableSize::try_from(first.len())?;
         let n = size.get();
-        let levels = n.trailing_zeros() as usize - 1;
+        let levels = levels(n);
         let mut planner = RealFftPlanner::<f64>::new();
         let forward = planner.plan_fft_forward(n);
         let inverse = planner.plan_fft_inverse(n);
@@ -189,6 +240,11 @@ impl<F: Real> Wavetable<F> {
         let point = |k: usize| self.data[start + (i.wrapping_add(k) & (n - 1))];
         cubic_hermite(point(n - 1), point(0), point(1), point(2), t)
     }
+}
+
+/// The mip levels of a table of `size` samples, `log2(size) - 1`.
+fn levels(size: usize) -> usize {
+    size.trailing_zeros() as usize - 1
 }
 
 /// The harmonics level `level` of a table of `size` samples keeps.
@@ -311,13 +367,15 @@ impl<F: Real> WavetableStep<F> {
 ///
 /// ```
 /// use std::sync::Arc;
-/// use tutti_dsp_synthesis::{Wavetable, WavetableOscillator, WavetableStep};
+/// use tutti_dsp_synthesis::{TableSize, Wavetable, WavetableOscillator, WavetableStep};
 /// use tutti_units::{Hz, Normalized, SampleRate, Unit};
 ///
-/// let waveform: Vec<f64> = (0..64)
-///     .map(|i| (core::f64::consts::TAU * i as f64 / 64.0).sin())
+/// // A sine holds one harmonic, so all five levels of a table of 64 samples are the same cycle.
+/// let levels: Vec<f64> = (0..5 * 64)
+///     .map(|i| (core::f64::consts::TAU * (i % 64) as f64 / 64.0).sin())
 ///     .collect();
-/// let table = Arc::new(Wavetable::new(&[&waveform]).unwrap());
+/// let size = TableSize::new(64).unwrap();
+/// let table = Arc::new(Wavetable::from_levels(size, levels).unwrap());
 /// let step = WavetableStep::new(&table, Hz::new(12_000.0), SampleRate::HZ_48000, Normalized::MIN);
 /// let mut osc = WavetableOscillator::new(table);
 /// assert!(osc.tick(step).abs() < 1e-9);
@@ -393,4 +451,6 @@ impl<F: Real> WavetableOscillator<F> {
 }
 
 #[cfg(test)]
+mod level_tests;
+#[cfg(all(test, feature = "fft"))]
 mod tests;

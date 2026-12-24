@@ -16,5 +16,4 @@ mod formant;
 mod granular;
 mod modal;
 mod vosim;
-#[cfg(feature = "fft")]
 mod wavetable;

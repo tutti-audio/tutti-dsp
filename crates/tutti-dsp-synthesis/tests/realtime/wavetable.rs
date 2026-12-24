@@ -4,14 +4,17 @@
 use std::sync::Arc;
 
 use assert_no_alloc::assert_no_alloc;
-use tutti_dsp_synthesis::{Wavetable, WavetableOscillator, WavetableStep};
+use tutti_dsp_synthesis::{TableSize, Wavetable, WavetableOscillator, WavetableStep};
 use tutti_units::{Hz, Normalized, SampleRate};
 
 #[test]
 fn an_oscillator_runs_its_blocks_without_allocating() {
-    let saw: Vec<f32> = (0..1_024).map(|i| 2.0 * i as f32 / 1_024.0 - 1.0).collect();
-    let ramp: Vec<f32> = (0..1_024).map(|i| i as f32 / 1_024.0).collect();
-    let table = Arc::new(Wavetable::new(&[&saw, &ramp]).unwrap());
+    // Two waveforms of nine levels: what plays does not matter here, only that it allocates nothing.
+    let levels: Vec<f32> = (0..2 * 9 * 1_024)
+        .map(|i| (i % 1_024) as f32 / 1_024.0)
+        .collect();
+    let size = TableSize::new(1_024).unwrap();
+    let table = Arc::new(Wavetable::from_levels(size, levels).unwrap());
     let mut oscillator = WavetableOscillator::new(table.clone());
     let mut block = [0.0f32; 128];
     let rate = SampleRate::HZ_48000;

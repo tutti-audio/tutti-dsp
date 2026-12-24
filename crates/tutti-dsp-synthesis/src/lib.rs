@@ -32,9 +32,10 @@
 //! - [`Click`] is a metronome's click: a short sine burst under a linear attack and release, in the
 //!   tone of an accent or of a normal beat ([`ClickControls`]), started at any frame.
 //!
-//! With the `fft` feature, which makes the crate `std` because the FFT is, `Wavetable` and
-//! `WavetableOscillator` play single-cycle waveforms band-limited at every pitch: a table is built
-//! by cutting each waveform's spectrum at each octave. Without it the crate is `no_std` and uses
+//! [`WavetableOscillator`] plays single-cycle waveforms band-limited at every pitch from a
+//! [`Wavetable`] of one level per octave, taken from levels band-limited already
+//! ([`Wavetable::from_levels`]) or, with the `fft` feature, cut out of each waveform's spectrum.
+//! That feature makes the crate `std` because the FFT is; without it the crate is `no_std` and uses
 //! `alloc`. It has no `unsafe`, builds for `wasm32-unknown-unknown`, and depends on `tutti-units`,
 //! `tutti-buffers`, `tutti-dsp-oscillator`, `tutti-dsp-window`,
 //! `tutti-dsp-interpolation`, `tutti-dsp-fir` (the oversampler), `tutti-dsp-noise`,
@@ -53,7 +54,7 @@
 //!
 //! # Features
 //!
-//! - `fft` (off by default): `Wavetable` and `WavetableOscillator`: building a table runs a real FFT per frame. The FFT needs `std`, so the feature makes the crate `std`.
+//! - `fft` (off by default): `Wavetable::new`, which builds a table from whole waveforms by a real FFT of each. The FFT needs `std`, so the feature makes the crate `std`. Playing a table needs neither.
 //! - `serde` (off by default): `Serialize` and `Deserialize` of the designs and controls of the synthesizers (the partials, the operator algorithm and patch, the modes, the envelope stages, the formants, the click's tones and envelope and the grain, Vosim and FOF settings) with their range-checked values. It enables no `std`.
 //!
 //! # Examples
@@ -107,7 +108,6 @@ mod rotor;
 #[cfg(all(test, feature = "serde"))]
 mod serde_tests;
 mod vosim;
-#[cfg(feature = "fft")]
 mod wavetable;
 
 pub use additive::{
@@ -130,7 +130,6 @@ pub use point_envelope::{
     EnvelopePoint, EnvelopePoints, PointEnvelope, PointError, PointRepeat, PointStage, SegmentShape,
 };
 pub use vosim::{PulseCount, Vosim, VosimControls};
-#[cfg(feature = "fft")]
 pub use wavetable::{TableSize, Wavetable, WavetableError, WavetableOscillator, WavetableStep};
 
 // The README's examples are compiled as tests.
