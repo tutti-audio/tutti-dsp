@@ -20,7 +20,11 @@ where
 
 #[test]
 fn the_fade_laws_round_trip() {
-    for law in [FadeLaw::EqualAmplitude, FadeLaw::EqualPower] {
+    for law in [
+        FadeLaw::EqualAmplitude,
+        FadeLaw::EqualPower,
+        FadeLaw::RaisedCosine,
+    ] {
         assert_eq!(round_trip(&law), law);
     }
     assert!(serde_json::from_str::<FadeLaw>("\"Linear\"").is_err());

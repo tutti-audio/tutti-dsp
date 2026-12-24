@@ -4,13 +4,14 @@ use tutti_units::{Real, Samples};
 /// The two gains of a crossfade: how the gains of an outgoing and an incoming signal change
 /// during it.
 ///
-/// [`EqualAmplitude`](Self::EqualAmplitude) gains sum to 1: use it when the two signals are the
-/// same sound (in phase). [`EqualPower`](Self::EqualPower) gains have squares that sum to 1: use
-/// it when they are different sounds, or you do not know, so the loudness stays constant.
+/// [`EqualAmplitude`](Self::EqualAmplitude) and [`RaisedCosine`](Self::RaisedCosine) gains sum to
+/// 1: use one when the two signals are the same sound (in phase). [`EqualPower`](Self::EqualPower)
+/// gains have squares that sum to 1: use it when they are different sounds, or you do not know, so
+/// the loudness stays constant.
 ///
-/// Both gains follow a smootherstep curve ([`Law::Smootherstep`]) of the fade's position
-/// `x = (k + 1) / (n + 1)` at frame `k` of an `n`-frame fade, so `x` is strictly between 0 and
-/// 1: no frame of the fade is wholly the old signal or wholly the new one, and the outgoing and
+/// The gains are a function of the fade's position `x = (k + 1) / (n + 1)` at frame `k` of an
+/// `n`-frame fade: through a smootherstep curve ([`Law::Smootherstep`]) for `EqualAmplitude` and
+/// `EqualPower`, and directly for `RaisedCosine`. `x` is strictly between 0 and 1: no frame of the fade is wholly the old signal or wholly the new one, and the outgoing and
 /// incoming gains mirror each other.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -25,6 +26,11 @@ pub enum FadeLaw {
     /// Right for signals not known to be in phase (a swap to another source, a sample's loop
     /// seam), which add in power.
     EqualPower,
+    /// The gains are `((1 + cos(pi x)) / 2, (1 - cos(pi x)) / 2)` of the position `x` itself, so
+    /// they sum to one: the Hann window's two halves. Right for signals in phase. Its gains leave
+    /// the ends faster than [`EqualAmplitude`](Self::EqualAmplitude)'s, and its second derivative
+    /// is not zero there.
+    RaisedCosine,
 }
 
 impl FadeLaw {
@@ -89,13 +95,21 @@ impl FadeLaw {
         if x == 1.0 {
             return (F::ZERO, F::ONE);
         }
-        let s = Law::Smootherstep.eval_in(F::from_design(x));
+        let x = F::from_design(x);
         let unit = |g: F| g.clamp(F::ZERO, F::ONE);
         match self {
-            Self::EqualAmplitude => (unit(F::ONE - s), unit(s)),
+            Self::EqualAmplitude => {
+                let s = Law::Smootherstep.eval_in(x);
+                (unit(F::ONE - s), unit(s))
+            }
             Self::EqualPower => {
-                let a = s * F::lit(core::f64::consts::FRAC_PI_2);
+                let a = Law::Smootherstep.eval_in(x) * F::lit(core::f64::consts::FRAC_PI_2);
                 (unit(a.cos()), unit(a.sin()))
+            }
+            Self::RaisedCosine => {
+                let cos = (x * F::lit(core::f64::consts::PI)).cos();
+                let incoming = unit((F::ONE - cos) * F::lit(0.5));
+                (unit(F::ONE - incoming), incoming)
             }
         }
     }

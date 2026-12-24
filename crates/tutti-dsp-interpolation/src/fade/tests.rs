@@ -1,5 +1,6 @@
 //! The fade laws against their closed forms. The spec is the oracle: the
-//! figures are the smootherstep and the sine/cosine pair written out here.
+//! figures are the smootherstep, the sine/cosine pair and the raised cosine
+//! written out here.
 
 use super::*;
 
@@ -88,7 +89,11 @@ fn equal_power_is_the_cosine_sine_pair_of_the_smootherstep() {
 #[test]
 fn no_frame_of_a_fade_is_wholly_old_or_wholly_new() {
     for n in [221usize, 240, 480] {
-        for law in [FadeLaw::EqualAmplitude, FadeLaw::EqualPower] {
+        for law in [
+            FadeLaw::EqualAmplitude,
+            FadeLaw::EqualPower,
+            FadeLaw::RaisedCosine,
+        ] {
             let (out0, in0) = gains(law, 0, n);
             let (out_last, in_last) = gains(law, n - 1, n);
             assert!(in0 > 0.0 && out0 <= 1.0, "{law:?} first frame of {n}");
@@ -106,7 +111,11 @@ fn no_frame_of_a_fade_is_wholly_old_or_wholly_new() {
 fn an_f32_fade_stays_in_range_and_follows_the_f64_one() {
     for len in LENGTHS {
         for k in 0..len {
-            for law in [FadeLaw::EqualAmplitude, FadeLaw::EqualPower] {
+            for law in [
+                FadeLaw::EqualAmplitude,
+                FadeLaw::EqualPower,
+                FadeLaw::RaisedCosine,
+            ] {
                 let (out, inn): (f32, f32) = law.gains(Samples::new(k), Samples::new(len));
                 let (want_out, want_in) = gains(law, k, len);
                 assert!((0.0..=1.0).contains(&out) && (0.0..=1.0).contains(&inn));
@@ -124,7 +133,11 @@ fn an_f32_fade_stays_in_range_and_follows_the_f64_one() {
 /// and both floats; a position outside the range reads as the nearest end and NaN as 0.
 #[test]
 fn gains_at_the_ends_are_exact() {
-    for law in [FadeLaw::EqualAmplitude, FadeLaw::EqualPower] {
+    for law in [
+        FadeLaw::EqualAmplitude,
+        FadeLaw::EqualPower,
+        FadeLaw::RaisedCosine,
+    ] {
         assert_eq!(law.gains_at::<f64>(0.0), (1.0, 0.0), "{law:?}");
         assert_eq!(law.gains_at::<f64>(1.0), (0.0, 1.0), "{law:?}");
         assert_eq!(law.gains_at::<f32>(0.0), (1.0, 0.0), "{law:?}");
@@ -169,11 +182,45 @@ fn gains_at_every_position_sum_as_the_law_says() {
 fn gains_is_gains_at_the_frame_position() {
     for len in LENGTHS {
         for k in 0..len {
-            for law in [FadeLaw::EqualAmplitude, FadeLaw::EqualPower] {
+            for law in [
+                FadeLaw::EqualAmplitude,
+                FadeLaw::EqualPower,
+                FadeLaw::RaisedCosine,
+            ] {
                 let by_frame = gains(law, k, len);
                 let by_position = law.gains_at::<f64>((k + 1) as f64 / (len + 1) as f64);
                 assert_eq!(by_frame, by_position, "{law:?} {k}/{len}");
             }
+        }
+    }
+}
+
+/// `RaisedCosine`'s incoming gain is `(1 - cos(pi x)) / 2` of the position itself, at thirds and
+/// quarters (where the cosine is known) and at every frame, its outgoing gain the mirror, and the
+/// two sum to one.
+#[test]
+fn raised_cosine_is_the_hann_halves_of_the_position() {
+    let quarter = (1.0 - core::f64::consts::FRAC_1_SQRT_2) / 2.0;
+    for (x, incoming) in [
+        (0.0, 0.0),
+        (0.25, quarter),
+        (1.0 / 3.0, 0.25),
+        (0.5, 0.5),
+        (2.0 / 3.0, 0.75),
+        (0.75, 1.0 - quarter),
+        (1.0, 1.0),
+    ] {
+        let (out, inn) = FadeLaw::RaisedCosine.gains_at::<f64>(x);
+        assert!((inn - incoming).abs() < 1e-15, "{x}: {inn:?}");
+        assert!((out - (1.0 - incoming)).abs() < 1e-15, "{x}: {out:?}");
+    }
+    for len in LENGTHS {
+        for k in 0..len {
+            let (out, inn) = gains(FadeLaw::RaisedCosine, k, len);
+            let angle = core::f64::consts::PI * (k + 1) as f64 / (len + 1) as f64;
+            assert!((inn - (1.0 - angle.cos()) / 2.0).abs() < 1e-14, "{k}/{len}");
+            assert!((out - (1.0 + angle.cos()) / 2.0).abs() < 1e-14, "{k}/{len}");
+            assert!((out + inn - 1.0).abs() <= 1e-15, "{k}/{len}");
         }
     }
 }

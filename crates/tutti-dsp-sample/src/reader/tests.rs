@@ -1,4 +1,4 @@
-use core::f64::consts::{FRAC_PI_2, TAU};
+use core::f64::consts::{FRAC_PI_2, PI, TAU};
 use core::num::{NonZeroU32, NonZeroUsize};
 
 use tutti_buffers::ChannelCount;
@@ -305,6 +305,7 @@ fn gains(law: FadeLaw, u: f64) -> (f64, f64) {
     match law {
         FadeLaw::EqualAmplitude => (1.0 - s, s),
         FadeLaw::EqualPower => ((s * FRAC_PI_2).cos(), (s * FRAC_PI_2).sin()),
+        FadeLaw::RaisedCosine => ((1.0 + (u * PI).cos()) / 2.0, (1.0 - (u * PI).cos()) / 2.0),
     }
 }
 

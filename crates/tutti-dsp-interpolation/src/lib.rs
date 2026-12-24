@@ -28,8 +28,8 @@
 //! [`Modulation`] is such a signal, one offset per frame, that a runner adds to a control after its own
 //! smoothing: zero is the control's value exactly, and a frame that is not finite is zero.
 //!
-//! [`FadeLaw`] is the two gains of a crossfade, equal-amplitude or equal-power, after a smootherstep of
-//! the fade's position.
+//! [`FadeLaw`] is the two gains of a crossfade over the fade's position: equal-amplitude or equal-power
+//! after a smootherstep of it, or the raised cosine of it.
 //!
 //! [`WindowedSinc`] is the kernel of band-limited interpolation: a sinc low-pass tapered by a
 //! [`CosineWindow`](tutti_dsp_window::CosineWindow), evaluated at any fractional offset.
