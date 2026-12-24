@@ -167,15 +167,21 @@ impl<F: Float> Comb<F> {
     }
 
     /// Returns how long the comb rings after its input stops, until it is `floor` down the peak of
-    /// its input, for the coefficient it is aimed at. The result may be longer than the true
-    /// ring-out but never shorter. See [`CombFilter::tail`].
+    /// its input. A feedback comb's is taken at the larger of the coefficient the ramp is at and
+    /// the one it is aimed at: the ramp is a straight line between them, so no later frame's gain is
+    /// past it. The result may be longer than the true ring-out but never shorter. See
+    /// [`CombFilter::tail`].
     #[must_use]
     pub fn tail(&self, floor: Db) -> Tail {
         match self.form {
             CombForm::Feedforward => Tail::Finite(Samples::new(self.delay.get())),
-            CombForm::Feedback => self.filters.first().map_or(Tail::Unknown, |f| {
-                f.tail_at_gain(self.gain.target().into(), floor)
-            }),
+            CombForm::Feedback => {
+                // A feedback comb's coefficient is from 0 up, so the larger is the longer ring.
+                let gain = f64::max(self.gain.now().into(), self.gain.target().into());
+                self.filters
+                    .first()
+                    .map_or(Tail::Unknown, |f| f.tail_at_gain(gain, floor))
+            }
         }
     }
 

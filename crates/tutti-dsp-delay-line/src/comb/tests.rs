@@ -239,7 +239,41 @@ fn the_tail_takes_the_floor_to_its_filters() {
     assert_ne!(comb.tail(Db::new(-20.0)), comb.tail(Db::new(-120.0)));
 }
 
-/// The tail follows `retarget`: it is where the coefficient is aimed, not where it is.
+/// While the coefficient ramps down the loop still runs near the gain it left, so the figure is the
+/// longer end of the ramp's: a step fills a comb at 0.99, the coefficient is aimed at 0.1 over 20,000
+/// frames, and the ring-out under that ramp stays inside the tail asked as the input stops.
+#[test]
+fn the_tail_covers_a_coefficient_on_its_way_down() {
+    let width = ChannelCount::MONO;
+    let mut comb = Comb::<f64>::new(
+        width,
+        CombForm::Feedback,
+        non_zero(50),
+        bipolar(0.99),
+        Samples::new(20_000),
+    );
+    let run = |comb: &mut Comb<f64>, x: &[f64]| {
+        let mut y = vec![0.0; x.len()];
+        let mut block = Block::new(
+            Planes::new(x, width).unwrap(),
+            PlanesMut::new(&mut y, width).unwrap(),
+        )
+        .unwrap();
+        comb.process(&mut block).unwrap();
+        y
+    };
+    let input = vec![1.0f64; 40_000];
+    run(&mut comb, &input);
+    comb.retarget(bipolar(0.1));
+    let Tail::Finite(tail) = comb.tail(TAIL_FLOOR) else {
+        panic!("finite");
+    };
+    let mut all = vec![0.0; input.len()];
+    all.extend(run(&mut comb, &vec![0.0; tail.get() + 40_000]));
+    assert_tail_covers("ramping down", &input, tail.get(), TAIL_FLOOR, &[&all]);
+}
+
+/// The tail follows `retarget`: aimed higher, the figure is longer at once.
 #[test]
 fn the_tail_follows_the_target() {
     let mut comb = Comb::<f32>::new(
