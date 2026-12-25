@@ -183,6 +183,11 @@ impl<'a> IntoIterator for &'a BandReductions {
 /// frame by frame by [`MultibandSignals::splits`], a [`Crossover::STRIDE`] at a time. The scratch is sized when it is built, so
 /// nothing allocates after.
 ///
+/// With the splits still or slowly moving, the output peaks within the input's peak times the sum,
+/// over the bands, of `|h|` of the band's filter times its compressor's largest gain; splits that
+/// jump are not bounded by that: see
+/// [coefficient jumps](tutti_dsp_section#coefficient-jumps).
+///
 /// # Examples
 ///
 /// ```

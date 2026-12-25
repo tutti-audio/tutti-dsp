@@ -537,7 +537,10 @@ impl<F: Float> Body for Tract<F> {
 /// is kept. [`process_modulated`](Self::process_modulated) moves the mix between two vowels by a
 /// signal, read every [`STRIDE`](Self::STRIDE) frames. Each band-pass is a trapezoidal
 /// state-variable section ([`SvfCoefficients`]), whose step on silence never lengthens the state,
-/// for a design and for every blend of two, so neither makes a ring grow.
+/// for a design and for every blend of two, so neither makes a ring grow. A still or slowly moving
+/// filter peaks within its resonances' gain times the input's; a mix that jumps from one vowel to
+/// another is not bounded by that: see
+/// [coefficient jumps](tutti_dsp_section#coefficient-jumps).
 ///
 /// A channel whose state is not finite after a block (a NaN or an infinity in the input) is reset
 /// after it. Built on the control side, where it allocates; nothing after that does.

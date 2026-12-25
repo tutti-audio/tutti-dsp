@@ -246,6 +246,10 @@ impl Default for EnvelopeFilterControls {
 /// A NaN or an infinity in the signal resets the filter's channel after the block that had it; in the
 /// level it reads as quiet.
 ///
+/// With the sweep still or slowly moving, the output peaks within the resonance's gain times the
+/// input's; a base or `Q` that jumps between far designs is not bounded by that: see
+/// [coefficient jumps](tutti_dsp_section#coefficient-jumps).
+///
 /// # Examples
 ///
 /// ```

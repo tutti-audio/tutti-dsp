@@ -41,6 +41,14 @@
 //! coefficients move every few frames can still diverge. The first-order section that may move every
 //! frame is [`TptFirstOrder`].
 //!
+//! # Coefficient jumps
+//!
+//! With its coefficients still, a filter's output is at most the input's peak times the sum of
+//! `|h|` of its impulse response (about `4 Q / pi` for a resonance of high `Q`), and while they move
+//! slowly against its ring it stays near that. A jump of the coefficients is not bounded by it: the
+//! new set reads the state the old one built, and jumps repeated against the signal can take the
+//! peak hundreds of times past that figure, though each set alone is stable.
+//!
 //! A cutoff or `Q` driven by a signal is [`ModulatedSvf`]: a [`Filter`] over a state-variable
 //! response with a per-frame offset of each, read every [`ModulatedSvf::STRIDE`] frames.
 //!
