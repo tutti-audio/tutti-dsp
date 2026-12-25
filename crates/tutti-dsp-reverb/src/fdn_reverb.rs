@@ -1382,6 +1382,12 @@ impl<F: Float> FdnReverb<F> {
             for v in &mut x[..frames] {
                 *v *= gate;
             }
+            // The peaks of the chunk, recorded once. Each line keeps its own, so no frame waits on
+            // one line's comparison to make the next.
+            let larger = |peak: F, v: F| if v.abs() > peak { v.abs() } else { peak };
+            let input_peak = x[..frames].iter().copied().fold(F::ZERO, larger);
+            self.fed.input = self.fed.input.max(input_peak.into());
+            let mut peaks = [F::ZERO; MAX_LINES];
             let diffusion: f64 = self.diffusion.now().into();
             for (k, &x) in x[..frames].iter().enumerate() {
                 let place = into + k;
@@ -1413,14 +1419,11 @@ impl<F: Float> FdnReverb<F> {
                     _ => self.matrix.apply(&mut self.mixed),
                 }
                 feedback(place, &mut self.mixed);
-                let mut peak = F::ZERO;
-                for (i, line) in self.lines.iter_mut().enumerate() {
+                for (i, (line, peak)) in self.lines.iter_mut().zip(&mut peaks).enumerate() {
                     let written = self.input[i] * x + self.mixed[i];
-                    peak = peak.max(written.abs());
+                    *peak = larger(*peak, written);
                     line.push(written);
                 }
-                self.fed.peak = self.fed.peak.max(peak.into());
-                self.fed.input = self.fed.input.max(f64::abs(x.into()));
                 for c in 0..width {
                     let sum = self
                         .outs
@@ -1431,6 +1434,8 @@ impl<F: Float> FdnReverb<F> {
                     output.plane_mut(c)[k] = sum * self.output;
                 }
             }
+            let peak = peaks.into_iter().fold(F::ZERO, larger);
+            self.fed.peak = self.fed.peak.max(peak.into());
         });
         self.chunks = chunks;
         if self.lines.iter().any(|l| !l.is_finite()) {

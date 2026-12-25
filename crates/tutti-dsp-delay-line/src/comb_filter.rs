@@ -283,17 +283,14 @@ impl<F: Real> CombFilter<F> {
                 x + gain * old
             }
             CombForm::Feedback => {
-                let (gain, damping) = if self.frozen {
-                    (F::ONE, OnePole::INSTANT)
-                } else {
-                    (gain, self.damping)
-                };
-                let loop_out = damping.step(&mut self.store, old);
-                let written = x + gain * loop_out;
-                if self.frozen {
+                let written = if self.frozen {
+                    let written = x + OnePole::INSTANT.step(&mut self.store, old);
                     self.frozen_input = self.frozen_input.max(f64::abs(x.into()));
                     self.frozen_peak = self.frozen_peak.max(f64::abs(written.into()));
-                }
+                    written
+                } else {
+                    x + gain * self.damping.step(&mut self.store, old)
+                };
                 self.core.push(written);
                 old
             }
