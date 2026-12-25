@@ -228,7 +228,8 @@ enum Bow {
 /// for its `N` steps of the loop, and the pickup's `N` frames come down to one through the
 /// half-bands of [`tutti_dsp_fir::Oversampling`], which delay the output by
 /// [`latency`](Self::latency) frames. [`tuning`](Self::tuning) and [`taps`](Self::taps) count
-/// frames of the loop, at `N fs`. The cost of a frame grows somewhat faster than `N`.
+/// frames of the loop, at `N fs`. The cost of a frame grows somewhat faster than `N`; keeping the
+/// largest excitation for the [tail](Self::tail) is some 5 % of a frame at the sample rate.
 ///
 /// A NaN or an infinity in the bow velocity enters the rails and is carried round the string until
 /// [`process`](Self::process) resets it after the block that wrote it; a caller of
