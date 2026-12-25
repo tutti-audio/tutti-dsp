@@ -1,3 +1,5 @@
+use core::marker::PhantomData;
+
 use num_complex::Complex64;
 use tutti_buffers::{AmbisonicOrder, Block, BlockMismatch, Float, MAX_CHANNELS};
 use tutti_dsp_lti::TAIL_FLOOR;
@@ -172,6 +174,15 @@ impl Section {
         }
     }
 
+    /// `y = x + w` with `w` the recursive part, in transposed direct form II.
+    #[inline]
+    fn step(&self, state: &mut State, x: f64) -> f64 {
+        let w = self.e[0] * x + state.s1;
+        state.s1 = self.e[1] * x - self.a[0] * w + state.s2;
+        state.s2 = self.e[2] * x - self.a[1] * w;
+        x + w
+    }
+
     /// `H(z^-1)` at the unit `zinv`.
     fn response(&self, zinv: Complex64) -> Complex64 {
         let zinv2 = zinv * zinv;
@@ -335,50 +346,21 @@ fn prototype(degree: AmbisonicOrder) -> AnalogFilter {
 }
 
 /// The state of one section: the two delays of its transposed direct form II.
+///
+/// The state and the coefficients are `f64` whatever the audio is: a near field's poles are within
+/// `speed / (radius rate)` of `z = 1`, and in `f32` a second-order denominator there rounds to a
+/// wrong DC gain or to a pole outside the unit circle.
 #[derive(Clone, Copy, Debug)]
-struct State<F> {
-    s1: F,
-    s2: F,
+struct State {
+    s1: f64,
+    s2: f64,
 }
 
-impl<F: Float> State<F> {
-    const ZERO: Self = Self {
-        s1: F::ZERO,
-        s2: F::ZERO,
-    };
+impl State {
+    const ZERO: Self = Self { s1: 0.0, s2: 0.0 };
 
     fn is_finite(&self) -> bool {
         self.s1.is_finite() && self.s2.is_finite()
-    }
-}
-
-/// A section's coefficients narrowed to `F`.
-#[derive(Clone, Copy, Debug)]
-struct Narrowed<F> {
-    e: [F; 3],
-    a: [F; 2],
-}
-
-impl<F: Float> Narrowed<F> {
-    const IDENTITY: Self = Self {
-        e: [F::ZERO; 3],
-        a: [F::ZERO; 2],
-    };
-
-    fn from_section(section: &Section) -> Self {
-        Self {
-            e: section.e.map(F::from_design),
-            a: section.a.map(F::from_design),
-        }
-    }
-
-    /// `y = x + w` with `w` the recursive part, in transposed direct form II.
-    #[inline]
-    fn step(&self, state: &mut State<F>, x: F) -> F {
-        let w = self.e[0] * x + state.s1;
-        state.s1 = self.e[1] * x - self.a[0] * w + state.s2;
-        state.s2 = self.e[2] * x - self.a[1] * w;
-        x + w
     }
 }
 
@@ -396,7 +378,7 @@ impl<F: Float> Narrowed<F> {
 ///
 /// # Denormals
 ///
-/// In `f32` the state can stay in the subnormal range long after the input stops: run the render under
+/// The state, which is `f64`, can stay in the subnormal range long after the input stops: run the render under
 /// `flush_denormals::with_no_denormals`, as the filters of `tutti-dsp-section` ask.
 ///
 /// # Examples
@@ -429,8 +411,8 @@ impl<F: Float> Narrowed<F> {
 pub struct NearFieldCompensator<F> {
     order: AmbisonicOrder,
     filters: [NearFieldFilter; DEGREES],
-    coefficients: [[Narrowed<F>; MAX_SECTIONS]; DEGREES],
-    state: [[State<F>; MAX_SECTIONS]; MAX_CHANNELS],
+    state: [[State; MAX_SECTIONS]; MAX_CHANNELS],
+    float: PhantomData<F>,
 }
 
 impl<F: Float> NearFieldCompensator<F> {
@@ -448,18 +430,11 @@ impl<F: Float> NearFieldCompensator<F> {
             let degree = AmbisonicOrder::new(m as u8).unwrap_or(AmbisonicOrder::MAX);
             NearFieldFilter::new(degree, source, speaker, speed, rate)
         });
-        let coefficients = filters.map(|filter| {
-            let mut narrowed = [Narrowed::IDENTITY; MAX_SECTIONS];
-            for (n, section) in narrowed.iter_mut().zip(&filter.sections[..filter.len]) {
-                *n = Narrowed::from_section(section);
-            }
-            narrowed
-        });
         Self {
             order,
             filters,
-            coefficients,
             state: [[State::ZERO; MAX_SECTIONS]; MAX_CHANNELS],
+            float: PhantomData,
         }
     }
 
@@ -515,13 +490,15 @@ impl<F: Float> NearFieldCompensator<F> {
                 y.copy_from_slice(x);
                 continue;
             }
-            let sections = &self.coefficients[degree][..self.filters[degree].len];
+            let filter = &self.filters[degree];
+            let sections = &filter.sections[..filter.len];
             let states = &mut self.state[c];
             for (y, &x) in y.iter_mut().zip(x) {
-                *y = sections
+                let v = sections
                     .iter()
                     .zip(states.iter_mut())
-                    .fold(x, |v, (section, state)| section.step(state, v));
+                    .fold(x.into(), |v, (section, state)| section.step(state, v));
+                *y = F::from_design(v);
             }
             if !states.iter().all(State::is_finite) {
                 *states = [State::ZERO; MAX_SECTIONS];

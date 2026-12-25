@@ -1,6 +1,6 @@
 use core::f64::consts::PI;
 
-use tutti_buffers::{ChannelCount, Planes, PlanesMut};
+use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
 use tutti_dsp_fixtures::{assert_tail_covers, noise, render};
 use tutti_test_support::range_contract::{RangeContract, check_range_contract};
 
@@ -624,6 +624,45 @@ fn a_compensator_of_every_order_runs_each_degrees_filter() {
             assert!(
                 (got - want).abs() < 1e-6 * want,
                 "order {n}, channel {c}: {got} against {want}"
+            );
+        }
+    }
+}
+
+/// In `f32` audio the gain at DC is `(R / r)^m` for radii far from the listener, where the poles
+/// are within one part in ten thousand of `z = 1`: a second-order denominator narrowed to `f32`
+/// there has a wrong gain at DC or a pole outside the circle.
+#[test]
+fn f32_audio_has_the_radius_ratio_at_dc_for_distant_radii() {
+    // Forty seconds: fourteen time constants of the slowest pole here, degree 1 at 1 km.
+    const BLOCKS: usize = 3_750;
+    const FRAMES: usize = 512;
+    let field = order(3);
+    let channels = field.channels();
+    for (source, speaker) in [(299.7_f64, 300.0_f64), (10.0, 100.0), (100.0, 1000.0)] {
+        let mut compensator = NearFieldCompensator::<f32>::new(
+            field,
+            radius(source),
+            radius(speaker),
+            Speed::SOUND_IN_AIR_20C,
+            RATE,
+        );
+        let input = vec![1.0f32; channels.count() * FRAMES];
+        let mut output = vec![0.0f32; channels.count() * FRAMES];
+        for _ in 0..BLOCKS {
+            let mut block = Block::new(
+                Planes::new(&input, channels).unwrap(),
+                PlanesMut::new(&mut output, channels).unwrap(),
+            )
+            .unwrap();
+            compensator.process(&mut block).unwrap();
+        }
+        for (c, plane) in output.chunks(FRAMES).enumerate() {
+            let want = f64::powi(speaker / source, i32::from(degree_of(c)));
+            let got = f64::from(plane[FRAMES - 1]);
+            assert!(
+                (got - want).abs() < 1e-4 * want,
+                "{source} m to {speaker} m, channel {c}: {got} against {want}"
             );
         }
     }
