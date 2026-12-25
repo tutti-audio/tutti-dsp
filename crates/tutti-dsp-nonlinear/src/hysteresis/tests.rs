@@ -4,6 +4,9 @@ extern crate std;
 
 use super::*;
 use crate::testing;
+use tutti_buffers::{Block, MaxBlock, Planes, PlanesMut};
+use tutti_dsp_fir::{Oversampling, OversamplingFactor};
+use tutti_units::SampleRate;
 
 const EPS: f64 = f64::EPSILON;
 
@@ -958,6 +961,60 @@ fn a_signal_fading_in_from_nothing_and_out_again_stays_finite() {
         result.unwrap();
         if let Some((n, &v)) = y[0].iter().enumerate().find(|(_, v)| !v.is_finite()) {
             panic!("sample {n}: {v}");
+        }
+    }
+}
+
+/// The response of a fresh stage at the default drive to an impulse of `level`, over `level`:
+/// through an 8x oversampler, or plain.
+fn impulse_over_level<F: Float>(level: f64, oversampled: bool) -> Vec<f64> {
+    const FRAMES: usize = 4_000;
+    let mut x = vec![F::ZERO; FRAMES];
+    x[0] = F::from_design(level);
+    let mut y = vec![F::ZERO; FRAMES];
+    let mut stage = Hysteresis::<F>::new(
+        ChannelCount::MONO,
+        HysteresisMaterial::default(),
+        Samples::new(STEPS),
+    );
+    if oversampled {
+        let plan = Oversampling::new(OversamplingFactor::X8)
+            .plan(SampleRate::HZ_48000)
+            .unwrap();
+        let block = MaxBlock::new(Samples::new(FRAMES)).unwrap();
+        let mut os = plan.oversampler::<F>(ChannelCount::MONO, block);
+        os.upsample(&Planes::mono(&x)).unwrap();
+        let (up, mut processed) = os.oversampled();
+        stage
+            .process(&mut Block::new(up, processed.reborrow()).unwrap())
+            .unwrap();
+        os.downsample(&mut PlanesMut::mono(&mut y)).unwrap();
+    } else {
+        let input = Planes::mono(&x);
+        let output = PlanesMut::mono(&mut y);
+        stage
+            .process(&mut Block::new(input, output).unwrap())
+            .unwrap();
+    }
+    y.iter().map(|&v| v.into() / level).collect()
+}
+
+/// A small signal is linear in `f32` as in `f64`: the response to an impulse over its level,
+/// the remanence it leaves included, agrees with `f64` to `1e-6` (the oversampler's own `f32`
+/// rounding is `2e-7`), from `1e-4` down to `1e-24`, where a product of two small numbers is
+/// under the range of `f32`.
+#[test]
+fn a_small_impulse_leaves_in_f32_what_it_leaves_in_f64() {
+    for level in [1e-4, 1e-6, 1e-8, 1e-24] {
+        for oversampled in [false, true] {
+            let narrow = impulse_over_level::<f32>(level, oversampled);
+            let wide = impulse_over_level::<f64>(level, oversampled);
+            for (n, (narrow, wide)) in narrow.iter().zip(&wide).enumerate() {
+                assert!(
+                    (narrow - wide).abs() <= 1e-6,
+                    "{level:e}, oversampled {oversampled}, frame {n}: {narrow} against {wide}"
+                );
+            }
         }
     }
 }

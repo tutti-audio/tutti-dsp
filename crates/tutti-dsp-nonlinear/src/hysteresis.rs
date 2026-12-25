@@ -329,7 +329,15 @@ impl<F: Real> Model<F> {
         // The end the last iterate replaced: -1 the low one, 1 the high one.
         let mut side = 0i8;
         for _ in 0..CROSSING_ITERATIONS {
-            let x = high - over * (high - low) / (over - short);
+            // The secant's zero, taken from the end with the smaller residual, the nearer one:
+            // from the far end the step nearly cancels it, and the zero keeps only the far
+            // end's rounding. The ratio of the residuals comes first: the product of one with
+            // the width can be under the float's range where both are small.
+            let x = if over < -short {
+                high - over / (over - short) * (high - low)
+            } else {
+                low - short / (over - short) * (high - low)
+            };
             at = self.follow(a, x, direction);
             let value = off(at);
             if value == F::ZERO {
