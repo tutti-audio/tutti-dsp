@@ -43,3 +43,17 @@ fn a_non_finite_sample_reads_as_silence_or_the_largest_amplitude() {
     assert_eq!(rms(&[0.5f32, f32::NAN]), Amplitude::SILENT);
     assert_eq!(rms(&[0.5f32, f32::INFINITY]), Amplitude::MAX);
 }
+
+/// Every sample counts once, wherever it is and however long the block: one full-scale sample
+/// among `n - 1` zeros reads `sqrt(1 / n)`.
+#[test]
+fn every_position_of_every_length_is_counted() {
+    for n in 1..=40usize {
+        for at in 0..n {
+            let mut x = vec![0.0f32; n];
+            x[at] = -1.0;
+            let want = Amplitude::clamped(Real::sqrt(1.0 / n as f64));
+            assert_eq!(rms(&x), want, "sample {at} of {n}");
+        }
+    }
+}
