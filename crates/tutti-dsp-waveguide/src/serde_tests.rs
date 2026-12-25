@@ -4,11 +4,11 @@ use serde::Deserialize;
 use tutti_units::{Cents, Hz, Normalized, Seconds};
 
 use crate::{
-    ApexRatio, BowTable, BowedControls, BrassControls, CaptureVelocity, ClarinetControls,
-    ConeControls, DecayStretch, DoubleReedControls, DoubleReedFlow, DynamicsBandwidth,
-    FluteControls, GuitarStrings, HighestPitch, Inharmonicity, JetOffset, JetRatio,
-    KarplusStrongControls, LipDamping, LowestPitch, PressureRecovery, RadiationLoss, ReedAperture,
-    ReedClosure, ReedSlope, ReedTable, ReflectionPole, StringLoss, WaveguideControls,
+    ApexRatio, BowTable, BowedControls, BowedLoss, BrassControls, CaptureVelocity,
+    ClarinetControls, ConeControls, DecayStretch, DoubleReedControls, DoubleReedFlow,
+    DynamicsBandwidth, FluteControls, GuitarStrings, HighestPitch, Inharmonicity, JetOffset,
+    JetRatio, KarplusStrongControls, LipDamping, LowestPitch, PressureRecovery, RadiationLoss,
+    ReedAperture, ReedClosure, ReedSlope, ReedTable, ReflectionPole, StringLoss, WaveguideControls,
 };
 use crate::{
     Bridge, BridgeAdmittance, Felt, FeltExponent, FeltHysteresis, FeltRelaxation, FeltStiffness,
@@ -151,7 +151,7 @@ fn the_string_and_clarinet_controls_round_trip() {
         frequency: Hz::new(196.0),
         decay: Some(Seconds::new(0.5)),
         bow: Normalized::new(0.15).unwrap(),
-        pickup: Normalized::new(0.8).unwrap(),
+        loss: BowedLoss::VIOLIN,
         capture: CaptureVelocity::new(2.0).unwrap(),
     };
     assert_eq!(round_trip(&bowed), bowed);
@@ -195,7 +195,10 @@ fn the_controls_refuse_a_field_outside_its_range() {
         r#"{"frequency":220.0,"decay":2.0,"excitation":0.5,"pickup":0.3,"inharmonicity":0.0,"loss":{"Average":0.5}}"#
     ));
     assert!(refused::<BowedControls>(
-        r#"{"frequency":220.0,"decay":1.0,"bow":0.1,"pickup":0.9,"capture":-1.0}"#
+        r#"{"frequency":220.0,"decay":1.0,"bow":0.1,"loss":{"frequency":1000.0,"time":1.0},"capture":-1.0}"#
+    ));
+    assert!(refused::<BowedControls>(
+        r#"{"frequency":220.0,"decay":1.0,"bow":0.1,"loss":{"frequency":1000.0,"time":0.1},"capture":0.5}"#
     ));
     assert!(refused::<ClarinetControls>(
         r#"{"frequency":220.0,"reed":{"closure":0.5,"slope":0.5},"reflection":0.5}"#

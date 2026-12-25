@@ -139,6 +139,11 @@ impl<F: Float> Decimator<F> {
         }
     }
 
+    /// The largest magnitude of the higher-rate frames the half-bands still read.
+    pub(crate) fn peak(&self) -> f64 {
+        self.peaks.iter().fold(0.0, |most, &peak| most.max(peak))
+    }
+
     /// Whether no higher-rate frame the half-bands hold is above `level`. False for a NaN.
     fn holds_under(&self, level: Amplitude) -> bool {
         self.peaks.iter().all(|&peak| peak <= level.get())

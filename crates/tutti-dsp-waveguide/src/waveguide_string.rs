@@ -10,11 +10,11 @@ use tutti_units::{
     SampleRate, Samples, Seconds, Tail,
 };
 
+use crate::bowed_loss::{Kernel, most_reach};
 use crate::glide::Glide;
 use crate::guitar_strings::GuitarStrings;
 use crate::loop_bound::{Entry, Fraction, LoopBound};
 use crate::stiffness::{self, Dispersion, Inharmonicity, SECTIONS};
-use crate::still_bow::StillBow;
 use crate::stored::{self, Chain, Read, Section, Stage, Stored};
 use crate::stretch::DecayStretch;
 use crate::string_loss::{ENDS_DELAY, LossDesign, StringLoss, allpass_group_delay};
@@ -185,6 +185,10 @@ pub struct WaveguideString<F> {
     rail: usize,
     /// The rail's length as a read position, the argument of the loop tap.
     tap: ReadPosition,
+    /// The `D` of a bowed string's loss, seconds; 0 for every other string.
+    bow_loss: f64,
+    /// The kernels of that loss, at the nut and at the bridge.
+    smear: [Kernel<F>; 2],
     /// The excitation and the pickup, in whole frames from the nut.
     excite_at: usize,
     pick_at: usize,
@@ -201,11 +205,8 @@ pub struct WaveguideString<F> {
     /// The floor and the answer of the last [`tail`](Self::tail), for the loops as they are.
     tail: Cell<Option<(Db, Tail)>>,
     since: Since,
-    /// The same for [`still_bow_tail`](Self::still_bow_tail).
-    still_tail: Cell<Option<(Db, Tail)>>,
-    /// The circles of the stored-energy figures, of the loop and of a still bow's two sides.
+    /// The circle of the stored-energy figure.
     circle: Cell<Option<f64>>,
-    still_circle: Cell<Option<f64>>,
 }
 
 impl<F: Real> WaveguideString<F> {
@@ -258,16 +259,20 @@ impl<F: Real> WaveguideString<F> {
     fn with(lowest: LowestPitch, rate: SampleRate, interpolator: Option<Interpolator<F>>) -> Self {
         let longest = period(Hz::ZERO, lowest, rate, Self::RAILS);
         let tuning = StringTuning::design(longest, ENDS_DELAY, Self::RAILS, 0.0);
-        // The interpolator's rails are up to a frame longer than the all-pass's.
-        let rail = match interpolator {
-            None => tuning.whole().get(),
-            Some(_) => BowedTuning::design(longest, ENDS_DELAY).whole().get(),
-        } / Self::RAILS;
+        // The interpolator's rails are up to a frame longer than the all-pass's, and a bowed
+        // string's kernels read past the end of a rail.
+        let (rail, past) = match interpolator {
+            None => (tuning.whole().get() / Self::RAILS, 0),
+            Some(_) => {
+                let rail = BowedTuning::design(longest, 0.0).whole().get() / Self::RAILS;
+                (rail, most_reach(rail, rate.get(), rate.get() / longest))
+            }
+        };
         let mut string = Self {
             rate,
             lowest,
-            right: DelayLine::new(Samples::new(rail)),
-            left: DelayLine::new(Samples::new(rail)),
+            right: DelayLine::new(Samples::new(rail + past)),
+            left: DelayLine::new(Samples::new(rail + past)),
             bridge_loss: two_point_average(),
             bridge_state: FirstOrderState::default(),
             nut_loss: two_point_average(),
@@ -284,6 +289,8 @@ impl<F: Real> WaveguideString<F> {
             interpolator,
             rail,
             tap: ReadPosition::from_samples(Samples::new(rail)),
+            bow_loss: 0.0,
+            smear: [Kernel::IDENTITY; 2],
             excite_at: 1,
             pick_at: 1,
             period: longest,
@@ -295,20 +302,9 @@ impl<F: Real> WaveguideString<F> {
             bound: LoopBound::SILENT,
             tail: Cell::new(None),
             since: Since::default(),
-            still_tail: Cell::new(None),
             circle: Cell::new(None),
-            still_circle: Cell::new(None),
         };
-        // A bow's linear interpolator leaves the pole no delay to tune: it has the averages.
-        let loss = if string.interpolator.is_some() {
-            StringLoss::Average(DecayStretch::AVERAGE)
-        } else {
-            WaveguideControls::DEFAULT.loss
-        };
-        string.retarget(&WaveguideControls {
-            loss,
-            ..WaveguideControls::DEFAULT
-        });
+        string.retarget(&WaveguideControls::DEFAULT);
         string
     }
 
@@ -321,7 +317,12 @@ impl<F: Real> WaveguideString<F> {
 
     /// The split of a bowed string's loop at the period it has.
     pub(crate) fn bowed_tuning(&self) -> BowedTuning {
-        BowedTuning::design(self.period, ENDS_DELAY)
+        BowedTuning::design(self.period, 0.0)
+    }
+
+    /// Sets the `D` of a bowed string's loss, in seconds, for the next retarget.
+    pub(crate) fn set_bow_loss(&mut self, d: f64) {
+        self.bow_loss = d;
     }
 
     /// Returns the round trip's gain `rho` at the controls last taken, the fraction one round trip
@@ -382,7 +383,7 @@ impl<F: Real> WaveguideString<F> {
         let design = self.design(controls, rho, period);
         let rho = design.rho;
         if let Some(interpolator) = &mut self.interpolator {
-            let tuning = BowedTuning::design(period, ENDS_DELAY);
+            let tuning = BowedTuning::design(period, 0.0);
             interpolator.weight = F::from_design(tuning.weight().get());
             interpolator.frames = usize::from(tuning.carries_a_frame());
         } else if let Some(tuning) = design.tuning {
@@ -423,15 +424,19 @@ impl<F: Real> WaveguideString<F> {
             .split
             .map_or_else(|| frames_at(controls.excitation), |split| split.excite_at);
         self.pick_at = frames_at(controls.pickup);
+        if self.interpolator.is_some() {
+            // A kernel of variance `2 D / f0` seconds squared a period, shared by length.
+            let variance = 2.0 * self.bow_loss * self.rate.get() * period;
+            let share = |side: usize| Kernel::new(variance * side as f64 / rail as f64, side);
+            self.smear = [share(self.excite_at), share(rail - self.excite_at)];
+        }
         self.rho = rho;
         let bound = Self::bound_of(rho, &design);
         let at_rest = self.is_at_rest();
         self.since.design(at_rest, bound != self.bound);
         self.bound = bound;
         self.tail.set(None);
-        self.still_tail.set(None);
         self.circle.set(None);
-        self.still_circle.set(None);
     }
 
     /// The split of a loop of `period` frames at `controls`: the loss, the dispersion all-pass,
@@ -460,7 +465,7 @@ impl<F: Real> WaveguideString<F> {
         rho: PerTripDecay,
     ) -> Design {
         if self.interpolator.is_some() {
-            let t = BowedTuning::design(period, ENDS_DELAY);
+            let t = BowedTuning::design(period, 0.0);
             let fraction = Fraction::Linear {
                 weight: t.weight().get(),
                 frames: usize::from(t.carries_a_frame()),
@@ -678,6 +683,17 @@ impl<F: Real> WaveguideString<F> {
         self.read_pickup()
     }
 
+    /// As [`tick_with`](Self::tick_with), returning the wave that reaches the bridge and not the
+    /// pickup: for a rigid bridge it is the force on it over twice the string's impedance.
+    #[inline]
+    pub(crate) fn tick_to_bridge(&mut self, drive: impl FnOnce(F) -> F) -> F {
+        let at_bridge = self.bridge_wave();
+        self.advance_rails(-at_bridge);
+        let arriving = self.at_excitation();
+        self.inject(drive(arriving));
+        at_bridge
+    }
+
     /// Starts a frame at the bridge end: the wave that reaches it, after that end's losses. A rigid
     /// bridge sends back its negation, and the wave that goes back is given to
     /// [`tick_reflected`](Self::tick_reflected).
@@ -710,7 +726,11 @@ impl<F: Real> WaveguideString<F> {
             self.step_glide(period);
         }
         // Each wave reaches the end of its rail `M` frames after it entered.
-        let wave = self.right.loop_tap(self.tap, InterpolationMode::Nearest);
+        let wave = if self.interpolator.is_some() {
+            self.smear[1].read(&self.right, self.rail - 1)
+        } else {
+            self.right.loop_tap(self.tap, InterpolationMode::Nearest)
+        };
         self.bridge_gain * self.bridge_loss.tick(&mut self.bridge_state, wave)
     }
 
@@ -734,7 +754,11 @@ impl<F: Real> WaveguideString<F> {
             Some(struck) => struck.allpass.tick(struck.dispersion.tick(reflected)),
             None => reflected,
         };
-        let wave = self.left.loop_tap(self.tap, InterpolationMode::Nearest);
+        let wave = if self.interpolator.is_some() {
+            self.smear[0].read(&self.left, self.rail - 1)
+        } else {
+            self.left.loop_tap(self.tap, InterpolationMode::Nearest)
+        };
         let at_nut = self.nut_loss.tick(&mut self.nut_state, wave);
         let into_right = self.fraction(-(self.nut_gain * at_nut));
         self.right.push(into_right);
@@ -787,9 +811,12 @@ impl<F: Real> WaveguideString<F> {
                 let _ = self
                     .bridge_loss
                     .tick(&mut self.bridge_state, self.right.loop_tap(at, nearest));
-                let at_nut = self
-                    .nut_loss
-                    .tick(&mut self.nut_state, self.left.loop_tap(at, nearest));
+                let wave = if self.interpolator.is_some() {
+                    self.smear[0].read(&self.left, self.rail - 1 + back)
+                } else {
+                    self.left.loop_tap(at, nearest)
+                };
+                let at_nut = self.nut_loss.tick(&mut self.nut_state, wave);
                 let _ = self.fraction(-(self.nut_gain * at_nut));
             }
         }
@@ -917,15 +944,33 @@ impl<F: Real> WaveguideString<F> {
         self.glide.is_moving()
     }
 
-    /// What the two sides of a still bow hold.
-    pub(crate) fn still_stored(&self) -> Stored {
-        let chains = self.sides();
-        let s = self.still_circle.get().unwrap_or_else(|| {
-            let s = stored::circle(&chains, 0.0);
-            self.still_circle.set(Some(s));
-            s
-        });
-        stored::bound(&chains, s, 0.0, 1.0)
+    /// The largest wave on a bowed string's lines, in what its next frames read, and in its
+    /// tuning stage; NaN where a wave is one.
+    pub(crate) fn largest_wave(&self) -> f64 {
+        let reach = self.smear[0].reach().max(self.smear[1].reach());
+        let mut largest = 0.0_f64;
+        let mut count = |wave: F| {
+            let wave: f64 = wave.into();
+            if wave.abs() > largest || wave.is_nan() {
+                largest = wave.abs();
+            }
+        };
+        for at in 0..=self.rail + reach {
+            count(self.right.read_whole(Samples::new(at)));
+            count(self.left.read_whole(Samples::new(at)));
+        }
+        if let Some(interpolator) = &self.interpolator {
+            count(interpolator.past(0));
+            count(interpolator.past(1));
+        }
+        largest
+    }
+
+    /// The frames of the rails' length, the bow's from the nut, and the kernels' reach, the
+    /// larger of the two.
+    pub(crate) fn lengths(&self) -> (usize, usize, usize) {
+        let reach = self.smear[0].reach().max(self.smear[1].reach());
+        (self.rail, self.excite_at, reach)
     }
 
     /// The word the line of the tuning all-pass of coefficient `g` holds, as its section.
@@ -947,18 +992,11 @@ impl<F: Real> WaveguideString<F> {
             chain.push(Stage::One(Section::of(&self.nut_loss), state));
         }
         chain.push(Stage::Gain(self.nut_gain.into()));
-        match &self.interpolator {
-            Some(interpolator) => {
-                interpolator.stages(chain);
-            }
-            None => {
-                if let Some(stage) = self.dispersion.stage() {
-                    chain.push(stage);
-                }
-                let g = self.tuning.coefficient().get();
-                chain.push(Self::all_pass_stage(&self.allpass, g));
-            }
+        if let Some(stage) = self.dispersion.stage() {
+            chain.push(stage);
         }
+        let g = self.tuning.coefficient().get();
+        chain.push(Self::all_pass_stage(&self.allpass, g));
     }
 
     /// What a wave passes at the bridge: the loss filter, whose place is returned, and the gain.
@@ -1014,48 +1052,6 @@ impl<F: Real> WaveguideString<F> {
         chain
     }
 
-    /// The two sides of the excitation position, each from there to its end and back.
-    fn sides(&self) -> [Chain<'_, F>; 2] {
-        let (rail, e, pick) = (self.rail, self.excite_at, self.pick_at);
-        // Past the position on the left rail, the nut's side, and short of it on the right one.
-        let mut nut = Chain::new();
-        let nut_left = nut.push(Stage::Line {
-            line: &self.left,
-            from: rail - e,
-            len: e,
-        });
-        self.push_nut(&mut nut);
-        let nut_right = nut.push(Stage::Line {
-            line: &self.right,
-            from: 0,
-            len: e,
-        });
-        let mut bridge = Chain::new();
-        let bridge_right = bridge.push(Stage::Line {
-            line: &self.right,
-            from: e,
-            len: rail - e,
-        });
-        self.push_bridge(&mut bridge);
-        let bridge_left = bridge.push(Stage::Line {
-            line: &self.left,
-            from: 0,
-            len: rail - e,
-        });
-        let word = |stage, age| Read::Word { stage, age };
-        if pick < e {
-            nut.read(0, word(nut_right, pick), 1.0);
-        } else {
-            bridge.read(0, word(bridge_right, pick - e), 1.0);
-        }
-        if pick > e {
-            bridge.read(1, word(bridge_left, rail - pick), 1.0);
-        } else {
-            nut.read(1, word(nut_left, e - pick), 1.0);
-        }
-        [nut, bridge]
-    }
-
     /// The chain of a struck string at its bridge, from the junction round to it, and the output it
     /// reads: the wave that reaches the bridge next.
     pub(crate) fn bridge_chain(&self) -> Chain<'_, F> {
@@ -1087,8 +1083,6 @@ impl<F: Real> WaveguideString<F> {
         chain
     }
 
-    /// The tail of this string under a bow at the excitation position that presses and does not
-    /// move, as [`StillBow`] bounds it; `Unknown` on a glide.
     /// What the string has taken since it was last silent.
     pub(crate) fn since(&self) -> &Since {
         &self.since
@@ -1097,26 +1091,6 @@ impl<F: Real> WaveguideString<F> {
     /// Drops the figure kept from the string as it was: a bow has moved on it.
     pub(crate) fn excite(&mut self) {
         self.since.excite();
-    }
-
-    pub(crate) fn still_bow_tail(&self, floor: Db) -> Tail {
-        if self.glide.is_moving() {
-            return Tail::Unknown;
-        }
-        if let Some((at, tail)) = self.still_tail.get()
-            && at == floor
-        {
-            return tail;
-        }
-        let tail = StillBow {
-            rail: self.rail,
-            bow: self.excite_at,
-            gain: self.rho.get(),
-            tuning: self.design(&self.controls, self.rho, self.period).fraction,
-        }
-        .tail(floor);
-        self.still_tail.set(Some((floor, tail)));
-        tail
     }
 
     /// Returns what [`tail`](Self::tail) would return after [`retarget`](Self::retarget) with

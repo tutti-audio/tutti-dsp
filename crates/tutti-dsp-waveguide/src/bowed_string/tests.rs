@@ -21,12 +21,10 @@ fn normalized(x: f64) -> Normalized {
     Normalized::new(x).unwrap()
 }
 
-/// Controls read at 0.9 from the nut, where the figures of the tails below are.
 fn controls(frequency: f64, bow: f64, capture: f64) -> BowedControls {
     BowedControls {
         frequency: Hz::new(frequency),
         bow: normalized(bow),
-        pickup: normalized(0.9),
         capture: CaptureVelocity::new(capture).unwrap(),
         ..BowedControls::DEFAULT
     }
@@ -38,20 +36,21 @@ fn string(c: &BowedControls) -> BowedString<f64> {
     s
 }
 
-/// The default bows where a violinist does, a tenth of the string from the bridge, and reads
-/// between the bow and the bridge, at both ends of the frames the positions round to.
+/// One frame with `excitation` put in at the bow in place of the bow's own: the output.
+fn drive<F: Float>(s: &mut BowedString<F>, excitation: F) -> F {
+    let bridge = s.string.tick_to_bridge(|_| excitation);
+    s.blocker.tick(&mut s.blocked, bridge)
+}
+
+/// The default bows where a violinist does, a tenth of the string from the bridge.
 #[test]
-fn the_default_bows_a_tenth_from_the_bridge_and_reads_nearer_it() {
+fn the_default_bows_a_tenth_from_the_bridge() {
     let c = BowedControls::DEFAULT;
     // Positions run from the nut, 0, to the bridge, 1.
     assert!((1.0 - c.bow.get() - 0.1).abs() < 1e-12, "{c:?}");
-    assert!((1.0 - c.pickup.get() - 0.05).abs() < 1e-12, "{c:?}");
-    // At 220 Hz the string is some 109 frames: the bow 98 of them from the nut, the pickup 104.
-    let taps = string(&c).taps();
-    let length = 48_000.0 / 220.0 / 2.0;
-    let at = |frames: Samples| frames.get() as f64 / length;
-    assert!((at(taps.excitation) - 0.9).abs() < 0.02, "{taps:?}");
-    assert!(at(taps.pickup) > at(taps.excitation) + 0.03, "{taps:?}");
+    // At 220 Hz a rail is some 109 frames: the bow 98 of them from the nut.
+    let at = string(&c).bow_position().get() as f64 / (48_000.0 / 220.0 / 2.0);
+    assert!((at - 0.9).abs() < 0.02, "{at}");
 }
 
 #[test]
@@ -187,31 +186,24 @@ fn worst_at(rate: f64, top: f64, count: u32, also: &[f64]) -> (f64, f64) {
     worst
 }
 
-/// A bowed string that is not oversampled sounds its tuned pitch to 3.5 cents from 20 Hz to where
-/// its period is 20.1 frames: pitches spread evenly by ratio, among them low notes of thousands of
-/// frames a period, and 880 and 1760 Hz, whose loops are far from a whole even number of frames.
+/// A bowed string that is not oversampled sounds its tuned pitch to 1.5 cents from 20 Hz to where
+/// its period is 48 frames: pitches spread evenly by ratio, among them low notes of thousands of
+/// frames a period, and 880 Hz, whose loop is far from a whole even number of frames.
 fn keeps_the_bound_at_one_times(rate: f64) {
-    let worst = worst_at(rate, rate / 20.1, 30, &[55.0, 880.0, 1_760.0]);
-    assert!(worst.0 < 3.5, "{rate}: {} cents at {} Hz", worst.0, worst.1);
+    let worst = worst_at(rate, rate / 48.0, 30, &[55.0, 880.0]);
+    assert!(worst.0 < 1.5, "{rate}: {} cents at {} Hz", worst.0, worst.1);
 }
 
 /// A first-order all-pass for the fraction of a frame delays the harmonics of the stick-slip corner
-/// unlike the fundamental and is 17 cents off at 1760 Hz.
+/// unlike the fundamental and is many cents off.
 #[test]
 fn a_bowed_string_sounds_its_tuned_pitch_at_44_1_khz() {
     keeps_the_bound_at_one_times(44_100.0);
 }
 
-/// At 48 kHz the period is also just over 20 frames at 2404.4 Hz, the furthest off in the range,
-/// and at 2489 Hz.
 #[test]
 fn a_bowed_string_sounds_its_tuned_pitch_at_48_khz() {
     keeps_the_bound_at_one_times(48_000.0);
-    for f0 in [2_404.4, 2_489.0] {
-        let string = single(LowestPitch::DEFAULT, SampleRate::HZ_48000);
-        let error = pitch_error(string, 48_000.0, f0);
-        assert!(error < 3.5, "{error} cents at {f0} Hz");
-    }
 }
 
 #[test]
@@ -219,13 +211,13 @@ fn a_bowed_string_sounds_its_tuned_pitch_at_96_khz() {
     keeps_the_bound_at_one_times(96_000.0);
 }
 
-/// The strings for the whole range a model plays, 20 Hz to `fs / 8`, keep the bound: twice
-/// oversampled to `fs / 10.05` and four times to `fs / 8`.
+/// The strings for the whole range a model plays, 20 Hz to `fs / 8`, keep the bound: four times
+/// oversampled to `fs / 10.05` and eight times to `fs / 8`.
 fn keeps_the_bound_oversampled(rate: f64) {
     for top in [rate / 10.05, rate / 8.0] {
         let worst = worst_at(rate, top, 6, &[41.2, 55.0, 73.4]);
         assert!(
-            worst.0 < 3.5,
+            worst.0 < 1.5,
             "{rate}, {top}: {} cents at {} Hz",
             worst.0,
             worst.1
@@ -281,7 +273,8 @@ fn period_of(x: &[f64], period: f64) -> f64 {
 }
 
 /// The bowed loop is one period at the fundamental: the rails' whole frames, the two ends' averages
-/// (1) and the interpolator's delay add up to `fs / f0`; the weight gives `(1 - a) + a z^-1` the
+/// and the interpolator's delay add up to `fs / f0`, the loss's kernels being centred on the
+/// ends; the weight gives `(1 - a) + a z^-1` the
 /// phase delay of the fraction there.
 #[test]
 fn the_bowed_loop_is_one_period_long_at_the_fundamental() {
@@ -289,7 +282,7 @@ fn the_bowed_loop_is_one_period_long_at_the_fundamental() {
         let s = string(&controls(f0, 0.9, 0.5));
         let t = s.tuning();
         let w = TAU * f0 / 48_000.0;
-        let total = t.whole().get() as f64 + 1.0 + t.interpolator_delay().get();
+        let total = t.whole().get() as f64 + t.interpolator_delay().get();
         assert!((total - 48_000.0 / f0).abs() < 1e-9, "{f0} Hz");
         assert_eq!(t.whole().get() % 2, 0);
         assert!((0.0..2.0).contains(&t.interpolator_delay().get()));
@@ -322,7 +315,7 @@ fn the_string_sticks_for_one_minus_beta_of_the_period() {
             }
         }
         let fraction = stuck as f64 / frames as f64;
-        let beta = 1.0 - s.taps().excitation.get() as f64 / (s.tuning().whole().get() / 2) as f64;
+        let beta = 1.0 - s.bow_position().get() as f64 / (s.tuning().whole().get() / 2) as f64;
         assert!(
             (fraction - (1.0 - beta)).abs() < 0.03,
             "{f0} Hz at {bow}: {fraction}"
@@ -330,31 +323,30 @@ fn the_string_sticks_for_one_minus_beta_of_the_period() {
     }
 }
 
-/// The first frame: a bow of velocity `vb` on a silent string, in the table's flat centre, injects
-/// `rho vb` into each of the two waves, and the pickup at the bow's own position reads both: `2 s vb`.
-#[test]
-fn the_first_frame_injects_rho_times_the_bow_velocity() {
-    let c = BowedControls {
-        pickup: normalized(0.9),
-        bow: normalized(0.9),
-        ..controls(220.0, 0.9, 1000.0)
-    };
-    let mut s = string(&c);
-    let y = s.tick(0.1, normalized(0.5));
-    assert!((y - 2.0 * 0.5 * 0.1).abs() < 1e-15, "{y}");
+/// What one frame of the bow sends to the bridge: the first pulse, before anything has come back
+/// from the nut. The bow lifts after its one frame, so the pulse is the one wave `rho vb` it
+/// injected toward the bridge; the loss spreads it and keeps its area.
+fn first_pulse(c: &BowedControls, velocity: f64, force: f64) -> f64 {
+    let mut s = string(&BowedControls { decay: None, ..*c });
+    s.tick(velocity, normalized(force));
+    (0..20).map(|_| s.tick(0.0, normalized(0.0))).sum()
 }
 
-/// The force sets the corner too: at force 1/2 and a capture velocity of 0.1 at full force the corner
-/// is 0.05, so a bow velocity of 0.1 is beyond it and the first frame injects
-/// `2 s (vc / v)^2 v = 2 * 0.5 * 0.25 * 0.1 = 0.025`.
+/// A bow of velocity `vb` on a silent string, in the table's flat centre, injects `rho vb` into
+/// each of the two waves. The blocker takes under 1% of a pulse this short.
+#[test]
+fn a_frame_injects_rho_times_the_bow_velocity() {
+    let area = first_pulse(&controls(220.0, 0.9, 1000.0), 0.1, 0.5);
+    assert!((area - 0.5 * 0.1).abs() < 0.01 * 0.05, "{area}");
+}
+
+/// The force sets the corner too: at force 1/2 and a capture velocity of 0.1 at full force the
+/// corner is 0.05, so a bow velocity of 0.1 is beyond it and each wave gets
+/// `s (vc / v)^2 v = 0.5 * 0.25 * 0.1 = 0.0125`.
 #[test]
 fn the_force_scales_the_capture_velocity() {
-    let mut s = string(&BowedControls {
-        pickup: normalized(0.9),
-        ..controls(220.0, 0.9, 0.1)
-    });
-    let y = s.tick(0.1, normalized(0.5));
-    assert!((y - 0.025).abs() < 1e-15, "{y}");
+    let area = first_pulse(&controls(220.0, 0.9, 0.1), 0.1, 0.5);
+    assert!((area - 0.0125).abs() < 0.01 * 0.0125, "{area}");
 }
 
 /// Over seeded sweeps of the pitch, the decay, the two positions, the capture velocity, the force
@@ -372,7 +364,11 @@ fn the_bowed_string_stays_finite_and_bounded_over_seeded_sweeps() {
                 frequency: Hz::new(40.0 * 200.0f64.powf(u(0))),
                 decay: Some(Seconds::new(0.05 + 5.0 * u(1))),
                 bow: normalized(u(2)),
-                pickup: normalized(u(3)),
+                loss: if u(3) < 0.5 {
+                    BowedLoss::VIOLIN
+                } else {
+                    BowedLoss::CELLO
+                },
                 capture: CaptureVelocity::new(5.0 * u(4)).unwrap(),
             }
         };
@@ -457,7 +453,7 @@ fn the_bow_sits_on_a_frame_of_the_rails() {
         let s = string(&controls(f0, bow, 0.5));
         let rail = (s.tuning().whole().get() / 2) as f64;
         let want = (bow * rail).round().clamp(1.0, rail - 1.0) as usize;
-        assert_eq!(s.taps().excitation.get(), want, "{f0} Hz at {bow}");
+        assert_eq!(s.bow_position().get(), want, "{f0} Hz at {bow}");
     }
 }
 
@@ -513,27 +509,27 @@ fn the_tail_covers_the_worst_bow() {
             ..controls(f0, bow, capture)
         };
         for floor in [Db::new(-60.0), Db::new(-120.0)] {
-            let mut plain =
-                WaveguideString::<f64>::bowed(LowestPitch::DEFAULT, SampleRate::HZ_48000);
-            plain.retarget(&string(&c).waveguide(&c));
-            let Tail::Finite(tail) = plain.tail(floor) else {
+            let mut probe = string(&c);
+            let Tail::Finite(tail) = probe.tail(floor) else {
                 panic!("a finite tail")
             };
             let (tail, window) = (tail.get(), tail.get() / 2 + 1);
-            let mut h = impulse(tail + window + 1);
-            plain.process(&mut h);
+            let h: Vec<f64> = impulse(tail + window + 1)
+                .into_iter()
+                .map(|x| drive(&mut probe, x))
+                .collect();
             let signs = ring_longest_input(&h, tail, window);
             let mut s = string(&c);
-            assert_eq!(s.tail(floor), Tail::Finite(Samples::new(tail)));
             let mut y: Vec<f64> = signs
                 .iter()
                 .map(|&sign| {
-                    s.string.tick_with(|arriving| {
+                    let bridge = s.string.tick_to_bridge(|arriving| {
                         let injected =
                             BowedString::injection(&table, arriving + sign * vc, arriving);
                         assert!(injected.abs() <= 2.0 * force * vc + 1e-12);
                         injected
-                    })
+                    });
+                    s.blocker.tick(&mut s.blocked, bridge)
                 })
                 .collect();
             let mut lifted = vec![0.0; tail + window];
@@ -816,10 +812,7 @@ fn sticky<F: Float>(c: &BowedControls) -> BowedString<F> {
 fn drive_and_still<F: Float>(c: &BowedControls, forces: &[f64], x: &[F], driven: usize) -> Vec<F> {
     let mut s = sticky::<F>(c);
     let driven = driven.min(x.len());
-    let mut y: Vec<F> = x[..driven]
-        .iter()
-        .map(|&f| s.string.tick_with(|_| f))
-        .collect();
+    let mut y: Vec<F> = x[..driven].iter().map(|&f| drive(&mut s, f)).collect();
     for i in 0..x.len() - driven {
         y.push(s.tick(F::ZERO, normalized(forces[i % forces.len()])));
     }
@@ -872,9 +865,9 @@ fn the_tail_covers_the_worst_past_of_a_still_bow_in_f32() {
 }
 
 /// A square wave at the pitch builds the string up over many times its ring, and the bow then sticks
-/// without moving: the tail covers what follows, over long strings and slow decays, and is within
-/// 8 times the frames the ring in fact takes. The stuck bow near an end rings longer than the
-/// free string's figure says.
+/// without moving, or presses and lets up in turn: the tail covers what follows, over long strings
+/// and slow decays. With a bow that lets up, which lets the whole string reach the bridge, it is
+/// within 8 times the frames the ring in fact takes.
 fn the_tail_covers_a_resonant_past_of_a_still_bow<F: Float>() {
     for (f0, bow, decay) in [(110.0, 1.0, 1.0), (220.0, 0.9, 0.5), (880.0, 0.0, 2.0)] {
         let c = BowedControls {
@@ -897,13 +890,16 @@ fn the_tail_covers_a_resonant_past_of_a_still_bow<F: Float>() {
                     -F::ONE
                 };
             }
-            let y = drive_and_still(&c, &[1.0], &x, driven);
-            assert_tail_covers(&what, &x[..driven], tail, floor, &[&y]);
             let level = floor.to_amplitude().get();
-            let last = y[driven..]
-                .iter()
-                .rposition(|&v| Into::<f64>::into(v).abs() > level)
-                .expect("it rings");
+            let last = |forces: &[f64]| {
+                let y = drive_and_still(&c, forces, &x, driven);
+                assert_tail_covers(&what, &x[..driven], tail, floor, &[&y]);
+                y[driven..]
+                    .iter()
+                    .rposition(|&v| Into::<f64>::into(v).abs() > level)
+                    .expect("it rings")
+            };
+            let last = last(&[1.0]).max(last(&[1.0, 1.0, 0.3, 0.7, 0.05]));
             assert!(tail <= 8 * last, "{what}: tail {tail}, the ring {last}");
         }
     }
@@ -998,81 +994,78 @@ fn worst_pitch(
     worst
 }
 
-/// A factor of 2 keeps the bound to 4.77 kHz: pitches spread over 55 Hz to there, and the furthest
-/// off of 6000 in each part of it.
+/// A factor of 2 keeps the bound to 2 kHz, where its loop's period is 48 frames.
 #[test]
-fn twice_oversampled_it_sounds_its_pitch_to_4776_hz() {
+fn twice_oversampled_it_sounds_its_pitch_to_2000_hz() {
     let worst = worst_pitch(
         Some(OversamplingFactor::X2),
         55.0,
-        4_776.0,
+        2_000.0,
         20,
-        &[56.79, 2_404.8, 3_434.88, 4_776.0],
+        &[1_760.0, 1_900.0, 2_000.0],
     );
-    assert!(worst.0 < 3.5, "{} cents at {} Hz", worst.0, worst.1);
+    assert!(worst.0 < 1.5, "{} cents at {} Hz", worst.0, worst.1);
 }
 
-/// A factor of 4 keeps the bound to the highest pitch the model plays, 6 kHz at 48 kHz.
+/// A factor of 4 keeps the bound to 4 kHz.
 #[test]
-fn four_times_oversampled_it_sounds_its_pitch_to_6_khz() {
+fn four_times_oversampled_it_sounds_its_pitch_to_4000_hz() {
     let worst = worst_pitch(
         Some(OversamplingFactor::X4),
         55.0,
-        HIGHEST_PLAYED,
+        4_000.0,
         20,
-        &[56.81, 5_657.50, 5_687.54, 6_000.0],
+        &[3_500.0, 4_000.0],
     );
-    assert!(worst.0 < 3.5, "{} cents at {} Hz", worst.0, worst.1);
+    assert!(worst.0 < 1.5, "{} cents at {} Hz", worst.0, worst.1);
 }
 
-/// A factor of 8 keeps the bound to 6 kHz too, and is closer above 2.5 kHz than 1.3 cents.
+/// A factor of 8 keeps the bound to the highest pitch the model plays, 6 kHz at 48 kHz.
 #[test]
 fn eight_times_oversampled_it_sounds_its_pitch_to_6_khz() {
     let factor = Some(OversamplingFactor::X8);
     let low = worst_pitch(factor, 55.0, 2_500.0, 8, &[56.81]);
-    assert!(low.0 < 3.5, "{} cents at {} Hz", low.0, low.1);
+    assert!(low.0 < 1.5, "{} cents at {} Hz", low.0, low.1);
     let high = worst_pitch(factor, 2_500.0, HIGHEST_PLAYED, 10, &[5_192.85]);
-    assert!(high.0 < 1.3, "{} cents at {} Hz", high.0, high.1);
+    assert!(high.0 < 1.5, "{} cents at {} Hz", high.0, high.1);
 }
 
-/// The string built for a range is within the bound at its top and at the furthest off pitches
-/// below it, among them 2.4 and 4.8 kHz, where a loop at the sample rate and at twice it has a
-/// period of 20 frames and is 3.6 cents and more off.
+/// The string built for a range is within the bound at its top and at pitches below it.
 #[test]
 fn the_string_built_for_a_range_is_within_the_bound() {
     for (top, spots) in [
-        (2_388.0, &[1_409.30, 2_388.0][..]),
-        (2_400.0, &[2_400.0][..]),
-        (4_776.0, &[3_434.88, 4_776.0][..]),
-        (4_800.0, &[4_789.64, 4_800.0][..]),
+        (1_000.0, &[880.0, 1_000.0][..]),
+        (2_000.0, &[1_409.30, 2_000.0][..]),
+        (4_000.0, &[3_434.88, 4_000.0][..]),
         (6_000.0, &[5_657.42, 6_000.0][..]),
     ] {
         let factor = factor_for(Hz::new(top), SampleRate::HZ_48000);
         let worst = worst_pitch(factor, 110.0, top, 6, spots);
-        assert!(worst.0 < 3.5, "{} cents at {} Hz", worst.0, worst.1);
+        assert!(worst.0 < 1.5, "{} cents at {} Hz", worst.0, worst.1);
     }
 }
 
 /// The table of factors by the highest pitch over the rate: a cello's range (65 Hz to 1 kHz) takes
-/// none and a violin's (196 Hz to 3.5 kHz) twice. A factor serves while the period at the top is
-/// at least 20.1 frames of the loop: 2388 Hz at 48 kHz without one, 4776 Hz at twice. A highest
-/// pitch above `fs / 8` counts as that.
+/// none and a violin's (196 Hz to 3.5 kHz) four times. A factor serves while the period at the
+/// top is at least 48 frames of the loop: 1 kHz at 48 kHz without one, 2 kHz at twice, 4 kHz at
+/// four times. A highest pitch above `fs / 8` counts as that.
 #[test]
 fn the_range_chooses_the_factor() {
-    use OversamplingFactor::{X2, X4};
+    use OversamplingFactor::{X2, X4, X8};
     for (lowest, top, rate, want) in [
         (65.0, 1_000.0, 48_000.0, None),
-        (196.0, 3_500.0, 48_000.0, Some(X2)),
-        (20.0, 2_388.0, 48_000.0, None),
-        (20.0, 2_389.0, 48_000.0, Some(X2)),
-        (20.0, 4_776.0, 48_000.0, Some(X2)),
-        (20.0, 4_777.0, 48_000.0, Some(X4)),
-        (20.0, 20_000.0, 48_000.0, Some(X4)),
-        (65.0, 2_194.0, 44_100.0, None),
-        (65.0, 2_195.0, 44_100.0, Some(X2)),
-        (196.0, 3_500.0, 44_100.0, Some(X2)),
-        (196.0, 3_500.0, 96_000.0, None),
-        (196.0, 24_000.0, 192_000.0, Some(X4)),
+        (196.0, 3_500.0, 48_000.0, Some(X4)),
+        (20.0, 1_001.0, 48_000.0, Some(X2)),
+        (20.0, 2_000.0, 48_000.0, Some(X2)),
+        (20.0, 2_001.0, 48_000.0, Some(X4)),
+        (20.0, 4_000.0, 48_000.0, Some(X4)),
+        (20.0, 4_001.0, 48_000.0, Some(X8)),
+        (20.0, 20_000.0, 48_000.0, Some(X8)),
+        (65.0, 918.0, 44_100.0, None),
+        (65.0, 920.0, 44_100.0, Some(X2)),
+        (196.0, 3_500.0, 44_100.0, Some(X4)),
+        (196.0, 2_000.0, 96_000.0, None),
+        (196.0, 24_000.0, 192_000.0, Some(X8)),
     ] {
         let s = BowedString::<f32>::new(
             LowestPitch::new(Hz::new(lowest)).unwrap(),
@@ -1098,15 +1091,17 @@ fn a_pitch_above_the_range_moves_to_its_top() {
     assert_eq!(tuning(f64::INFINITY), tuning(20.0));
 }
 
-/// At a factor of 1 the string is the bowed waveguide string and its junction and nothing else, bit
-/// for bit, through retunes, a glide and a change of force.
+/// At a factor of 1 the string is the bowed waveguide string, its junction and the DC blocker and
+/// nothing else, bit for bit, through retunes, a glide and a change of force.
 #[test]
 fn not_oversampled_it_is_the_waveguide_string_and_the_junction() {
     let mut s =
         BowedString::<f32>::new(LowestPitch::DEFAULT, highest(1_000.0), SampleRate::HZ_48000);
     assert_eq!(s.latency(), Latency::ZERO);
     let mut plain = WaveguideString::<f32>::bowed(LowestPitch::DEFAULT, SampleRate::HZ_48000);
+    let (blocker, mut blocked) = (s.blocker, s.blocked);
     let mut c = BowedControls::DEFAULT;
+    plain.set_bow_loss(c.loss.d());
     plain.retarget(&s.waveguide(&c));
     s.retarget(&c);
     for (f0, glide, force) in [(220.0, 0, 0.9), (330.0, 200, 0.4), (98.0, 0, 0.7)] {
@@ -1119,7 +1114,9 @@ fn not_oversampled_it_is_the_waveguide_string_and_the_junction() {
         );
         for &v in &noise(2_000, 4) {
             let v = 0.2 + 0.1 * v as f32;
-            let want = plain.tick_with(|arriving| BowedString::injection(&table, v, arriving));
+            let bridge =
+                plain.tick_to_bridge(|arriving| BowedString::injection(&table, v, arriving));
+            let want = blocker.tick(&mut blocked, bridge);
             assert_eq!(s.tick(v, normalized(force)).to_bits(), want.to_bits());
         }
     }

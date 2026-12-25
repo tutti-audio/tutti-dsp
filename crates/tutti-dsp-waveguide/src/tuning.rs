@@ -208,25 +208,25 @@ impl StringTuning {
 /// a = sin(f w) / (sin(f w) + sin((1 - f) w))
 /// ```
 ///
-/// makes it exactly `f` at `w`. The loop is then `whole + fixed + k + f = P` frames at the
+/// makes it exactly `f` at `w`. The loop is then `whole + k + f = P` frames at the
 /// fundamental `w = 2 pi / P`, with `whole` even (two rails), `k` 0 or 1 and `f` in `[0, 1)`. The
 /// weight lies in `[0, 1]`, so the interpolator never gains.
 ///
 /// # Examples
 ///
-/// A 1760 Hz string at 48 kHz has a loop of 27.27 frames: the two ends' averages are 1, the rails
-/// hold 26, and the interpolator the rest.
+/// An 880 Hz string at 48 kHz has a loop of 54.55 frames: the rails have 54, and the interpolator
+/// the rest.
 ///
 /// ```
 /// use tutti_dsp_waveguide::{BowedControls, BowedString, HighestPitch, LowestPitch};
 /// use tutti_units::{Hz, SampleRate};
 ///
-/// let highest = HighestPitch::new(Hz::new(2_000.0)).unwrap();
+/// let highest = HighestPitch::new(Hz::new(1_000.0)).unwrap();
 /// let mut s = BowedString::<f64>::new(LowestPitch::DEFAULT, highest, SampleRate::HZ_48000);
-/// s.retarget(&BowedControls { frequency: Hz::new(1_760.0), ..BowedControls::DEFAULT });
+/// s.retarget(&BowedControls { frequency: Hz::new(880.0), ..BowedControls::DEFAULT });
 /// let t = s.tuning();
-/// assert_eq!(t.whole().get(), 26);
-/// assert!((t.interpolator_delay().get() - (48_000.0 / 1_760.0 - 27.0)).abs() < 1e-12);
+/// assert_eq!(t.whole().get(), 54);
+/// assert!((t.interpolator_delay().get() - (48_000.0 / 880.0 - 54.0)).abs() < 1e-12);
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BowedTuning {

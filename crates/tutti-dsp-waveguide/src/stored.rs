@@ -29,8 +29,8 @@
 //! on itself with `q <= 1` has `s^2 U(next) <= U` at every frame: `U` falls by `s^-2` a frame,
 //! however its gains move. A delay line that writes a negligible word as 0 only lowers `U`.
 //!
-//! Where loops meet at a junction that never adds energy (the bridge of a struck string's unison, a
-//! still bow), each chain ends at the junction with weight 1 and has `q <= 1` alone; the junction
+//! Where loops meet at a junction that never adds energy (the bridge of a struck string's unison),
+//! each chain ends at the junction with weight 1 and has `q <= 1` alone; the junction
 //! gives no more into the chains' starts than it took from their ends, so the sum of their
 //! storages falls by `s^-2` too.
 //!

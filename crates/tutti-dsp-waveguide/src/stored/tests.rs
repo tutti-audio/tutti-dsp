@@ -353,18 +353,18 @@ fn a_bowed_string_is_bounded_from_every_state() {
                 "lifted bow",
                 &mut lifted,
                 20 * period,
-                true,
+                false,
                 BowedString::stored,
-                |s| s.tick(0.0, Normalized::MIN),
+                |s| s.bridge_force(0.0, Normalized::MIN),
             );
             s.tick(0.0, force);
             assert_bounds(
                 "still bow",
                 &mut s,
                 20 * period,
-                true,
+                false,
                 BowedString::stored,
-                |s| s.tick(0.0, force),
+                |s| s.bridge_force(0.0, force),
             );
         }
     }

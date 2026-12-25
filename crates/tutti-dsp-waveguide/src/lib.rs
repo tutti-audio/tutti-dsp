@@ -24,7 +24,8 @@
 //! - [`Hammer`] is a felt hammer: a mass against a string through a power-law felt with Stulov's
 //!   hysteresis, solved each frame so that it adds no energy.
 //! - [`BowedString`] is the waveguide string with a bow: a nonlinear friction junction ([`BowTable`])
-//!   at the bow point, driven by the bow's velocity and force (PASP, "Bowed Strings").
+//!   at the bow point, driven by the bow's velocity and force (PASP, "Bowed Strings"). Its output is
+//!   the force on the bridge, without a body; its upper partials are lost by a [`BowedLoss`].
 //! - [`Clarinet`] is a cylindrical bore as one delay loop with an inverting low-pass reflection at
 //!   the open end and a single reed ([`ReedTable`]) at the mouthpiece, driven by the mouth
 //!   pressure (PASP, "Single-Reed Instruments"). PASP gives its reed table in closed form; its
@@ -50,7 +51,7 @@
 //! at the fundamental and the phase delay of the all-pass add up to it. A [`BowedString`] takes a
 //! linear interpolator in the all-pass's place ([`BowedTuning`]), since the bow locks to the delay of
 //! every harmonic; its stick and slip still fall on whole frames, so for high notes it runs its loop at
-//! 2 or 4 times the sample rate (see [`BowedString`]), as a [`Brass`] does for the lips' sake. A pitch is clamped between
+//! 2, 4 or 8 times the sample rate (see [`BowedString`]), as a [`Brass`] does for the lips' sake. A pitch is clamped between
 //! the string's lowest and the highest its tuning designs (`fs / 6` for a [`KarplusStrong`] and
 //! `fs / 8` for a [`WaveguideString`] and a [`BowedString`]). The loop of a [`Clarinet`] inverts the
 //! wave once per trip, so the trip is half a period (the loop's phase is a half turn at the
@@ -96,7 +97,7 @@
 //!
 //! # Features
 //!
-//! - `serde` (off by default): `Serialize` and `Deserialize` of the string, clarinet, flute, brass, cone and double-reed controls, the bow and reed tables, the double reed's flow, and the range-checked values they hold. It enables no `std`.
+//! - `serde` (off by default): `Serialize` and `Deserialize` of the string, clarinet, flute, brass, cone and double-reed controls, the bow and reed tables, the bowed string's loss, the double reed's flow, and the range-checked values they hold. It enables no `std`.
 //! - `param` (off by default): `ApexRatio`, `Inharmonicity`, `JetRatio`, `LipDamping`,
 //!   `PressureRecovery`, `RadiationLoss`, `ReedAperture` and `ReflectionPole` are each a `tutti_param::ParamValue`, so each can be a `tutti_param::Param`. It enables no `std`.
 //!
@@ -133,6 +134,7 @@ extern crate alloc;
 #[global_allocator]
 static ALLOCATOR: assert_no_alloc::AllocDisabler = assert_no_alloc::AllocDisabler;
 
+mod bowed_loss;
 mod bowed_string;
 mod brass;
 mod clarinet;
@@ -153,7 +155,6 @@ mod serde_tests;
 mod shut_bore;
 mod since;
 mod stiffness;
-mod still_bow;
 mod stored;
 mod stretch;
 mod string_loss;
@@ -163,6 +164,7 @@ mod testing;
 mod tuning;
 mod waveguide_string;
 
+pub use bowed_loss::{BowedLoss, BowedLossError};
 pub use bowed_string::{BowTable, BowedControls, BowedString, CaptureVelocity};
 pub use brass::{Brass, BrassControls, LipDamping};
 pub use clarinet::{Clarinet, ClarinetControls, ReedClosure, ReedSlope, ReedTable, ReflectionPole};
