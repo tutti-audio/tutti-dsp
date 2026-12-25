@@ -125,6 +125,10 @@ impl<S: Section> Series<S> {
     }
 
     /// How long the cascade rings after its input stops: [`cascade_tail`] of its sections.
+    ///
+    /// The figure is a product of the sections' weights, and it is loose: up to 3 times the
+    /// ring-out of the worst input for a Butterworth cascade up to order 16, and 9 times for 31
+    /// third-octave peaking bands of 12 dB.
     #[must_use]
     pub fn tail(&self, floor: Db) -> Tail {
         cascade_tail(self.as_slice(), floor)
