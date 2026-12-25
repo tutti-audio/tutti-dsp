@@ -511,7 +511,7 @@ impl<F: Float> SpringReverb<F> {
             Absorption::new(gain, Pole::ZERO),
         );
         Network {
-            rate: self.rate,
+            sample_rate: self.rate,
             stages: alloc::vec![Stage::Fdn(Fdn::new(alloc::vec![line], Matrix::Identity))],
         }
     }

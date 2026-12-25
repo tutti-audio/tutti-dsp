@@ -872,7 +872,7 @@ impl<F: Float> PlateReverb<F> {
             Matrix::Identity,
         );
         Network {
-            rate: self.rate,
+            sample_rate: self.rate,
             stages: alloc::vec![Stage::AllPass(diffusers), Stage::Fdn(tank)],
         }
     }

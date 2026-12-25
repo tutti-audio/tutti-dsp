@@ -56,7 +56,7 @@ const DEFAULT_HIGHEST: PositiveHz = PositiveHz::new(2000.0).unwrap();
 #[non_exhaustive]
 pub struct YinConfig {
     /// The sample rate of the frames.
-    pub rate: SampleRate,
+    pub sample_rate: SampleRate,
     /// The lowest fundamental searched. It sets the frame length, twice its period.
     pub lowest: PositiveHz,
     /// The highest fundamental searched, above `lowest` and at most half the sample rate.
@@ -70,7 +70,7 @@ impl YinConfig {
     #[must_use]
     pub fn new(rate: SampleRate) -> Self {
         Self {
-            rate,
+            sample_rate: rate,
             lowest: DEFAULT_LOWEST,
             highest: DEFAULT_HIGHEST,
             threshold: YinThreshold::NEUTRAL,
@@ -187,7 +187,7 @@ impl Yin {
     /// passes the other checks does not give.
     pub fn new(config: YinConfig) -> Result<Self, YinError> {
         let YinConfig {
-            rate,
+            sample_rate: rate,
             lowest,
             highest,
             threshold,

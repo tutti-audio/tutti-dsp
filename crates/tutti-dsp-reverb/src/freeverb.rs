@@ -561,7 +561,7 @@ impl<F: Float> Freeverb<F> {
             })
             .collect();
         Network {
-            rate: self.rate,
+            sample_rate: self.rate,
             stages: alloc::vec![
                 Stage::Fdn(Fdn::new(lines, Matrix::Identity)),
                 Stage::AllPass(chain),

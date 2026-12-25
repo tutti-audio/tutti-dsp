@@ -1317,7 +1317,7 @@ impl<F: Float> FdnReverb<F> {
             Matrix::Identity
         };
         Network {
-            rate: self.rate,
+            sample_rate: self.rate,
             stages: alloc::vec![Stage::Fdn(
                 Fdn::new(lines, matrix).with_loop_delay(self.loop_delay)
             )],

@@ -332,7 +332,7 @@ impl<F: Float + FftFloat> HrtfBinaural<F> {
     ///
     /// # Errors
     ///
-    /// [`HrtfRateMismatch`] when `rate` is not [`set.rate()`](HrtfSet::rate): the set's responses
+    /// [`HrtfRateMismatch`] when `rate` is not [`set.sample_rate()`](HrtfSet::sample_rate): the set's responses
     /// played at another rate would move the ears' cues in frequency and time.
     ///
     /// # Panics

@@ -139,9 +139,9 @@ fn an_onset_that_finds_no_free_slot_is_counted_and_not_started() {
     let mut cloud = Granular::new(source, RATE, MaxGrains::new(1).unwrap(), 0);
     let settings = GrainSettings::new(Hz::new(4_800.0), Seconds::new(100.0 / 48_000.0));
     render(&mut cloud, &settings, 200);
-    assert_eq!(cloud.losses().dropped(), 18);
+    assert_eq!(cloud.losses(), Losses::refused(18));
     cloud.restart();
-    assert_eq!((cloud.losses().dropped(), cloud.active()), (0, 0));
+    assert_eq!((cloud.losses(), cloud.active()), (Losses::ZERO, 0));
 }
 
 /// A density past the sample rate is limited to it, so a block starts at most one onset a frame:
@@ -155,8 +155,8 @@ fn a_density_past_the_rate_is_one_onset_a_frame() {
         let settings = GrainSettings::new(Hz::new(density), Seconds::new(1.0));
         render(&mut cloud, &settings, 128);
         assert_eq!(
-            (cloud.active(), cloud.losses().dropped()),
-            (4, 124),
+            (cloud.active(), cloud.losses()),
+            (4, Losses::refused(124)),
             "density {density}"
         );
     }

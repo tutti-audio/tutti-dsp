@@ -33,7 +33,7 @@ fn a_cloud_runs_its_blocks_without_allocating() {
                 &mut PlanesMut::new(&mut data, tutti_buffers::ChannelCount::STEREO).unwrap(),
             );
         }
-        assert!(cloud.losses().dropped() > 0);
+        assert!(cloud.losses().refused > 0);
         cloud.restart();
     });
 }
