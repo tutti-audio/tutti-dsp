@@ -10,30 +10,58 @@ use tutti_dsp_interpolation::{Modulation, Ramp};
 use tutti_dsp_recursive_design::{
     Crossover, CrossoverDesign, CrossoverError, CrossoverSignals, MAX_SPLITS,
 };
+use tutti_dsp_section::Section;
 use tutti_units::{Amplitude, Db, Latency, Samples, Tail};
 
 use crate::common::{CHUNK, MAX_MAKEUP, clamp_db, ramp_tail};
 use crate::curve::CompressorCurve;
 use crate::dynamics::{Dynamics, DynamicsControls, DynamicsSignals};
 use crate::error::ControlsError;
-use crate::key_filter::KeyFilter;
+use crate::key_filter::HALF_DB;
+
+/// The level under which a band's curve asks nothing of it, never under [`Db::FLOOR`], under which a
+/// level reads as silence. `None` for a curve that never acts.
+fn asks_over(curve: &CompressorCurve) -> Option<Db> {
+    curve
+        .acts_over()
+        .map(|over| Db::new(over.get().max(Db::FLOOR.get())))
+}
 
 /// The level each band's ring must be under for every band's curve to ask nothing of it, from each
-/// band's curve and whether its key is filtered: 0 dB when no band acts, and never under
-/// [`Db::FLOOR`], under which a level reads as silence. `None` when a band that acts has a filtered
-/// key, whose level the ring does not bound.
-fn quiet_level<'a>(bands: impl Iterator<Item = (&'a CompressorCurve, bool)>) -> Option<Db> {
-    let mut quiet = Db::UNITY;
-    for (curve, filtered) in bands {
-        let Some(over) = curve.acts_over() else {
-            continue;
+/// band's curve and the lift of its key filter where one is on: 0 dB when no band acts. A filtered
+/// key is the band through its filter, so its band is followed to the level the curve asks over, less
+/// what the filter can lift it by, and half of that.
+fn quiet_level<'a>(bands: impl Iterator<Item = (&'a CompressorCurve, Option<Db>)>) -> Db {
+    bands.fold(Db::UNITY, |quiet, (curve, lift)| {
+        let Some(over) = asks_over(curve) else {
+            return quiet;
         };
-        if filtered {
-            return None;
-        }
-        quiet = lower(quiet, Db::new(over.get().max(Db::FLOOR.get())));
-    }
-    Some(quiet)
+        let under = lift.map_or(0.0, |lift| lift.get() + HALF_DB);
+        lower(quiet, Db::new(over.get() - under))
+    })
+}
+
+/// The floor a filtered key's own ring is followed to again, for what its filter still carries of a
+/// band that peaked `reach` dB over the input: half the level its curve asks over, less `reach`.
+/// `None` where that is not under [`Db::FLOOR`], which the compressor's own figure follows the ring
+/// to, and for a curve that never acts.
+fn key_floor(curve: &CompressorCurve, reach: Db) -> Option<Db> {
+    asks_over(curve)
+        .map(|over| Db::new(over.get() - reach.get() - HALF_DB))
+        .filter(|floor| floor.get() < Db::FLOOR.get())
+}
+
+/// The most any band of `design` can peak over its input, in dB and 0 or more: the product of the
+/// L1 norms of its sections, each bounded by [`Section::weight`] at 1.
+fn band_reach(design: &CrossoverDesign) -> Db {
+    let most = (0..design.bands())
+        .filter_map(|band| design.band(band))
+        .map(|sos| {
+            sos.sections()
+                .fold(1.0, |norm, section| norm * section.weight(1.0))
+        })
+        .fold(1.0, f64::max);
+    Db::from_amplitude(Amplitude::clamped(most))
 }
 
 /// The lower of two levels.
@@ -449,9 +477,10 @@ impl<F: Float> Multiband<F> {
     /// A band's gain starts to ease for good once its key, the band, is under the level its curve
     /// asks nothing below, the lower edge of the knee. So the crossover is followed to that level
     /// where it is under the floor of a band (no lower than [`Db::FLOOR`], under which a level reads
-    /// as silence), for every band's ring is then under every curve. A key filter may lift the ring
-    /// of a band by its gain, which nothing states, so with a filter on the key of a band whose
-    /// curve acts the answer is [`Tail::Unknown`].
+    /// as silence), for every band's ring is then under every curve. A key filter lifts its input's
+    /// peak by at most the L1 norm of its impulse response, so a filtered band is followed that much
+    /// further under its knee, and the filter's own ring is followed, from the most the band can have
+    /// peaked, before its compressor's.
     ///
     /// While the splits are moving the answer is [`Tail::Unknown`], as [`Crossover::tail`] says, and
     /// so it is after a call in which an offset moved a split or a band's control
@@ -466,17 +495,15 @@ impl<F: Float> Multiband<F> {
         if self.split_modulated {
             return Tail::Unknown;
         }
-        let keys = self
-            .compressors
-            .iter()
-            .map(|c| (c.curve(), c.is_key_filtered()));
-        let Some(quiet) = quiet_level(keys) else {
-            return Tail::Unknown;
-        };
-        let gains = self
-            .compressors
-            .iter()
-            .fold(Tail::None, |tail, c| tail.max(c.tail(floor)));
+        let quiet = quiet_level(self.compressors.iter().map(|c| (c.curve(), c.key_lift())));
+        let reach = band_reach(&self.crossover.target());
+        let gains = self.compressors.iter().fold(Tail::None, |tail, c| {
+            let key = c
+                .key_lift()
+                .and_then(|_| key_floor(c.curve(), reach))
+                .map_or(Tail::None, |floor| c.key_ring(floor));
+            tail.max(key.then(c.tail(floor)))
+        });
         let moving = self.is_mixing();
         let makeup = self
             .compressors
@@ -525,13 +552,11 @@ impl<F: Float> Multiband<F> {
             return Tail::Unknown;
         }
         let bands = &controls.bands[..self.bands.min(controls.bands.len())];
-        let keys = bands.iter().map(|b| {
-            let filtered = b.compressor.key_filter != KeyFilter::Off;
-            (&b.compressor.curve, filtered)
-        });
-        let Some(quiet) = quiet_level(keys) else {
-            return Tail::Unknown;
-        };
+        let quiet = quiet_level(bands.iter().zip(&self.compressors).map(|(b, c)| {
+            let lift = c.key_lift_of(b.compressor.key_filter);
+            (&b.compressor.curve, lift)
+        }));
+        let reach = band_reach(&controls.crossover);
         let any_solo = bands.iter().any(|b| b.solo);
         let mut gains = Tail::None;
         let mut moving = false;
@@ -539,7 +564,13 @@ impl<F: Float> Multiband<F> {
         for (b, settings) in bands.iter().enumerate() {
             let asked = clamp_db(settings.compressor.makeup, -MAX_MAKEUP, MAX_MAKEUP).get();
             makeup = makeup.max(asked).max(self.compressors[b].highest_makeup());
-            gains = gains.max(self.compressors[b].tail_at(&settings.compressor, floor));
+            let compressor = &self.compressors[b];
+            let filter = settings.compressor.key_filter;
+            let key = compressor
+                .key_lift_of(filter)
+                .and_then(|_| key_floor(&settings.compressor.curve, reach))
+                .map_or(Tail::None, |floor| compressor.key_ring_of(filter, floor));
+            gains = gains.max(key.then(compressor.tail_at(&settings.compressor, floor)));
             moving |= self.bypass[b].is_moving()
                 || self.bypass[b].target() != flag(settings.bypass)
                 || self.audible[b].is_moving()

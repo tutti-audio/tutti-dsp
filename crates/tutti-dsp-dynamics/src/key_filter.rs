@@ -4,9 +4,12 @@ use core::ops::Range;
 
 use tutti_buffers::{ChannelCount, Float, Planes};
 use tutti_dsp_section::{DesignError, Section, Svf, SvfCoefficients, SvfState};
-use tutti_units::{Db, Hz, Q, SampleRate, Tail};
+use tutti_units::{Amplitude, Db, Hz, Q, SampleRate, Tail};
 
 use crate::key::{key_level, key_levels, largest_level};
+
+/// Half a level, as 20 log10(2) dB.
+pub(crate) const HALF_DB: f64 = 6.020_599_913_279_624;
 
 /// A filter applied to the signal a dynamics processor measures, not to the signal it processes.
 ///
@@ -90,6 +93,8 @@ pub(crate) struct KeyPath<F: Float> {
     rate: SampleRate,
     coefficients: Option<SvfCoefficients<F>>,
     states: Box<[SvfState<F>]>,
+    /// Whether the states may carry what other coefficients made of the key.
+    changed: bool,
 }
 
 impl<F: Float> KeyPath<F> {
@@ -99,6 +104,7 @@ impl<F: Float> KeyPath<F> {
             rate,
             coefficients: None,
             states: vec![SvfState::default(); width.count()].into_boxed_slice(),
+            changed: false,
         }
     }
 
@@ -111,21 +117,22 @@ impl<F: Float> KeyPath<F> {
     /// Takes `filter`: a design that fails leaves the path as it was. A switch in from off starts
     /// the filter from silence.
     pub(crate) fn retarget(&mut self, filter: KeyFilter) -> Result<(), DesignError> {
-        let coefficients = filter.design::<F>(self.rate)?;
-        if self.coefficients.is_none() {
-            self.states.fill(SvfState::default());
-        }
-        self.coefficients = coefficients;
+        self.take(filter.design::<F>(self.rate)?);
         Ok(())
     }
 
     /// As [`retarget`](Self::retarget) with `filter` clamped (see [`KeyFilter::design_clamped`]),
     /// which cannot fail.
     pub(crate) fn retarget_clamped(&mut self, filter: KeyFilter) {
-        let coefficients = filter.design_clamped::<F>(self.rate);
+        self.take(filter.design_clamped::<F>(self.rate));
+    }
+
+    fn take(&mut self, coefficients: Option<SvfCoefficients<F>>) {
         if self.coefficients.is_none() {
             self.states.fill(SvfState::default());
         }
+        let empty = self.states.iter().all(|s| s.get() == [F::ZERO; 2]);
+        self.changed = !empty && (self.changed || coefficients != self.coefficients);
         self.coefficients = coefficients;
     }
 
@@ -138,15 +145,14 @@ impl<F: Float> KeyPath<F> {
     /// How long after the key goes silent the path's output stays over silence's level: see
     /// [`ring`](Self::ring), for the filter that is on.
     pub(crate) fn tail(&self, floor: Db) -> Tail {
-        Self::ring(self.coefficients, floor)
+        self.ring(self.coefficients, self.changed, floor)
     }
 
     /// As [`tail`](Self::tail) were `filter` taken.
     pub(crate) fn tail_at(&self, filter: KeyFilter, floor: Db) -> Tail {
-        let coefficients = filter
-            .design::<F>(self.rate)
-            .unwrap_or_else(|_| filter.design_clamped::<F>(self.rate));
-        Self::ring(coefficients, floor)
+        let coefficients = self.designed(filter);
+        let changed = self.changed || coefficients != self.coefficients;
+        self.ring(coefficients, changed, floor)
     }
 
     /// The section's tail to `floor` or to [`Db::FLOOR`], whichever is lower, so that a detector
@@ -156,13 +162,51 @@ impl<F: Float> KeyPath<F> {
     /// [`Section::tail`] bounds the sum of the section's impulse response past the frame it gives,
     /// so past it the output of every key within full scale is under the floor. A key louder than
     /// full scale takes longer by the time its excess takes to decay.
-    fn ring(coefficients: Option<SvfCoefficients<F>>, floor: Db) -> Tail {
+    ///
+    /// Where the states may carry what other coefficients made of the key, both this figure and
+    /// [`Section::state_tail`] of the states as they are go to half the floor, so that what they
+    /// still give and what later keys add stay under it together.
+    fn ring(&self, coefficients: Option<SvfCoefficients<F>>, changed: bool, floor: Db) -> Tail {
         let floor = if floor.get() > Db::FLOOR.get() {
             Db::FLOOR
         } else {
             floor
         };
-        coefficients.map_or(Tail::None, |c| c.tail(floor))
+        let Some(c) = coefficients else {
+            return Tail::None;
+        };
+        // States zeroed when a filter is turned on carry nothing.
+        if !changed || self.coefficients.is_none() {
+            return c.tail(floor);
+        }
+        let half = Db::new(floor.get() - HALF_DB);
+        let level = half.to_amplitude().get();
+        self.states.iter().fold(c.tail(half), |tail, state| {
+            tail.max(c.state_tail(state, level))
+        })
+    }
+
+    /// The most the filter that is on can lift the peak of its input, in dB and 0 or more: the L1
+    /// norm of its impulse response ([`Section::weight`] at 1, a bound of it), or `None` with no
+    /// filter.
+    pub(crate) fn lift(&self) -> Option<Db> {
+        self.coefficients.map(Self::lift_by)
+    }
+
+    /// As [`lift`](Self::lift) were `filter` taken.
+    pub(crate) fn lift_of(&self, filter: KeyFilter) -> Option<Db> {
+        self.designed(filter).map(Self::lift_by)
+    }
+
+    fn lift_by(coefficients: SvfCoefficients<F>) -> Db {
+        let norm = Amplitude::clamped(coefficients.weight(1.0).max(1.0));
+        Db::from_amplitude(norm)
+    }
+
+    fn designed(&self, filter: KeyFilter) -> Option<SvfCoefficients<F>> {
+        filter
+            .design::<F>(self.rate)
+            .unwrap_or_else(|_| filter.design_clamped::<F>(self.rate))
     }
 
     /// Whether a filter is on.
@@ -187,6 +231,7 @@ impl<F: Float> KeyPath<F> {
     /// Silences the filter's state.
     pub(crate) fn reset(&mut self) {
         self.states.fill(SvfState::default());
+        self.changed = false;
     }
 
     /// The key's level at each frame of `frames`, into `out` (as long as `frames`): the loudest

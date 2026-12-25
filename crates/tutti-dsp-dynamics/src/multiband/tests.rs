@@ -1280,21 +1280,30 @@ fn the_tail_covers_a_band_whose_threshold_is_under_the_floor() {
     assert!(measured <= tail, "{measured} > {tail}");
 }
 
-/// With a key filter on a band that can act there is no proven figure: the filter may lift the
-/// ring of the crossover by its gain, which nothing states. A band at a ratio of 1 does not act and
-/// has one.
+/// A key filter lifts the ring of the crossover by no more than the L1 norm of its impulse response,
+/// which the figure counts: a filtered key has a tail, and the band's gain is at rest past it.
 #[test]
-fn a_band_with_a_filtered_key_has_no_proven_tail() {
-    let floor = Db::new(-60.0);
-    let filter = KeyFilter::high_pass(Hz::new(10.0));
-    let m = low_threshold(filter);
-    assert_eq!(m.tail(floor), Tail::Unknown);
-
-    let d = design(&[30.0]);
-    let mut controls = MultibandControls::new(d);
-    controls.bands[0].compressor.key_filter = filter;
-    assert_ne!(m.tail_at(&controls, floor), Tail::Unknown);
-    controls.bands[0] = band(-140.0, 20.0);
-    controls.bands[0].compressor.key_filter = filter;
-    assert_eq!(m.tail_at(&controls, floor), Tail::Unknown);
+fn the_tail_covers_a_band_with_a_filtered_key() {
+    for floor in [Db::new(-60.0), Db::new(-120.0)] {
+        for filter in [
+            KeyFilter::high_pass(Hz::new(10.0)),
+            KeyFilter::BandPass {
+                cutoff: Hz::new(30.0),
+                q: tutti_units::Q::new(20.0).unwrap(),
+            },
+        ] {
+            let mut m = low_threshold(filter);
+            let tail = m.tail(floor).samples().expect("a finite tail").get();
+            let reduction = reduction_after_a_burst(&mut m, tail + 48_000);
+            let bound = 133.0 * followed(floor, 133.0, 0.0).to_amplitude().get();
+            let measured = reduction
+                .iter()
+                .rposition(|&r| r > bound)
+                .map_or(0, |n| n + 1);
+            assert!(
+                measured <= tail,
+                "{floor:?} {filter:?}: {measured} > {tail}"
+            );
+        }
+    }
 }

@@ -568,8 +568,24 @@ impl<F: Float, C: GainCurve> Dynamics<F, C> {
     }
 
     /// Whether the level is measured through a key filter.
-    pub(crate) fn is_key_filtered(&self) -> bool {
-        self.key.is_on()
+    /// The most the key filter lifts its input's peak (see [`KeyPath::lift`]).
+    pub(crate) fn key_lift(&self) -> Option<Db> {
+        self.key.lift()
+    }
+
+    /// As [`key_lift`](Self::key_lift) were `filter` taken.
+    pub(crate) fn key_lift_of(&self, filter: KeyFilter) -> Option<Db> {
+        self.key.lift_of(filter)
+    }
+
+    /// The ring of the key filter to `floor` (see [`KeyPath::tail`]).
+    pub(crate) fn key_ring(&self, floor: Db) -> Tail {
+        self.key.tail(floor)
+    }
+
+    /// As [`key_ring`](Self::key_ring) were `filter` taken.
+    pub(crate) fn key_ring_of(&self, filter: KeyFilter, floor: Db) -> Tail {
+        self.key.tail_at(filter, floor)
     }
 
     /// The most makeup the output can have from now on, in dB: the ramp's value or its target,

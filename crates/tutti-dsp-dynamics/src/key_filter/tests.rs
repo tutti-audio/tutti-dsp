@@ -136,3 +136,71 @@ fn a_silent_key_stays_under_the_stated_level() {
         }
     }
 }
+
+/// The lift covers the most a filtered key can peak over its input, the sum of the magnitudes of
+/// the impulse response, and is within 9 dB of it, the most where the two poles meet.
+#[test]
+fn the_lift_of_a_filter_covers_the_sum_of_its_impulse_response() {
+    let q = |q| Q::new(q).unwrap();
+    for filter in [
+        KeyFilter::high_pass(Hz::new(100.0)),
+        KeyFilter::HighPass {
+            cutoff: Hz::new(100.0),
+            q: q(30.0),
+        },
+        KeyFilter::HighPass {
+            cutoff: Hz::new(15_000.0),
+            q: q(4.0),
+        },
+        KeyFilter::BandPass {
+            cutoff: Hz::new(1_000.0),
+            q: q(0.5),
+        },
+        KeyFilter::BandPass {
+            cutoff: Hz::new(1_000.0),
+            q: q(20.0),
+        },
+    ] {
+        let mut path = KeyPath::<f64>::new(ChannelCount::MONO, RATE);
+        path.retarget(filter).unwrap();
+        let mut impulse = vec![0.0; 200_000];
+        impulse[0] = 1.0;
+        let mut out = vec![0.0; impulse.len()];
+        path.levels(&Planes::mono(&impulse), 0..impulse.len(), &mut out);
+        let norm = Amplitude::clamped(out.iter().sum());
+        let (norm, lift) = (Db::from_amplitude(norm).get(), path.lift().unwrap().get());
+        assert!(norm <= lift, "{filter:?}: {norm} dB over {lift} dB");
+        assert!(lift <= norm.max(0.0) + 9.0, "{filter:?}: {lift} for {norm}");
+    }
+}
+
+/// States a resonant filter made ring past the figure of a milder one that takes them over: the
+/// tail counts them.
+#[test]
+fn the_tail_after_a_change_covers_what_the_states_still_ring() {
+    let ringing = KeyFilter::BandPass {
+        cutoff: Hz::new(50.0),
+        q: Q::new(30.0).unwrap(),
+    };
+    let mild = KeyFilter::high_pass(Hz::new(2_000.0));
+    for floor in [-60.0, -120.0] {
+        let floor = Db::new(floor);
+        let mut path = KeyPath::<f64>::new(ChannelCount::MONO, RATE);
+        path.retarget(ringing).unwrap();
+        let key = sine(96_000, Hz::new(50.0), RATE);
+        let mut out = vec![0.0; key.len()];
+        path.levels(&Planes::mono(&key), 0..key.len(), &mut out);
+        let asked = path.tail_at(mild, floor);
+        path.retarget(mild).unwrap();
+        let tail = path.tail(floor);
+        assert_eq!(asked, tail);
+        let silence = vec![0.0; 96_000];
+        let mut out = vec![0.0; silence.len()];
+        path.levels(&Planes::mono(&silence), 0..silence.len(), &mut out);
+        let level = floor.get().min(Db::FLOOR.get());
+        let level = Db::new(level).to_amplitude().get();
+        let rang = out.iter().rposition(|&y| y > level).map_or(0, |n| n + 1);
+        let tail = tail.samples().unwrap().get();
+        assert!(rang <= tail, "{floor:?}: {rang} > {tail}");
+    }
+}
