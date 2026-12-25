@@ -208,3 +208,14 @@ fn a_shadow_gain_keeps_the_range_checked_shape() {
         invalid: &[1.0, 1.5, -0.001, f64::NAN, f64::INFINITY, f64::NEG_INFINITY],
     });
 }
+
+/// A gain under 1 that rounds to 1 in `f32` still decays: an impulse comes back smaller.
+#[test]
+fn a_gain_that_rounds_to_one_still_decays() {
+    let mut c = canceller::<f32>(1, 1.0 - 1e-9);
+    let mut x = vec![0.0f32; 2 * 4096];
+    x[0] = 1.0;
+    let y = run(&mut c, &x, 4096);
+    let last = y[4095].abs().max(y[8191].abs());
+    assert!(last < 1.0, "{last}");
+}

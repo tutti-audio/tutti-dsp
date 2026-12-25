@@ -205,7 +205,9 @@ impl<F: Float> ShadowCanceller<F> {
     /// [`BlockMismatch`] when the block's input or output is not stereo. Nothing is processed then.
     pub fn process(&mut self, block: &mut Block<'_, F>) -> Result<(), BlockMismatch> {
         block.check_channels(ChannelCount::STEREO, ChannelCount::STEREO)?;
-        let g = F::from_design(self.gain.get());
+        // A gain just under 1 can round to 1 in `F`, a loop that never decays: it stays under 1.
+        let below_one = F::ONE - F::EPSILON / F::lit(2.0);
+        let g = F::from_design(self.gain.get()).min(below_one);
         let (input, mut output) = block.split();
         let (wl, wr) = (input.plane(0), input.plane(1));
         let mut finite = true;
