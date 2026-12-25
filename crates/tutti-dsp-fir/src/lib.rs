@@ -68,6 +68,7 @@ extern crate alloc;
 #[cfg(feature = "fft")]
 mod convolver;
 mod design;
+mod direct;
 mod error;
 mod fir;
 mod fir_filter;

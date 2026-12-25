@@ -10,6 +10,7 @@ use tutti_buffers::{Block, ChannelCount, Float, Planes, Sample};
 use tutti_units::{Db, Latency, SampleRate, Samples, Tail};
 
 use crate::FftFloat;
+use crate::direct::{Line, convolve};
 use crate::mass::Mass;
 use crate::swap::{
     ConvolveError, ConvolverShape, ResponseRefused, ResponseState, Responses, next_id,
@@ -341,25 +342,11 @@ pub(crate) struct ChannelState<F: Float + FftFloat> {
     /// The current response's output and, while a fade is under way, the outgoing one's.
     sides: [Side<F>; 2],
     scratch: Vec<Complex<F>>,
-    /// The newest input frames of the direct head, a ring of a partition; empty with latency.
-    ring: Vec<F>,
-    /// The slot of the newest frame in `ring`.
-    ring_at: usize,
+    /// The input of the direct head, with the partition's frames before it; none with latency.
+    head: Option<Line<F>>,
     /// Whether no frame has been processed since the state was made or reset: everything a frame
     /// reads is zero, so silence moves the position alone.
     silent: bool,
-}
-
-/// Adds `sum_k h[k] x[n - k]` over the ring, whose newest frame is at `at`, to `y`.
-fn direct<F: Float>(ring: &[F], at: usize, taps: &[F], y: &mut F) {
-    // Tap `k` meets the frame `k` back: the ring from `at` down to 0, then from the end down to
-    // `at + 1`.
-    let near = ring[..=at].iter().rev().zip(taps);
-    let far = ring[at + 1..]
-        .iter()
-        .rev()
-        .zip(taps.get(at + 1..).unwrap_or_default());
-    *y += near.chain(far).fold(F::ZERO, |sum, (&x, &h)| sum + h * x);
 }
 
 impl<F: Float + FftFloat> ChannelState<F> {
@@ -382,8 +369,7 @@ impl<F: Float + FftFloat> ChannelState<F> {
             time: vec![F::ZERO; 2 * p],
             sides: [Side::new(p), Side::new(p)],
             scratch: vec![zero; scratch],
-            ring: vec![F::ZERO; if like.is_zero_latency() { p } else { 0 }],
-            ring_at: 0,
+            head: like.is_zero_latency().then(|| Line::new(p - 1, p)),
             silent: true,
         }
     }
@@ -398,8 +384,9 @@ impl<F: Float + FftFloat> ChannelState<F> {
         for side in &mut self.sides {
             side.reset();
         }
-        self.ring.fill(F::ZERO);
-        self.ring_at = 0;
+        if let Some(head) = &mut self.head {
+            head.clear();
+        }
         self.silent = true;
     }
 
@@ -499,11 +486,9 @@ impl<F: Float + FftFloat> ChannelState<F> {
             self.position = position;
             return;
         }
-        // The direct head: the frames of silence that are still within its length.
-        let len = self.ring.len();
-        for _ in 0..frames.min(len) {
-            self.ring_at = (self.ring_at + 1) % len;
-            self.ring[self.ring_at] = F::ZERO;
+        // The direct head takes the silence too.
+        if let Some(head) = &mut self.head {
+            head.skip(frames);
         }
         if blocks == 0 {
             self.input[self.position..position].fill(F::ZERO);
@@ -559,14 +544,12 @@ impl<F: Float + FftFloat> ChannelState<F> {
                 old[from.clone()].copy_from_slice(&self.sides[front ^ 1].block[to.clone()]);
             }
             self.input[to].copy_from_slice(&x[from.clone()]);
-            if !self.ring.is_empty() {
-                for n in from {
-                    self.ring_at = (self.ring_at + 1) % self.ring.len();
-                    self.ring[self.ring_at] = x[n];
-                    direct(&self.ring, self.ring_at, &current.head, &mut y[n]);
-                    if let Some(outgoing) = outgoing {
-                        direct(&self.ring, self.ring_at, &outgoing.head, &mut old[n]);
-                    }
+            if let Some(head) = &mut self.head {
+                let line = head.push(&x[from.clone()]);
+                let add = |y: &mut F, sum| *y += sum;
+                convolve(&current.head, line, &mut y[from.clone()], add);
+                if let Some(outgoing) = outgoing {
+                    convolve(&outgoing.head, line, &mut old[from], add);
                 }
             }
             self.position += run;

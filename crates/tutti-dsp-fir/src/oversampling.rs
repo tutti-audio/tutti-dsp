@@ -6,6 +6,7 @@ use alloc::vec::Vec;
 use tutti_buffers::{BlockMismatch, ChannelCount, Float, MaxBlock, Planes, PlanesMut};
 use tutti_units::{Db, Hz, Latency, SampleRate, SampleSpan, Samples, Tail, Unit};
 
+use crate::direct::SIDE;
 use crate::{FirDesign, FirError, FirResponse, Stopband};
 
 /// The attenuation of an [`Oversampling`] until [`with_attenuation`](Oversampling::with_attenuation) sets it:
@@ -488,6 +489,34 @@ impl<F: Float> Line<F> {
     }
 }
 
+/// The outer taps' sums of [`SIDE`] neighbouring input frames, side by side: sum `j` is
+/// `sum_k taps[k] line[j + k]`, added in the order of `k` from -0, which is where `Sum` starts, so
+/// each has the bits of its sum taken alone. `line` holds `taps.len() - 1 + SIDE` frames.
+#[inline]
+fn up_evens<F: Float>(taps: &[F], line: &[F]) -> [F; SIDE] {
+    let mut sums = [-F::ZERO; SIDE];
+    for (&h, window) in taps.iter().zip(line.array_windows::<SIDE>()) {
+        for (sum, &x) in sums.iter_mut().zip(window) {
+            *sum += h * x;
+        }
+    }
+    sums
+}
+
+/// As [`up_evens`], with each sum's frames and the sums' starts two apart: sum `j` is
+/// `sum_k taps[k] line[2 j + 2 k]`. `line` holds `2 (taps.len() - 1) + 2 SIDE` frames.
+#[inline]
+fn down_outers<F: Float>(taps: &[F], line: &[F]) -> [F; SIDE] {
+    let mut sums = [-F::ZERO; SIDE];
+    let windows = line.array_windows::<{ 2 * SIDE }>().step_by(2);
+    for (&h, window) in taps.iter().zip(windows) {
+        for (sum, &x) in sums.iter_mut().zip(window.iter().step_by(2)) {
+            *sum += h * x;
+        }
+    }
+    sums
+}
+
 /// Channel `c` of `line`, `n_in` frames, up by two into `out`, whose `2 * n_in` frames are the
 /// filtered, zero-stuffed signal: `out[2i]` is twice the outer taps over the input, `out[2i + 1]` the
 /// centre tap's delayed input, twice.
@@ -500,12 +529,29 @@ fn up_stage<F: Float>(
 ) {
     let width = taps.outer.len();
     let row = line.row(c);
-    for i in 0..n_in {
+    let out = &mut out[..2 * n_in];
+    let (groups, rest) = out.as_chunks_mut::<{ 2 * SIDE }>();
+    let done = groups.len() * SIDE;
+    for (g, group) in groups.iter_mut().enumerate() {
+        let i = g * SIDE;
+        let evens = up_evens(&taps.outer, &row[i..i + width - 1 + SIDE]);
+        let centres = &row[i + width / 2..][..SIDE];
+        for ((pair, even), &x) in group
+            .as_chunks_mut::<2>()
+            .0
+            .iter_mut()
+            .zip(evens)
+            .zip(centres)
+        {
+            let centre = taps.centre * x;
+            *pair = [even + even, centre + centre];
+        }
+    }
+    for (i, pair) in (done..).zip(rest.as_chunks_mut::<2>().0) {
         let window = &row[i..i + width];
         let even: F = taps.outer.iter().zip(window).map(|(&h, &x)| h * x).sum();
-        out[2 * i] = even + even;
         let centre = taps.centre * row[i + width / 2];
-        out[2 * i + 1] = centre + centre;
+        *pair = [even + even, centre + centre];
     }
     line.advance(c, n_in);
 }
@@ -521,7 +567,19 @@ fn down_stage<F: Float, O: Float>(
 ) {
     let delay = taps.delay;
     let row = line.row(c);
-    for (i, o) in out.iter_mut().enumerate().take(n_out) {
+    let (groups, rest) = out[..n_out].as_chunks_mut::<SIDE>();
+    let done = groups.len() * SIDE;
+    // A group reads its windows' frames two apart, up to the one past its last frame's window.
+    let reach = 2 * (taps.outer.len() - 1) + 2 * SIDE;
+    for (g, group) in groups.iter_mut().enumerate() {
+        let i = g * SIDE;
+        let outers = down_outers(&taps.outer, &row[2 * i..2 * i + reach]);
+        let centres = &row[2 * i + delay..][..2 * SIDE - 1];
+        for ((o, outer), &x) in group.iter_mut().zip(outers).zip(centres.iter().step_by(2)) {
+            *o = (outer + taps.centre * x).convert_to::<O>();
+        }
+    }
+    for (i, o) in (done..).zip(rest) {
         let window = row[2 * i..].iter().step_by(2);
         let outer: F = taps.outer.iter().zip(window).map(|(&h, &x)| h * x).sum();
         *o = (outer + taps.centre * row[2 * i + delay]).convert_to::<O>();

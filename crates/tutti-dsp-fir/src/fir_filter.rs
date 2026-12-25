@@ -1,9 +1,13 @@
 use alloc::boxed::Box;
-use alloc::vec;
 
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
 use tutti_dsp_lti::{Lti, TAIL_FLOOR};
 use tutti_units::{Latency, Tail};
+
+use crate::direct::{Line, convolve};
+
+/// The frames filtered at a time: a longer block runs as pieces of this.
+const PIECE: usize = 256;
 
 /// The direct-form runner of a [`Fir`](crate::Fir) or a `MinimumPhaseFir`: every channel of a block through the same taps,
 /// `y[n] = sum_k h[k] x[n - k]` (Julius O. Smith, *Introduction to Digital Filters*, "Finite Impulse
@@ -47,8 +51,8 @@ pub struct FirFilter<F: Float> {
     taps: Box<[F]>,
     latency: Latency,
     tail: Tail,
-    /// The last `taps.len() - 1` input frames of every channel, oldest first, channel after channel.
-    history: Box<[F]>,
+    /// Every channel's input, with the `taps.len() - 1` frames before the newest block.
+    lines: Box<[Line<F>]>,
 }
 
 impl<F: Float> FirFilter<F> {
@@ -58,13 +62,15 @@ impl<F: Float> FirFilter<F> {
     #[must_use]
     pub fn new<T: Lti + AsRef<[f64]>>(width: ChannelCount, fir: &T) -> Self {
         let taps: Box<[F]> = fir.as_ref().iter().map(|&h| F::from_design(h)).collect();
-        let history = vec![F::ZERO; (taps.len() - 1) * width.count()].into_boxed_slice();
+        let lines = (0..width.count())
+            .map(|_| Line::new(taps.len() - 1, PIECE))
+            .collect();
         Self {
             width,
             taps,
             latency: fir.latency(),
             tail: fir.tail(TAIL_FLOOR),
-            history,
+            lines,
         }
     }
 
@@ -76,7 +82,9 @@ impl<F: Float> FirFilter<F> {
 
     /// Silences the history of every channel. The taps stay.
     pub fn reset(&mut self) {
-        self.history.fill(F::ZERO);
+        for line in &mut self.lines {
+            line.clear();
+        }
     }
 
     /// The filter's group delay, the latency of the filter it runs: for a [`Fir`](crate::Fir), the frames from the input to the centre tap.
@@ -101,36 +109,13 @@ impl<F: Float> FirFilter<F> {
     pub fn process(&mut self, block: &mut Block<'_, F>) -> Result<(), BlockMismatch> {
         block.check_channels(self.width, self.width)?;
         let (input, mut output) = block.split();
-        let past = self.taps.len() - 1;
-        for c in 0..self.width.count() {
-            let history = &mut self.history[c * past..(c + 1) * past];
-            run(&self.taps, history, input.plane(c), output.plane_mut(c));
+        for (c, line) in self.lines.iter_mut().enumerate() {
+            let pieces = input.plane(c).chunks(PIECE);
+            for (x, y) in pieces.zip(output.plane_mut(c).chunks_mut(PIECE)) {
+                convolve(&self.taps, line.push(x), y, |frame, sum| *frame = sum);
+            }
         }
         Ok(())
-    }
-}
-
-/// `x` through `taps` into `y`, as many frames, with `history` the `taps.len() - 1` frames before
-/// `x`; the history becomes the last frames of the stream so far.
-fn run<F: Float>(taps: &[F], history: &mut [F], x: &[F], y: &mut [F]) {
-    let past = history.len();
-    for (n, out) in y.iter_mut().enumerate() {
-        let from_input = (n + 1).min(taps.len());
-        let mut sum = F::ZERO;
-        for (&h, &s) in taps.iter().zip(x[..=n].iter().rev()).take(from_input) {
-            sum += h * s;
-        }
-        // Frame `n - k` of the stream is `history[past + n - k]` for `k > n`.
-        for (k, &h) in taps.iter().enumerate().skip(from_input) {
-            sum += h * history[past + n - k];
-        }
-        *out = sum;
-    }
-    if x.len() >= past {
-        history.copy_from_slice(&x[x.len() - past..]);
-    } else {
-        history.copy_within(x.len().., 0);
-        history[past - x.len()..].copy_from_slice(x);
     }
 }
 
