@@ -873,6 +873,7 @@ dependencies = [
  "serde_json",
  "tutti-dsp-fir",
  "tutti-dsp-fixtures",
+ "tutti-test-support",
  "tutti-units",
 ]
 

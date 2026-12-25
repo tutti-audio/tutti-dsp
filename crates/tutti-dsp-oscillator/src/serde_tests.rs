@@ -1,4 +1,4 @@
-//! The `serde` feature: the wave choices round-trip, and a minBLEP table is read back through its
+//! The `serde` feature: the wave choices and the unison law round-trip, and a minBLEP table is read back through its
 //! constructor, so an invalid table is refused.
 
 use core::num::NonZeroUsize;
@@ -7,7 +7,9 @@ use serde::Deserialize;
 use serde::de::value::{Error as ValueError, MapDeserializer, SeqDeserializer};
 use serde::de::{Deserializer, IntoDeserializer, Visitor};
 
-use crate::{LfoWave, MinBlepTable, MinBlepWave, OscillatorWave, PulseWidth, SubWave};
+use crate::{
+    LfoWave, MinBlepTable, MinBlepWave, OscillatorWave, PulseWidth, SubWave, Unison, UnisonCopies,
+};
 
 fn round_trip<T>(value: &T) -> T
 where
@@ -43,6 +45,17 @@ fn the_waves_round_trip() {
     ] {
         assert_eq!(round_trip(&wave), wave);
     }
+}
+
+#[test]
+fn a_unison_law_round_trips_and_an_impossible_count_is_refused() {
+    let three = UnisonCopies::new(3).unwrap();
+    assert_eq!(round_trip(&three), three);
+    for law in [Unison::even(three), Unison::supersaw()] {
+        assert_eq!(round_trip(&law), law);
+    }
+    assert!(serde_json::from_str::<UnisonCopies>("9").is_err());
+    assert!(serde_json::from_str::<Unison>(r#"{"Even":0}"#).is_err());
 }
 
 #[test]

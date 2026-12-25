@@ -20,7 +20,7 @@ all-features = true
 rustdoc-args = ["--cfg", "docsrs"]
 
 [features]
-# `Serialize` and `Deserialize` of the wave choices and of the minBLEP table. Off by default, and it enables no `std`.
+# `Serialize` and `Deserialize` of the wave choices, of the unison law and of the minBLEP table. Off by default, and it enables no `std`.
 serde = ["dep:serde", "tutti-units/serde"]
 
 [dependencies]
@@ -43,6 +43,8 @@ criterion.workspace = true
 libm.workspace = true
 # The amplitude of a sinusoid the tests read.
 tutti-dsp-fixtures.workspace = true
+# The range contract of `UnisonCopies`.
+tutti-test-support.workspace = true
 # The allocation gate of `tick`: the test binary installs `AllocDisabler`.
 assert_no_alloc.workspace = true
 

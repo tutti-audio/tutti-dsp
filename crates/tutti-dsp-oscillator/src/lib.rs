@@ -49,6 +49,9 @@
 //! `-1..=1`. The jumps of a square or a saw are smoothed with PolyBLEP when read with
 //! [`value`](Lfo::value); [`LfoWave::value_at`] gives the ideal curve.
 //!
+//! [`Unison`] is the law of unison: from a detune, a spread and a blend it gives each copy of a note
+//! a frequency ratio, a pan position and a gain, evenly spaced or as the supersaw.
+//!
 //! Nothing here allocates, locks or waits, and no loop depends on the input, so every method is
 //! safe to call on the audio thread. A frequency or rate that is NaN or infinite stops the phase.
 //! The crate is `no_std` (with `alloc` for a minBLEP table and ring) and depends only on
@@ -56,7 +59,7 @@
 //!
 //! # Features
 //!
-//! - `serde` (off by default): `Serialize` and `Deserialize` of the wave choices and of the minBLEP table. It enables no `std`.
+//! - `serde` (off by default): `Serialize` and `Deserialize` of the wave choices, of the unison law and of the minBLEP table. It enables no `std`.
 //!
 //! # Examples
 //!
@@ -84,6 +87,7 @@ mod minblep_oscillator;
 mod oscillator;
 mod pulse;
 mod sync;
+mod unison;
 
 pub use blit::Blit;
 pub use lfo::{Lfo, LfoWave, PulseWidth, SubWave};
@@ -92,6 +96,7 @@ pub use minblep_oscillator::{MinBlepOscillator, MinBlepSynced, MinBlepWave};
 pub use oscillator::{Oscillator, OscillatorStep, OscillatorWave};
 pub use pulse::PulseOscillator;
 pub use sync::SyncedOscillator;
+pub use unison::{Unison, UnisonCopies, UnisonCopy};
 
 #[cfg(all(test, feature = "serde"))]
 mod serde_tests;
