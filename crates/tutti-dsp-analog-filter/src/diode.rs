@@ -13,14 +13,14 @@ const SELF_OSCILLATION: f64 = 17.0;
 const NEWTON_STEPS: usize = 4;
 
 /// The most any of the four equations of the saturated loop may miss by after the Newton steps
-/// before the frame is solved again by [`bisected`].
+/// before the frame is solved again by [`bracketed`].
 const RESIDUAL_LIMIT: f64 = 1e-3;
 
 /// The largest integrator gain the saturated model runs: just over that of the top of
 /// [`cutoff_range`](tutti_dsp_section::cutoff_range), `tan(0.499 pi) = 318.3`.
 const MAX_SATURATED_GAIN: f64 = 319.0;
 
-/// The most steps of each loop of the solve that takes over from Newton's: the bisection of the
+/// The most steps of each loop of the solve that takes over from Newton's: the bracket around the
 /// loop value, the Newton steps of the chain under one value, and the search along one step.
 const LOOP_STEPS: usize = 100;
 const CHAIN_STEPS: usize = 100;
@@ -48,7 +48,8 @@ pub enum DiodeSaturation {
     /// cutoff inside [`cutoff_range`](tutti_dsp_section::cutoff_range). Four Newton steps do not reach that at
     /// every cutoff, drive and state: from a quarter of the rate upward with a drive over unity
     /// they can leave a point far from the solution. Such a frame is solved again by a search that
-    /// cannot diverge, in `f64`: a bisection of the loop's value around a damped Newton solve of
+    /// cannot diverge, in `f64`: regula falsi (the Illinois rule) on the loop's value inside a
+    /// bracket, around a damped Newton solve of
     /// the four elements under it. It costs several times a Newton frame and runs on as many as
     /// three frames in five of a loud input at the top of the range. A cutoff above the top of
     /// that range, up to the Nyquist frequency, runs as the top. The dearest corner measured, the
@@ -208,7 +209,7 @@ fn solve<F: Real>(mut a: [[F; 4]; 4], mut b: [F; 4]) -> [F; 4] {
 /// found by regula falsi (the Illinois variant) inside a bracket that only shrinks.
 #[cold]
 #[inline(never)]
-fn bisected(g: f64, k: f64, s: &[f64; 4], x: f64) -> [f64; 4] {
+fn bracketed(g: f64, k: f64, s: &[f64; 4], x: f64) -> [f64; 4] {
     let mut y = *s;
     let (mut low, mut high, mut at_low, mut at_high) = (-1.0f64, 1.0f64, -2.0f64, 2.0f64);
     let mut w = <f64 as Real>::tanh(x - k * y[3]);
@@ -512,7 +513,7 @@ impl<F: Real> DiodeLadderCoefficients<F> {
         let near = bound <= limit || self.residual(g, &state.0, x, &y) <= limit;
         if !near && x.is_finite() && state.0.iter().all(|s| s.is_finite()) {
             let s = state.0.map(Into::into);
-            y = bisected(g.into(), self.k.into(), &s, x.into()).map(F::from_design);
+            y = bracketed(g.into(), self.k.into(), &s, x.into()).map(F::from_design);
         }
         Self::finish(state, y)
     }
