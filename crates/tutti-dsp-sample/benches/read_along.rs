@@ -1,14 +1,16 @@
-//! The cost of one stereo block of 256 frames at `f32`: `read_along` over a sample that is all in memory
-//! (`Planes`) and over one in pages, beside `read`, and the sinc for each half-width at
-//! steps of 1 and 2 frames.
+//! The cost of one stereo block of 256 frames: `read_along` over a sample that is all in memory
+//! (`Planes`) and over one in pages, beside `read`, the sinc for each half-width at
+//! steps of 1 and 2 frames, and the sinc of half-width 8 at the speeds clips play at, in both
+//! sample types, with a copy of a block beside it.
 
 use std::hint::black_box;
 
 use criterion::{Criterion, criterion_group, criterion_main};
-use tutti_buffers::{ChannelCount, Planes, PlanesMut};
+use tutti_buffers::{ChannelCount, Float, Planes, PlanesMut, Sample};
 use tutti_dsp_interpolation::{Modulation, Offset, WindowedSinc};
 use tutti_dsp_sample::{
-    BandLimit, FrameAccess, Interpolation, PlaybackPosition, ReadRate, SampleLayout, SampleReader,
+    BandLimit, FrameAccess, Interpolation, PlaybackPosition, ReadRate, SampleLayout, SamplePoint,
+    SampleReader,
 };
 use tutti_dsp_window::CosineWindow;
 use tutti_units::{ReadPosition, Samples};
@@ -21,15 +23,15 @@ const FROM: f64 = (8 * PAGE - BLOCK / 2) as f64 + 0.3;
 
 /// A stereo sample in pages: a table from the page of a frame to the slot that holds its frames,
 /// planar, or to none.
-struct Paged {
+struct Paged<S = f32> {
     table: Vec<Option<u16>>,
-    slots: Vec<Box<[f32]>>,
+    slots: Vec<Box<[S]>>,
 }
 
-impl Paged {
-    fn new(sample: &[f32]) -> Self {
+impl<S: Sample> Paged<S> {
+    fn new(sample: &[S]) -> Self {
         let (left, right) = sample.split_at(FRAMES);
-        let slots: Vec<Box<[f32]>> = left
+        let slots: Vec<Box<[S]>> = left
             .chunks(PAGE)
             .zip(right.chunks(PAGE))
             .map(|(l, r)| l.iter().chain(r).copied().collect())
@@ -39,8 +41,8 @@ impl Paged {
     }
 }
 
-impl FrameAccess for Paged {
-    type Sample = f32;
+impl<S: Sample> FrameAccess for Paged<S> {
+    type Sample = S;
 
     fn frames(&self) -> Samples {
         Samples::new(FRAMES)
@@ -51,16 +53,20 @@ impl FrameAccess for Paged {
     }
 
     #[inline]
-    fn get(&self, channel: usize, frame: usize) -> Option<f32> {
+    fn get(&self, channel: usize, frame: usize) -> Option<S> {
         let slot = self.table[frame / PAGE]?;
         Some(self.slots[usize::from(slot)][channel * PAGE + frame % PAGE])
     }
 }
 
 fn positions(step: f64) -> Vec<PlaybackPosition> {
+    positions_from(FROM, step)
+}
+
+fn positions_from(from: f64, step: f64) -> Vec<PlaybackPosition> {
     (0..=BLOCK)
         .map(|n| {
-            let frames = FROM + step * n as f64;
+            let frames = from + step * n as f64;
             PlaybackPosition::new((frames * ReadPosition::COUNTS_PER_FRAME) as i128)
         })
         .collect()
@@ -155,5 +161,77 @@ fn read(c: &mut Criterion) {
     group.finish();
 }
 
-criterion_group!(benches, read);
+/// One stereo block of `read_along` in `F` over a sample of `F`.
+fn block<F: Float + SamplePoint<F>, A: FrameAccess<Sample = F>>(
+    reader: &SampleReader,
+    sample: &A,
+    interpolation: Interpolation<'_, F>,
+    positions: &[PlaybackPosition],
+    out: &mut [F],
+) {
+    let mut missing = [false; BLOCK];
+    let mut view = PlanesMut::new(out, ChannelCount::STEREO).unwrap();
+    let read = reader
+        .read_along(
+            sample,
+            interpolation,
+            black_box(positions),
+            &mut view,
+            &mut missing,
+        )
+        .unwrap();
+    black_box(read);
+    black_box(out);
+}
+
+fn speeds<F: Float + SamplePoint<F>>(c: &mut Criterion, name: &str) {
+    let sample: Vec<F> = (0..2 * FRAMES)
+        .map(|i| F::from_design((i % 64) as f64 * 0.015))
+        .collect();
+    let planes = Planes::new(&sample, ChannelCount::STEREO).unwrap();
+    let paged = Paged::new(&sample);
+    let reader = SampleReader::new(SampleLayout::new(Samples::new(FRAMES)).unwrap());
+    let kernel = WindowedSinc::new(1.0, 8.0, CosineWindow::BLACKMAN_HARRIS).unwrap();
+    let band = BandLimit::<F>::new(&kernel, ReadRate::new(8.0).unwrap()).unwrap();
+    let mut out = vec![F::ZERO; 2 * BLOCK];
+    let mut group = c.benchmark_group(format!("speed_256_stereo_{name}"));
+    for (case, from, step) in [
+        ("1_whole", FROM.floor(), 1.0),
+        ("1", FROM, 1.0),
+        ("1.01", FROM, 1.01),
+        ("2", FROM, 2.0),
+        ("8", FROM, 8.0),
+    ] {
+        let at = positions_from(from, step);
+        for (kind, interpolation) in [
+            ("sinc8", Interpolation::Sinc(&band)),
+            ("cubic", Interpolation::CubicHermite),
+        ] {
+            group.bench_function(format!("{kind}/{case}/slice"), |b| {
+                b.iter(|| block(&reader, &planes, interpolation, &at, &mut out));
+            });
+            group.bench_function(format!("{kind}/{case}/paged"), |b| {
+                b.iter(|| block(&reader, &paged, interpolation, &at, &mut out));
+            });
+        }
+    }
+    group.bench_function("copy", |b| {
+        b.iter(|| {
+            let from = black_box(FROM as usize);
+            for c in 0..2 {
+                out[c * BLOCK..(c + 1) * BLOCK]
+                    .copy_from_slice(&planes.plane(c)[from..from + BLOCK]);
+            }
+            black_box(&mut out);
+        });
+    });
+    group.finish();
+}
+
+fn by_speed(c: &mut Criterion) {
+    speeds::<f32>(c, "f32");
+    speeds::<f64>(c, "f64");
+}
+
+criterion_group!(benches, read, by_speed);
 criterion_main!(benches);
