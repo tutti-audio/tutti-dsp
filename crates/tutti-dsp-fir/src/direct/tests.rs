@@ -38,6 +38,7 @@ fn a_frame_summed_beside_others_has_its_own_bits() {
             for (n, &y) in (start..).zip(&out) {
                 assert_eq!(y.to_bits(), alone(&taps, &taken, n).to_bits(), "{len} {n}");
             }
+            #[cfg(feature = "fft")]
             if i % 9 == 4 {
                 let silence = [3, len, 2 * len + 1][i % 3];
                 line.skip(silence);

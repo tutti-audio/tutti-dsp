@@ -92,7 +92,8 @@ impl<F: Float> Line<F> {
         &self.samples[from..end]
     }
 
-    /// Takes `frames` of silence, however many.
+    /// Takes `frames` of silence, however many. Only the convolver skips.
+    #[cfg(feature = "fft")]
     pub(crate) fn skip(&mut self, frames: usize) {
         if frames >= self.past {
             self.clear();
