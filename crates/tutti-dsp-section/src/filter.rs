@@ -1,12 +1,14 @@
 use alloc::boxed::Box;
 use alloc::vec;
+use core::array::from_fn;
 use core::cell::Cell;
-use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float, PlanesMut};
+use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float, Planes, PlanesMut};
 use tutti_dsp_interpolation::Ramp;
 use tutti_units::{Db, Latency, Samples, Tail};
 
 use crate::Section;
 use crate::carried::Carried;
+use crate::groups::{Group, in_groups};
 
 /// Applies a [`Section`] to every channel of a block, with smooth changes of its coefficients.
 ///
@@ -344,33 +346,9 @@ impl<S: Section> Filter<S> {
     {
         let width = self.width();
         block.check_channels(width, width)?;
-        let frames = block.frames();
         let (input, mut output) = block.split();
-        self.carried.block(all_at_rest::<S>(&self.states), frames);
-        for c in 0..self.states.len() {
-            self.carried.input(input.plane(c));
-        }
-        let ramp = self.coefficients.block(frames);
-        let blended = ramp.blended().get();
-        let target = ramp.target();
-        for (c, state) in self.states.iter_mut().enumerate() {
-            let x = input.plane(c);
-            let y = output.plane_mut(c);
-            let (x_blended, x_rest) = x.split_at(blended);
-            let (y_blended, y_rest) = y.split_at_mut(blended);
-            for (i, (y, &x)) in y_blended.iter_mut().zip(x_blended).enumerate() {
-                *y = A::from_f64(
-                    ramp.value_at(i)
-                        .tick_for::<A>(state, S::Sample::from(x))
-                        .into(),
-                );
-            }
-            for (y, &x) in y_rest.iter_mut().zip(x_rest) {
-                *y = A::from_f64(target.tick_for::<A>(state, S::Sample::from(x)).into());
-            }
-            reset_non_finite::<S>(state);
-        }
-        Ok(())
+        copy(input, &mut output);
+        self.process_in_place(&mut output)
     }
 
     /// [`process`](Self::process) with the coefficients of each frame chosen by `choose`, which is
@@ -399,6 +377,7 @@ impl<S: Section> Filter<S> {
         for c in 0..self.states.len() {
             self.carried.input(input.plane(c));
         }
+        copy(input, &mut output);
         let ramp = self.coefficients.block(frames);
         let target = ramp.target();
         let mut departed = false;
@@ -410,13 +389,11 @@ impl<S: Section> Filter<S> {
                 *coefficients = choose(i, ramp.value_at(i));
                 departed |= *coefficients != target;
             }
-            for (c, state) in self.states.iter_mut().enumerate() {
-                let x = &input.plane(c)[start..end];
-                let y = &mut output.plane_mut(c)[start..end];
-                for ((y, &x), coefficients) in y.iter_mut().zip(x).zip(&*chunk) {
-                    *y = A::from_f64(coefficients.tick_for::<A>(state, S::Sample::from(x)).into());
-                }
-            }
+            let mut chosen = Chosen::<S> {
+                coefficients: chunk,
+                states: &mut self.states,
+            };
+            in_groups(&mut output.slice_mut(start..end), &mut chosen);
         }
         if departed {
             self.carried.change();
@@ -477,23 +454,89 @@ impl<S: Section> Filter<S> {
             self.carried.input(signal.plane_mut(c));
         }
         let ramp = self.coefficients.block(signal.frames());
-        let blended = ramp.blended().get();
-        let target = ramp.target();
-        for (c, state) in self.states.iter_mut().enumerate() {
-            let (y_blended, y_rest) = signal.plane_mut(c).split_at_mut(blended);
-            for (i, y) in y_blended.iter_mut().enumerate() {
-                *y = A::from_f64(
-                    ramp.value_at(i)
-                        .tick_for::<A>(state, S::Sample::from(*y))
-                        .into(),
-                );
+        let mut ramped = Ramped {
+            blended: ramp.blended().get(),
+            target: ramp.target(),
+            at: |i| ramp.value_at(i),
+            states: &mut self.states,
+        };
+        in_groups(signal, &mut ramped);
+        Ok(())
+    }
+}
+
+/// A block of the ramp over the channels' states: the coefficients `at` each of the first
+/// `blended` frames, then `target`, and the reset of a channel that is no longer finite.
+struct Ramped<'a, S: Section, F> {
+    blended: usize,
+    target: S,
+    at: F,
+    states: &'a mut [S::State],
+}
+
+impl<A: Float, S: Section, F: Fn(usize) -> S> Group<A> for Ramped<'_, S, F>
+where
+    S::Sample: From<A>,
+{
+    #[inline]
+    fn group<const N: usize>(&mut self, first: usize, mut planes: [&mut [A]; N]) {
+        let mut states: [S::State; N] = from_fn(|l| self.states[first + l]);
+        let frames = planes[0].len();
+        let blended = self.blended.min(frames);
+        for i in 0..blended {
+            let coefficients = (self.at)(i);
+            for (plane, state) in planes.iter_mut().zip(&mut states) {
+                plane[i] = tick_in_place(&coefficients, state, plane[i]);
             }
-            for y in y_rest {
-                *y = A::from_f64(target.tick_for::<A>(state, S::Sample::from(*y)).into());
+        }
+        let target = self.target;
+        for i in blended..frames {
+            for (plane, state) in planes.iter_mut().zip(&mut states) {
+                plane[i] = tick_in_place(&target, state, plane[i]);
             }
+        }
+        for state in &mut states {
             reset_non_finite::<S>(state);
         }
-        Ok(())
+        self.states[first..first + N].copy_from_slice(&states);
+    }
+}
+
+/// Frames with the coefficients chosen for each, over the channels' states.
+struct Chosen<'a, S: Section> {
+    coefficients: &'a [S],
+    states: &'a mut [S::State],
+}
+
+impl<A: Float, S: Section> Group<A> for Chosen<'_, S>
+where
+    S::Sample: From<A>,
+{
+    #[inline]
+    fn group<const N: usize>(&mut self, first: usize, mut planes: [&mut [A]; N]) {
+        let mut states: [S::State; N] = from_fn(|l| self.states[first + l]);
+        for (i, coefficients) in self.coefficients.iter().enumerate() {
+            for (plane, state) in planes.iter_mut().zip(&mut states) {
+                plane[i] = tick_in_place(coefficients, state, plane[i]);
+            }
+        }
+        self.states[first..first + N].copy_from_slice(&states);
+    }
+}
+
+/// One sample of audio of `A` through `section`.
+#[inline]
+fn tick_in_place<A: Float, S: Section>(section: &S, state: &mut S::State, x: A) -> A
+where
+    S::Sample: From<A>,
+{
+    A::from_f64(section.tick_for::<A>(state, S::Sample::from(x)).into())
+}
+
+/// Each plane of `input` into the plane of `output` of the same channel.
+pub(crate) fn copy<A: Float>(input: Planes<'_, A>, output: &mut PlanesMut<'_, A>) {
+    for (from, to) in input.iter().zip(output.iter_mut()) {
+        to.copy_from_slice(from);
     }
 }
 
@@ -501,13 +544,13 @@ impl<S: Section> Filter<S> {
 /// them.
 const CHUNK: usize = 64;
 
-/// The zero state in place of one a NaN or an infinity has reached.
-#[inline]
 /// Whether every state is all 0, so it carries nothing.
 pub(crate) fn all_at_rest<S: Section>(states: &[S::State]) -> bool {
     states.iter().all(|state| *state == S::State::default())
 }
 
+/// The zero state in place of one a NaN or an infinity has reached.
+#[inline]
 fn reset_non_finite<S: Section>(state: &mut S::State) {
     if !S::is_finite(state) {
         *state = S::State::default();

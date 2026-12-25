@@ -1,5 +1,6 @@
 use alloc::boxed::Box;
 use alloc::vec;
+use core::array::from_fn;
 use core::ops::Range;
 
 use tutti_buffers::{ChannelCount, Float, Planes};
@@ -270,24 +271,49 @@ impl<F: Float> KeyPath<F> {
         design: impl Fn(usize) -> SvfCoefficients<F>,
     ) {
         out.fill(F::ZERO);
-        for (c, state) in self.states.iter_mut().enumerate() {
-            let Some(plane) = key.get_plane(c) else {
-                break;
-            };
-            for (k, (m, &x)) in out.iter_mut().zip(&plane[frames.clone()]).enumerate() {
-                let y = design(k).tick(state, x);
-                let level = if y.is_finite() {
-                    y.abs().min(largest_level())
-                } else {
-                    key_level(x)
-                };
-                *m = m.max(level);
-            }
-            if !state.get().iter().all(|s| s.is_finite()) {
-                *state = SvfState::default();
-            }
+        let width = self.states.len().min(key.channels().count());
+        let (pairs, last) = self.states[..width].as_chunks_mut::<2>();
+        for (i, pair) in pairs.iter_mut().enumerate() {
+            side_by_side(pair, key, 2 * i, frames.clone(), out, &design);
+        }
+        if let [state] = last {
+            let state = core::array::from_mut(state);
+            side_by_side(state, key, width - 1, frames, out, &design);
         }
     }
+}
+
+/// [`KeyPath::filtered`] over the `N` channels from `first` on, whose states are `states`: each
+/// frame goes through all of them before the next, so the compiler overlaps their recursions.
+#[inline]
+fn side_by_side<F: Float, const N: usize>(
+    states: &mut [SvfState<F>; N],
+    key: &Planes<'_, F>,
+    first: usize,
+    frames: Range<usize>,
+    out: &mut [F],
+    design: &impl Fn(usize) -> SvfCoefficients<F>,
+) {
+    let x: [&[F]; N] = from_fn(|l| &key.plane(first + l)[frames.clone()][..out.len()]);
+    let mut side = *states;
+    for (k, m) in out.iter_mut().enumerate() {
+        let coefficients = design(k);
+        for (x, state) in x.iter().zip(&mut side) {
+            let y = coefficients.tick(state, x[k]);
+            let level = if y.is_finite() {
+                y.abs().min(largest_level())
+            } else {
+                key_level(x[k])
+            };
+            *m = m.max(level);
+        }
+    }
+    for state in &mut side {
+        if !state.get().iter().all(|s| s.is_finite()) {
+            *state = SvfState::default();
+        }
+    }
+    *states = side;
 }
 
 #[cfg(test)]

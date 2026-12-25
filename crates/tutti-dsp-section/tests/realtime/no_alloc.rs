@@ -53,6 +53,37 @@ mod filter {
         assert!(output[..FRAMES].iter().all(|y| y.is_finite()));
     }
 
+    /// A filter and a series filter of seven channels, which run in groups of four, two and one,
+    /// process and choose without allocating.
+    #[test]
+    fn groups_of_channels_run_without_allocating() {
+        let seven = ChannelCount::from_count(7);
+        let low = SecondOrder::lowpass(Hz::new(300.0), Q::BUTTERWORTH, RATE).unwrap();
+        let high = SecondOrder::highpass(Hz::new(6_000.0), Q::BUTTERWORTH, RATE).unwrap();
+        let mut filter = Filter::new(seven, low, Samples::new(16));
+        let mut series = Series::with_capacity(2);
+        series.push(low).unwrap();
+        let mut cascade = SeriesFilter::new(seven, &series, Samples::new(16));
+        series.push(high).unwrap();
+        let input = [0.25f32; 7 * FRAMES];
+        let mut output = [0.0f32; 7 * FRAMES];
+        assert_no_alloc(|| {
+            filter.retarget(high);
+            cascade.retarget(&series).unwrap();
+            let mut block = Block::new(
+                Planes::new(&input, seven).unwrap(),
+                PlanesMut::new(&mut output, seven).unwrap(),
+            )
+            .unwrap();
+            filter.process(&mut block).unwrap();
+            filter
+                .process_choosing(&mut block, |_, ramped| ramped)
+                .unwrap();
+            cascade.process(&mut block).unwrap();
+        });
+        assert!(output[7 * FRAMES - 1] != 0.0);
+    }
+
     /// A filter processes a buffer in place, over a slice of it, retargeting every few frames,
     /// without allocating.
     #[test]

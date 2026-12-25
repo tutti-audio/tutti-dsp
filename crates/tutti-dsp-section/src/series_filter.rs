@@ -1,13 +1,14 @@
 use alloc::boxed::Box;
 use alloc::vec;
+use core::array::from_fn;
 use core::cell::Cell;
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float, PlanesMut};
-use tutti_units::{Db, Latency, Real, Samples, Tail};
+use tutti_units::{Db, Latency, Samples, Tail};
 
 use crate::carried::Carried;
 use crate::cascade::cascade_state_tail;
-use crate::filter::all_at_rest;
-use crate::series::tick_through;
+use crate::filter::{all_at_rest, copy};
+use crate::groups::{Group, in_groups};
 use crate::{DesignError, Section, Series};
 
 /// Applies a [`Series`] to every channel of a block, with smooth changes of its sections: the
@@ -273,49 +274,82 @@ impl<S: Section> SeriesFilter<S> {
     }
 }
 
-/// One channel's part of a block: `blending` frames of the ramp from step `k`, then the target.
-struct Channel<'a, S: Section> {
+/// A block over the channels' states, `stride` of them a channel: `blended` frames of the ramp
+/// from step `k`, then the target.
+struct Ramped<'a, S: Section> {
     from: &'a Series<S>,
     target: &'a Series<S>,
     k: u32,
     n: u32,
+    blended: usize,
     states: &'a mut [S::State],
+    stride: usize,
 }
 
-impl<S: Section> Channel<'_, S> {
-    /// Frame `frame` of the blending part.
+impl<A: Float, S: Section> Group<A> for Ramped<'_, S>
+where
+    S::Sample: From<A>,
+{
     #[inline]
-    fn blend<A: Real>(&mut self, frame: usize, x: S::Sample) -> S::Sample {
-        let step = self.k.saturating_add(1).saturating_add(frame as u32);
+    fn group<const N: usize>(&mut self, first: usize, mut planes: [&mut [A]; N]) {
+        let mut rows = self
+            .states
+            .chunks_exact_mut(self.stride)
+            .skip(first)
+            .map(|row| &mut row[..]);
+        // There is a row for every channel.
+        let mut states: [&mut [S::State]; N] = from_fn(|_| rows.next().unwrap_or_default());
+        let frames = planes[0].len();
+        let blended = self.blended.min(frames);
+        if blended > 0 {
+            clear_from::<S, N>(&mut states, self.from.len().max(self.target.len()));
+        }
         let len = self.from.len().max(self.target.len());
-        let mut y = x;
-        for (place, state) in self.states.iter_mut().enumerate().take(len) {
-            let section = self
-                .from
-                .place(place)
-                .lerp(&self.target.place(place), step, self.n);
-            y = section.tick_for::<A>(state, y);
+        for i in 0..blended {
+            let step = self.k.saturating_add(1).saturating_add(i as u32);
+            let mut y: [S::Sample; N] = from_fn(|l| S::Sample::from(planes[l][i]));
+            for place in 0..len {
+                let section = self
+                    .from
+                    .place(place)
+                    .lerp(&self.target.place(place), step, self.n);
+                for (y, states) in y.iter_mut().zip(&mut states) {
+                    *y = section.tick_for::<A>(&mut states[place], *y);
+                }
+            }
+            for (plane, y) in planes.iter_mut().zip(y) {
+                plane[i] = A::from_f64(y.into());
+            }
         }
-        y
+        if blended < frames {
+            clear_from::<S, N>(&mut states, self.target.len());
+        }
+        let sections = self.target.as_slice();
+        for i in blended..frames {
+            let mut y: [S::Sample; N] = from_fn(|l| S::Sample::from(planes[l][i]));
+            for (place, section) in sections.iter().enumerate() {
+                for (y, states) in y.iter_mut().zip(&mut states) {
+                    *y = section.tick_for::<A>(&mut states[place], *y);
+                }
+            }
+            for (plane, y) in planes.iter_mut().zip(y) {
+                plane[i] = A::from_f64(y.into());
+            }
+        }
+        // The zero state in place of one a NaN or an infinity has reached.
+        for states in states {
+            if !states.iter().all(S::is_finite) {
+                states.fill(S::State::default());
+            }
+        }
     }
+}
 
-    /// Zeroes the states of the places from `len` on, which do not run.
-    #[inline]
-    fn clear_from(&mut self, len: usize) {
-        for state in self.states.iter_mut().skip(len) {
+/// Zeroes the states of the places from `len` on, which do not run.
+fn clear_from<S: Section, const N: usize>(states: &mut [&mut [S::State]; N], len: usize) {
+    for states in states {
+        for state in states.iter_mut().skip(len) {
             *state = S::State::default();
-        }
-    }
-
-    #[inline]
-    fn arrived<A: Real>(&mut self, x: S::Sample) -> S::Sample {
-        tick_through::<S, A>(self.target.as_slice(), self.states, x)
-    }
-
-    /// The zero state in place of one a NaN or an infinity has reached.
-    fn reset_non_finite(&mut self) {
-        if !self.states.iter().all(S::is_finite) {
-            self.states.fill(S::State::default());
         }
     }
 }
@@ -334,39 +368,9 @@ impl<S: Section> SeriesFilter<S> {
     {
         let width = self.width();
         block.check_channels(width, width)?;
-        let frames = block.frames();
         let (input, mut output) = block.split();
-        self.carried.block(all_at_rest::<S>(&self.states), frames);
-        for c in 0..self.width.count() {
-            self.carried.input(input.plane(c));
-        }
-        let (k, blended) = self.take(frames);
-        let (from, target, n) = (&self.from, &self.target, self.n);
-        for (c, states) in self.states.chunks_exact_mut(self.stride).enumerate() {
-            let mut channel = Channel {
-                from,
-                target,
-                k,
-                n,
-                states,
-            };
-            let (x_blended, x_rest) = input.plane(c).split_at(blended);
-            let (y_blended, y_rest) = output.plane_mut(c).split_at_mut(blended);
-            if blended > 0 {
-                channel.clear_from(from.len().max(target.len()));
-            }
-            for (i, (y, &x)) in y_blended.iter_mut().zip(x_blended).enumerate() {
-                *y = A::from_f64(channel.blend::<A>(i, S::Sample::from(x)).into());
-            }
-            if !x_rest.is_empty() {
-                channel.clear_from(target.len());
-            }
-            for (y, &x) in y_rest.iter_mut().zip(x_rest) {
-                *y = A::from_f64(channel.arrived::<A>(S::Sample::from(x)).into());
-            }
-            channel.reset_non_finite();
-        }
-        Ok(())
+        copy(input, &mut output);
+        self.process_in_place(&mut output)
     }
 
     /// [`process`](Self::process) over a buffer that is both input and output, bit for bit.
@@ -396,30 +400,16 @@ impl<S: Section> SeriesFilter<S> {
             self.carried.input(signal.plane_mut(c));
         }
         let (k, blended) = self.take(signal.frames());
-        let (from, target, n) = (&self.from, &self.target, self.n);
-        for (c, states) in self.states.chunks_exact_mut(self.stride).enumerate() {
-            let mut channel = Channel {
-                from,
-                target,
-                k,
-                n,
-                states,
-            };
-            let (y_blended, y_rest) = signal.plane_mut(c).split_at_mut(blended);
-            if blended > 0 {
-                channel.clear_from(from.len().max(target.len()));
-            }
-            for (i, y) in y_blended.iter_mut().enumerate() {
-                *y = A::from_f64(channel.blend::<A>(i, S::Sample::from(*y)).into());
-            }
-            if !y_rest.is_empty() {
-                channel.clear_from(target.len());
-            }
-            for y in y_rest {
-                *y = A::from_f64(channel.arrived::<A>(S::Sample::from(*y)).into());
-            }
-            channel.reset_non_finite();
-        }
+        let mut ramped = Ramped {
+            from: &self.from,
+            target: &self.target,
+            k,
+            n: self.n,
+            blended,
+            states: &mut self.states,
+            stride: self.stride,
+        };
+        in_groups(signal, &mut ramped);
         Ok(())
     }
 }

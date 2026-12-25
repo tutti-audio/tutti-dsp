@@ -1,4 +1,4 @@
-use tutti_dsp_fixtures::sine;
+use tutti_dsp_fixtures::{noise, sine};
 
 use super::*;
 
@@ -202,5 +202,65 @@ fn the_tail_after_a_change_covers_what_the_states_still_ring() {
         let rang = out.iter().rposition(|&y| y > level).map_or(0, |n| n + 1);
         let tail = tail.samples().unwrap().get();
         assert!(rang <= tail, "{floor:?}: {rang} > {tail}");
+    }
+}
+
+/// The channels of a key path are independent: the level of a key of several channels is the
+/// loudest of what a mono path makes of each, bit for bit, with a filter that stays and one that a
+/// signal drives, over blocks of odd sizes, through a NaN in one channel and after it.
+#[test]
+fn the_level_of_several_channels_is_the_loudest_of_mono_paths() {
+    let band = |centre| KeyFilter::BandPass {
+        cutoff: Hz::new(centre),
+        q: Q::new(4.0).unwrap(),
+    };
+    for width in [2, 3, 5] {
+        let count = ChannelCount::clamped(width);
+        let path = |width| {
+            let mut path = KeyPath::<f64>::new(width, RATE);
+            path.retarget(band(900.0)).unwrap();
+            path
+        };
+        let mut wide = path(count);
+        let mut mono = vec![path(ChannelCount::MONO); width];
+        for (block, &n) in [1, 33, 64, 7, 65].iter().enumerate() {
+            let mut key: Vec<f64> = (0..width)
+                .flat_map(|c| noise(n, (100 * block + c + 1) as u64))
+                .collect();
+            if block == 2 {
+                key[(width - 2) * n + n / 3] = f64::NAN;
+            }
+            // Odd blocks run through designs that differ from frame to frame.
+            let designs: Vec<_> = (0..n)
+                .map(|k| {
+                    band(300.0 + 20.0 * k as f64)
+                        .design::<f64>(RATE)
+                        .unwrap()
+                        .unwrap()
+                })
+                .collect();
+            let level = |path: &mut KeyPath<f64>, key: Planes<'_, f64>| {
+                let mut out = vec![0.0; n];
+                if block % 2 == 0 {
+                    path.levels(&key, 0..n, &mut out);
+                } else {
+                    path.levels_designed(&key, 0..n, &mut out, &designs);
+                }
+                out
+            };
+            let got = level(&mut wide, Planes::new(&key, count).unwrap());
+            let mut loudest = vec![0.0f64; n];
+            for (mono, key) in mono.iter_mut().zip(key.chunks_exact(n)) {
+                for (loudest, level) in loudest.iter_mut().zip(level(mono, Planes::mono(key))) {
+                    *loudest = loudest.max(level);
+                }
+            }
+            let bits = |x: &[f64]| x.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+            assert_eq!(
+                bits(&got),
+                bits(&loudest),
+                "{width} channels, block {block}"
+            );
+        }
     }
 }

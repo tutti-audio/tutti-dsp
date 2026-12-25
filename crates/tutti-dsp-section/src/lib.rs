@@ -142,6 +142,7 @@ mod decay;
 mod design;
 mod filter;
 mod first_order;
+mod groups;
 mod modulated_svf;
 mod negligible;
 mod one_pole;
