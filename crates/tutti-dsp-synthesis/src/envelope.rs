@@ -908,9 +908,9 @@ fn is_high<F: Real>(x: F, high: bool) -> bool {
 ///   its way to end sooner.
 ///
 /// An offset signal of [`process`](Self::process) is read every frame and rewrites the stage the
-/// same way, except that the signal is not smoothed: in the sustain stage the level is the
-/// design's plus the offset at once, and a decay keeps its start and the fraction of the way it is
-/// along while the offset moves its end.
+/// same way, except that the signal is not smoothed: in the sustain stage a level at rest is the
+/// design's plus the offset at once, and a glide or a decay keeps its start and the fraction of
+/// the way it is along while the offset moves its end.
 #[derive(Clone, Debug)]
 pub struct Envelope {
     /// The design as last given.
@@ -1105,11 +1105,11 @@ impl Envelope {
             }
             EnvelopeStage::Sustain => match change {
                 Change::Retarget => self.glide_to_sustain(),
-                // A glide on its way moves with the signal; a level at rest is the new one.
+                // A glide on its way keeps its start and goes to the new end, so its level
+                // stays a mix of two levels of 0 to 1; a level at rest is the new one.
                 Change::Signal => {
                     if self.leg.frames.is_finite() {
-                        self.leg.start += new.sustain - old.sustain;
-                        self.leg.end += new.sustain - old.sustain;
+                        self.leg = glide(stage, self.leg.start, new.sustain, self.leg.frames);
                     } else {
                         (self.leg.start, self.leg.end) = (new.sustain, new.sustain);
                     }

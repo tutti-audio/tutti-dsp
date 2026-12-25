@@ -1666,3 +1666,93 @@ fn a_recapture_under_a_decay_floor_glides_to_the_sustain_level() {
     assert_level(&envelope, 0.1, "sustaining");
     assert_eq!(envelope.stage(), EnvelopeStage::Sustain);
 }
+
+/// A sustain offset that moves while the level glides to a new sustain moves the end of the glide:
+/// the level stays a mix of two levels of 0 to 1. From sustaining at 1, a retarget to 0 glides
+/// down, and an offset of +1 puts the end back at 1, so the level is 1 on every frame after.
+#[test]
+fn a_sustain_offset_moves_the_end_of_a_glide_and_not_its_start() {
+    let of = |sustain: f64| {
+        let stages = EnvelopeStages::new(secs(0.0), secs(0.0), normalized(sustain), secs(960.0));
+        EnvelopeDesign::new(&stages, rate())
+    };
+    let mut envelope = Envelope::new(of(1.0));
+    let run = |envelope: &mut Envelope, offset: f64| {
+        let (still, gate) = ([0.0f64; 10], [1.0f64; 10]);
+        let offsets = [offset; 10];
+        let zero = Modulation {
+            law: Offset::Linear,
+            frames: &still,
+        };
+        let signals = EnvelopeSignals {
+            gate: &gate,
+            trigger: &still,
+            attack: zero,
+            decay: zero,
+            sustain: Modulation {
+                law: Offset::Linear,
+                frames: &offsets,
+            },
+            release: zero,
+        };
+        let mut level = [0.0f64; 10];
+        envelope.process(signals, &mut level).unwrap();
+        level
+    };
+    assert_eq!(run(&mut envelope, 0.0), [1.0; 10]);
+    envelope.retarget(of(0.0));
+    let gliding = run(&mut envelope, 0.0);
+    assert!(gliding[9] < 1.0 && gliding[9] > 0.9, "{gliding:?}");
+    for level in run(&mut envelope, 1.0) {
+        assert_eq!(level, 1.0);
+    }
+    // Back at no offset the glide's end is 0 again, from the same start.
+    for level in run(&mut envelope, 0.0) {
+        assert!((0.0..1.0).contains(&level), "{level}");
+    }
+}
+
+/// Retargets, sustain offsets and gate edges at any times leave the level in 0 to 1.
+#[test]
+fn a_level_under_random_sustain_offsets_and_retargets_stays_in_range() {
+    let designs = [0.0, 0.3, 1.0].map(|sustain| {
+        let stages =
+            EnvelopeStages::new(secs(100.0), secs(300.0), normalized(sustain), secs(960.0));
+        EnvelopeDesign::new(&stages, rate())
+    });
+    let mut envelope = Envelope::new(designs[2]);
+    let mut seed = 1u32;
+    let mut next = |n: u32| {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (seed >> 16) % n
+    };
+    let still = [0.0f64; 64];
+    let zero = Modulation {
+        law: Offset::Linear,
+        frames: &still,
+    };
+    for block in 0..20_000 {
+        if next(3) == 0 {
+            envelope.retarget(designs[next(3) as usize]);
+        }
+        let offsets = [f64::from(next(3)) - 1.0; 64];
+        let frames = 1 + next(64) as usize;
+        let gate = [f64::from(u8::from(next(8) != 0)); 64];
+        let signals = EnvelopeSignals {
+            gate: &gate,
+            trigger: &still,
+            attack: zero,
+            decay: zero,
+            sustain: Modulation {
+                law: Offset::Linear,
+                frames: &offsets,
+            },
+            release: zero,
+        };
+        let mut level = [0.0f64; 64];
+        envelope.process(signals, &mut level[..frames]).unwrap();
+        for &y in &level[..frames] {
+            assert!((0.0..=1.0).contains(&y), "block {block}: {y}");
+        }
+    }
+}
