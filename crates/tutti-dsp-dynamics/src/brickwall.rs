@@ -1,8 +1,8 @@
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
-use tutti_dsp_interpolation::Modulation;
+use tutti_dsp_interpolation::{Modulation, db_to_gain};
 use tutti_units::{Db, Latency, Tail};
 
-use crate::common::{MAX_THRESHOLD, db_gain, moved};
+use crate::common::{MAX_THRESHOLD, moved};
 use crate::error::{ControlsError, finite};
 
 /// The controls of a [`Brickwall`].
@@ -75,7 +75,7 @@ pub struct Brickwall<F> {
 /// The ceiling as an amplitude in `F`: one past the float's range passes everything, as `+inf`
 /// would.
 fn amplitude<F: Float>(db: F) -> F {
-    let linear = db_gain(db);
+    let linear = db_to_gain(db);
     if linear.is_nan() { F::INFINITY } else { linear }
 }
 

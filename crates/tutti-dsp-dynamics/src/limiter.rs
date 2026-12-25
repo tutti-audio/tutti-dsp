@@ -5,11 +5,11 @@ use alloc::vec::Vec;
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float, MaxBlock, Planes};
 use tutti_dsp_delay_line::DelayLine;
 use tutti_dsp_fir::{FirError, Oversampler, Oversampling, OversamplingFactor};
-use tutti_dsp_interpolation::Modulation;
+use tutti_dsp_interpolation::{Modulation, db_to_gain};
 use tutti_dsp_section::{OnePole, OnePoleState};
 use tutti_units::{Db, Latency, Real, SampleRate, Samples, Seconds, Tail, Unit};
 
-use crate::common::{CHUNK, db_gain, level_db, moved, ramp_tail};
+use crate::common::{CHUNK, level_db, moved, ramp_tail};
 use crate::curve::{FloatCurve, LimiterCurve};
 use crate::error::{ControlsError, within};
 use crate::follower::{DrivenPole, pole_tail};
@@ -567,9 +567,9 @@ impl<F: Float> Limiter<F> {
         let threshold = threshold.map_or(d.threshold, F::from_design);
         let ceiling = ceiling.map_or_else(|| d.ceiling.min(limit), F::from_design);
         let peak_db = level_db(peak);
-        let rest = db_gain(ceiling - threshold);
+        let rest = db_to_gain(ceiling - threshold);
         if peak_db > threshold {
-            (db_gain(ceiling - peak_db), rest)
+            (db_to_gain(ceiling - peak_db), rest)
         } else {
             (rest, rest)
         }

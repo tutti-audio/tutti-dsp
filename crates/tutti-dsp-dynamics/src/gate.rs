@@ -1,12 +1,12 @@
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float, Planes, PlanesMut};
-use tutti_dsp_interpolation::{Modulation, Ramp, RampBlock};
+use tutti_dsp_interpolation::{Modulation, Ramp, RampBlock, db_to_gain};
 use tutti_dsp_section::OnePoleState;
 use tutti_units::{Ballistics, CompressionRatio, Db, Latency, SampleRate, Samples, Seconds, Tail};
 
 use crate::Follower;
 use crate::common::{
-    MAX_RANGE, MAX_THRESHOLD, UNDER_FLOOR, clamp_db, db_gain, for_chunks, level_db, moved,
-    ramp_tail, scale_by_gains,
+    MAX_RANGE, MAX_THRESHOLD, UNDER_FLOOR, clamp_db, for_chunks, level_db, moved, ramp_tail,
+    scale_by_gains,
 };
 use crate::dynamics::instant;
 use crate::error::{ControlsError, within};
@@ -134,7 +134,7 @@ fn expander_fraction<F: Float>(slope: F, under: F, range: F) -> F {
     if range >= F::ONE {
         return F::ZERO;
     }
-    ((db_gain(-(slope * under)) - range) / (F::ONE - range)).max(F::ZERO)
+    ((db_to_gain(-(slope * under)) - range) / (F::ONE - range)).max(F::ZERO)
 }
 
 /// How many dB `level` is under `threshold_db`, 0 where it is at or over it. A downward expander
@@ -203,7 +203,7 @@ fn silent_frame<F: Float>(
 #[inline]
 fn closed_gain<F: Float>(range: &RampBlock<F>, at_rest: F, i: usize) -> F {
     if i < range.blended().get() {
-        db_gain(range.value_at(i))
+        db_to_gain(range.value_at(i))
     } else {
         at_rest
     }
@@ -340,7 +340,7 @@ impl<F: Float> Gate<F> {
         }
         let mut open = self.open;
         let mut hold_left = self.hold_left;
-        let closed = db_gain(self.range.target());
+        let closed = db_to_gain(self.range.target());
         silent_frame(&self.design, &mut open, &mut hold_left, closed);
         open == self.open && hold_left == self.hold_left
     }
@@ -360,7 +360,7 @@ impl<F: Float> Gate<F> {
         } else {
             d.slope.map_or(F::ZERO, |slope| {
                 let under = d.threshold_db - F::from_unit(Db::FLOOR);
-                expander_fraction(slope, under, db_gain(d.range))
+                expander_fraction(slope, under, db_to_gain(d.range))
             })
         }
     }
@@ -505,7 +505,7 @@ impl<F: Float> Gate<F> {
         if self.key.is_on() {
             let under = d.threshold_db - F::from_design(UNDER_FLOOR);
             let ringing = d.slope.map_or(F::ZERO, |slope| {
-                expander_fraction(slope, under, db_gain(d.range))
+                expander_fraction(slope, under, db_to_gain(d.range))
             });
             if ringing != rest {
                 return Tail::Unknown;
@@ -576,7 +576,7 @@ impl<F: Float> Gate<F> {
         let frames = Samples::new(input.frames().get());
         let d = self.design;
         let range = self.range.block(frames);
-        let at_rest = db_gain(range.target());
+        let at_rest = db_to_gain(range.target());
         for_chunks(frames.get(), |chunk, gains| {
             self.key.levels(key, chunk.clone(), gains);
             for (k, g) in gains.iter_mut().enumerate() {
@@ -600,7 +600,7 @@ impl<F: Float> Gate<F> {
         let frames = Samples::new(input.frames().get());
         let d = self.design;
         let range = self.range.block(frames);
-        let at_rest = db_gain(range.target());
+        let at_rest = db_to_gain(range.target());
         let mut attack = DrivenPole::new(
             d.follower.attack_pole(),
             d.times.attack(),
@@ -621,7 +621,7 @@ impl<F: Float> Gate<F> {
                 let i = chunk.start + k;
                 let closed = match moved(&signals.range, range.value_at(i).into(), i, deepest, 0.0)
                 {
-                    Some(db) => db_gain(F::from_design(db)),
+                    Some(db) => db_to_gain(F::from_design(db)),
                     None => closed_gain(&range, at_rest, i),
                 };
                 let hold = moved(&signals.hold, d.base_hold, i, 0.0, f64::MAX)

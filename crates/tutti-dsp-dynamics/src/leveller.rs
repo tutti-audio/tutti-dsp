@@ -1,10 +1,10 @@
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
-use tutti_dsp_interpolation::Modulation;
+use tutti_dsp_interpolation::{Modulation, db_to_gain};
 use tutti_dsp_section::{DesignError, OnePoleState};
 use tutti_units::{Ballistics, Db, Latency, SampleRate, Samples, Seconds, Tail};
 
 use crate::Follower;
-use crate::common::{MAX_THRESHOLD, clamp_db, db_gain, moved, ramp_tail};
+use crate::common::{MAX_THRESHOLD, clamp_db, moved, ramp_tail};
 use crate::dynamics::instant;
 use crate::error::{ControlsError, within};
 use crate::follower::{DrivenPole, gain_floor};
@@ -490,7 +490,7 @@ impl<F: Float> Leveller<F> {
         }
         let db = self.gain.get();
         if db != self.applied.0 {
-            self.applied = (db, db_gain(db));
+            self.applied = (db, db_to_gain(db));
         }
         self.applied.1
     }

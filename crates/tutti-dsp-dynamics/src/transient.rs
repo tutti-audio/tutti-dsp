@@ -1,10 +1,10 @@
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
-use tutti_dsp_interpolation::{Modulation, Ramp};
+use tutti_dsp_interpolation::{Modulation, Ramp, db_to_gain};
 use tutti_dsp_section::OnePoleState;
 use tutti_units::{Amplitude, Db, Latency, SampleRate, Samples, Tail};
 
 use crate::Follower;
-use crate::common::{clamp_db, db_gain, for_chunks, moved, ramp_tail, scale_by_gains};
+use crate::common::{clamp_db, for_chunks, moved, ramp_tail, scale_by_gains};
 use crate::error::{ControlsError, within};
 use crate::follower::gain_floor;
 use crate::key::key_levels;
@@ -357,7 +357,7 @@ impl<F: Float> TransientShaper<F> {
                     up = offset(&signals.attack, up, i);
                     down = offset(&signals.sustain, down, i);
                 }
-                *g = db_gain(gain_db(fast, slow, up, down));
+                *g = db_to_gain(gain_db(fast, slow, up, down));
             }
             scale_by_gains(&input, &mut output, chunk, gains);
         });

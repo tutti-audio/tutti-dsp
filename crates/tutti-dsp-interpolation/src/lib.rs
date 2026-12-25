@@ -67,6 +67,7 @@ extern crate alloc;
 
 mod breakpoint;
 mod fade;
+mod gain;
 mod hermite;
 mod lagrange;
 mod law;
@@ -80,6 +81,7 @@ mod windowed_sinc;
 
 pub use breakpoint::{Breakpoint, BreakpointCurve, BreakpointError};
 pub use fade::FadeLaw;
+pub use gain::db_to_gain;
 pub use hermite::cubic_hermite;
 pub use lagrange::lagrange;
 pub use law::Law;

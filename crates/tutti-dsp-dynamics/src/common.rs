@@ -2,6 +2,7 @@ use core::ops::Range;
 
 use tutti_buffers::{Float, Planes, PlanesMut};
 use tutti_dsp_interpolation::Modulation;
+use tutti_dsp_interpolation::db_to_gain;
 use tutti_dsp_section::{ModulatedSvf, SvfCoefficients, SvfControls};
 use tutti_units::{Db, SampleRate, Samples, Seconds, Tail};
 
@@ -143,17 +144,11 @@ pub(crate) fn level_db<F: Float>(level: F) -> F {
 /// before it is exactly 0, which [`level_db`] does not floor.
 pub(crate) const UNDER_FLOOR: f64 = -1000.0;
 
-/// The amplitude ratio of `db` decibels in `F`, `10^(db / 20)`.
-#[inline]
-pub(crate) fn db_gain<F: Float>(db: F) -> F {
-    F::lit(10.0).powf(db / F::lit(20.0))
-}
-
-/// As [`db_gain`], limited to the largest finite `F`, so that a silent input times it is 0 and
+/// As [`db_to_gain`], limited to the largest finite `F`, so that a silent input times it is 0 and
 /// never `0 * inf`. A NaN stays one.
 #[inline]
 pub(crate) fn finite_db_gain<F: Float>(db: F) -> F {
-    let gain = db_gain(db);
+    let gain = db_to_gain(db);
     if gain > F::MAX { F::MAX } else { gain }
 }
 

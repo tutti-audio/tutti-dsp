@@ -1,5 +1,7 @@
 use tutti_units::Real;
 
+use crate::db_to_gain;
+
 /// How a control signal moves a control: the value read off the signal is an offset in the
 /// control's own unit, applied to the value the control holds.
 ///
@@ -41,7 +43,7 @@ impl Offset {
         let moved = match self {
             Self::Linear => value + offset,
             Self::Octaves => value * <f64 as Real>::exp2(offset),
-            Self::Decibels => value * <f64 as Real>::powf(10.0, offset / 20.0),
+            Self::Decibels => value * db_to_gain(offset),
         };
         if moved.is_finite() { moved } else { value }
     }
