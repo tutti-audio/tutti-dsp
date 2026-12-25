@@ -808,3 +808,72 @@ fn reset_keeps_the_frames_the_chunks_fall_on() {
         );
     }
 }
+
+/// Ordinary full-scale signals at 48 kHz: sines at 50 Hz, 440 Hz, 7 kHz and 15 kHz, uniform noise
+/// and a square.
+fn full_scale_signals() -> Vec<Vec<f64>> {
+    let tone = |hz: f64| -> Vec<f64> {
+        (0..1_200)
+            .map(|n| (core::f64::consts::TAU * hz * f64::from(n) / 48_000.0).sin())
+            .collect()
+    };
+    vec![
+        tone(50.0),
+        tone(440.0),
+        tone(7_000.0),
+        tone(15_000.0),
+        tutti_dsp_fixtures::noise(1_200, 3),
+        (0..1_200)
+            .map(|n| if n / 50 % 2 == 0 { 1.0 } else { -1.0 })
+            .collect(),
+    ]
+}
+
+/// Every output of every corner of the material and the drive, over `full_scale_signals`, is at
+/// most at the saturation.
+fn every_corner_stays_within_the_saturation<F: Float>() {
+    let signals: Vec<Vec<F>> = full_scale_signals()
+        .iter()
+        .map(|x| x.iter().map(|&v| F::from_design(v)).collect())
+        .collect();
+    for c in [0.0, 0.2, 1.0] {
+        for w in [0.0, 0.25, 0.5, 1.0] {
+            for drive in [
+                HysteresisDrive::MIN,
+                HysteresisDrive::DEFAULT,
+                HysteresisDrive::MAX,
+            ] {
+                for (k, x) in signals.iter().enumerate() {
+                    let mut s = Hysteresis::<F>::new(
+                        ChannelCount::MONO,
+                        HysteresisMaterial {
+                            saturation: Normalized::new(c).unwrap(),
+                            coercivity: Normalized::new(w).unwrap(),
+                        },
+                        Samples::new(STEPS),
+                    );
+                    s.retarget(&HysteresisControls { drive });
+                    s.jump_to_target();
+                    let (out, result) =
+                        testing::run(core::slice::from_ref(x), |block| s.process(block));
+                    result.unwrap();
+                    let outside = out[0].iter().find(|v| v.is_nan() || v.abs() > F::ONE);
+                    assert_eq!(
+                        outside, None,
+                        "saturation {c}, coercivity {w}, {drive:?}, signal {k}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn every_corner_of_the_material_stays_within_the_saturation_in_f64() {
+    every_corner_stays_within_the_saturation::<f64>();
+}
+
+#[test]
+fn every_corner_of_the_material_stays_within_the_saturation_in_f32() {
+    every_corner_stays_within_the_saturation::<f32>();
+}

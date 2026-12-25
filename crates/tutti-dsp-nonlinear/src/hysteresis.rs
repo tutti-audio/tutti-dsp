@@ -273,7 +273,9 @@ impl<F: Real> Model<F> {
             } else {
                 h_p + dh * F::from_design(k as f64 / n as f64)
             };
-            m = self.step(at, m, next);
+            // `|m| < 1` on every solution of the model. A root outside it comes from a slope past
+            // its pole (see the type's documentation); the limit keeps it at the saturation.
+            m = self.step(at, m, next).clamp(-F::ONE, F::ONE);
             at = next;
         }
         m
@@ -293,6 +295,13 @@ const CHUNK: usize = 16;
 /// published loops. A [`HysteresisMaterial`] sets the loop's shape and the saturation share:
 /// `saturation` is the share of the magnetization that is reversible, from 0 (the widest loop the
 /// pinning allows) to 1 (no loop), and `coercivity` is the loop's width, 0.5 being the default steel.
+///
+/// **The soft materials are not solved right.** The slope the model integrates has a pole (see
+/// "The dimensionless form"), and a step that crosses it moves the magnetization against the
+/// field. This was measured with a coercivity under the default 0.5 (unless nearly all of the
+/// magnetization is reversible) and with a saturation of 0 at the default coercivity, on ordinary
+/// signals. The magnetization is limited to `-1..=1` after every solve, so the output stays at most
+/// at the saturation there, but it does not follow the material's loop.
 ///
 /// The material keeps its remanence: when the input stops at 0 the output holds the
 /// magnetization it was left at, a constant that never decays, so the tail is unbounded (a graph
@@ -357,8 +366,9 @@ const CHUNK: usize = 16;
 /// pinning allows and 1 a memoryless saturating curve. The coercivity position `w` in
 /// `0..=1` sets `kappa = kappa_ref 16^(2 w - 1)`: `w = 0.5` is the set's `k = 400 A/m`, and
 /// each half of the scale is a factor of 16. `alpha'` stays the set's (2.327): `alpha' / 3 < 1`,
-/// so the material has no spontaneous magnetization, and along every solution tested
-/// `alpha' chi <= alpha' / 3`, so the slope's denominator stays above 0.22.
+/// so the material has no spontaneous magnetization. The denominator `1 - alpha' chi` of the slope
+/// reaches 0 where the pull `delta (L(x_e) - m)` passes `kappa (1 / alpha' - c L'(x_e)) / (1 - c)`,
+/// a pole the solve does not treat.
 ///
 /// # The discretization
 ///
