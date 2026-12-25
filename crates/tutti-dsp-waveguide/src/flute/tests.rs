@@ -39,60 +39,102 @@ fn the_jet_ratio_keeps_the_range_checked_shape() {
         valid: &[0.05, 0.25, 0.5, 1.0],
         invalid: &[0.049, 0.0, -0.5, 1.001, f64::NAN, f64::INFINITY],
     });
+    check_range_contract(&RangeContract {
+        new: JetOffset::new,
+        get: JetOffset::get,
+        valid: &[0.05, 0.25, 1.0],
+        invalid: &[0.049, 0.0, -0.25, 1.001, f64::NAN, f64::INFINITY],
+    });
 }
 
-/// A blown flute sounds the tuned pitch from 55 to 4186 Hz, to 2 cents at pressures from 0.3 (up
-/// to 3 kHz) to 1 and to 3 cents at 1.5: 20 pitches spread evenly by ratio and the pitches that are
-/// furthest off at pressures 1 and 1.5, 3458 and 4078 Hz. The level is read with it, so a silent
-/// note fails.
+/// At a pressure of 1 and the jet a quarter of a period late, every semitone from C4 to C7, and the
+/// notes at the ends of the range, sounds its own pitch within 2 cents, at 44.1 and 96 kHz.
 #[test]
 fn a_blown_flute_sounds_its_tuned_pitch() {
-    for (pressure, top, bound) in [
-        (0.3, 3_000.0, 2.0),
-        (0.5, 4_186.0, 2.0),
-        (1.0, 4_186.0, 2.0),
-        (1.5, 4_186.0, 3.0),
-    ] {
-        let spread = (0..20).map(|i| 55.0 * (top / 55.0f64).powf(f64::from(i) / 19.0));
-        let worst = [3_458.0, 4_078.0].into_iter().filter(|&f| f <= top);
-        for f0 in spread.chain(worst) {
-            let (got, level) = partial(&steady(&controls(f0, 0.5), pressure), f0);
-            assert!(level > 1e-3, "{f0} Hz at {pressure}: level {level}");
+    let octaves = (0..=36).map(|n| 261.625_565 * 2f64.powf(f64::from(n) / 12.0));
+    let notes: Vec<f64> = octaves
+        .chain([27.5, 55.0, 110.0, 4_186.0, 5_400.0])
+        .collect();
+    for rate in [44_100.0, 96_000.0] {
+        for &f0 in &notes {
+            let mut f = Flute::<f64>::new(LowestPitch::DEFAULT, SampleRate::new(rate).unwrap());
+            f.retarget(&controls(f0, 0.25));
+            // The lowest notes build up over tens of periods.
+            let seconds = if f0 < 200.0 { 2.0 } else { 0.5 };
+            let mut x = vec![1.0; (rate * seconds) as usize];
+            f.process(&mut x);
+            let y = &x[x.len() - 16_384.max(x.len() / 4)..];
+            let w = TAU * f0 / rate;
+            let at = peak(y, 0.97 * w, 1.03 * w);
+            let level = dtft_magnitude(y, at) / y.len() as f64;
+            assert!(level > 5e-3, "{f0} Hz at {rate}: level {level}");
             assert!(
-                cents(got, f0).abs() < bound,
-                "{f0} Hz at {pressure}: {got} Hz"
+                cents(at, w).abs() < 2.0,
+                "{f0} Hz at {rate}: {}",
+                cents(at, w)
             );
         }
     }
 }
 
-/// Halving the jet's delay from half a period overblows: the flute sounds the octave of the bore's
-/// pitch, to 2 cents from 220 to 1760 Hz of octave, and the fundamental is under a hundredth of it.
+/// Each C from 261 to 2093 Hz sounds its own pitch from a pressure of 0.55 to one of 1.75; at 0.5
+/// the lower three sound their third mode.
 #[test]
-fn halving_the_jet_ratio_overblows_to_the_octave() {
-    for f0 in [110.0, 220.0, 440.0, 660.0, 880.0] {
-        let low = steady(&controls(f0, 0.5), 0.7);
-        assert!(
-            partial(&low, f0).1 > 10.0 * partial(&low, 2.0 * f0).1,
-            "{f0} Hz"
-        );
-        let high = steady(&controls(f0, 0.25), 0.7);
-        let (got, level) = partial(&high, 2.0 * f0);
-        assert!(level > 1e-3, "{f0} Hz: level {level}");
-        assert!(cents(got, 2.0 * f0).abs() < 2.0, "{f0} Hz: {got} Hz");
-        let under = dtft_magnitude(&high, TAU * f0 / 48_000.0) / high.len() as f64;
-        assert!(under < 0.01 * level, "{f0} Hz: {under} against {level}");
+fn a_flute_sounds_its_note_from_a_soft_blow_to_a_hard_one() {
+    for f0 in [261.625_565, 523.251_13, 1_046.502_3, 2_093.004_5] {
+        let near = |pressure: f64, mode: f64| {
+            let y = steady(&controls(f0, 0.25), pressure);
+            let w = TAU * f0 * mode / 48_000.0;
+            let at = peak(&y, 0.95 * w, 1.05 * w);
+            dtft_magnitude(&y, at) / y.len() as f64
+        };
+        for pressure in [0.55, 1.75] {
+            let (note, third) = (near(pressure, 1.0), near(pressure, 3.0));
+            assert!(
+                note > 1e-2 && note > third,
+                "{f0} Hz at {pressure}: {note} {third}"
+            );
+        }
+        if f0 < 2_000.0 {
+            assert!(near(0.5, 3.0) > 10.0 * near(0.5, 1.0), "{f0} Hz at 0.5");
+        }
     }
 }
 
-/// A jet of neither half nor a quarter of a period pulls the pitch: at 0.45 a 440 Hz note is 6 to 7
-/// cents sharp. At 0.5 the second harmonic is under a fiftieth of the fundamental.
+/// A jet an eighth of the period late sounds the octave, and one of a twelfth the third mode, each
+/// near its harmonic; the fundamental is under a hundredth of it.
 #[test]
-fn another_jet_ratio_pulls_the_pitch() {
-    let (got, _) = partial(&steady(&controls(440.0, 0.45), 0.7), 440.0);
-    assert!((5.0..8.0).contains(&cents(got, 440.0)), "{got} Hz");
-    let half = steady(&controls(440.0, 0.5), 0.7);
-    assert!(partial(&half, 880.0).1 < 0.02 * partial(&half, 440.0).1);
+fn a_shorter_jet_climbs_the_modes() {
+    for (jet, mode) in [(0.125, 2), (0.08, 3)] {
+        let y = steady(&controls(440.0, jet), 1.0);
+        let (got, level) = partial(&y, 440.0 * f64::from(mode));
+        assert!(level > 1e-2, "{jet}: level {level}");
+        assert!(
+            cents(got, 440.0 * f64::from(mode)).abs() < 25.0,
+            "{jet}: {got}"
+        );
+        let under = dtft_magnitude(&y, TAU * 440.0 / 48_000.0) / y.len() as f64;
+        assert!(under < 0.01 * level, "{jet}: {under} against {level}");
+    }
+}
+
+/// A finite pressure under 0 is no blow: bit for bit a pressure of 0.
+#[test]
+fn a_pressure_under_zero_is_none() {
+    let (mut a, mut b) = (
+        flute(&FluteControls::DEFAULT),
+        flute(&FluteControls::DEFAULT),
+    );
+    let (mut x, mut y) = (vec![1.0; 2_000], vec![1.0; 2_000]);
+    a.process(&mut x);
+    b.process(&mut y);
+    let (mut x, mut y) = (vec![0.0; 500], vec![-1.0; 500]);
+    a.process(&mut x);
+    b.process(&mut y);
+    assert!(x.iter().any(|&v| v != 0.0));
+    let bits = |y: &[f64]| y.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
+    assert_eq!(bits(&x), bits(&y));
+    assert!(matches!(b.tail(Db::new(-60.0)), Tail::Finite(_)));
 }
 
 /// `advance` ends a blow as a frame of no pressure does, and on a flute at rest it leaves what
@@ -118,46 +160,29 @@ fn advance_is_running_silence_on_a_flute_at_rest() {
     assert_eq!(a, b);
 }
 
-/// The bore is one period at the fundamental: the whole delay, the interpolator's and the
-/// reflection filter's phase delays add up to `fs / f0`.
-#[test]
-fn the_bore_is_one_period_long_at_the_fundamental() {
-    for (f0, a) in [
-        (20.0, -0.99),
-        (440.0, -0.5),
-        (1_760.0, -0.3),
-        (6_000.0, -0.99),
-    ] {
-        let f = flute(&FluteControls {
-            reflection: ReflectionPole::new(a).unwrap(),
-            ..controls(f0, 0.5)
-        });
-        let w = TAU * f0 / 48_000.0;
-        let c = f.interpolator.weight;
-        let fraction = (c * w.sin()).atan2(1.0 - c + c * w.cos()) / w;
-        let total = f.tap.span().get() + fraction + pole_phase_delay(a, w);
-        assert!((total - 48_000.0 / f0).abs() < 1e-6, "{f0} Hz: {total}");
-    }
-}
-
 /// With the breath stopped, the flute is under the floor of the pressure past its tail, and at -120
 /// dB rings a fair part of it: the figure is at most 6 times the ring. Blown with a steady and with a noisy
 /// pressure, with and without turbulence, at -60 and -120 dB.
 #[test]
 fn the_flute_is_silent_past_its_tail_once_the_breath_stops() {
-    for (f0, a, turbulence) in [
-        (55.0, -0.5, 0.0),
-        (440.0, -0.5, 1.0),
-        (440.0, -0.95, 0.0),
-        (2_000.0, -0.3, 0.5),
+    for (f0, offset, turbulence) in [
+        (55.0, 0.25, 0.0),
+        (440.0, 0.25, 1.0),
+        (440.0, 1.0, 0.0),
+        (2_000.0, 0.5, 0.5),
     ] {
         let c = FluteControls {
-            reflection: ReflectionPole::new(a).unwrap(),
+            offset: JetOffset::new(offset).unwrap(),
             noise: Normalized::new(turbulence).unwrap(),
-            ..controls(f0, 0.5)
+            ..controls(f0, 0.25)
         };
-        let rough: Vec<f64> = noise(24_000, 9).iter().map(|v| v.signum()).collect();
-        for blow in [vec![1.0; 24_000], rough] {
+        let rough: Vec<f64> = noise(24_000, 9)
+            .iter()
+            .map(|&v: &f64| if v > 0.0 { 1.0 } else { 0.5 })
+            .collect();
+        let soft = vec![0.01; 24_000];
+        for blow in [vec![1.0; 24_000], rough, soft] {
+            let largest = blow.iter().copied().fold(0.0, f64::max);
             for floor in [Db::new(-60.0), Db::new(-120.0)] {
                 let mut f = flute(&c);
                 let mut x = blow.clone();
@@ -171,14 +196,14 @@ fn the_flute_is_silent_past_its_tail_once_the_breath_stops() {
                 let tail = tail.get();
                 y.resize(tail + tail / 2 + 2, 0.0);
                 f.process(&mut y[1..]);
-                let what = format!("{f0} Hz, {a}, {floor:?}");
-                let peak = vec![1.0; blow.len()];
+                let what = format!("{f0} Hz, {offset}, {floor:?}");
+                let peak = vec![largest; blow.len()];
                 assert_tail_covers(&what, &peak, tail, floor, &[&y]);
-                let level = floor.to_amplitude().get();
+                let level = floor.to_amplitude().get() * largest;
                 let last = y.iter().rposition(|v| v.abs() > level).unwrap_or(0);
-                // At -120 dB the figure is near the ring; at -60 dB the output, which the
-                // highpass keeps small, crosses the floor long before the bore has decayed.
-                if floor == Db::new(-120.0) {
+                // At -120 dB the figure is near the ring of a note that sounds; the soft blow
+                // starts none, and the figure then counts a state the output barely shows.
+                if floor == Db::new(-120.0) && largest == 1.0 {
                     assert!(last * 6 > tail, "{what}: tail {tail} is far past {last}");
                 }
             }
@@ -262,11 +287,11 @@ fn a_reset_keeps_the_breaths_place_in_its_noise() {
     });
 }
 
-/// A `Param` of the jet ratio and of the reflection pole holds its number: a clone reads what was
+/// A `Param` of the jet ratio and of the offset holds its number: a clone reads what was
 /// stored, and a write outside the range is refused.
 #[cfg(feature = "param")]
 #[test]
-fn the_jet_and_the_reflection_are_param_values_with_their_own_ranges() {
+fn the_jet_and_the_offset_are_param_values_with_their_own_ranges() {
     use tutti_param::{Param, ParamValue};
 
     fn check<P: ParamValue + core::fmt::Debug>(start: P, next: P, edge: f64, past: f64) {
@@ -282,9 +307,9 @@ fn the_jet_and_the_reflection_are_param_values_with_their_own_ranges() {
     }
 
     let jet = |v| JetRatio::new(v).unwrap();
-    check(jet(0.5), jet(0.25), 1.0, 1.5);
-    let pole = |v| ReflectionPole::new(v).unwrap();
-    check(pole(-0.5), pole(-0.7), -0.99, -1.0);
+    check(jet(0.25), jet(0.125), 1.0, 1.5);
+    let offset = |v| JetOffset::new(v).unwrap();
+    check(offset(0.25), offset(0.5), 1.0, 1.5);
 }
 
 /// A NaN or an infinity in the pressure does not latch: the flute is reset after the block, and

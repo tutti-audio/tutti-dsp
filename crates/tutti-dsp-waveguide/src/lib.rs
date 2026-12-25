@@ -29,8 +29,9 @@
 //!   the open end and a single reed ([`ReedTable`]) at the mouthpiece, driven by the mouth
 //!   pressure (PASP, "Single-Reed Instruments"). PASP gives its reed table in closed form; its
 //!   bow table only as a figure, so [`BowTable`] documents the closed form this crate uses.
-//! - [`Flute`] is an open bore as one delay loop, driven by an air jet: a delay of a fraction of
-//!   the period ([`JetRatio`]) and a sigmoid, with seeded noise in the breath.
+//! - [`Flute`] is an open bore as one delay loop, driven by an air jet through the mass of the air
+//!   in the embouchure hole: the jet-drive model. Blowing harder sharpens the note and then
+//!   overblows it; a [`JetRatio`] sets the jet's delay and a [`JetOffset`] the even harmonics.
 //! - [`Brass`] is a brass instrument as one delay loop with a low-pass reflection at the bell and a
 //!   lip-reed valve at the mouthpiece: a mass on a spring whose opening passes a Bernoulli flow
 //!   (Fletcher 1993; Adachi and Sato 1996). The lips' tension picks the harmonic.
@@ -170,7 +171,7 @@ pub use double_reed::{
     DoubleReed, DoubleReedControls, DoubleReedFlow, PressureRecovery, ReedAperture,
 };
 pub use dynamics::DynamicsBandwidth;
-pub use flute::{Flute, FluteControls, JetRatio};
+pub use flute::{Flute, FluteControls, JetOffset, JetRatio};
 pub use guitar_strings::GuitarStrings;
 pub use hammer::{
     Felt, FeltExponent, FeltHysteresis, FeltRelaxation, FeltStiffness, Hammer, HammerControls,

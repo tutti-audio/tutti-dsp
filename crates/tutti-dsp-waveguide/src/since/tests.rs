@@ -217,13 +217,13 @@ fn a_clarinet_counts_what_an_earlier_reflection_left() {
 }
 
 #[test]
-fn a_flute_counts_what_an_earlier_reflection_left() {
-    let controls = |pole| FluteControls {
-        reflection: ReflectionPole::new(pole).unwrap(),
+fn a_flute_counts_what_an_earlier_pitch_left() {
+    let controls = |f| FluteControls {
+        frequency: Hz::new(f),
         ..FluteControls::DEFAULT
     };
     let new = || Flute::<f64>::new(LowestPitch::DEFAULT, RATE);
-    blown!("flute", new(), controls(-0.3), controls(-0.8));
+    blown!("flute", new(), controls(220.0), controls(440.0));
 }
 
 #[test]

@@ -6,9 +6,9 @@ use tutti_units::{Cents, Hz, Normalized, Seconds};
 use crate::{
     ApexRatio, BowTable, BowedControls, BrassControls, CaptureVelocity, ClarinetControls,
     ConeControls, DecayStretch, DoubleReedControls, DoubleReedFlow, DynamicsBandwidth,
-    FluteControls, GuitarStrings, HighestPitch, Inharmonicity, JetRatio, KarplusStrongControls,
-    LipDamping, LowestPitch, PressureRecovery, RadiationLoss, ReedAperture, ReedClosure, ReedSlope,
-    ReedTable, ReflectionPole, StringLoss, WaveguideControls,
+    FluteControls, GuitarStrings, HighestPitch, Inharmonicity, JetOffset, JetRatio,
+    KarplusStrongControls, LipDamping, LowestPitch, PressureRecovery, RadiationLoss, ReedAperture,
+    ReedClosure, ReedSlope, ReedTable, ReflectionPole, StringLoss, WaveguideControls,
 };
 use crate::{
     Bridge, BridgeAdmittance, Felt, FeltExponent, FeltHysteresis, FeltRelaxation, FeltStiffness,
@@ -173,7 +173,7 @@ fn the_string_and_clarinet_controls_round_trip() {
     let flute = FluteControls {
         frequency: Hz::new(587.0),
         jet: JetRatio::new(0.25).unwrap(),
-        reflection: ReflectionPole::new(-0.3).unwrap(),
+        offset: JetOffset::new(0.5).unwrap(),
         noise: Normalized::new(0.1).unwrap(),
     };
     assert_eq!(round_trip(&flute), flute);
@@ -201,7 +201,10 @@ fn the_controls_refuse_a_field_outside_its_range() {
         r#"{"frequency":220.0,"reed":{"closure":0.5,"slope":0.5},"reflection":0.5}"#
     ));
     assert!(refused::<FluteControls>(
-        r#"{"frequency":440.0,"jet":0.0,"reflection":-0.5,"noise":0.0}"#
+        r#"{"frequency":440.0,"jet":0.0,"offset":0.25,"noise":0.0}"#
+    ));
+    assert!(refused::<FluteControls>(
+        r#"{"frequency":440.0,"jet":0.25,"offset":0.0,"noise":0.0}"#
     ));
     // A field left out is not defaulted.
     assert!(refused::<WaveguideControls>(

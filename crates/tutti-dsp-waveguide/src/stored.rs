@@ -151,7 +151,7 @@ pub(crate) enum Read {
 const MOST: usize = 12;
 
 /// The most values of a chain an output reads.
-pub(crate) const READS: usize = 3;
+pub(crate) const READS: usize = 4;
 
 /// A chain of stages, in the order a signal passes them.
 #[derive(Debug)]
