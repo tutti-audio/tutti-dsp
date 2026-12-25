@@ -382,3 +382,41 @@ fn the_tail_counts_what_an_earlier_higher_coefficient_left_in_the_loops() {
     through(&mut comb, &[1.0; 8]);
     assert_eq!(comb.tail(TAIL_FLOOR), fresh.tail(TAIL_FLOOR));
 }
+
+/// The channels of a comb are independent: each channel of several is a mono comb of that channel,
+/// bit for bit, with the coefficient still and ramping, over blocks of odd sizes, through a NaN in
+/// one channel and after it.
+#[test]
+fn each_channel_of_a_comb_is_a_mono_comb() {
+    for width in [2, 3, 4, 5, 7, 9] {
+        let count = ChannelCount::clamped(width);
+        let new =
+            |width| Comb::<f32>::new(width, CombForm::Feedback, non_zero(5), bipolar(0.7), STEPS);
+        let mut wide = new(count);
+        let mut mono = vec![new(ChannelCount::MONO); width];
+        for (block, &n) in [1, 33, 300, 7, 65].iter().enumerate() {
+            if block == 1 || block == 4 {
+                let gain = bipolar(-0.2 * block as f64);
+                wide.retarget(gain);
+                mono.iter_mut().for_each(|comb| comb.retarget(gain));
+            }
+            let mut x: Vec<f32> = (0..width * n)
+                .map(|i| ((i * 7919 + block) % 200) as f32 / 100.0 - 1.0)
+                .collect();
+            if block == 2 {
+                x[(width - 2) * n + n / 3] = f32::NAN;
+            }
+            let bits = |y: &[f32]| y.iter().map(|y| y.to_bits()).collect::<Vec<_>>();
+            let got = run_blocks(&mut wide, count, &x, &[n]);
+            for (c, mono) in mono.iter_mut().enumerate() {
+                let range = c * n..(c + 1) * n;
+                let alone = run_blocks(mono, ChannelCount::MONO, &x[range.clone()], &[n]);
+                assert_eq!(
+                    bits(&got[range]),
+                    bits(&alone),
+                    "channel {c} of {width}, block {block}"
+                );
+            }
+        }
+    }
+}

@@ -1,7 +1,8 @@
 use alloc::boxed::Box;
+use core::array::from_fn;
 use core::num::NonZeroUsize;
 
-use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
+use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float, Planes, PlanesMut};
 use tutti_dsp_interpolation::Ramp;
 use tutti_dsp_section::OnePole;
 use tutti_units::{Bipolar, Db, Latency, Samples, Tail};
@@ -221,22 +222,55 @@ impl<F: Float> Comb<F> {
         }
         let blended = ramp.blended().get();
         let target = ramp.target();
-        for (c, filter) in self.filters.iter_mut().enumerate() {
-            let x = input.plane(c);
-            let y = output.plane_mut(c);
-            let (x_blended, x_rest) = x.split_at(blended);
-            let (y_blended, y_rest) = y.split_at_mut(blended);
-            for (i, (y, &x)) in y_blended.iter_mut().zip(x_blended).enumerate() {
-                *y = filter.tick_with(ramp.value_at(i), x);
+        let gain = |i| {
+            if i < blended {
+                ramp.value_at(i)
+            } else {
+                target
             }
-            for (y, &x) in y_rest.iter_mut().zip(x_rest) {
-                *y = filter.tick_with(target, x);
-            }
-            if !filter.is_finite() {
-                filter.reset();
-            }
+        };
+        let (fours, rest) = self.filters.as_chunks_mut::<4>();
+        let first = 4 * fours.len();
+        for (i, four) in fours.iter_mut().enumerate() {
+            side_by_side(four, 4 * i, &input, &mut output, gain);
+        }
+        let (pairs, last) = rest.as_chunks_mut::<2>();
+        for pair in &mut *pairs {
+            side_by_side(pair, first, &input, &mut output, gain);
+        }
+        if let [filter] = last {
+            let filter = core::array::from_mut(filter);
+            side_by_side(filter, width.count() - 1, &input, &mut output, gain);
         }
         Ok(())
+    }
+}
+
+/// One block of the `N` channels from `first` on through their filters, `filters`, at the gain
+/// `gain` of each frame: each frame goes through all of them before the next, so the compiler
+/// overlaps their recursions. A filter left not finite is reset after the block.
+#[inline]
+fn side_by_side<F: Float, const N: usize>(
+    filters: &mut [CombFilter<F>; N],
+    first: usize,
+    input: &Planes<'_, F>,
+    output: &mut PlanesMut<'_, F>,
+    gain: impl Fn(usize) -> F,
+) {
+    let x: [&[F]; N] = from_fn(|l| input.plane(first + l));
+    let mut planes = output.slice_channels_mut(first..first + N);
+    let mut planes = planes.iter_mut();
+    let mut y: [&mut [F]; N] = from_fn(|_| planes.next().unwrap_or_default());
+    for i in 0..x[0].len() {
+        let gain = gain(i);
+        for ((filter, x), y) in filters.iter_mut().zip(x).zip(&mut y) {
+            y[i] = filter.tick_with(gain, x[i]);
+        }
+    }
+    for filter in filters {
+        if !filter.is_finite() {
+            filter.reset();
+        }
     }
 }
 

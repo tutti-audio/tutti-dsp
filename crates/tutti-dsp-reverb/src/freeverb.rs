@@ -606,7 +606,15 @@ impl<F: Float> Freeverb<F> {
             mix_down(&input, scale * self.gate.now(), &mut x[..frames]);
             for side in 0..2 {
                 let mut wet = [F::ZERO; CHUNK];
-                for comb in &mut self.combs[side] {
+                let (groups, rest) = self.combs[side].as_chunks_mut::<8>();
+                for combs in groups {
+                    for (w, &x) in wet.iter_mut().zip(&x[..frames]) {
+                        for comb in combs.iter_mut() {
+                            *w += comb.tick(x);
+                        }
+                    }
+                }
+                for comb in rest {
                     for (w, &x) in wet.iter_mut().zip(&x[..frames]) {
                         *w += comb.tick(x);
                     }
