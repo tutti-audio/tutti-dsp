@@ -101,7 +101,7 @@ impl Unison {
     /// The most copies a law has, and the length of the array [`at`](Self::at) returns.
     pub const MAX_COPIES: usize = 8;
 
-    /// The largest detune, `1200 log2(1.10745242)` = 176.67 cents: the highest saw of the
+    /// The largest detune, `1200 log2(1.10745242)` = 176.69 cents: the highest saw of the
     /// supersaw at its full detune.
     pub const MAX_DETUNE: Cents = Cents::new(DETUNE_TOP);
 

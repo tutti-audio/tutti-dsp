@@ -298,36 +298,36 @@ impl UnisonOscillator {
 
     fn stereo<const N: usize>(&mut self, wave: UnisonWave, left: &mut [f32], right: &mut [f32]) {
         let mut done = 0;
-        // At most two runs: the rest of a ramp and what follows it.
+        // At most two spans: the rest of a ramp and what follows it.
         while done < left.len() {
-            let run = self.run(left.len() - done);
-            let frames = left[done..done + run]
+            let span = self.span(left.len() - done);
+            let frames = left[done..done + span]
                 .iter_mut()
-                .zip(&mut right[done..done + run]);
+                .zip(&mut right[done..done + span]);
             self.kernel::<N, _>(wave, frames, |(l, r), y, now| {
                 *l += sum::<N>(core::array::from_fn(|i| y[i] * now.left[i]));
                 *r += sum::<N>(core::array::from_fn(|i| y[i] * now.right[i]));
             });
-            done += run;
-            self.spend(run);
+            done += span;
+            self.spend(span);
         }
     }
 
     fn mono<const N: usize>(&mut self, wave: UnisonWave, out: &mut [f32]) {
         let mut done = 0;
         while done < out.len() {
-            let run = self.run(out.len() - done);
-            let frames = out[done..done + run].iter_mut();
+            let span = self.span(out.len() - done);
+            let frames = out[done..done + span].iter_mut();
             self.kernel::<N, _>(wave, frames, |o, y, now| {
                 *o += sum::<N>(core::array::from_fn(|i| y[i] * now.left[i]));
             });
-            done += run;
-            self.spend(run);
+            done += span;
+            self.spend(span);
         }
     }
 
     /// How many of `frames` frames have one change a frame.
-    fn run(&self, frames: usize) -> usize {
+    fn span(&self, frames: usize) -> usize {
         if self.remaining == 0 {
             frames
         } else {
@@ -345,7 +345,7 @@ impl UnisonOscillator {
         }
     }
 
-    /// The match on the wave is here, once a run: each arm is a loop of its own with no branch on
+    /// The match on the wave is here, once a span: each arm is a loop of its own with no branch on
     /// the wave.
     #[inline]
     fn kernel<const N: usize, T>(
