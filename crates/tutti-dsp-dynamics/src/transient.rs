@@ -1,11 +1,12 @@
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
 use tutti_dsp_interpolation::{Modulation, Ramp};
 use tutti_dsp_section::OnePoleState;
-use tutti_units::{Db, Latency, SampleRate, Samples, Tail};
+use tutti_units::{Amplitude, Db, Latency, SampleRate, Samples, Tail};
 
 use crate::Follower;
 use crate::common::{clamp_db, db_gain, for_chunks, moved, ramp_tail, scale_by_gains};
 use crate::error::{ControlsError, within};
+use crate::follower::gain_floor;
 use crate::key::key_levels;
 use crate::transient_detector::{TransientTimes, envelope_follower};
 
@@ -261,15 +262,19 @@ impl<F: Float> TransientShaper<F> {
         Latency::ZERO
     }
 
-    /// How long after the signal goes silent the two envelopes take to fall to `floor` of the
-    /// level they had, or the amounts' ramp, whichever is longer. [`TAIL_FLOOR`] is the usual
-    /// `floor`.
+    /// How long after the signal goes silent what is left of the two envelopes stops being heard: a
+    /// signal that comes back past it comes out within `floor` of the peak before the silence of
+    /// what a shaper with no history makes of it. The amounts' ramp where that is longer.
+    /// [`TAIL_FLOOR`] is the usual `floor`.
     ///
-    /// The gain is a function of the two envelopes' ratio, so it moves for as long as they are
-    /// above the float's floor; the figure is when each is within `floor` of where it was, which
-    /// the slower pole sets: `ceil(ln(floor) / ln(decay))` frames of the longer time constant and
-    /// one frame more (see [`Dynamics::tail`](crate::Dynamics::tail)). The amounts count the ramp's
-    /// full length while one is moving and nothing once both have arrived (or
+    /// The gain is a function of the two envelopes' ratio, so what is left of them counts against
+    /// the envelopes of the sound that comes back, however quiet, and those start at one step of
+    /// the fast pole, `1 - decay` of the sound's level. So each envelope is counted to `floor`
+    /// times that step, over the gain's slope in the ratio (the larger amount times `ln 10 / 20`)
+    /// and the most the gain lifts: `ceil(ln(f) / ln(decay))` frames of the longer time constant at
+    /// that floor `f`, and one frame more (see [`Dynamics::tail`](crate::Dynamics::tail)). With
+    /// both amounts 0 the gain does not move, and the count is to `floor`. The amounts count the
+    /// ramp's full length while one is moving and nothing once both have arrived (or
     /// [`jump_to_target`](Self::jump_to_target) took them there).
     ///
     /// The tail is of the gain and not of the output, which is silent as soon as its input is.
@@ -284,16 +289,36 @@ impl<F: Float> TransientShaper<F> {
         if self.modulated {
             return Tail::Unknown;
         }
+        let left = self.left_floor(floor);
         let envelopes = self
             .fast
-            .release_tail(floor)
-            .max(self.slow.release_tail(floor));
+            .release_tail(left)
+            .max(self.slow.release_tail(left));
         let ramp = if self.attack.is_moving() || self.sustain.is_moving() {
             ramp_tail(self.steps)
         } else {
             Tail::None
         };
         envelopes.max(ramp)
+    }
+
+    /// The floor the envelopes are counted to for the output to be within `floor`, as
+    /// [`tail`](Self::tail) says, with the amounts where they are or where they go.
+    fn left_floor(&self, floor: Db) -> Db {
+        let ends = |ramp: &Ramp<F>| -> [f64; 2] { [ramp.now().into(), ramp.target().into()] };
+        let amounts = [ends(&self.attack), ends(&self.sustain)];
+        let (travel, lift) = amounts
+            .iter()
+            .flatten()
+            .fold((0.0f64, 0.0f64), |(travel, lift), &amount| {
+                (travel.max(amount.abs()), lift.max(amount))
+            });
+        if travel == 0.0 {
+            return floor;
+        }
+        let step = 1.0 - Into::<f64>::into(self.fast.attack_pole().decay());
+        let counted = gain_floor(floor, travel, lift);
+        Db::new(counted.get() + Db::from_amplitude(Amplitude::clamped(step)).get())
     }
 
     /// Runs the block's input into its output, scaled by one gain from the loudest channel's

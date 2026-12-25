@@ -5,7 +5,7 @@ use tutti_units::Seconds;
 
 use super::*;
 use crate::TransientTime;
-use crate::testing::{CUTS, decibels, linear, render};
+use crate::testing::{CUTS, Rested, assert_resumes_as_rested, decibels, linear, render};
 
 const RATE: SampleRate = SampleRate::HZ_48000;
 const FAST: f64 = 0.001; // 48 frames
@@ -322,47 +322,65 @@ fn shaper_with_times(fast: f64, slow: f64, steps: usize) -> TransientShaper<f64>
     s
 }
 
-/// A constant input of 1 brings both envelopes to 1; after it stops, the frames until both are within
-/// `floor` of their level are no more than the tail, and the tail is no more than 3 frames longer (the
-/// frame the pole's ceiling adds, and the rounding of the logarithm).
+/// A constant input of 1 brings both envelopes to 1; after it stops, both are within `floor` of
+/// their level inside the tail, and a step that comes back is within `floor` of what a shaper with
+/// no history makes of it once the tail has run and not much before: the tail is no more than half
+/// the slow time constant over the silence that takes.
 #[test]
-fn the_tail_covers_the_fall_of_the_envelopes_and_is_close_to_it() {
-    for floor in [Db::new(-60.0), Db::new(-120.0)] {
+fn the_tail_covers_what_the_envelopes_leave_and_is_close_to_it() {
+    for floor in [Db::new(-60.0), Db::new(-100.0)] {
         let mut s = shaper_with_times(FAST, SLOW, 240);
         let tail = s.tail(floor).samples().expect("a finite tail").get();
         let lead = vec![1.0; 20_000];
-        render(ChannelCount::MONO, &lead, usize::MAX, |_, b| {
-            still(&mut s, b).unwrap();
-        });
-        let (fast_at, slow_at) = (s.fast_level.get(), s.slow_level.get());
-        assert!((fast_at - 1.0).abs() < 1e-9 && (slow_at - 1.0).abs() < 1e-9);
+        gains(&mut s, &lead);
         let bound = floor.to_amplitude().get();
-        let mut measured = None;
-        for n in 1..=tail + 16 {
-            render(ChannelCount::MONO, &[0.0], usize::MAX, |_, b| {
-                still(&mut s, b).unwrap();
-            });
-            let level = s.fast_level.get().max(s.slow_level.get());
-            if measured.is_none() && level <= bound {
-                measured = Some(n);
-            }
-        }
-        let measured =
-            measured.expect("the envelopes fall within the floor in the frames rendered");
-        assert!(measured <= tail, "{floor:?}: {measured} > {tail}");
-        assert!(tail <= measured + 3, "{floor:?}: {tail} vs {measured}");
+        let mut silent = s.clone();
+        render(ChannelCount::MONO, &vec![0.0; tail], usize::MAX, |_, b| {
+            still(&mut silent, b).unwrap();
+        });
+        assert!(silent.fast_level.get().max(silent.slow_level.get()) <= bound);
+
+        let step = vec![1.0; 2_400];
+        let resumed = |silence: usize| {
+            let mut moved = s.clone();
+            render(
+                ChannelCount::MONO,
+                &vec![0.0; silence],
+                usize::MAX,
+                |_, b| {
+                    still(&mut moved, b).unwrap();
+                },
+            );
+            let mut fresh = shaper_with_times(FAST, SLOW, 240);
+            let out = |s: &mut TransientShaper<f64>| {
+                render(ChannelCount::MONO, &step, usize::MAX, |_, b| {
+                    still(s, b).unwrap();
+                })
+            };
+            out(&mut moved)
+                .iter()
+                .zip(out(&mut fresh))
+                .fold(0.0f64, |most, (a, b)| most.max((a - b).abs()))
+        };
+        assert!(resumed(tail) <= bound, "{floor:?}");
+        let slow_frames = (SLOW * RATE.get()) as usize;
+        assert!(
+            resumed(tail - slow_frames / 2) > bound,
+            "{floor:?}: a silence of {tail} frames less half the slow time is already enough"
+        );
     }
 }
 
-/// A longer time constant gives a longer tail, the slower of the two counts, and an amount's ramp that is
-/// still moving counts its length.
+/// A longer time, slow or fast, gives a longer tail, and an amount's ramp
+/// that is still moving counts its length.
 #[test]
 fn a_longer_time_gives_a_longer_tail_and_a_moving_ramp_counts() {
     let tail = |s: &TransientShaper<f64>| s.tail(TAIL_FLOOR).samples().unwrap().get();
     let base = tail(&shaper_with_times(FAST, SLOW, 240));
     assert!(tail(&shaper_with_times(FAST, 2.0 * SLOW, 240)) > base);
-    // The fast time is the shorter and does not set the figure.
-    assert_eq!(tail(&shaper_with_times(2.0 * FAST, SLOW, 240)), base);
+    // A slower fast envelope takes a smaller first step when the sound comes back, against which
+    // more of the old envelopes is heard.
+    assert!(tail(&shaper_with_times(2.0 * FAST, SLOW, 240)) > base);
     let mut moving = shaper_with_times(FAST, SLOW, 100_000);
     assert_eq!(tail(&moving), base);
     moving
@@ -538,5 +556,28 @@ fn either_amount_moving_is_ramping() {
         assert!(s.is_ramping(), "{attack} {sustain}");
         s.jump_to_target();
         assert!(!s.is_ramping());
+    }
+}
+
+#[test]
+fn a_signal_resumed_after_the_tail_is_within_the_floor_of_one_that_rested() {
+    let loud = vec![1.0; 9_600];
+    for (what, attack, sustain) in [
+        ("a lifted attack", 12.0, -12.0),
+        ("a lifted sustain", -12.0, 12.0),
+    ] {
+        assert_resumes_as_rested(
+            what,
+            shaper::<f64>(ChannelCount::MONO, attack, sustain),
+            shaper::<f64>(ChannelCount::MONO, attack, sustain),
+            [&loud, &loud, &loud],
+            (Db::new(-100.0), Rested::Unheard),
+            TransientShaper::tail,
+            |s, input, _| {
+                render(ChannelCount::MONO, input, usize::MAX, |_, b| {
+                    still(s, b).unwrap();
+                })
+            },
+        );
     }
 }
