@@ -208,6 +208,13 @@ impl CompressorCurve {
         }
     }
 
+    /// The level under which the curve asks nothing, the lower edge of its knee; `None` when it
+    /// asks nothing of a key at full scale either.
+    pub(crate) fn acts_over(&self) -> Option<Db> {
+        let (threshold, knee) = (self.threshold.get(), self.knee.get());
+        (self.gain_change(0.0f64, threshold) != 0.0).then(|| Db::new(threshold - 0.5 * knee))
+    }
+
     /// The gain reduction at the input level `input`: how many dB under `input` the output is, 0
     /// or more.
     #[must_use]

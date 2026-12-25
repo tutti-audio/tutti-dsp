@@ -7,6 +7,7 @@ use tutti_units::{Ballistics, CompressionRatio, Hz, SampleRate, Seconds};
 
 use super::*;
 use crate::Follower;
+use crate::KeyFilter;
 use crate::testing::{CUTS, amplitude, decibels, followed, linear, octaves, render};
 
 const RATE: SampleRate = SampleRate::HZ_48000;
@@ -1227,4 +1228,73 @@ fn a_split_signal_is_checked_and_marks_the_tail() {
     m.process(MultibandSignals { splits, bands }, &mut block)
         .unwrap();
     assert_eq!(m.tail(TAIL_FLOOR), figure);
+}
+
+/// One band under a threshold below the floor the sum of the bands needs, over a split at 30 Hz
+/// whose ring is long beside a 1 ms release, at -60 dB.
+fn low_threshold(key_filter: KeyFilter) -> Multiband<f64> {
+    let d = design(&[30.0]);
+    let mut m = Multiband::new(ChannelCount::MONO, d, RAMP, Samples::new(16)).unwrap();
+    let mut controls = MultibandControls::new(d);
+    controls.bands[0] = band(-140.0, 20.0);
+    controls.bands[0].compressor.times =
+        Ballistics::new(Seconds::ZERO, Seconds::new(0.001)).unwrap();
+    controls.bands[0].compressor.key_filter = key_filter;
+    m.retarget(&controls).unwrap();
+    m.jump_to_target();
+    m
+}
+
+/// The reduction of band 0 at each frame of `frames` of silence after a burst of a full-scale
+/// tone, in dB.
+fn reduction_after_a_burst(m: &mut Multiband<f64>, frames: usize) -> Vec<f64> {
+    let tone: Vec<f64> = (0..9_600)
+        .map(|n| (TAU * 20.0 * n as f64 / 48_000.0).sin())
+        .collect();
+    render(ChannelCount::MONO, &tone, usize::MAX, |_, b| {
+        still(m, b).unwrap();
+    });
+    m.take_deepest();
+    let mut reduction = Vec::new();
+    render(ChannelCount::MONO, &vec![0.0; frames], 1, |_, b| {
+        still(m, b).unwrap();
+        reduction.push(m.take_deepest().band(0).unwrap().get());
+    });
+    reduction
+}
+
+/// A band's gain is at rest past the tail under a threshold the crossover's ring is still over when
+/// the sum of the bands is down: the crossover is followed until its ring is under the knee.
+#[test]
+fn the_tail_covers_a_band_whose_threshold_is_under_the_floor() {
+    let floor = Db::new(-60.0);
+    let mut m = low_threshold(KeyFilter::Off);
+    let tail = m.tail(floor).samples().expect("a finite tail").get();
+    let reduction = reduction_after_a_burst(&mut m, tail + 24_000);
+    // The curve cuts at most 133 dB of a key at full scale under this threshold.
+    let bound = 133.0 * followed(floor, 133.0, 0.0).to_amplitude().get();
+    let measured = reduction
+        .iter()
+        .rposition(|&r| r > bound)
+        .map_or(0, |n| n + 1);
+    assert!(measured <= tail, "{measured} > {tail}");
+}
+
+/// With a key filter on a band that can act there is no proven figure: the filter may lift the
+/// ring of the crossover by its gain, which nothing states. A band at a ratio of 1 does not act and
+/// has one.
+#[test]
+fn a_band_with_a_filtered_key_has_no_proven_tail() {
+    let floor = Db::new(-60.0);
+    let filter = KeyFilter::high_pass(Hz::new(10.0));
+    let m = low_threshold(filter);
+    assert_eq!(m.tail(floor), Tail::Unknown);
+
+    let d = design(&[30.0]);
+    let mut controls = MultibandControls::new(d);
+    controls.bands[0].compressor.key_filter = filter;
+    assert_ne!(m.tail_at(&controls, floor), Tail::Unknown);
+    controls.bands[0] = band(-140.0, 20.0);
+    controls.bands[0].compressor.key_filter = filter;
+    assert_eq!(m.tail_at(&controls, floor), Tail::Unknown);
 }

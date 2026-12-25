@@ -16,6 +16,30 @@ use crate::common::{CHUNK, MAX_MAKEUP, clamp_db, ramp_tail};
 use crate::curve::CompressorCurve;
 use crate::dynamics::{Dynamics, DynamicsControls, DynamicsSignals};
 use crate::error::ControlsError;
+use crate::key_filter::KeyFilter;
+
+/// The level each band's ring must be under for every band's curve to ask nothing of it, from each
+/// band's curve and whether its key is filtered: 0 dB when no band acts, and never under
+/// [`Db::FLOOR`], under which a level reads as silence. `None` when a band that acts has a filtered
+/// key, whose level the ring does not bound.
+fn quiet_level<'a>(bands: impl Iterator<Item = (&'a CompressorCurve, bool)>) -> Option<Db> {
+    let mut quiet = Db::UNITY;
+    for (curve, filtered) in bands {
+        let Some(over) = curve.acts_over() else {
+            continue;
+        };
+        if filtered {
+            return None;
+        }
+        quiet = lower(quiet, Db::new(over.get().max(Db::FLOOR.get())));
+    }
+    Some(quiet)
+}
+
+/// The lower of two levels.
+fn lower(a: Db, b: Db) -> Db {
+    Db::new(a.get().min(b.get()))
+}
 
 /// The controls of one band of a [`Multiband`].
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -401,7 +425,8 @@ impl<F: Float> Multiband<F> {
     }
 
     /// How long after the signal goes silent the multiband keeps moving, to `floor`: the longest
-    /// ring-out of the crossover's bands (to the [floor of a band](#the-floor-of-a-band)), then the
+    /// ring-out of the crossover's bands (to the [floor of a band](#the-floor-of-a-band), or to
+    /// under the [knee](#the-gains) of the lowest threshold), then the
     /// bands' gains coming to rest, the
     /// longest of the compressors' tails ([`Dynamics::tail`]) and of the bypass and solo ramps while
     /// one is moving. A band's key is the band's signal, so its gain starts to ease only when the
@@ -419,6 +444,15 @@ impl<F: Float> Multiband<F> {
     /// inequality `|sum w_b y_b| <= floor`, however the gains move. The sum at fixed equal gains
     /// is an all-pass and dies sooner, but the gains need be neither.
     ///
+    /// # The gains
+    ///
+    /// A band's gain starts to ease for good once its key, the band, is under the level its curve
+    /// asks nothing below, the lower edge of the knee. So the crossover is followed to that level
+    /// where it is under the floor of a band (no lower than [`Db::FLOOR`], under which a level reads
+    /// as silence), for every band's ring is then under every curve. A key filter may lift the ring
+    /// of a band by its gain, which nothing states, so with a filter on the key of a band whose
+    /// curve acts the answer is [`Tail::Unknown`].
+    ///
     /// While the splits are moving the answer is [`Tail::Unknown`], as [`Crossover::tail`] says, and
     /// so it is after a call in which an offset moved a split or a band's control
     /// ([`MultibandSignals`]), until a call of offsets of zero or a [`reset`](Self::reset).
@@ -432,6 +466,13 @@ impl<F: Float> Multiband<F> {
         if self.split_modulated {
             return Tail::Unknown;
         }
+        let keys = self
+            .compressors
+            .iter()
+            .map(|c| (c.curve(), c.is_key_filtered()));
+        let Some(quiet) = quiet_level(keys) else {
+            return Tail::Unknown;
+        };
         let gains = self
             .compressors
             .iter()
@@ -442,7 +483,7 @@ impl<F: Float> Multiband<F> {
             .iter()
             .fold(0.0f64, |most, c| most.max(c.highest_makeup()));
         self.crossover
-            .tail(self.band_floor(floor, makeup))
+            .tail(lower(self.band_floor(floor, makeup), quiet))
             .then(gains.max(self.ramps(moving)))
     }
 
@@ -484,6 +525,13 @@ impl<F: Float> Multiband<F> {
             return Tail::Unknown;
         }
         let bands = &controls.bands[..self.bands.min(controls.bands.len())];
+        let keys = bands.iter().map(|b| {
+            let filtered = b.compressor.key_filter != KeyFilter::Off;
+            (&b.compressor.curve, filtered)
+        });
+        let Some(quiet) = quiet_level(keys) else {
+            return Tail::Unknown;
+        };
         let any_solo = bands.iter().any(|b| b.solo);
         let mut gains = Tail::None;
         let mut moving = false;
@@ -498,7 +546,10 @@ impl<F: Float> Multiband<F> {
                 || self.audible[b].target() != flag(!any_solo || settings.solo);
         }
         self.crossover
-            .tail_at(&controls.crossover, self.band_floor(floor, makeup))
+            .tail_at(
+                &controls.crossover,
+                lower(self.band_floor(floor, makeup), quiet),
+            )
             .then(gains.max(self.ramps(moving)))
     }
 

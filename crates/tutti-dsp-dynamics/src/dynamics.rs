@@ -562,6 +562,16 @@ impl<F: Float, C: GainCurve> Dynamics<F, C> {
         key.then(follow).max(ramp.map_or(Tail::None, ramp_tail))
     }
 
+    /// The curve in force.
+    pub(crate) fn curve(&self) -> &C {
+        &self.design.curve
+    }
+
+    /// Whether the level is measured through a key filter.
+    pub(crate) fn is_key_filtered(&self) -> bool {
+        self.key.is_on()
+    }
+
     /// The most makeup the output can have from now on, in dB: the ramp's value or its target,
     /// whichever is higher.
     pub(crate) fn highest_makeup(&self) -> f64 {
