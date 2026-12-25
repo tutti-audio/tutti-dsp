@@ -378,16 +378,18 @@ impl Circulant {
         if v.len() != n {
             return;
         }
+        // `v` twice over, so `v[(i + k) mod n]` for every `i` is one run of it.
+        let mut twice = [F::ZERO; 2 * MAX_LINES];
+        twice[..n].copy_from_slice(v);
+        twice[n..2 * n].copy_from_slice(v);
+        // One entry of the row at a time over every output: each output adds its terms in the
+        // order of `k`, and none waits on another's sum.
         let mut out = [F::ZERO; MAX_LINES];
-        for (i, y) in out[..n].iter_mut().enumerate() {
-            let (head, tail) = v.split_at(i);
-            // `v[i..]` meets `c[0..n - i]` and the wrapped `v[..i]` meets `c[n - i..]`.
-            let (near, far) = self.row.split_at(n - i);
-            *y = tail
-                .iter()
-                .zip(near)
-                .chain(head.iter().zip(far))
-                .fold(F::ZERO, |s, (&x, &c)| s + F::from_design(c) * x);
+        for (k, &c) in self.row.iter().enumerate() {
+            let c = F::from_design(c);
+            for (y, &x) in out[..n].iter_mut().zip(&twice[k..k + n]) {
+                *y += c * x;
+            }
         }
         v.copy_from_slice(&out[..n]);
     }
@@ -421,6 +423,8 @@ impl Circulant {
 pub struct Dense {
     order: usize,
     entries: Box<[f64]>,
+    /// The entries column by column, for [`apply`](Self::apply).
+    columns: Box<[f64]>,
 }
 
 impl Dense {
@@ -450,6 +454,9 @@ impl Dense {
         Ok(Self {
             order,
             entries: entries.into(),
+            columns: (0..order * order)
+                .map(|i| entries[i % order * order + i / order])
+                .collect(),
         })
     }
 
@@ -471,11 +478,12 @@ impl Dense {
             return;
         }
         let mut out = [F::ZERO; MAX_LINES];
-        for (y, row) in out[..n].iter_mut().zip(self.entries.chunks_exact(n)) {
-            *y = row
-                .iter()
-                .zip(v.iter())
-                .fold(F::ZERO, |s, (&a, &x)| s + F::from_design(a) * x);
+        // One input at a time over every output, down a column of the matrix: each output adds
+        // its terms in the order of the inputs, and none waits on another's sum.
+        for (&x, column) in v.iter().zip(self.columns.chunks_exact(n)) {
+            for (y, &a) in out[..n].iter_mut().zip(column) {
+                *y += F::from_design(a) * x;
+            }
         }
         v.copy_from_slice(&out[..n]);
     }
