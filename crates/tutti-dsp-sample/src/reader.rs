@@ -238,6 +238,51 @@ pub struct SampleReader {
     key: Key,
 }
 
+/// The taps a sinc's weights are kept for at a time: a half-width of 8 up to a rate of 16. A wider
+/// read works them out a span at a time.
+const TAPS: usize = 256;
+
+/// The weights of a sinc read, kept from one channel of a frame to the next and to every frame
+/// after it that reads the same fraction at the same rate.
+struct Weights<F> {
+    /// The fraction, the rate's bits and the first tap the weights are of.
+    of: Option<(u64, u64, i64)>,
+    weights: [F; TAPS],
+}
+
+impl<F: Float> Weights<F> {
+    fn new() -> Self {
+        Self {
+            of: None,
+            weights: [F::ZERO; TAPS],
+        }
+    }
+
+    /// The weights of the `len` taps from `first` for a read `fraction` counts past a frame at
+    /// `rate`.
+    #[inline]
+    fn span(
+        &mut self,
+        band: &BandLimit<F>,
+        fraction: u64,
+        rate: f64,
+        first: i64,
+        len: usize,
+    ) -> &[F] {
+        let of = Some((fraction, rate.to_bits(), first));
+        if self.of != of {
+            self.of = of;
+            let offset = fraction as f64 / FRAME as f64;
+            let scale = band.scale(rate);
+            for (k, weight) in (first..).zip(&mut self.weights[..len]) {
+                let distance = <f64 as Real>::abs(k as f64 - offset);
+                *weight = band.weight(distance * scale);
+            }
+        }
+        &self.weights[..len]
+    }
+}
+
 /// The frames of one channel as an interpolation reaches them: `map` takes a path frame to the
 /// frame of the path that sounds there, and `stored` reads a frame of the sample.
 struct Taps<'a, G, M> {
@@ -267,6 +312,7 @@ impl<F: Float, G: Fn(usize) -> F, M: Fn(i64) -> i64> Taps<'_, G, M> {
         frame: i64,
         fraction: u64,
         rate: f64,
+        weights: &mut Weights<F>,
     ) -> F {
         let t = F::from_fraction_bits(fraction << ReadPosition::FRACTION_BITS);
         match interpolation {
@@ -287,9 +333,14 @@ impl<F: Float, G: Fn(usize) -> F, M: Fn(i64) -> i64> Taps<'_, G, M> {
                 let first = <f64 as Real>::ceil(offset - reach) as i64;
                 let last = <f64 as Real>::floor(offset + reach) as i64;
                 let mut sum = F::ZERO;
-                for k in first..=last {
-                    let distance = <f64 as Real>::abs(k as f64 - offset);
-                    sum += band.weight(distance * scale) * self.at(frame + k);
+                let mut from = first;
+                while from <= last {
+                    let len = ((last - from + 1) as usize).min(TAPS);
+                    let span = weights.span(band, fraction, rate, from, len);
+                    for (k, &weight) in (from..).zip(span) {
+                        sum += weight * self.at(frame + k);
+                    }
+                    from += len as i64;
                 }
                 sum * F::from_design(scale)
             }
@@ -483,6 +534,7 @@ impl SampleReader {
         modulation.check(frames)?;
         let still = modulation.is_zero(frames);
 
+        let mut weights = Weights::new();
         let mut played = 0;
         let mut saturated = 0;
         while played < frames.get() && !self.is_ended() {
@@ -495,7 +547,8 @@ impl SampleReader {
             for c in 0..sample.channels().count() {
                 let plane = sample.plane(c);
                 let stored = |i: usize| plane[i].convert_to();
-                out.plane_mut(c)[played] = self.frame(&stored, interpolation, at.get());
+                out.plane_mut(c)[played] =
+                    self.frame(&stored, interpolation, at.get(), &mut weights);
             }
             self.advance(at);
             played += 1;
@@ -530,6 +583,7 @@ impl SampleReader {
         stored: &impl Fn(usize) -> F,
         interpolation: Interpolation<'_, F>,
         rate: f64,
+        weights: &mut Weights<F>,
     ) -> F {
         let whole = (self.position >> ReadPosition::FRACTION_BITS) as i64;
         let fraction = self.position % FRAME;
@@ -541,7 +595,7 @@ impl SampleReader {
                 reverse,
                 map: |n| n,
             };
-            return taps.interpolate(interpolation, whole, fraction, rate);
+            return taps.interpolate(interpolation, whole, fraction, rate, weights);
         };
         // What played before a pass's first frame, once round, is the pass before. Before a
         // crossfaded one it is the lead-in, which the sample has there.
@@ -559,7 +613,7 @@ impl SampleReader {
                 _ => n,
             },
         };
-        let value = taps.interpolate(interpolation, whole, fraction, rate);
+        let value = taps.interpolate(interpolation, whole, fraction, rate, weights);
 
         let Some(fade) = looped.crossfade.filter(|_| exit.is_none()) else {
             return value;
@@ -583,7 +637,7 @@ impl SampleReader {
                 }
             },
         };
-        out * value + incoming * lead_in.interpolate(interpolation, whole, fraction, rate)
+        out * value + incoming * lead_in.interpolate(interpolation, whole, fraction, rate, weights)
     }
 
     fn advance(&mut self, rate: ReadRate) {

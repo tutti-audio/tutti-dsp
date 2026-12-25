@@ -115,11 +115,14 @@ impl<F: Real> BandLimit<F> {
             return F::ZERO;
         }
         let at = offset * PHASES as f64;
-        let k = at as usize;
+        // `at` is under 2^21 (a half-width of 4096), so a signed count holds it, and converts to and
+        // from a float in one instruction where an unsigned one does not.
+        let k = at as i32;
+        let index = k as usize;
         lerp(
-            self.table[k],
-            self.table[k + 1],
-            F::from_design(at - k as f64),
+            self.table[index],
+            self.table[index + 1],
+            F::from_design(at - f64::from(k)),
         )
     }
 }

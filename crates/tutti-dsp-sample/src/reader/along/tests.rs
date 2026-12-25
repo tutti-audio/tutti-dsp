@@ -2,7 +2,7 @@ use core::cell::Cell;
 use core::f64::consts::TAU;
 use core::num::{NonZeroU32, NonZeroUsize};
 
-use tutti_buffers::{ChannelCount, Planes};
+use tutti_buffers::{ChannelCount, Planes, Sample};
 use tutti_dsp_interpolation::{FadeLaw, WindowedSinc};
 use tutti_dsp_window::CosineWindow;
 
@@ -602,4 +602,250 @@ fn a_refused_read_writes_nothing() {
     );
     assert_eq!(out, [7.0; 4]);
     assert!(missing.iter().all(|&m| m));
+}
+
+/// Frames in pages of `PAGE`, each its own allocation, so no read can run from one into the next.
+struct Pages<F> {
+    pages: Vec<Vec<Box<[F]>>>,
+}
+
+const PAGE: usize = 7;
+
+impl<F: Sample> Pages<F> {
+    fn new(channels: &[Vec<F>]) -> Self {
+        let pages = channels
+            .iter()
+            .map(|c| c.chunks(PAGE).map(Box::from).collect())
+            .collect();
+        Self { pages }
+    }
+}
+
+impl<F: Sample> FrameAccess for Pages<F> {
+    type Sample = F;
+
+    fn frames(&self) -> Samples {
+        Samples::new(self.pages[0].iter().map(|page| page.len()).sum())
+    }
+
+    fn channels(&self) -> ChannelCount {
+        ChannelCount::clamped(self.pages.len())
+    }
+
+    fn get(&self, channel: usize, frame: usize) -> Option<F> {
+        Some(self.pages[channel][frame / PAGE][frame % PAGE])
+    }
+}
+
+/// The frames of `positions` read in blocks of `block`, one plane for each channel.
+fn blocks<F, A>(
+    reader: &SampleReader,
+    sample: &A,
+    band: &BandLimit<F>,
+    positions: &[PlaybackPosition],
+    block: usize,
+) -> Vec<Vec<F>>
+where
+    F: Float + SamplePoint<F>,
+    A: FrameAccess<Sample = F>,
+{
+    let channels = sample.channels();
+    let mut planes = vec![Vec::new(); channels.count()];
+    let frames = positions.len() - 1;
+    for from in (0..frames).step_by(block) {
+        let len = block.min(frames - from);
+        let mut out = vec![F::from_design(f64::NAN); len * channels.count()];
+        let mut missing = vec![true; len];
+        let mut view = PlanesMut::new(&mut out, channels).unwrap();
+        reader
+            .read_along(
+                sample,
+                Interpolation::Sinc(band),
+                &positions[from..=from + len],
+                &mut view,
+                &mut missing,
+            )
+            .unwrap();
+        assert_eq!(missing, vec![false; len]);
+        for (plane, chunk) in planes.iter_mut().zip(out.chunks(len)) {
+            plane.extend_from_slice(chunk);
+        }
+    }
+    planes
+}
+
+/// The sinc's sum written out tap by tap, in the order of the frames, and the most another order
+/// of the same terms may differ from it by.
+fn written_out<F: Float>(
+    band: &BandLimit<F>,
+    u: impl Fn(i64) -> F,
+    position: f64,
+    step: f64,
+) -> (F, f64) {
+    let frame = position.floor();
+    let offset = position - frame;
+    let scale = band.scale(step);
+    let reach = band.half_width() / scale;
+    let (first, last) = (
+        (offset - reach).ceil() as i64,
+        (offset + reach).floor() as i64,
+    );
+    let (mut sum, mut size) = (F::ZERO, 0.0);
+    for k in first..=last {
+        let term = band.weight((k as f64 - offset).abs() * scale) * u(frame as i64 + k);
+        sum += term;
+        size += term.to_f64().abs();
+    }
+    // Two orders of `n` terms differ by at most `2 n eps` of the sum of their sizes (Higham,
+    // *Accuracy and Stability of Numerical Algorithms*, section 4.2).
+    let bound = 2.0 * (last - first + 3) as f64 * F::EPSILON.to_f64() * size * scale;
+    (sum * F::from_design(scale), bound)
+}
+
+/// Steps of every kind a clip takes, whole and fractional, steady and changing each frame, from
+/// before the sample to past its end.
+fn walk(frames: usize) -> Vec<(f64, f64)> {
+    let mut at = -20.0;
+    let mut path = Vec::new();
+    for n in 0.. {
+        let step = match (n / 16) % 8 {
+            0 => 1.0,
+            1 => 2.0,
+            2 => 1.01,
+            3 => 8.0,
+            4 => 0.25,
+            5 => 30.0,
+            // A whole step leaves the fraction, and the step after it has another rate.
+            6 => [1.0, 1.01][n % 2],
+            _ => 0.5 + (n % 16) as f64 * 0.37,
+        };
+        if at > frames as f64 + 20.0 {
+            break;
+        }
+        path.push((at, step));
+        at += step;
+        // Sixteen whole positions, then sixteen a fraction off.
+        if n % 16 == 15 {
+            at = at.floor() + [0.0, 0.3][(n / 16) % 2];
+        }
+    }
+    path
+}
+
+fn noise<F: Float>(seed: u64, frames: usize) -> Vec<F> {
+    let mut state = seed;
+    (0..frames)
+        .map(|_| {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1);
+            F::from_design((state >> 11) as f64 / (1u64 << 52) as f64 - 1.0)
+        })
+        .collect()
+}
+
+/// A sinc read is its sum written out, to the rounding of adding the terms in another order, and
+/// bit for bit whatever the block, the width and whether the frames are in one piece or pages.
+#[test]
+fn a_sinc_read_is_its_written_out_sum() {
+    fn check<F: Float + SamplePoint<F>>() {
+        const LEN: usize = 1_500;
+        let data: Vec<Vec<F>> = vec![noise(1, LEN), noise(2, LEN)];
+        let flat: Vec<F> = data.concat();
+        let planes = Planes::new(&flat, ChannelCount::STEREO).unwrap();
+        let pages = Pages::new(&data);
+        let kernel = WindowedSinc::new(1.0, 8.0, CosineWindow::BLACKMAN_HARRIS).unwrap();
+        // 40 is past the 256 taps the weights are kept for.
+        for max_rate in [4.0, 40.0] {
+            let band = BandLimit::<F>::new(&kernel, ReadRate::new(max_rate).unwrap()).unwrap();
+            let reader = SampleReader::new(SampleLayout::new(Samples::new(LEN)).unwrap());
+            let path = walk(LEN);
+            let mut positions: Vec<_> = path.iter().map(|&(at, _)| counts(at)).collect();
+            let &(at, step) = path.last().unwrap();
+            positions.push(counts(at + step));
+            let whole = blocks(&reader, &planes, &band, &positions, path.len());
+            for (c, (plane, data)) in whole.iter().zip(&data).enumerate() {
+                let u = |k: i64| usize::try_from(k).ok().and_then(|k| data.get(k).copied());
+                for (n, &y) in plane.iter().enumerate() {
+                    let at = positions[n].get() as f64 / ReadPosition::COUNTS_PER_FRAME;
+                    let next = positions[n + 1].get() as f64 / ReadPosition::COUNTS_PER_FRAME;
+                    if at < 0.0 || at >= LEN as f64 {
+                        assert_eq!(y, F::ZERO, "channel {c} at {at}");
+                        continue;
+                    }
+                    let u = |k| u(k).unwrap_or(F::ZERO);
+                    let (want, bound) = written_out(&band, u, at, next - at);
+                    let off = (y.to_f64() - want.to_f64()).abs();
+                    assert!(
+                        off <= bound,
+                        "channel {c} at {at}: off by {off}, over {bound}"
+                    );
+                }
+            }
+            for block in [1, 3, 64] {
+                assert_eq!(blocks(&reader, &planes, &band, &positions, block), whole);
+            }
+            assert_eq!(blocks(&reader, &pages, &band, &positions, 64), whole);
+            for (c, plane) in whole.iter().enumerate() {
+                let mono = Planes::mono(&data[c]);
+                assert_eq!(&blocks(&reader, &mono, &band, &positions, 64)[0], plane);
+            }
+        }
+    }
+    check::<f32>();
+    check::<f64>();
+}
+
+/// A looped sinc read is its sum written out over the sequence that plays, for every loop type,
+/// direction and count.
+#[test]
+fn a_looped_sinc_read_is_its_written_out_sum() {
+    let data: Vec<Vec<f64>> = vec![noise(3, FRAMES), noise(4, FRAMES)];
+    let flat = data.concat();
+    let planes = Planes::new(&flat, ChannelCount::STEREO).unwrap();
+    let pages = Pages::new(&data);
+    // A reach of 8 frames at most, under the loop's length.
+    let kernel = WindowedSinc::new(1.0, 4.0, CosineWindow::BLACKMAN_HARRIS).unwrap();
+    let band = BandLimit::<f64>::new(&kernel, ReadRate::new(2.0).unwrap()).unwrap();
+    let types = [LoopType::Forward, LoopType::Alternating, LoopType::Backward];
+    let loops = types
+        .into_iter()
+        .flat_map(|t| [Some((t, None)), Some((t, Some(2)))])
+        .chain([None]);
+    for loop_ in loops {
+        for direction in [Direction::Forward, Direction::Reverse] {
+            let mode = loop_.map_or(LoopMode::NoLoop, |(loop_type, repeats)| {
+                LoopMode::Continuous(looped(loop_type, repeats))
+            });
+            let reader = SampleReader::new(layout(mode, direction));
+            for (from, step) in [(0.0, 1.0), (0.3, 1.01), (0.0, 2.0), (0.7, 0.3125)] {
+                let positions = path(from, step, (100.0 / step) as usize);
+                let got = blocks(&reader, &planes, &band, &positions, 64);
+                assert_eq!(blocks(&reader, &pages, &band, &positions, 5), got);
+                for (c, plane) in got.iter().enumerate() {
+                    let u = |k| {
+                        let stored = sequence(direction, loop_, k);
+                        if stored == 0.0 {
+                            0.0
+                        } else {
+                            data[c][stored as usize - 1]
+                        }
+                    };
+                    for (n, &y) in plane.iter().enumerate() {
+                        let at = positions[n].get() as f64 / ReadPosition::COUNTS_PER_FRAME;
+                        let next = positions[n + 1].get() as f64 / ReadPosition::COUNTS_PER_FRAME;
+                        let (mut want, bound) = written_out(&band, u, at, next - at);
+                        if silent_from(loop_).is_some_and(|end| at >= end as f64) {
+                            want = 0.0;
+                        }
+                        let off = (y - want).abs();
+                        assert!(
+                            off <= bound,
+                            "{loop_:?} {direction:?} channel {c} at {at} by {step}: {y}, not {want}"
+                        );
+                    }
+                }
+            }
+        }
+    }
 }

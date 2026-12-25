@@ -3,7 +3,7 @@ use core::cell::Cell;
 use tutti_buffers::{BlockMismatch, Float, PlanesMut, Sample};
 use tutti_units::{ReadPosition, Samples};
 
-use super::{Interpolation, ReadError, SamplePoint, SampleReader};
+use super::{Interpolation, ReadError, SamplePoint, SampleReader, Weights};
 use crate::FrameAccess;
 
 /// A signed playback position: frames from the sample's first frame in the direction of play, in
@@ -134,6 +134,7 @@ impl SampleReader {
 
         let channels = sample.channels().count();
         let mut probe = self.clone();
+        let mut weights = Weights::new();
         let mut lost = 0;
         for (n, pair) in positions.windows(2).enumerate() {
             let (at, next) = (pair[0].get(), pair[1].get());
@@ -153,7 +154,7 @@ impl SampleReader {
                             F::ZERO
                         }
                     };
-                    out.plane_mut(c)[n] = probe.frame(&stored, interpolation, step);
+                    out.plane_mut(c)[n] = probe.frame(&stored, interpolation, step, &mut weights);
                 }
             }
             if !sounds || absent.get() {
