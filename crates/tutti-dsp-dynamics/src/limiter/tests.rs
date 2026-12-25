@@ -234,43 +234,37 @@ fn transients() -> [(&'static str, Vec<f64>); 5] {
     ]
 }
 
-/// The gain never moves by more than the deepest fall over the ramp's length in one frame: `D + 1`
-/// for a sample-peak limiter of a delay of `D` frames, and `D - ceil(up_delay)` for a true-peak one,
-/// whose detector is that much late. A sliding minimum alone takes the fall in one step.
+/// The gain never moves by more than the deepest fall over the ramp's `L + 1` frames in one frame,
+/// for a lookahead of `L` frames, sample peak and true peak alike, at 5 ms and at the shortest
+/// lookahead, one frame. A sliding minimum alone takes the fall in one step.
 #[test]
 fn the_gain_falls_along_a_ramp() {
-    let up_delay = Oversampling::new(OversamplingFactor::X4)
-        .plan(RATE)
-        .unwrap()
-        .up_delay()
-        .get()
-        .ceil() as usize;
-    for true_peak in [false, true] {
+    for (true_peak, ahead, frames) in [
+        (false, 0.005, 240),
+        (false, 1e-9, 1),
+        (true, 0.005, 240),
+        (true, 1e-9, 1),
+    ] {
         for (name, input) in transients() {
             let mut l = if true_peak {
-                Limiter::<f64>::true_peak(ChannelCount::MONO, RATE, lookahead(0.005)).unwrap()
+                Limiter::<f64>::true_peak(ChannelCount::MONO, RATE, lookahead(ahead)).unwrap()
             } else {
-                Limiter::<f64>::new(ChannelCount::MONO, RATE, lookahead(0.005))
+                Limiter::<f64>::new(ChannelCount::MONO, RATE, lookahead(ahead))
             };
             l.retarget(&controls(0.0, 0.0, 0.002)).unwrap();
             let delay = l.latency().get().get();
-            let length = if true_peak {
-                delay - up_delay
-            } else {
-                delay + 1
-            };
             let out = run(&mut l, ChannelCount::MONO, &input);
             let gains: Vec<f64> = (0..input.len() - delay)
                 .map(|n| out[n + delay] / input[n])
                 .collect();
             let least = gains.iter().fold(1.0f64, |m, &g| m.min(g));
             assert!(least < 0.3, "{name}: the signal is limited: {least}");
-            let bound = (1.0 - least) / length as f64 + 1e-12;
+            let bound = (1.0 - least) / (frames + 1) as f64 + 1e-12;
             for (n, pair) in gains.windows(2).enumerate() {
                 let step = (pair[1] - pair[0]).abs();
                 assert!(
                     step <= bound,
-                    "{name}, true peak {true_peak}, frame {n}: {step} over {bound}"
+                    "{name}, true peak {true_peak}, {frames} frames, frame {n}: {step} over {bound}"
                 );
             }
         }
@@ -502,7 +496,7 @@ fn a_true_peak_limiter_holds_the_reconstructed_peak_of_loud_material() {
     for release in [0.001, 0.01, 0.1] {
         let mut l = Limiter::<f64>::true_peak(ChannelCount::MONO, RATE, lookahead(0.0001)).unwrap();
         l.retarget(&controls(-12.0, -3.0, release)).unwrap();
-        // The 100 us request is under what the oversampler needs: the latency is longer.
+        // The latency is the 100 us and the detector's delay.
         assert!(l.latency().get().get() > 5);
         let out = run(&mut l, ChannelCount::MONO, &loud(8_000));
         let top = true_peak(&out[1_000..7_000], 64);
@@ -518,7 +512,7 @@ fn a_true_peak_limiter_holds_the_reconstructed_peak_of_loud_material() {
 fn the_true_peak_of_noise_is_within_the_margin() {
     let margin = Limiter::<f64>::TRUE_PEAK_MARGIN.get();
     let ceiling = -1.0;
-    let mut l = Limiter::<f64>::true_peak(ChannelCount::MONO, RATE, lookahead(0.0001)).unwrap();
+    let mut l = Limiter::<f64>::true_peak(ChannelCount::MONO, RATE, lookahead(1e-9)).unwrap();
     l.retarget(&controls(ceiling, ceiling, 0.001)).unwrap();
     let mut meter = TruePeakMeter::<f64>::new(ChannelCount::MONO);
     let input: Vec<f64> = noise(100_000, 3).iter().map(|&v| 4.0 * v).collect();
@@ -532,11 +526,11 @@ fn the_true_peak_of_noise_is_within_the_margin() {
     );
 }
 
-/// The documented rule: the lookahead of a true-peak limiter is at least the oversampler's
-/// `up_delay` plus one frame, and what is asked for when that is more. The oversampler's own plan
-/// states the delay.
+/// The latency of a true-peak limiter is its lookahead and how late its detector reads a peak,
+/// `ceil(up_delay) + 1` frames, the oversampler's own plan stating the delay. A sample-peak limiter's
+/// is its lookahead.
 #[test]
-fn the_true_peak_lookahead_is_the_up_delay_plus_one_frame() {
+fn a_true_peak_limiter_adds_the_detector_delay_to_the_lookahead() {
     for rate in [
         SampleRate::HZ_44100,
         SampleRate::HZ_48000,
@@ -547,20 +541,19 @@ fn the_true_peak_lookahead_is_the_up_delay_plus_one_frame() {
             .unwrap()
             .up_delay()
             .get();
-        let least = up_delay.ceil() as usize + 1;
+        let late = up_delay.ceil() as usize + 1;
         assert!(
-            least > 10,
-            "the oversampler delays by tens of frames: {least}"
+            late > 10,
+            "the oversampler delays by tens of frames: {late}"
         );
-        let short = Limiter::<f32>::true_peak(ChannelCount::MONO, rate, lookahead(0.0001)).unwrap();
-        assert_eq!(short.latency().get().get(), least, "{rate:?}");
-        // A lookahead past what the oversampler needs is what is asked for, whole frames.
-        let long = Limiter::<f32>::true_peak(ChannelCount::MONO, rate, lookahead(0.01)).unwrap();
-        assert_eq!(
-            long.latency().get().get(),
-            (0.01 * rate.get()).ceil() as usize
-        );
-        assert!(long.latency().get().get() >= least);
+        for seconds in [1e-9, 0.01] {
+            let asked = ((seconds * rate.get()).ceil() as usize).max(1);
+            let plain = Limiter::<f32>::new(ChannelCount::MONO, rate, lookahead(seconds));
+            assert_eq!(plain.latency().get().get(), asked, "{rate:?}");
+            let exact =
+                Limiter::<f32>::true_peak(ChannelCount::MONO, rate, lookahead(seconds)).unwrap();
+            assert_eq!(exact.latency().get().get(), asked + late, "{rate:?}");
+        }
     }
 }
 

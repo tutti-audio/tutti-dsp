@@ -19,10 +19,8 @@ use crate::sliding_min::SlidingMinimum;
 
 /// How far a [`Limiter`] looks ahead: above 0 and at most one second.
 ///
-/// The limiter delays its signal by the lookahead and starts turning the gain down that far ahead
-/// of a peak, so the attack is a linear ramp over the lookahead and not a click (a
-/// [`true_peak`](Limiter::true_peak) limiter's ramp is shorter by its detector's delay).
-/// [`new`](Self::new) refuses anything else and never clamps.
+/// The limiter starts turning the gain down this far ahead of a peak, so the attack is a linear ramp
+/// over the lookahead and not a click. [`new`](Self::new) refuses anything else and never clamps.
 ///
 /// # Examples
 ///
@@ -160,38 +158,38 @@ struct TruePeak<F: Float> {
 /// A lookahead peak limiter of any width: one gain from the loudest channel's peak, applied to every
 /// channel, that holds the output under the ceiling.
 ///
-/// The signal is delayed by the lookahead, `D` frames. The peak of each frame becomes a target gain
-/// by the limiter's curve ([`LimiterCurve`]), and three stages turn the targets into the gain:
+/// The peak of each frame becomes a target gain by the limiter's curve ([`LimiterCurve`]). With a
+/// lookahead of `L` frames and a detector that reads a frame's peaks up to `b` frames after it, the
+/// signal is delayed by `D = L + b` frames, and three stages turn the targets into the gain. A
+/// sample-peak limiter reads a peak at its own frame, so `b` is 0 and `D` is `L`:
 ///
 /// 1. an envelope that falls to a lower target at once and recovers by a one-pole release;
-/// 2. the **minimum** of the envelope over the last `D + 1` frames (a sliding minimum);
-/// 3. the **mean** of those minima over the last `D + 1` frames (a moving average), never above the
-///    envelope of the frame that is playing.
+/// 2. the **minimum** of the envelope over the last `D + 1 - a` frames (a sliding minimum), `a` the
+///    first frame after its own at which the detector reads a peak (0 for a sample peak);
+/// 3. the **mean** of those minima over the last `L + 1` frames (a moving average), never above the
+///    envelope of `L` frames before.
 ///
-/// Every minimum the mean reads when a peak plays still has the peak in its window, so the gain is at
-/// or under the peak's target there. It starts down `D` frames before and falls by the same step each
-/// frame, a `D + 1`th of the fall, then recovers from the peak on, the release smoothed over the same
-/// frames. This is a peak hold smoothed by an FIR filter whose weights are not negative and sum to 1
+/// Every minimum the mean reads when a peak plays still has every reading of the peak in its window,
+/// so the gain is at or under the peak's target there. It falls by the same step each frame, an
+/// `L + 1`th of the fall, is down as the peak plays (a true-peak limiter a few frames before), then
+/// recovers, the release smoothed over the same frames. This is a peak hold smoothed by an FIR filter whose weights are not negative and sum to 1
 /// (P. Hämäläinen, "Smoothing of the Control Signal without Clipped Output in Digital Peak
 /// Limiters", DAFx-02; G. Luff, "Designing a straightforward limiter", 2022). The stages cost a
-/// constant time a frame on average; a frame in `D + 1` costs `D + 1` additions more. The gain is
+/// constant time a frame on average; a frame in `L + 1` costs `L + 1` additions more. The gain is
 /// linked, so the stereo image does not move.
 ///
 /// The ceiling is a guarantee about *samples*: after the lookahead, no output sample is over the
 /// ceiling to `f32` rounding. [`Limiter::true_peak`] also limits the peaks between samples. It
 /// measures the level on a copy of the signal oversampled four times
-/// ([`Oversampler`]). The oversampler delays its output, so the
-/// lookahead is made at least that delay plus one frame, which can make the latency of a true-peak
-/// limiter longer than the `lookahead` you pass. A peak is read that late, so the moving average is
-/// shorter by the same frames: the ramp is `D` less the oversampler's delay plus one, and a
-/// lookahead no longer than that delay leaves no ramp, only the step. On noise, tones and spikes the true
+/// ([`Oversampler`]). On noise, tones and spikes the true
 /// peak of the output is then at most [`TRUE_PEAK_MARGIN`](Self::TRUE_PEAK_MARGIN) (2 dB) above the
 /// ceiling; it is a measured figure, and that constant says what reads more.
 ///
 /// A new ceiling or threshold ([`retarget`](Self::retarget)) applies to the frames that enter the
 /// detector after the call; the frames already in the delay keep their targets while the gain ramps.
 ///
-/// The latency is the lookahead. The output is silent that long after the signal is, but the gain
+/// The latency is `D` ([`latency`](Self::latency)). The output is silent that long after the signal
+/// is, but the gain
 /// keeps recovering after a peak, and [`tail`](Self::tail) says for how long.
 ///
 /// A NaN input sample reads as quiet and comes out as NaN. An infinite one is limited to `f32::MAX`
@@ -227,8 +225,8 @@ pub struct Limiter<F: Float> {
     width: ChannelCount,
     rate: SampleRate,
     design: Design<F>,
-    /// The delay, in frames.
-    lookahead: usize,
+    /// The delay of the signal, in frames: the lookahead and how late the detector reads.
+    delay: usize,
     /// The envelope: `+inf` from [`new`](Self::new) to the first frame.
     envelope: OnePoleState<F>,
     lines: Vec<DelayLine<F>>,
@@ -251,13 +249,13 @@ impl<F: Float> Limiter<F> {
     /// [`MIN_RELEASE`](LimiterControls::MIN_RELEASE) or more.
     ///
     /// The figure is measured, not derived. The most over 20 million frames of uniform and Gaussian
-    /// noise at 44.1, 48 and 96 kHz, at the shortest lookahead and release, was 1.72 dB; a longer
-    /// lookahead or release reads less. Part of it is the detector's: a four times oversampled
+    /// noise at 44.1, 48 and 96 kHz, at the shortest lookahead (one frame) and release, was
+    /// 1.57 dB; a longer lookahead reads less, 0.76 dB at 240 frames. Part of it is the detector's: a four times oversampled
     /// reading under-reads a component at half the sample rate by 0.69 dB (BS.1770-5, Annex 2,
     /// Attachment 1: `20 log10 cos(pi f / n)` at `f = 0.5`, `n = 4`).
     ///
     /// It is not a bound on every signal. The detector's filters are not the meter's, and a signal
-    /// built sample by sample so that the two differ most reads 3 dB over. A longer reconstruction
+    /// built sample by sample so that the two differ most reads about 3 dB over. A longer reconstruction
     /// than the meter's reads more of what is near half the sample rate: at sixteen times, with 64
     /// samples a side, full-scale patterns there read 2.5 dB over. Where a limit must hold for any
     /// signal, set the ceiling that much lower.
@@ -273,8 +271,8 @@ impl<F: Float> Limiter<F> {
     }
 
     /// A true-peak limiter: the detector oversamples four times, so the ceiling holds between the
-    /// samples too (see the type's documentation). The lookahead is at least what the oversampler's
-    /// delay needs, so [`latency`](Self::latency) can be longer than `lookahead`.
+    /// samples too (see the type's documentation). The oversampler reads a peak late, and
+    /// [`latency`](Self::latency) is `lookahead` and that.
     ///
     /// # Errors
     ///
@@ -290,8 +288,8 @@ impl<F: Float> Limiter<F> {
     /// let rate = SampleRate::HZ_48000;
     /// let plain = Limiter::<f32>::new(ChannelCount::MONO, rate, Lookahead::DEFAULT);
     /// let exact = Limiter::<f32>::true_peak(ChannelCount::MONO, rate, Lookahead::DEFAULT)?;
-    /// // The oversampler adds delay, so the latency is the lookahead asked for or longer.
-    /// assert!(exact.latency().get() >= plain.latency().get());
+    /// // The detector's delay comes on top of the lookahead.
+    /// assert!(exact.latency().get() > plain.latency().get());
     /// # Ok::<(), tutti_dsp_fir::FirError>(())
     /// ```
     pub fn true_peak(
@@ -306,7 +304,7 @@ impl<F: Float> Limiter<F> {
         let up_delay = plan.up_delay();
         let need = up_delay.to_samples_ceil().get() + 1;
         let first = up_delay.to_samples_floor().get().saturating_sub(1);
-        let frames = lookahead_frames(lookahead, rate).max(need);
+        let frames = lookahead_frames(lookahead, rate) + need;
         let detector = TruePeak {
             oversampler: plan.oversampler(width, CHUNK_BLOCK),
             clean: vec![F::ZERO; width.count() * CHUNK].into_boxed_slice(),
@@ -349,7 +347,7 @@ impl<F: Float> Limiter<F> {
                 ceiling: F::ZERO,
                 release: OnePole::HOLD,
             },
-            lookahead: frames,
+            delay: frames,
             envelope: OnePoleState::new(F::INFINITY),
             lines: (0..width.count())
                 .map(|_| DelayLine::new(Samples::new(frames)))
@@ -371,21 +369,22 @@ impl<F: Float> Limiter<F> {
         self.width
     }
 
-    /// The delay of the signal: the lookahead, whole frames.
+    /// The delay of the signal, in whole frames: the lookahead, and for a
+    /// [`true_peak`](Self::true_peak) limiter how late its detector reads a peak besides.
     ///
     /// # Panics
     ///
-    /// Never: the lookahead is at most one second, or the oversampler's delay, far under
+    /// Never: a lookahead of at most one second and the oversampler's delay are far under
     /// `2^32 - 1` frames.
     #[must_use]
     pub fn latency(&self) -> Latency {
-        Latency::new(Samples::new(self.lookahead)).expect(
-            "a lookahead is at most one second, or the oversampler's delay, far under 2^32 frames",
+        Latency::new(Samples::new(self.delay)).expect(
+            "a lookahead of at most a second and the oversampler's delay are far under 2^32 frames",
         )
     }
 
     /// How long after the signal's last peak the gain takes to come within `floor` of where it
-    /// rests, counted as the lookahead (the delay line's length) and one frame, then the frames the
+    /// rests, counted as the delay line's length and one frame, then the frames the
     /// release takes under the moving average. The average of an envelope that recovers by `decay` a
     /// frame, over `r` frames, is `M = (1 / r) sum decay^-j, j < r` times as far from rest as the
     /// envelope under its newest frame, so it takes `ceil(ln(floor / M) / ln(decay))` frames and one
@@ -407,7 +406,7 @@ impl<F: Float> Limiter<F> {
         if self.modulated {
             return Tail::Unknown;
         }
-        let delay = self.lookahead + 1;
+        let ahead = self.delay + 1;
         let alone = pole_tail(self.design.release, floor);
         let decay: f64 = self.design.release.decay().into();
         let length = self.ramp.length();
@@ -424,9 +423,9 @@ impl<F: Float> Limiter<F> {
         match (alone.samples(), averaged.samples()) {
             (Some(alone), Some(averaged)) => {
                 let release = (averaged.get() + self.spread).min(alone.get() + length - 1);
-                ramp_tail(Samples::new(delay + release))
+                ramp_tail(Samples::new(ahead + release))
             }
-            _ => ramp_tail(Samples::new(delay)).then(alone),
+            _ => ramp_tail(Samples::new(ahead)).then(alone),
         }
     }
 
@@ -578,7 +577,7 @@ impl<F: Float> Limiter<F> {
 
     /// Puts the envelope and the window where silence that never ended leaves them under the set
     /// controls: at the gain a quiet signal gets. The average needs no such start: what it holds
-    /// until `D + 1` new frames have passed scales only the silence in the empty delay.
+    /// until `L + 1` new frames have passed scales only the silence in the empty delay.
     fn rest(&mut self) {
         let rest = self.design.curve.below();
         self.envelope = OnePoleState::new(rest);
@@ -673,7 +672,7 @@ impl<F: Float> Limiter<F> {
                 let ys = &mut output.plane_mut(c)[start..end];
                 for ((y, &x), &g) in ys.iter_mut().zip(xs).zip(peaks.iter()) {
                     line.push(x);
-                    let d = line.read_whole(Samples::new(self.lookahead));
+                    let d = line.read_whole(Samples::new(self.delay));
                     // A NaN stays NaN, and an infinite sample is limited to the level the detector
                     // read it at, so its product with the gain (a ceiling over that level, or 0)
                     // is finite and not `inf * 0`.
