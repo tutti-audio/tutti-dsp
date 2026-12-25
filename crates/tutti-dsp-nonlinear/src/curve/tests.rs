@@ -1,8 +1,10 @@
 use core::f64::consts::{FRAC_PI_2, PI, TAU};
 
 use super::*;
+use crate::{SecondOrderCurve, Waveshape, Waveshaper, testing};
+use tutti_buffers::{ChannelCount, Float};
 use tutti_dsp_fixtures::{amplitude_at, scaled_noise};
-use tutti_units::{Hz, SampleRate};
+use tutti_units::{Hz, SampleRate, Samples};
 
 pub(crate) const CURVES: [Curve; 8] = [
     Curve::Tanh,
@@ -385,5 +387,95 @@ fn a_huge_finite_input_gives_a_finite_curve() {
             let y = curve.apply(x, Drive::new(3.0));
             assert!(y.is_finite(), "{curve:?} at {x}: {y}");
         }
+    }
+}
+
+/// Each antialiased form: every curve at first order, and the two of second order.
+fn antialiased() -> impl Iterator<Item = Waveshape> {
+    CURVES
+        .into_iter()
+        .map(|c| Waveshape::new(c).with_first_order_antialiasing())
+        .chain(
+            [SecondOrderCurve::HardClip, SecondOrderCurve::Softsign].map(Waveshape::second_order),
+        )
+}
+
+/// `signal` through every antialiased form under flush-to-zero, as a graph renders it: every
+/// output is finite.
+fn assert_flushed_output_is_finite<F: Float>(signal: &[F]) {
+    for shape in antialiased() {
+        let mut shaper = Waveshaper::<F>::new(ChannelCount::MONO, shape, Samples::new(1));
+        let (out, result) = flush_denormals::with_no_denormals(|| {
+            testing::run(&[signal.to_vec()], |block| shaper.process(None, block))
+        });
+        result.unwrap();
+        if let Some((n, v)) = out[0].iter().enumerate().find(|(_, v)| !v.is_finite()) {
+            panic!(
+                "{shape:?} sample {n}: {v:?} from {:?}",
+                &signal[n.saturating_sub(2)..=n]
+            );
+        }
+    }
+}
+
+/// Every run of three inputs from a set around the smallest normal of `F`, with 0 and 0.5. Among
+/// the tiny ones two different values are less than the smallest normal apart, so under
+/// flush-to-zero their difference is 0.
+fn assert_tiny_inputs_are_shaped<F: Float>(least: f64) {
+    let values = [1.0, 1.5, 3.0]
+        .map(|k| k * least)
+        .into_iter()
+        .flat_map(|v| [v, -v])
+        .chain([0.0, 0.5])
+        .collect::<Vec<_>>();
+    let mut signal = Vec::new();
+    for &a in &values {
+        for &b in &values {
+            for &c in &values {
+                signal.extend([a, b, c].map(F::from_design));
+            }
+        }
+    }
+    assert_flushed_output_is_finite(&signal);
+}
+
+#[test]
+fn inputs_at_the_smallest_normal_are_shaped_under_flush_to_zero() {
+    assert_tiny_inputs_are_shaped::<f32>(f64::from(f32::MIN_POSITIVE));
+    assert_tiny_inputs_are_shaped::<f64>(f64::MIN_POSITIVE);
+}
+
+/// A 440 Hz sine at 48 kHz under an exponential envelope with a time constant of 20 ms: it
+/// reaches the smallest normal of `f32` after 1.75 s and that of `f64` after 14.2 s.
+#[test]
+fn a_sine_decaying_to_nothing_is_shaped_under_flush_to_zero() {
+    let sine = |n: usize| {
+        let t = n as f64 / 48_000.0;
+        (-t / 0.02).exp() * (TAU * 440.0 * t).sin()
+    };
+    let single: Vec<f32> = (0..96_000).map(|n| sine(n) as f32).collect();
+    assert_flushed_output_is_finite(&single);
+    let double: Vec<f64> = (0..720_000).map(sine).collect();
+    assert_flushed_output_is_finite(&double);
+}
+
+/// A sine and noise whose envelope grows exponentially from `10^-45` to 1 and falls back.
+#[test]
+fn a_signal_fading_in_from_nothing_and_out_again_is_shaped_under_flush_to_zero() {
+    let rise = 24_000u32;
+    let frames = 2 * rise as usize;
+    let sine: Vec<f64> = (0..frames)
+        .map(|n| (TAU * 440.0 * n as f64 / 48_000.0).sin())
+        .collect();
+    for signal in [sine, tutti_dsp_fixtures::noise(frames, 3)] {
+        let fade: Vec<f32> = (0..rise)
+            .chain((0..rise).rev())
+            .zip(&signal)
+            .map(|(k, &v)| {
+                let decades = -45.0 + 45.0 * f64::from(k) / f64::from(rise - 1);
+                (10f64.powf(decades) * v) as f32
+            })
+            .collect();
+        assert_flushed_output_is_finite(&fade);
     }
 }

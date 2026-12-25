@@ -100,8 +100,9 @@ fn softsign_mean_f1<F: Real>(p: F, q: F) -> F {
     let (big_p, big_q) = (p.abs(), q.abs());
     if p * q < F::ZERO {
         (softsign_f2_magnitude(big_p) + softsign_f2_magnitude(big_q)) / (big_p + big_q)
-    } else if big_p == big_q {
-        softsign_f1(p)
+    } else if big_p - big_q == F::ZERO {
+        // As computed: under flush-to-zero two different magnitudes can be 0 apart.
+        softsign_f1(F::lit(0.5) * (big_p + big_q))
     } else {
         let one = F::ONE;
         F::lit(0.5) * (big_p + big_q) + one
@@ -203,15 +204,18 @@ impl Curve {
 
     /// First-order ADAA: the mean of the curve over the segment from `b` to `a`, the quotient
     /// `(F1(a) - F1(b)) / (a - b)` of the curve's antiderivative formed from differences that do
-    /// not cancel, or `g(a)` where the ends are the same; `SoftCrush` has no such form and
-    /// takes `g` at the midpoint where the ends are within the guard.
+    /// not cancel, or `g` at the midpoint where the ends are 0 apart as computed; `SoftCrush` has
+    /// no such form and takes `g` at the midpoint where the ends are within the guard, whose
+    /// threshold is relative to no less than 1 and so does not shrink with the signal.
     #[inline(always)]
     fn first<F: Real>(self, guard: Guard<F>, a: F, b: F) -> F {
-        if a == b {
-            return self.unit(a);
-        }
         let (half, one) = (F::lit(0.5), F::ONE);
+        // The quotients divide by this difference as computed, not by whether the ends are equal:
+        // under flush-to-zero two different values can be 0 apart.
         let gap = a - b;
+        if gap == F::ZERO {
+            return self.unit(half * (a + b));
+        }
         match self {
             Self::Tanh => {
                 // `ln cosh a - ln cosh b = ln(cosh a / cosh b)` and `cosh a / cosh b = cosh d +
