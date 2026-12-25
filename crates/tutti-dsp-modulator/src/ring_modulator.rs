@@ -161,39 +161,7 @@ impl RingModulator {
         block: &mut Block<'_, F>,
     ) -> Result<(), BlockMismatch> {
         block.check_channels(self.width, self.width)?;
-        let frames = block.frames();
-        signals.frequency.check(frames)?;
-        // Offsets of zero move nothing by any law, so the loop that reads no signal gives the same
-        // bits, and where the stream is cut changes nothing.
-        if !signals.frequency.is_zero(frames) {
-            self.run_offsets(signals.frequency, block);
-            return Ok(());
-        }
-        let (input, mut output) = block.split();
-        let step = OscillatorStep::<F>::new(self.frequency, self.sample_rate);
-        let start = self.carrier;
-        let mut end = start;
-        for c in 0..self.width.count() {
-            let mut carrier = start;
-            let y = output.plane_mut(c);
-            for (y, &x) in y.iter_mut().zip(input.plane(c)) {
-                *y = x * carrier.tick(step);
-            }
-            end = carrier;
-        }
-        // Every channel walked the same frames from the same phase; with no channel the carrier
-        // still advances by the block.
-        if self.width.count() == 0 {
-            for _ in 0..frames.get() {
-                let _ = end.tick(step);
-            }
-        }
-        self.carrier = end;
-        Ok(())
-    }
-
-    /// The block with a step of its own at each frame.
-    fn run_offsets<F: Float>(&mut self, frequency: Modulation<'_, F>, block: &mut Block<'_, F>) {
+        signals.frequency.check(block.frames())?;
         let n = block.frames().get();
         let (input, mut output) = block.split();
         let rate = self.sample_rate;
@@ -201,14 +169,17 @@ impl RingModulator {
         let mut step = OscillatorStep::<F>::new(base, rate);
         let mut last = LastOffset::new();
         let mut carrier = self.carrier;
+        // Every channel takes the same carrier, computed once a chunk. An offset of 0 moves
+        // nothing by any law: the step is the control's, bit for bit.
         let mut wave = [F::ZERO; CHUNK];
         for start in (0..n).step_by(CHUNK) {
             let end = n.min(start + CHUNK);
             let wave = &mut wave[..end - start];
             for (i, y) in (start..).zip(wave.iter_mut()) {
-                if last.moved_to(frequency.offset(i)) {
+                if last.moved_to(signals.frequency.offset(i)) {
                     // Below 0 the step stops and above half the sample rate it is half of it.
-                    step = OscillatorStep::new(Hz::new(frequency.apply(base.get(), i)), rate);
+                    step =
+                        OscillatorStep::new(Hz::new(signals.frequency.apply(base.get(), i)), rate);
                 }
                 *y = carrier.tick(step);
             }
@@ -220,6 +191,7 @@ impl RingModulator {
             }
         }
         self.carrier = carrier;
+        Ok(())
     }
 }
 

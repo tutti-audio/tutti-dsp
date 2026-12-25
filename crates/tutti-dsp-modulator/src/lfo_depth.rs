@@ -89,10 +89,11 @@ impl LfoDepth {
     }
 
     /// Runs `frames` frames with each frame's rate and depth moved by its offsets: `swing(d, u)` of
-    /// the frame's depth `d` and wave `u`, computed once, in frame order, a chunk at a time, and
-    /// given to `apply` with the chunk's first frame. The rate offset moves the LFO's step for
-    /// that frame on, and the depth offset is added to the ramped depth, clamped into `-1..=1`.
-    pub(crate) fn driven<F: Float, V: Copy + Default>(
+    /// the frame's depth `d` and wave `u`, computed once for all channels, in frame order, a chunk
+    /// at a time, and given to `apply` with the chunk's first frame. The rate offset moves the
+    /// LFO's step for that frame on, and the depth offset is added to the ramped depth, clamped
+    /// into `-1..=1`. An offset of 0 moves nothing.
+    pub(crate) fn run<F: Float, V: Copy + Default>(
         &mut self,
         rate: &Modulation<'_, F>,
         depth: &Modulation<'_, F>,
@@ -114,13 +115,16 @@ impl LfoDepth {
                     // The LFO keeps the step under half a cycle a frame, which is the clamp.
                     lfo.retarget(Hz::new(rate.apply(base, i)), self.sample_rate);
                 }
-                let d = Bipolar::clamped(depth.apply(ramp.value_at(i), i)).get();
+                let mut d = ramp.value_at(i);
+                if depth.offset(i) != 0.0 {
+                    d = Bipolar::clamped(depth.apply(d, i)).get();
+                }
                 *out = swing(d, glided(lfo.value().get(), glide.value_at(i)));
                 lfo.advance(Samples::new(1));
             }
             apply(start, chunk);
         }
-        // Back to the control's step: `advance` and the loop with no signal run at it.
+        // Back to the control's step: `advance` runs at it.
         lfo.retarget(self.rate, self.sample_rate);
         self.lfo = lfo;
     }

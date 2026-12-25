@@ -275,55 +275,22 @@ impl<F: Float> FrequencyShifter<F> {
         block: &mut Block<'_, F>,
     ) -> Result<(), BlockMismatch> {
         block.check_channels(self.width, self.width)?;
-        let frames = block.frames();
-        signals.shift.check(frames)?;
-        // Offsets of zero move nothing by any law, so the loop that reads no signal gives the same
-        // bits, and where the stream is cut changes nothing.
-        if !signals.shift.is_zero(frames) {
-            self.run_offsets(signals.shift, block);
-            return Ok(());
-        }
-        let (input, mut output) = block.split();
-        let start = self.carrier;
-        // Every channel walks the same frames from the same phase; with no channel the carrier
-        // still advances by the block.
-        let mut end = start;
-        if self.width.count() == 0 {
-            for _ in 0..frames.get() {
-                end.advance(Samples::new(1));
-            }
-        }
-        for (c, (i_state, q_state)) in self.states.iter_mut().enumerate() {
-            let mut carrier = start;
-            for (y, &x) in output.plane_mut(c).iter_mut().zip(input.plane(c)) {
-                let i = self.in_phase.tick(i_state, x);
-                let q = self.quadrature.tick(q_state, x);
-                let (cos, sin) = carrier.read::<F>();
-                carrier.advance(Samples::new(1));
-                *y = i * cos + q * sin;
-            }
-            clear_if_not_finite::<F>(i_state, q_state);
-            end = carrier;
-        }
-        self.carrier = end;
-        Ok(())
-    }
-
-    /// The block with a shift of its own at each frame.
-    fn run_offsets(&mut self, shift: Modulation<'_, F>, block: &mut Block<'_, F>) {
+        signals.shift.check(block.frames())?;
         let n = block.frames().get();
         let (input, mut output) = block.split();
         let base = self.shift.get();
         let mut last = LastOffset::new();
         let mut carrier = self.carrier;
+        // Every channel takes the same carrier, computed once a chunk. An offset of 0 moves
+        // nothing by any law: the step is the control's, bit for bit.
         let mut wave = [(F::ZERO, F::ZERO); CHUNK];
         for start in (0..n).step_by(CHUNK) {
             let end = n.min(start + CHUNK);
             let wave = &mut wave[..end - start];
             for (i, pair) in (start..).zip(wave.iter_mut()) {
-                if last.moved_to(shift.offset(i)) {
+                if last.moved_to(signals.shift.offset(i)) {
                     // The LFOs keep the step under half a cycle a frame, which is the clamp.
-                    carrier.retarget(Hz::new(shift.apply(base, i)), self.sample_rate);
+                    carrier.retarget(Hz::new(signals.shift.apply(base, i)), self.sample_rate);
                 }
                 *pair = carrier.read::<F>();
                 carrier.advance(Samples::new(1));
@@ -341,9 +308,10 @@ impl<F: Float> FrequencyShifter<F> {
         for (i_state, q_state) in &mut self.states {
             clear_if_not_finite::<F>(i_state, q_state);
         }
-        // Back to the control's step: `advance` and the loop with no signal run at it.
+        // Back to the control's step: `advance` runs at it.
         carrier.retarget(self.shift, self.sample_rate);
         self.carrier = carrier;
+        Ok(())
     }
 }
 

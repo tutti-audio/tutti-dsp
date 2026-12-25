@@ -3,7 +3,7 @@ use tutti_dsp_interpolation::Modulation;
 use tutti_dsp_oscillator::LfoWave;
 use tutti_units::{Bipolar, Db, Hz, Latency, SampleRate, Samples, Tail};
 
-use crate::lfo_depth::{LfoDepth, glided};
+use crate::lfo_depth::LfoDepth;
 
 /// The per-frame offsets a [`Tremolo`] adds to its controls, in the audio's float. A control that
 /// nothing drives takes a signal of zeros, which leaves the control's value as it is, bit for bit.
@@ -208,41 +208,22 @@ impl Tremolo {
         signals.rate.check(frames)?;
         signals.depth.check(frames)?;
         let (input, mut output) = block.split();
-        // Offsets of zero move nothing by any law, so the loop that reads no signal gives the same
-        // bits, and where the stream is cut changes nothing.
-        if !(signals.rate.is_zero(frames) && signals.depth.is_zero(frames)) {
-            let width = self.width.count();
-            self.swing.driven(
-                &signals.rate,
-                &signals.depth,
-                frames,
-                gain_of,
-                |start, gains| {
-                    for c in 0..width {
-                        let y = &mut output.plane_mut(c)[start..start + gains.len()];
-                        let x = &input.plane(c)[start..start + gains.len()];
-                        for ((y, &x), &gain) in y.iter_mut().zip(x).zip(gains) {
-                            *y = x * F::from_design(gain);
-                        }
+        let width = self.width.count();
+        self.swing.run(
+            &signals.rate,
+            &signals.depth,
+            frames,
+            gain_of,
+            |start, gains| {
+                for c in 0..width {
+                    let y = &mut output.plane_mut(c)[start..start + gains.len()];
+                    let x = &input.plane(c)[start..start + gains.len()];
+                    for ((y, &x), &gain) in y.iter_mut().zip(x).zip(gains) {
+                        *y = x * F::from_design(gain);
                     }
-                },
-            );
-            return Ok(());
-        }
-        let depth = self.swing.depth.block(frames);
-        let glide = self.swing.glide.block(frames);
-        for c in 0..self.width.count() {
-            // Every channel walks the same frames from the same phase.
-            let mut lfo = self.swing.lfo;
-            let y = output.plane_mut(c);
-            for (i, (y, &x)) in y.iter_mut().zip(input.plane(c)).enumerate() {
-                let d = depth.value_at(i);
-                let gain = gain_of(d, glided(lfo.value().get(), glide.value_at(i)));
-                lfo.advance(Samples::new(1));
-                *y = x * F::from_design(gain);
-            }
-        }
-        self.swing.lfo.advance(frames);
+                }
+            },
+        );
         Ok(())
     }
 }
