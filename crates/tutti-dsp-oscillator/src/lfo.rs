@@ -363,6 +363,8 @@ pub struct Lfo {
     wave: LfoWave,
     sample_rate: SampleRate,
     step: PhaseIncrement,
+    /// [`step`](Self::step) as the phase adds it, converted once here rather than every frame.
+    counts: PhaseStep,
     /// The phase the running count has at the end of the delay, taken away from it.
     zero: RunningPhase,
     /// The whole cycles the running clock has completed at the end of the delay, taken away from
@@ -418,6 +420,7 @@ impl Lfo {
             wave,
             sample_rate,
             step: step_of(rate, sample_rate),
+            counts: PhaseStep::from(step_of(rate, sample_rate)),
             zero: RunningPhase::ZERO,
             origin: 0,
             phase: RunningPhase::ZERO,
@@ -481,6 +484,7 @@ impl Lfo {
     pub fn retarget(&mut self, rate: Hz, sample_rate: SampleRate) {
         self.sample_rate = sample_rate;
         self.step = step_of(rate, sample_rate);
+        self.counts = PhaseStep::from(self.step);
         if (self.elapsed as f64) < self.delay {
             self.place_start_of_cycle();
         }
@@ -515,7 +519,7 @@ impl Lfo {
     /// phase adds `frames` steps in one wrapping product.
     pub fn advance(&mut self, frames: Samples) {
         let count = frames.get() as u64;
-        let step = PhaseStep::from(self.step);
+        let step = self.counts;
         // The step is a signed count of `2^-64` cycles: a carry out of the add is a cycle
         // completed, a borrow one undone.
         let total =
@@ -550,7 +554,7 @@ impl Lfo {
     pub fn value(&self) -> Bipolar {
         let wave = self.wave;
         Bipolar::clamped(self.read(
-            wave.start().get(),
+            || wave.start().get(),
             |cycle, phase| wave.value_in_cycle(cycle, phase).get(),
             |cycle, phase, step| wave.banded_at(cycle, phase, step),
         ))
@@ -589,7 +593,7 @@ impl Lfo {
         let edge = |k: usize| ((k as u128) << 64).div_ceil(n as u128) as u64;
         let level = |k: usize| levels[k % n].get();
         Bipolar::clamped(self.read(
-            level(0),
+            || level(0),
             |_, phase| level(index(phase)),
             |_, phase, step| {
                 let k = index(phase);
@@ -635,9 +639,8 @@ impl Lfo {
     /// ```
     #[must_use]
     pub fn mix(&self, waves: &[SubWave]) -> f64 {
-        let start = waves.iter().map(|w| w.apply(w.wave.start().get())).sum();
         self.read(
-            start,
+            || waves.iter().map(|w| w.apply(w.wave.start().get())).sum(),
             |cycle, phase| {
                 waves
                     .iter()
@@ -665,13 +668,13 @@ impl Lfo {
     #[inline]
     fn read(
         &self,
-        start: f64,
+        start: impl FnOnce() -> f64,
         ideal: impl Fn(i64, RunningPhase) -> f64,
         banded: impl Fn(i64, RunningPhase, PhaseStep) -> f64,
     ) -> f64 {
         let past = self.elapsed as f64 - self.delay;
         if past < 0.0 {
-            return start;
+            return start();
         }
         let behind = PhaseStep::new(0_u64.wrapping_sub(self.zero.get()));
         // The whole cycles since the end of the delay: the clock's less its count then, one fewer
@@ -681,7 +684,7 @@ impl Lfo {
             .saturating_sub(self.origin)
             .saturating_sub(i64::from(self.phase.get() < self.zero.get()));
         let phase = self.phase.wrapping_add(behind);
-        let step = PhaseStep::from(self.step);
+        let step = self.counts;
         let gain = if self.fade_in > 0.0 {
             (past / self.fade_in).min(1.0)
         } else {
