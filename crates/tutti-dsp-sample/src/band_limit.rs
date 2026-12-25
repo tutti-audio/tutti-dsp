@@ -52,6 +52,9 @@ pub struct BandLimit<F> {
     table: Box<[F]>,
     half: f64,
     max_rate: ReadRate,
+    /// Whether, at whole offsets and a cutoff of 1, the kernel is 1 at its centre and 0 elsewhere
+    /// to rounding: a kernel cut at Nyquist is, and one cut below it is not.
+    impulse: bool,
 }
 
 /// Why a [`BandLimit`] was refused.
@@ -85,7 +88,15 @@ impl<F: Real> BandLimit<F> {
         let table = (0..points + 2)
             .map(|k| F::from_design(kernel.weight(k as f64 / PHASES as f64)))
             .collect();
+        // What a sum over whole offsets differs from the frame itself by, for frames of size 1:
+        // a kernel cut at Nyquist is off by rounding only, under an epsilon a tap.
+        let off: f64 = (1..=<f64 as Real>::floor(half) as u32)
+            .map(|m| 2.0 * <f64 as Real>::abs(kernel.weight(f64::from(m))))
+            .sum::<f64>()
+            + <f64 as Real>::abs(kernel.weight(0.0) - 1.0);
+        let impulse = off <= (2.0 * half + 1.0) * f64::EPSILON;
         Ok(Self {
+            impulse,
             table,
             half,
             max_rate,
@@ -109,6 +120,11 @@ impl<F: Real> BandLimit<F> {
     }
 
     /// The unstretched kernel `offset` frames from its centre, for an `offset` of 0 or more.
+    /// Whether a read at a whole frame and at `rate` is that frame.
+    pub(crate) fn gives_frames(&self, rate: f64) -> bool {
+        self.impulse && rate <= 1.0
+    }
+
     #[inline]
     pub(crate) fn weight(&self, offset: f64) -> F {
         if offset > self.half {

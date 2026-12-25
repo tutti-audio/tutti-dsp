@@ -166,8 +166,44 @@ impl SampleReader {
         let mut probe = self.clone();
         let mut weights = Weights::new();
         let mut lost = 0;
-        for (n, pair) in positions.windows(2).enumerate() {
-            let (at, next) = (pair[0].get(), pair[1].get());
+        // Whether a whole position, a frame before the next, reads that frame as it is stored.
+        let copies = match interpolation {
+            Interpolation::Linear | Interpolation::CubicHermite => true,
+            Interpolation::Sinc(band) => band.gives_frames(1.0),
+        };
+        let one = i128::from(super::FRAME);
+        let a_frame_on = |n: usize| positions[n + 1].get() - positions[n].get() == one;
+        let mut n = 0;
+        while n < frames {
+            let (at, next) = (positions[n].get(), positions[n + 1].get());
+            if copies && at >= 0 && at % one == 0 && a_frame_on(n) {
+                probe.locate(ReadPosition::new(u64::try_from(at).unwrap_or(u64::MAX)));
+                if let Some((from, most)) = probe.straight() {
+                    let most = most.min(frames - n);
+                    let mut count = 1;
+                    while count < most && a_frame_on(n + count) {
+                        count += 1;
+                    }
+                    for c in 0..channels {
+                        let piece = sample.frames_from(c, from);
+                        count = count.min(piece.map_or(0, <[_]>::len));
+                    }
+                    if count > 0 {
+                        for c in 0..channels {
+                            let Some(piece) = sample.frames_from(c, from) else {
+                                continue;
+                            };
+                            let out = &mut out.plane_mut(c)[n..n + count];
+                            for (out, &value) in out.iter_mut().zip(piece) {
+                                *out = value.convert_to();
+                            }
+                        }
+                        missing[n..n + count].fill(false);
+                        n += count;
+                        continue;
+                    }
+                }
+            }
             // A position past what a `ReadPosition` counts stays at its end.
             let sounds = at >= 0 && {
                 probe.locate(ReadPosition::new(u64::try_from(at).unwrap_or(u64::MAX)));
@@ -192,6 +228,7 @@ impl SampleReader {
             }
             missing[n] = absent.get();
             lost += usize::from(absent.get());
+            n += 1;
         }
         Ok(ReadAlong {
             missing: Samples::new(lost),

@@ -875,3 +875,139 @@ fn a_looped_sinc_read_is_its_written_out_sum() {
         }
     }
 }
+
+/// Frames lent in one piece, which counts the frames asked for one at a time.
+struct Counted<'a> {
+    planes: Planes<'a, f64>,
+    asked: Cell<usize>,
+}
+
+impl FrameAccess for Counted<'_> {
+    type Sample = f64;
+
+    fn frames(&self) -> Samples {
+        self.planes.frames()
+    }
+
+    fn channels(&self) -> ChannelCount {
+        self.planes.channels()
+    }
+
+    fn get(&self, channel: usize, frame: usize) -> Option<f64> {
+        self.asked.set(self.asked.get() + 1);
+        Some(self.planes.plane(channel)[frame])
+    }
+
+    fn frames_from(&self, channel: usize, frame: usize) -> Option<&[f64]> {
+        Some(&self.planes.plane(channel)[frame..])
+    }
+}
+
+/// A block's frames, all channels after one another, and how many the read asked for one by one.
+fn counted(
+    reader: &SampleReader,
+    planes: Planes<'_, f64>,
+    interpolation: Interpolation<'_, f64>,
+    positions: &[PlaybackPosition],
+) -> (Vec<Vec<f64>>, usize) {
+    let sample = Counted {
+        planes,
+        asked: Cell::new(0),
+    };
+    let (out, _) = along(reader, &sample, interpolation, positions);
+    (out, sample.asked.get())
+}
+
+/// At one frame a frame from a whole position, a read is the stored frames bit for bit, copied
+/// and not asked for one by one; with loops, crossfades and reverse it is what a read frame by
+/// frame gives.
+#[test]
+fn whole_frames_at_unit_speed_are_the_stored_frames() {
+    let data: Vec<Vec<f64>> = vec![noise(5, FRAMES), noise(6, FRAMES)];
+    let flat = data.concat();
+    let planes = Planes::new(&flat, ChannelCount::STEREO).unwrap();
+    let band = sinc(4.0);
+    let interpolations = [
+        Interpolation::Linear,
+        Interpolation::CubicHermite,
+        Interpolation::Sinc(&band),
+    ];
+    let plain = SampleReader::new(layout(LoopMode::NoLoop, Direction::Forward));
+    for interpolation in interpolations {
+        let (out, asked) = counted(&plain, planes, interpolation, &path(0.0, 1.0, FRAMES));
+        assert_eq!(out, data, "{interpolation:?}");
+        assert_eq!(asked, 0, "{interpolation:?}");
+
+        // In pages, which lend no more than the rest of one.
+        let pages = Pages::new(&data);
+        let (out, _) = along(&plain, &pages, interpolation, &path(0.0, 1.0, FRAMES));
+        assert_eq!(out, data, "{interpolation:?}");
+
+        // Only the frame read is asked for: a hole beside it is not reached.
+        let holed = Holed::new(planes, |c, i| c == 1 && i == 20);
+        let (_, missing) = along(&plain, &holed, interpolation, &path(0.0, 1.0, FRAMES));
+        let want: Vec<bool> = (0..FRAMES).map(|n| n == 20).collect();
+        assert_eq!(missing, want, "{interpolation:?}");
+    }
+
+    // A region ends the copy where it ends the sound.
+    let region = SampleLayout::new(Samples::new(FRAMES))
+        .unwrap()
+        .with_region(Samples::new(5)..Samples::new(30))
+        .unwrap();
+    for interpolation in interpolations {
+        let positions = path(5.0, 1.0, FRAMES);
+        let (out, _) = along(
+            &SampleReader::new(region),
+            &planes,
+            interpolation,
+            &positions,
+        );
+        assert_eq!(out[1][..25], data[1][5..30], "{interpolation:?}");
+        assert_eq!(out[1][25..], vec![0.0; FRAMES - 25], "{interpolation:?}");
+    }
+
+    let types = [LoopType::Forward, LoopType::Alternating, LoopType::Backward];
+    let faded = |t| {
+        looped(t, None).with_crossfade(Crossfade {
+            frames: NonZeroUsize::new(4).unwrap(),
+            law: FadeLaw::EqualPower,
+        })
+    };
+    let mut modes = vec![LoopMode::NoLoop];
+    for t in types {
+        modes.push(LoopMode::Continuous(looped(t, None)));
+        modes.push(LoopMode::Continuous(looped(t, Some(2))));
+        modes.push(LoopMode::UntilRelease(looped(t, None)));
+        // An alternating loop takes no crossfade.
+        modes.extend(faded(t).ok().map(LoopMode::Continuous));
+    }
+    for mode in modes {
+        for direction in [Direction::Forward, Direction::Reverse] {
+            let Ok(layout) = SampleLayout::new(Samples::new(FRAMES))
+                .unwrap()
+                .with_direction(direction)
+                .and_then(|layout| layout.with_loop(mode))
+            else {
+                continue;
+            };
+            let mut released = SampleReader::new(layout);
+            released.release();
+            for reader in [SampleReader::new(layout), released] {
+                for interpolation in interpolations {
+                    let positions = path(-3.0, 1.0, 100);
+                    let (got, _) = counted(&reader, planes, interpolation, &positions);
+                    let each = along(&reader, &OneByOne(planes), interpolation, &positions);
+                    assert_eq!(got, each.0, "{mode:?} {direction:?} {interpolation:?}");
+                }
+            }
+        }
+    }
+
+    // A kernel cut below Nyquist filters at unit speed too: nothing is copied.
+    let kernel = WindowedSinc::new(0.9, 4.0, CosineWindow::BLACKMAN_HARRIS).unwrap();
+    let low = BandLimit::<f64>::new(&kernel, ReadRate::new(2.0).unwrap()).unwrap();
+    let positions = path(0.0, 1.0, FRAMES);
+    let (out, _) = counted(&plain, planes, Interpolation::Sinc(&low), &positions);
+    assert!((out[0][20] - data[0][20]).abs() > 1e-3);
+}

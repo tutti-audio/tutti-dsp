@@ -415,6 +415,7 @@ impl<C, M: Fn(i64) -> i64> Taps<'_, C, M> {
                 self.at(frame + 2),
                 t,
             ),
+            Interpolation::Sinc(band) if fraction == 0 && band.gives_frames(rate) => self.at(frame),
             Interpolation::Sinc(band) => {
                 let offset = fraction as f64 / FRAME as f64;
                 let scale = band.scale(rate);
@@ -660,6 +661,39 @@ impl SampleReader {
             None
         };
         Some(Course { cycle, exit })
+    }
+
+    /// The stored frame at a whole position, and how many positions from it on, a frame apart,
+    /// play the stored frames from there on in order. `None` where there are none, or where this
+    /// does not tell: a read frame by frame gives the same there.
+    fn straight(&self) -> Option<(usize, usize)> {
+        if self.path.reverse {
+            return None;
+        }
+        let whole = (self.position >> ReadPosition::FRACTION_BITS) as i64;
+        let region_end = self.path.end as i64;
+        let end = match (self.path.looped, self.course()) {
+            (Some(looped), Some(Course { cycle, exit })) => {
+                let forward = looped.loop_type == LoopType::Forward;
+                match exit {
+                    Some((_, 0)) if forward => region_end,
+                    Some(_) => return None,
+                    None => {
+                        // A crossfade blends the last frames of a pass.
+                        let fade = looped.crossfade.map_or(0, |f| f.frames.get() as i64);
+                        let plain = cycle.wrap() - fade;
+                        match forward {
+                            true => plain,
+                            false if self.wrapped => return None,
+                            false => plain.min(cycle.anchor + 1),
+                        }
+                    }
+                }
+            }
+            _ => region_end,
+        };
+        let frames = usize::try_from(end - whole).ok().filter(|&n| n > 0)?;
+        Some((whole as usize, frames))
     }
 
     /// The frame at the position of the channel `stored` reads.

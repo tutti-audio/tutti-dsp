@@ -130,8 +130,9 @@ fn a_plain_read_touches_its_interval_and_the_reach() {
     for (interpolation, rate, want) in [
         (Interpolation::Linear, 1.0, (10, 21)),
         (Interpolation::CubicHermite, 1.0, (9, 22)),
-        // Half-width 4: frames within 4 of a position from 10 to 19.5.
-        (Interpolation::Sinc(&band), 1.0, (6, 24)),
+        // Half-width 4: frames within 4 of a position from 10 to 19.5. At the whole position 10
+        // the read is frame 10 alone, so the lowest is 7, from the positions just past it.
+        (Interpolation::Sinc(&band), 1.0, (7, 24)),
         // At rate 2 the kernel is twice as wide.
         (Interpolation::Sinc(&band), 2.0, (2, 28)),
         // Past the band's maximum rate it grows no further.

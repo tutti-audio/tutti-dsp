@@ -84,8 +84,9 @@ impl TouchedSpans {
 enum Reach {
     /// The whole frames at and around the positions, and this many more each side.
     Frames(i64),
-    /// Every frame within this many frames of a position.
-    Sinc(f64),
+    /// Every frame within `reach` frames of a position, but at one whole frame that frame alone
+    /// where `impulse`.
+    Sinc { reach: f64, impulse: bool },
 }
 
 impl Reach {
@@ -93,7 +94,10 @@ impl Reach {
         match interpolation {
             Interpolation::Linear => Self::Frames(0),
             Interpolation::CubicHermite => Self::Frames(1),
-            Interpolation::Sinc(band) => Self::Sinc(band.half_width() / band.scale(rate.get())),
+            Interpolation::Sinc(band) => Self::Sinc {
+                reach: band.half_width() / band.scale(rate.get()),
+                impulse: band.gives_frames(rate.get()),
+            },
         }
     }
 
@@ -112,12 +116,20 @@ impl Reach {
             Self::Frames(_) if from == to && early == 0 => (first, first),
             Self::Frames(more) => (first - more, last + i64::from(late != 0) + more),
             // As `Taps::interpolate` finds them, from the fraction.
-            Self::Sinc(reach) => {
+            Self::Sinc { impulse: true, .. } if from == to && early == 0 => (first, first),
+            Self::Sinc { reach, impulse } => {
                 let offset = |fraction: u64| fraction as f64 / FRAME as f64;
-                (
-                    first + <f64 as Real>::ceil(offset(early) - reach) as i64,
-                    last + <f64 as Real>::floor(offset(late) + reach) as i64,
-                )
+                // Where a whole position asks for its frame alone, the positions beside it ask
+                // for the furthest frames at that end: those just past it, or just before.
+                let low = match early {
+                    0 if impulse => <f64 as Real>::floor(-reach) as i64 + 1,
+                    _ => <f64 as Real>::ceil(offset(early) - reach) as i64,
+                };
+                let high = match late {
+                    0 if impulse => <f64 as Real>::ceil(reach) as i64 - 1,
+                    _ => <f64 as Real>::floor(offset(late) + reach) as i64,
+                };
+                (first + low, last + high)
             }
         }
     }
