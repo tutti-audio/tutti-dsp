@@ -9,6 +9,9 @@ use crate::{VelvetDensity, VelvetLength, VelvetNoise, VelvetNoiseError};
 use rand_core::{Rng, SeedableRng};
 use rand_xoshiro::SplitMix64;
 
+/// The outputs a channel computes together.
+const SIDE_BY_SIDE: usize = 32;
+
 /// One channel's sparse FIR: its line and the taps, `(frames back, gain)`.
 #[derive(Clone, Debug)]
 struct Channel<F> {
@@ -117,7 +120,8 @@ impl<F: Float> Decorrelator<F> {
                     );
                 let last = s.pulses().last().map_or(Samples::ZERO, |p| p.position);
                 Channel {
-                    line: DelayLine::new(last),
+                    // A group's frames are pushed before its taps are read.
+                    line: DelayLine::new(last + Samples::new(SIDE_BY_SIDE - 1)),
                     taps: s
                         .pulses()
                         .iter()
@@ -182,8 +186,24 @@ impl<F: Float> Decorrelator<F> {
         block.check_channels(self.width, self.width)?;
         let (input, mut output) = block.split();
         for (c, channel) in self.channels.iter_mut().enumerate() {
-            let x = input.plane(c);
-            for (y, &x) in output.plane_mut(c).iter_mut().zip(x) {
+            let (groups, rest) = output.plane_mut(c).as_chunks_mut::<SIDE_BY_SIDE>();
+            let (inputs, last) = input.plane(c).as_chunks::<SIDE_BY_SIDE>();
+            for (y, x) in groups.iter_mut().zip(inputs) {
+                for &x in x {
+                    channel.line.push(x);
+                }
+                // One tap at a time over every output of the group: each output adds its taps in
+                // their order, as alone, and none waits on another's sum.
+                let mut sums = [F::ZERO; SIDE_BY_SIDE];
+                for &(back, gain) in &channel.taps {
+                    let frames = channel.line.read_whole_chunk::<SIDE_BY_SIDE>(back);
+                    for (sum, frame) in sums.iter_mut().zip(frames) {
+                        *sum += gain * frame;
+                    }
+                }
+                *y = sums;
+            }
+            for (y, &x) in rest.iter_mut().zip(last) {
                 channel.line.push(x);
                 *y = channel.taps.iter().fold(F::ZERO, |sum, &(back, gain)| {
                     sum + gain * channel.line.read_whole(back)
