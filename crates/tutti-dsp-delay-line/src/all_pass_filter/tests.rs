@@ -481,3 +481,74 @@ fn the_lattice_is_passive_while_its_coefficient_moves() {
         assert_passive_while_the_coefficient_moves::<f64>(every, 1e-12);
     }
 }
+
+/// [`AllPassFilter::process`] is [`AllPassFilter::tick`] on every frame, whatever the delay and
+/// however the signal is cut: the output, what is left in the line at every distance, and whether
+/// the filter is at rest. The signal has stretches of silence that empty the loop and values that
+/// are flushed as negligible.
+fn assert_process_is_tick<F: Real + core::fmt::Debug>() {
+    let noise = tutti_dsp_fixtures::noise(4_000, 11);
+    let signal: Vec<F> = noise
+        .iter()
+        .enumerate()
+        .map(|(n, &x)| {
+            F::from_design(match n % 900 {
+                0..200 => x,
+                200..210 => x * 1e-30,
+                _ => 0.0,
+            })
+        })
+        .collect();
+    for form in [AllPassForm::Lattice, AllPassForm::Freeverb] {
+        for delay in [1, 3, 4, 5, 9] {
+            for gain in [0.0, 0.05, 0.7, -0.6] {
+                let mut blocks = AllPassFilter::<F>::new(form, non_zero(delay), coefficient(gain));
+                let mut frames = blocks.clone();
+                let mut at = 0;
+                for (i, size) in (1..=41).cycle().enumerate() {
+                    let end = signal.len().min(at + size);
+                    let mut block = signal[at..end].to_vec();
+                    blocks.process(&mut block);
+                    let want: Vec<F> = signal[at..end].iter().map(|&x| frames.tick(x)).collect();
+                    let name = format_args!("{form:?} {delay} {gain}, block {i}");
+                    assert_eq!(block, want, "{name}");
+                    assert_eq!(blocks.is_at_rest(), frames.is_at_rest(), "{name}");
+                    for back in 1..=delay + 3 {
+                        let back = ReadPosition::from_samples(Samples::new(back));
+                        assert_eq!(
+                            blocks.read(back, InterpolationMode::Nearest),
+                            frames.read(back, InterpolationMode::Nearest),
+                            "{name}"
+                        );
+                    }
+                    at = end;
+                    if at == signal.len() {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn processing_a_block_is_ticking_every_frame() {
+    assert_process_is_tick::<f32>();
+    assert_process_is_tick::<f64>();
+}
+
+/// A block that writes a non-finite value leaves the filter reset, in the loops
+/// [`AllPassFilter::process`] computes a trip at a time too.
+#[test]
+fn a_non_finite_input_resets_a_loop_taken_a_trip_at_a_time() {
+    for at in [0, 5, 30, 63] {
+        for bad in [f32::NAN, f32::INFINITY] {
+            let mut filter =
+                AllPassFilter::<f32>::new(AllPassForm::Lattice, non_zero(4), coefficient(0.6));
+            let mut block = [0.5f32; 64];
+            block[at] = bad;
+            filter.process(&mut block);
+            assert!(filter.is_at_rest() && filter.is_finite(), "{bad} at {at}");
+        }
+    }
+}

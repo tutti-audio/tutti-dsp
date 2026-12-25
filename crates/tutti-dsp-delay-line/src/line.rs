@@ -231,6 +231,74 @@ impl<F: Real> DelayLine<F> {
         self.buffer[if i >= len { i - len } else { i }] += x;
     }
 
+    /// A loop over this line, `N` frames at once: for each `x` of each group in order, takes the
+    /// frame `capacity` back, pushes the first of `step(old, x)` and leaves the second in `x`.
+    ///
+    /// `N` is `capacity + 1`, so the frames a group takes are the ones the group before pushed:
+    /// they are carried from one to the next, and no step waits on another of its group. `step`
+    /// keeps a non-finite `old` non-finite. The line is left as that many calls of `read_whole`
+    /// and [`push`](Self::push) leave it.
+    #[inline]
+    pub(crate) fn exchange<const N: usize>(
+        &mut self,
+        groups: &mut [[F; N]],
+        step: impl Fn(F, F) -> (F, F),
+    ) {
+        debug_assert_eq!(
+            N,
+            self.capacity.get() + 1,
+            "a group is one trip of the loop"
+        );
+        let len = self.buffer.len();
+        let wrap = |i: usize| if i >= len { i - len } else { i };
+        let negligible = negligible::<F>();
+        let mut write = self.write;
+        let mut silent = self.silent;
+        let mut old: [F; N] = core::array::from_fn(|k| self.buffer[wrap(write + len - N + k)]);
+        for group in groups.iter_mut() {
+            let mut stored = [F::ZERO; N];
+            for ((x, stored), old) in group.iter_mut().zip(&mut stored).zip(old) {
+                (*stored, *x) = step(old, *x);
+            }
+            for v in &mut stored {
+                if v.abs() < negligible {
+                    *v = F::ZERO;
+                }
+            }
+            silent = if stored[N - 1] != F::ZERO {
+                0
+            } else {
+                match stored.iter().rposition(|&v| v != F::ZERO) {
+                    Some(last) => N - 1 - last,
+                    None => (silent + N).min(len),
+                }
+            };
+            match self.buffer[write..].first_chunk_mut() {
+                Some(chunk) => *chunk = stored,
+                None => {
+                    for (k, v) in stored.into_iter().enumerate() {
+                        self.buffer[wrap(write + k)] = v;
+                    }
+                }
+            }
+            write = wrap(write + N);
+            old = stored;
+        }
+        if !groups.is_empty() {
+            // A non-finite frame stays in the loop, so the last group shows any that was pushed.
+            for v in old {
+                #[expect(
+                    clippy::eq_op,
+                    reason = "`x - x` is 0 for a finite `x` and NaN for a NaN or an infinity"
+                )]
+                let finite = v - v;
+                self.pushed += finite;
+            }
+        }
+        self.write = write;
+        self.silent = silent;
+    }
+
     /// The frame `k` pushes before the last, `k` below the buffer's length.
     #[inline]
     fn tap(&self, k: usize) -> F {

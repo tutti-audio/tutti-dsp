@@ -47,6 +47,17 @@ impl<F: Real> LoopLine<F> {
         )
     }
 
+    /// [`output`](Self::output) and [`push`](Self::push) for `N` frames at once, `N` the
+    /// delay: [`DelayLine::exchange`].
+    #[inline]
+    pub(crate) fn exchange<const N: usize>(
+        &mut self,
+        groups: &mut [[F; N]],
+        step: impl Fn(F, F) -> (F, F),
+    ) {
+        self.line.exchange(groups, step);
+    }
+
     #[inline]
     pub(crate) fn push(&mut self, v: F) {
         self.line.push(v);

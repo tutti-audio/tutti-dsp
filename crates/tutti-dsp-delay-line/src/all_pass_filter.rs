@@ -6,6 +6,10 @@ use crate::InterpolationMode;
 use crate::loop_line::LoopLine;
 use crate::ring_out::{echo_train_scaled, echo_train_to_input};
 
+/// A loop of this delay is one [`AllPassFilter::process`] computes a trip of at once: its frames
+/// read only the trip before. The spring's cascades are loops of it.
+const SIDE_BY_SIDE: usize = 4;
+
 /// Which output a Schroeder all-pass takes from its loop.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -238,7 +242,23 @@ impl<F: Real> AllPassFilter<F> {
         if self.is_at_rest() {
             self.core.forget();
         }
-        for x in &mut *block {
+        let rest = if self.delay().get() != SIDE_BY_SIDE {
+            block
+        } else {
+            let (groups, rest) = block.as_chunks_mut::<SIDE_BY_SIDE>();
+            let (gain, c) = (self.core.gain, self.complement);
+            // The steps of [`step`](Self::step), `SIDE_BY_SIDE` of them at once.
+            match self.form {
+                AllPassForm::Lattice => self
+                    .core
+                    .exchange(groups, |old, x| (c * x + gain * old, c * old - gain * x)),
+                AllPassForm::Freeverb => self
+                    .core
+                    .exchange(groups, |old, x| (x + gain * old, old - x)),
+            }
+            rest
+        };
+        for x in rest {
             *x = self.tick(*x);
         }
         if !self.is_finite() {
