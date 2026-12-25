@@ -13,8 +13,9 @@
 //!
 //! - **Low strings:** by the measured nylon string (`GuitarStrings::Nylon`), the 12th partial of
 //!   the low E dies only 0.22 nepers a second faster than its fundamental, so with a `decay` of 2 s
-//!   the two ring nearly alike (1.7 and 2.0 s); the losses bite above 2 kHz. The guitar's body,
-//!   which takes more at some frequencies than others, is not modelled.
+//!   the two ring not far apart (1.6 s on the model's one-pole, 1.9 s by the string's law, against
+//!   2.0 s); the losses bite above 2 kHz. The guitar's body, which takes more at some frequencies
+//!   than others, is not modelled.
 //! - **The pluck point of a `WaveguideString`:** it is rounded to a whole frame of the rail, so the
 //!   harmonic at `n = L / a` is a dip and no null: a fifth of the way along, the fifth is 12 to
 //!   27 dB under its neighbours up to 147 Hz, under 10 at 220 Hz and none to see at 440 Hz, and

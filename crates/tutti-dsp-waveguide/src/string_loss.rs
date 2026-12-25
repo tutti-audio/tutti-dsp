@@ -31,7 +31,7 @@ pub struct DecayPoint {
 /// or a [`WaveguideString`](crate::WaveguideString)'s ends.
 ///
 /// Every variant but [`Average`](Self::Average) is stated in seconds and hertz, so the string
-/// decays the same at any sample rate. A higher frequency loses more by one one-pole low-pass,
+/// decays the same at any sample rate. In those a higher frequency loses more by one one-pole low-pass,
 /// which is exact at the two frequencies it is designed through, and between and beyond them loses
 /// a rate near `c1 + c3 f^2` a second.
 ///
@@ -75,9 +75,14 @@ pub enum StringLoss {
     /// fundamental, or a quarter of the sample rate where that is lower (under a 16 kHz rate, or
     /// for a Karplus-Strong note above `fs / 8`). Where 0 Hz would have to lose less than half of
     /// what the fundamental does to reach the upper time (a high note with a long `decay`), the
-    /// upper point rings longer than the measured string, as [`Fitted`](Self::Fitted) says. Between
-    /// the two points the one-pole loses less than the string, and far above them far less: its
-    /// loss rises with the frequency squared where the string's rises near the cube.
+    /// upper point rings longer than the measured string, as [`Fitted`](Self::Fitted) says.
+    ///
+    /// The one-pole's loss rises with the frequency squared, the string's has a part that rises
+    /// with the frequency and one that rises near the cube. So between the two points it can lose
+    /// more than the string or less: on the nylon low E, whose loss there is nearly all bending, a
+    /// partial near 2 kHz with a `decay` of 2 s falls in 0.76 of the string's time; on the plain
+    /// high E one near 1 kHz takes 1.13 times it, and 1.4 times with a `decay` of 8 s. Far above
+    /// the upper point it loses far less: at 8 kHz the low E rings twice as long as the string.
     ///
     /// A `decay` of `None` loses nothing at any frequency.
     ///
