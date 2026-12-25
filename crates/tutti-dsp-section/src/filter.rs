@@ -6,6 +6,7 @@ use tutti_dsp_interpolation::Ramp;
 use tutti_units::{Db, Latency, Samples, Tail};
 
 use crate::Section;
+use crate::carried::Carried;
 
 /// Applies a [`Section`] to every channel of a block, with smooth changes of its coefficients.
 ///
@@ -69,6 +70,7 @@ pub struct Filter<S: Section> {
     states: Box<[S::State]>,
     /// The floor and the answer of the last [`tail`](Self::tail), for the target it is still aimed at.
     tail: Cell<Option<(Db, Tail)>>,
+    carried: Carried,
 }
 
 impl<S: Section> Filter<S> {
@@ -86,6 +88,7 @@ impl<S: Section> Filter<S> {
             coefficients: Ramp::new(initial).with_steps(steps),
             states: vec![S::State::default(); width.count()].into_boxed_slice(),
             tail: Cell::new(None),
+            carried: Carried::default(),
         }
     }
 
@@ -120,6 +123,7 @@ impl<S: Section> Filter<S> {
     pub fn retarget(&mut self, to: S) {
         if to != self.coefficients.target() {
             self.tail.set(None);
+            self.carried.change();
         }
         self.coefficients.retarget(to);
     }
@@ -134,6 +138,7 @@ impl<S: Section> Filter<S> {
     /// coefficients keep their target.
     pub fn reset(&mut self) {
         self.states.fill(S::State::default());
+        self.carried.forget();
     }
 
     /// Moves the ramp on by `frames` frames, as processing that many does, without touching the
@@ -209,6 +214,15 @@ impl<S: Section> Filter<S> {
     /// bound of a frozen design does not cover the response between two of them. Once the ramp
     /// has arrived it is the target's figure.
     ///
+    /// States made by other coefficients, a resonance left in them when the design is made milder,
+    /// can ring past the target's figure. After the coefficients have changed, by a
+    /// [`retarget`](Self::retarget) or by [`process_choosing`](Self::process_choosing), and until
+    /// every state is 0 or [`reset`](Self::reset), the figure is the longer of the target's and of
+    /// what is left of [`Section::state_tail`] of the states, both at half the floor, so that what
+    /// the states give and what later input adds stay under the floor together. It is for output
+    /// under `floor` of the largest input since the states were last 0. The figure from the states is
+    /// worked out at the first ask after a change and counted down as frames run.
+    ///
     /// To learn the tail a design would have, without retargeting, ask the design:
     /// `design.tail(floor)`. Allocates nothing. A section's tail costs 100 to 300 nanoseconds in
     /// release and a [`Cascade`](crate::Cascade) of them about 1.3 microseconds a section, so the filter
@@ -240,14 +254,20 @@ impl<S: Section> Filter<S> {
         if self.coefficients.is_moving() {
             return Tail::Unknown;
         }
-        match self.tail.get() {
+        let design = |floor| match self.tail.get() {
             Some((asked, tail)) if asked == floor => tail,
             _ => {
                 let tail = self.target().tail(floor);
                 self.tail.set(Some((floor, tail)));
                 tail
             }
-        }
+        };
+        self.carried.tail(floor, design, |level| {
+            let target = self.target();
+            self.states.iter().fold(Tail::None, |tail, state| {
+                tail.max(target.state_tail(state, level))
+            })
+        })
     }
 }
 
@@ -275,6 +295,10 @@ where
         block.check_channels(width, width)?;
         let frames = block.frames();
         let (input, mut output) = block.split();
+        self.carried.block(all_at_rest::<S>(&self.states), frames);
+        for c in 0..self.states.len() {
+            self.carried.input(input.plane(c));
+        }
         let ramp = self.coefficients.block(frames);
         let blended = ramp.blended().get();
         let target = ramp.target();
@@ -313,13 +337,20 @@ where
         let frames = block.frames();
         let n = frames.get();
         let (input, mut output) = block.split();
+        self.carried.block(all_at_rest::<S>(&self.states), frames);
+        for c in 0..self.states.len() {
+            self.carried.input(input.plane(c));
+        }
         let ramp = self.coefficients.block(frames);
-        let mut chunk = [ramp.target(); CHUNK];
+        let target = ramp.target();
+        let mut departed = false;
+        let mut chunk = [target; CHUNK];
         for start in (0..n).step_by(CHUNK) {
             let end = n.min(start + CHUNK);
             let chunk = &mut chunk[..end - start];
             for (i, coefficients) in (start..).zip(chunk.iter_mut()) {
                 *coefficients = choose(i, ramp.value_at(i));
+                departed |= *coefficients != target;
             }
             for (c, state) in self.states.iter_mut().enumerate() {
                 let x = &input.plane(c)[start..end];
@@ -328,6 +359,9 @@ where
                     *y = coefficients.tick(state, x);
                 }
             }
+        }
+        if departed {
+            self.carried.change();
         }
         // After the whole block, as `process` resets.
         for state in &mut self.states {
@@ -376,6 +410,11 @@ where
                 found: signal.channels(),
             });
         }
+        self.carried
+            .block(all_at_rest::<S>(&self.states), signal.frames());
+        for c in 0..self.states.len() {
+            self.carried.input(signal.plane_mut(c));
+        }
         let ramp = self.coefficients.block(signal.frames());
         let blended = ramp.blended().get();
         let target = ramp.target();
@@ -399,6 +438,11 @@ const CHUNK: usize = 64;
 
 /// The zero state in place of one a NaN or an infinity has reached.
 #[inline]
+/// Whether every state is all 0, so it carries nothing.
+pub(crate) fn all_at_rest<S: Section>(states: &[S::State]) -> bool {
+    states.iter().all(|state| *state == S::State::default())
+}
+
 fn reset_non_finite<S: Section>(state: &mut S::State) {
     if !S::is_finite(state) {
         *state = S::State::default();

@@ -565,7 +565,7 @@ fn signals_of_zeros_are_an_unmodulated_bank() {
 }
 
 /// A signal moves the controls: one octave up and 0.2 s more from the first frame is a bank built
-/// there. The tail is unknown while it drives and the figure of the controls a stride after it.
+/// there. The tail is unknown while it drives and known a stride after it.
 #[test]
 fn a_signal_moves_the_controls_by_its_offsets() {
     let mut driven = bank::<f64>(&[mode(440.0, 0.3, 1.0)]);
@@ -579,10 +579,13 @@ fn a_signal_moves_the_controls_by_its_offsets() {
     assert_eq!(driven.tail(floor), Tail::Unknown);
     let zeros = vec![0.0; 16];
     drive(&mut driven, &zeros, &zeros, &zeros, &[16], &[]);
-    assert_eq!(
-        driven.tail(floor),
-        bank::<f64>(&[mode(440.0, 0.3, 1.0)]).tail(floor)
-    );
+    // The modes still ring what was struck an octave up, so the figure is no shorter than the
+    // controls' own, and is theirs once the states are 0.
+    let design = bank::<f64>(&[mode(440.0, 0.3, 1.0)]).tail(floor);
+    let after = driven.tail(floor).samples().expect("a finite tail");
+    assert!(after >= design.samples().expect("a finite tail"));
+    driven.reset();
+    assert_eq!(driven.tail(floor), design);
 }
 
 /// A signal that jumps a mode between the ends of the spectrum every stride, and every few, leaves
@@ -658,4 +661,49 @@ fn a_retarget_under_a_signal_waits_for_the_stride() {
     let moved = drive(&mut bank::<f64>(&of), &x, &up, &zeros, &[64], &[(11, to)]);
     assert_eq!(moved[..16], still[..16]);
     assert_ne!(moved[16..], still[16..]);
+}
+
+/// A bank driven at a mode and damped by a shorter decay still rings from the states the long decay
+/// filled, which the figure counts.
+#[test]
+fn the_tail_after_damping_counts_what_the_modes_still_ring() {
+    let of = [mode(440.0, 2.0, 1.0), mode(1_170.0, 1.0, 0.7)];
+    for floor in [Db::new(-60.0), Db::new(-120.0)] {
+        let mut struck = bank::<f64>(&of);
+        let sine: Vec<f64> = (0..96_000)
+            .map(|n| (core::f64::consts::TAU * 440.0 * f64::from(n) / RATE.get()).sin())
+            .collect();
+        render(
+            ChannelCount::MONO,
+            ChannelCount::MONO,
+            &sine,
+            512,
+            |_, block| struck.process(block).unwrap(),
+        );
+        struck.retarget(&ModalControls {
+            frequency: Hz::new(440.0),
+            decay: Seconds::new(0.05),
+        });
+        struck.jump_to_target();
+        let Tail::Finite(stated) = struck.tail(floor) else {
+            panic!("{:?}", struck.tail(floor));
+        };
+        let out: Vec<f64> = render(
+            ChannelCount::MONO,
+            ChannelCount::MONO,
+            &vec![0.0; 200_000],
+            512,
+            |_, block| struck.process(block).unwrap(),
+        );
+        let level = floor.to_amplitude().get();
+        let rung = out
+            .iter()
+            .rposition(|y| y.abs() > level)
+            .map_or(0, |i| i + 1);
+        let damped = [mode(440.0, 0.05, 1.0), mode(1_170.0, 0.025, 0.7)];
+        let design = bank::<f64>(&damped).tail(floor).samples().unwrap();
+        assert!(rung > design.get(), "{floor:?}: {rung} within {design:?}");
+        assert!(rung <= stated.get(), "{floor:?}: {rung} against {stated:?}");
+        assert!(stated.get() <= 2 * rung, "{floor:?}: {stated:?} for {rung}");
+    }
 }

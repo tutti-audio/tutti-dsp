@@ -1,3 +1,4 @@
+use num_complex::Complex64;
 use tutti_dsp_interpolation::{Lerp, lerp_step, step_distance};
 use tutti_units::{Db, Hz, Real, SampleRate, Tail};
 
@@ -206,6 +207,15 @@ impl<F: Real> Lerp for OrthogonalAllPass<F> {
     }
 }
 
+impl<F: Real> OrthogonalAllPass<F> {
+    /// The bound of what the section gives from `state` with no input.
+    fn zero_input(&self, state: &OrthogonalAllPassState<F>) -> Decay {
+        let mut state = *state;
+        let y = self.tick(&mut state, F::ZERO).into();
+        Decay::zero_input(&[Complex64::new(-self.c.into(), 0.0)], &[y])
+    }
+}
+
 impl<F: Real> Section for OrthogonalAllPass<F> {
     type Sample = F;
     const IDENTITY: Self = Self::IDENTITY;
@@ -234,6 +244,14 @@ impl<F: Real> Section for OrthogonalAllPass<F> {
 
     fn head(&self) -> f64 {
         self.decay().head()
+    }
+
+    fn state_weight(&self, state: &Self::State, s: f64) -> f64 {
+        self.zero_input(state).weight(s)
+    }
+
+    fn state_tail(&self, state: &Self::State, level: f64) -> Tail {
+        self.zero_input(state).peak_tail(level)
     }
 }
 

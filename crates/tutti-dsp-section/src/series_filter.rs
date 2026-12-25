@@ -4,6 +4,9 @@ use core::cell::Cell;
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float, PlanesMut};
 use tutti_units::{Db, Latency, Samples, Tail};
 
+use crate::carried::Carried;
+use crate::cascade::cascade_state_tail;
+use crate::filter::all_at_rest;
 use crate::series::tick_through;
 use crate::{DesignError, Section, Series};
 
@@ -61,6 +64,7 @@ pub struct SeriesFilter<S: Section> {
     stride: usize,
     /// The floor and the answer of the last [`tail`](Self::tail), for the target it is still aimed at.
     tail: Cell<Option<(Db, Tail)>>,
+    carried: Carried,
 }
 
 impl<S: Section> SeriesFilter<S> {
@@ -86,6 +90,7 @@ impl<S: Section> SeriesFilter<S> {
             states: vec![S::State::default(); width.count() * stride].into_boxed_slice(),
             stride,
             tail: Cell::new(None),
+            carried: Carried::default(),
         }
     }
 
@@ -159,6 +164,7 @@ impl<S: Section> SeriesFilter<S> {
         self.k = 0;
         self.n = self.steps;
         self.tail.set(None);
+        self.carried.change();
         Ok(())
     }
 
@@ -171,6 +177,7 @@ impl<S: Section> SeriesFilter<S> {
     /// Returns every channel to the zero state. The design keeps its target.
     pub fn reset(&mut self) {
         self.states.fill(S::State::default());
+        self.carried.forget();
     }
 
     /// Moves the ramp on by `frames` frames without touching the states, as
@@ -221,19 +228,34 @@ impl<S: Section> SeriesFilter<S> {
     /// How long the filter rings after its input stops, for the design it is aimed at
     /// ([`Series::tail`]), and [`Tail::Unknown`] while the sections are moving. The answer is kept
     /// until the target or the floor changes. Allocates nothing.
+    ///
+    /// After the sections have changed, the states made by the earlier ones are counted as
+    /// [`Filter::tail`](crate::Filter::tail) says, through the sections after each, until every
+    /// state is 0 or [`reset`](Self::reset).
     #[must_use]
     pub fn tail(&self, floor: Db) -> Tail {
         if self.is_ramping() {
             return Tail::Unknown;
         }
-        match self.tail.get() {
+        let design = |floor| match self.tail.get() {
             Some((asked, tail)) if asked == floor => tail,
             _ => {
                 let tail = self.target.tail(floor);
                 self.tail.set(Some((floor, tail)));
                 tail
             }
-        }
+        };
+        self.carried.tail(floor, design, |level| {
+            let sections = self.target.as_slice();
+            self.states
+                .chunks_exact(self.stride)
+                .fold(Tail::None, |tail, states| {
+                    tail.max(match sections {
+                        [only] => only.state_tail(&states[0], level),
+                        _ => cascade_state_tail(sections, states, level),
+                    })
+                })
+        })
     }
 
     /// Takes the next `frames` frames of the ramp: the step before them and how many of them are
@@ -312,8 +334,13 @@ where
     pub fn process(&mut self, block: &mut Block<'_, S::Sample>) -> Result<(), BlockMismatch> {
         let width = self.width();
         block.check_channels(width, width)?;
-        let (k, blended) = self.take(block.frames());
+        let frames = block.frames();
         let (input, mut output) = block.split();
+        self.carried.block(all_at_rest::<S>(&self.states), frames);
+        for c in 0..self.width.count() {
+            self.carried.input(input.plane(c));
+        }
+        let (k, blended) = self.take(frames);
         let (from, target, n) = (&self.from, &self.target, self.n);
         for (c, states) in self.states.chunks_exact_mut(self.stride).enumerate() {
             let mut channel = Channel {
@@ -359,6 +386,11 @@ where
                 expected: width,
                 found: signal.channels(),
             });
+        }
+        self.carried
+            .block(all_at_rest::<S>(&self.states), signal.frames());
+        for c in 0..self.width.count() {
+            self.carried.input(signal.plane_mut(c));
         }
         let (k, blended) = self.take(signal.frames());
         let (from, target, n) = (&self.from, &self.target, self.n);

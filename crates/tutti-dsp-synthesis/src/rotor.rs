@@ -1,5 +1,6 @@
+use num_complex::Complex64;
 use tutti_dsp_interpolation::{Lerp, lerp_step, step_distance};
-use tutti_dsp_section::{SecondOrder, Section, negligible};
+use tutti_dsp_section::{Decay, SecondOrder, Section, negligible};
 use tutti_units::{Db, Real, Tail};
 
 /// A damped resonator as a rotating pair of states, the section of one mode.
@@ -32,6 +33,15 @@ impl<F: Real> Rotor<F> {
         sin: F::ZERO,
         gain: F::ZERO,
     };
+
+    /// The bound of what the rotor gives from `state` with no input: its poles are `cos +- i sin`.
+    fn zero_input(&self, state: &RotorState<F>) -> Decay {
+        let mut state = *state;
+        let y = [(); 2].map(|()| self.tick(&mut state, F::ZERO).into());
+        let (cos, sin): (f64, f64) = (self.cos.into(), self.sin.into());
+        let poles = [Complex64::new(cos, sin), Complex64::new(cos, -sin)];
+        Decay::zero_input(&poles, &y)
+    }
 
     /// The transfer function as a direct-form section, in `f64` from the stored values: the
     /// bounds are read from it.
@@ -116,5 +126,13 @@ impl<F: Real> Section for Rotor<F> {
 
     fn head(&self) -> f64 {
         0.0
+    }
+
+    fn state_weight(&self, state: &Self::State, s: f64) -> f64 {
+        self.zero_input(state).weight(s)
+    }
+
+    fn state_tail(&self, state: &Self::State, level: f64) -> Tail {
+        self.zero_input(state).peak_tail(level)
     }
 }

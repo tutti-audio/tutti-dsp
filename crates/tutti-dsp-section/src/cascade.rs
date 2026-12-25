@@ -150,6 +150,33 @@ impl<S: Section, const N: usize> Lerp for Cascade<S, N> {
     }
 }
 
+/// [`Section::state_tail`] of the sections of a cascade from the states of each.
+pub(crate) fn cascade_state_tail<S: Section>(
+    sections: &[S],
+    states: &[S::State],
+    level: f64,
+) -> Tail {
+    let radius = largest_radius(sections);
+    if level.is_nan() || level <= 0.0 || radius.is_nan() || radius >= 1.0 {
+        return Tail::Unbounded;
+    }
+    if cascade_state_weight(sections, states, 1.0) <= level {
+        return Tail::None;
+    }
+    frames_to_tail(chernoff(radius, level, |s| cascade_state_weight(sections, states, s)) + 1.0)
+}
+
+/// [`Section::state_weight`] of the sections of a cascade from the states of each: what a section's
+/// state gives passes through every section after it, and each state adds its own.
+pub(crate) fn cascade_state_weight<S: Section>(sections: &[S], states: &[S::State], s: f64) -> f64 {
+    sections
+        .iter()
+        .zip(states)
+        .fold(0.0, |sum, (section, state)| {
+            sum * section.weight(s) + section.state_weight(state, s)
+        })
+}
+
 impl<S: Section, const N: usize> Section for Cascade<S, N> {
     type Sample = S::Sample;
     type State = SectionStates<S::State, N>;
@@ -183,5 +210,9 @@ impl<S: Section, const N: usize> Section for Cascade<S, N> {
 
     fn head(&self) -> f64 {
         product_head(&self.0)
+    }
+
+    fn state_weight(&self, state: &Self::State, s: f64) -> f64 {
+        cascade_state_weight(&self.0, &state.0, s)
     }
 }

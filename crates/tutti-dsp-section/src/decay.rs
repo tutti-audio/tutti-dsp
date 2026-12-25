@@ -127,6 +127,25 @@ fn modulus(z: Complex64) -> f64 {
     <f64 as Real>::sqrt(z.re * z.re + z.im * z.im)
 }
 
+/// The two roots of `z^2 + a1 z + a2`, the poles of `1 / (1 + a1 w + a2 w^2)`.
+pub(crate) fn quadratic_poles(a1: f64, a2: f64) -> [Complex64; 2] {
+    let disc = a1 * a1 - 4.0 * a2;
+    if disc < 0.0 {
+        let im = <f64 as Real>::sqrt(-disc) / 2.0;
+        [
+            Complex64::new(-a1 / 2.0, im),
+            Complex64::new(-a1 / 2.0, -im),
+        ]
+    } else {
+        // The root of larger modulus first, found without the cancellation of `-a1 +- sqrt`.
+        let root = <f64 as Real>::sqrt(disc);
+        let signed = if a1 >= 0.0 { root } else { -root };
+        let big = -(a1 + signed) / 2.0;
+        let small = if big == 0.0 { 0.0 } else { a2 / big };
+        [Complex64::new(big, 0.0), Complex64::new(small, 0.0)]
+    }
+}
+
 impl Decay {
     /// A response that is 0 from the first frame: no tail, a weight of 0.
     pub const NONE: Self = Self {
@@ -173,21 +192,7 @@ impl Decay {
     /// second-order section runs.
     #[must_use]
     pub fn second_order(b0: f64, b1: f64, b2: f64, a1: f64, a2: f64) -> Self {
-        let disc = a1 * a1 - 4.0 * a2;
-        let poles = if disc < 0.0 {
-            let im = <f64 as Real>::sqrt(-disc) / 2.0;
-            [
-                Complex64::new(-a1 / 2.0, im),
-                Complex64::new(-a1 / 2.0, -im),
-            ]
-        } else {
-            // The root of larger modulus first, found without the cancellation of `-a1 +- sqrt`.
-            let root = <f64 as Real>::sqrt(disc);
-            let signed = if a1 >= 0.0 { root } else { -root };
-            let big = -(a1 + signed) / 2.0;
-            let small = if big == 0.0 { 0.0 } else { a2 / big };
-            [Complex64::new(big, 0.0), Complex64::new(small, 0.0)]
-        };
+        let poles = quadratic_poles(a1, a2);
         Self::biquad(b0, [b1 - b0 * a1, b2 - b0 * a2], poles)
     }
 
@@ -333,6 +338,78 @@ impl Decay {
             radius,
             forms: [weighted, modal(&c, &poles[..count], radius), Form::Absent],
         }
+    }
+
+    /// The bound of what a section of the poles `poles` gives with no input, from its first
+    /// samples `y`, one for each pole: the response whose denominator is the section's,
+    /// `prod (1 - p w)`, and whose numerator is that denominator times `y`, cut after the last pole's
+    /// term. Up to four poles are read; a shorter `y` counts the missing samples as 0.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use num_complex::Complex64;
+    /// use tutti_dsp_section::Decay;
+    /// use tutti_units::{Samples, Tail};
+    ///
+    /// // One pole of 0.5 whose next sample is 1: 1, 0.5, 0.25, ..., under 0.1 from frame 4 on.
+    /// let decay = Decay::zero_input(&[Complex64::new(0.5, 0.0)], &[1.0]);
+    /// assert_eq!(decay.peak_tail(0.1), Tail::Finite(Samples::new(4)));
+    /// ```
+    #[must_use]
+    pub fn zero_input(poles: &[Complex64], y: &[f64]) -> Self {
+        let order = poles.len().min(POLES);
+        let mut x = [0.0; POLES];
+        for (slot, v) in x.iter_mut().zip(y) {
+            *slot = *v;
+        }
+        // The coefficients of `prod (1 - p w)`.
+        let mut a = [Complex64::new(0.0, 0.0); POLES + 1];
+        a[0] = Complex64::new(1.0, 0.0);
+        for (i, &p) in poles.iter().take(order).enumerate() {
+            for k in (1..=i + 1).rev() {
+                let lower = a[k - 1];
+                a[k] -= p * lower;
+            }
+        }
+        match order {
+            0 => Self::NONE,
+            1 => Self::first_order(x[0], 0.0, -poles[0].re),
+            2 => Self::biquad(x[0], [x[1], -x[0] * a[2].re], [poles[0], poles[1]]),
+            _ => {
+                let mut numerator = [0.0; POLES];
+                for (k, n) in numerator.iter_mut().enumerate().take(order) {
+                    *n = (0..=k).map(|i| a[i].re * x[k - i]).sum();
+                }
+                Self::rational(&numerator[..order], &poles[..order])
+            }
+        }
+    }
+
+    /// The frames from which every sample of the response is at most `level`: the figure for one
+    /// response already under way, such as [`zero_input`](Self::zero_input)'s, where
+    /// [`tail`](Self::tail) counts the sum of `|h|` that an input can add up.
+    ///
+    /// [`Tail::Unbounded`] as [`tail`](Self::tail), for a `level` in place of the floor.
+    #[must_use]
+    pub fn peak_tail(&self, level: f64) -> Tail {
+        if level.is_nan() || level <= 0.0 || self.radius.is_nan() || self.radius >= 1.0 {
+            return Tail::Unbounded;
+        }
+        let mut best: Option<f64> = None;
+        for form in &self.forms {
+            // A sum past `N` under the level puts every sample past `N` under it.
+            let frames = match form {
+                Form::Absent => continue,
+                Form::Terms(t) => t.peak_frames(level),
+                Form::Rational(r) => chernoff(self.radius, level, |s| r.weight(s)) + 1.0,
+                Form::Power(t, n, gain) => {
+                    chernoff(self.radius, level, |s| gain * power_weight(t, *n, s)) + 1.0
+                }
+            };
+            best = Some(best.map_or(frames, |b| <f64 as Real>::min(b, frames)));
+        }
+        frames_to_tail(best.unwrap_or(0.0))
     }
 
     /// The bound of `n` copies of the section `self` bounds, in cascade: the weight is the section's
@@ -620,6 +697,28 @@ impl Terms {
             }
         }
         steps + (self.start as f64 - 1.0)
+    }
+}
+
+impl Terms {
+    /// The frames from which every bound of a sample is at most `level`.
+    fn peak_frames(&self, level: f64) -> f64 {
+        let share = level / self.count.max(1) as f64;
+        let mut steps = 0.0f64;
+        for t in &self.terms[..self.count] {
+            // `(c + d m) rho^m` is at most `1 - rho` times the sum from step `m` on.
+            steps = <f64 as Real>::max(steps, t.steps(share / (1.0 - t.rho)));
+        }
+        if steps > 0.0 {
+            return self.start as f64 + steps;
+        }
+        // The geometric part is under the level from its first step: the head decides.
+        let head = self.head.iter().take(self.start);
+        let mut last = head
+            .enumerate()
+            .filter(|(_, h)| **h > level)
+            .map(|(i, _)| i);
+        last.next_back().map_or(0.0, |i| i as f64 + 1.0)
     }
 }
 

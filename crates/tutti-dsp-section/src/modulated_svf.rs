@@ -292,7 +292,8 @@ impl<F: Float> ModulatedSvf<F> {
     ///
     /// [`Tail::Unknown`] while a ramp is in flight, and after a call that rendered with an offset
     /// that was not 0 (or with the design of one, up to the end of its stride): a frozen design's
-    /// bound does not cover coefficients that move.
+    /// bound does not cover coefficients that move. What the states carry from them afterwards is
+    /// counted, as [`Filter::tail`] says.
     #[must_use]
     pub fn tail(&self, floor: Db) -> Tail {
         if self.modulated || self.base.is_moving() {

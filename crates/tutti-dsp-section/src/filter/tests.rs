@@ -589,6 +589,10 @@ impl Section for Counting {
     fn weight(&self, s: f64) -> f64 {
         self.0.weight(s)
     }
+
+    fn state_weight(&self, state: &Self::State, s: f64) -> f64 {
+        self.0.state_weight(state, s)
+    }
 }
 
 /// A filter asked for its tail again at the same floor and target works it out once; a new floor

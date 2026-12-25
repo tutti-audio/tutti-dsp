@@ -1085,6 +1085,7 @@ dependencies = [
  "assert_no_alloc",
  "criterion",
  "libm",
+ "num-complex",
  "realfft",
  "serde",
  "serde_json",

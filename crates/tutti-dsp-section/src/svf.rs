@@ -719,6 +719,23 @@ impl<F: Real> SvfCoefficients<F> {
         (g, d / ((1.0 - d) * g) - g)
     }
 
+    /// The two poles, from `d`, `a2` and `a3` in `f64`.
+    fn pole_pair(&self) -> [Complex64; 2] {
+        let [d, a2, a3]: [f64; 3] = [self.d.into(), self.a2.into(), self.a3.into()];
+        let re = 1.0 - d - a3;
+        let q = (a3 - d) * (a3 - d) - 4.0 * a2 * a2;
+        if q < 0.0 {
+            let im = <f64 as Real>::sqrt(-q);
+            [Complex64::new(re, im), Complex64::new(re, -im)]
+        } else {
+            let root = <f64 as Real>::sqrt(q);
+            [
+                Complex64::new(re + root, 0.0),
+                Complex64::new(re - root, 0.0),
+            ]
+        }
+    }
+
     /// The bound of the impulse response of the recurrence the coefficients run, in `f64` from
     /// their stored values: see [`Decay`].
     ///
@@ -747,18 +764,7 @@ impl<F: Real> SvfCoefficients<F> {
         ];
         let beta1 = c[0] * b[0] + c[1] * b[1];
         let beta2 = c[0] * shifted[0] + c[1] * shifted[1];
-        let re = 1.0 - d - a3;
-        let q = (a3 - d) * (a3 - d) - 4.0 * a2 * a2;
-        let poles = if q < 0.0 {
-            let im = <f64 as Real>::sqrt(-q);
-            [Complex64::new(re, im), Complex64::new(re, -im)]
-        } else {
-            let root = <f64 as Real>::sqrt(q);
-            [
-                Complex64::new(re + root, 0.0),
-                Complex64::new(re - root, 0.0),
-            ]
-        };
+        let poles = self.pole_pair();
         Decay::biquad(m0 + m1 * a2 + m2 * a3, [beta1, beta2], poles)
     }
 }
@@ -793,6 +799,15 @@ impl<F: Real> Lerp for SvfCoefficients<F> {
     }
 }
 
+impl<F: Real> SvfCoefficients<F> {
+    /// The bound of what the section gives from `state` with no input.
+    fn zero_input(&self, state: &SvfState<F>) -> Decay {
+        let mut state = *state;
+        let y = [(); 2].map(|()| self.tick(&mut state, F::ZERO).into());
+        Decay::zero_input(&self.pole_pair(), &y)
+    }
+}
+
 impl<F: Real> Section for SvfCoefficients<F> {
     type Sample = F;
     type State = SvfState<F>;
@@ -821,6 +836,14 @@ impl<F: Real> Section for SvfCoefficients<F> {
 
     fn head(&self) -> f64 {
         self.decay().head()
+    }
+
+    fn state_weight(&self, state: &Self::State, s: f64) -> f64 {
+        self.zero_input(state).weight(s)
+    }
+
+    fn state_tail(&self, state: &Self::State, level: f64) -> Tail {
+        self.zero_input(state).peak_tail(level)
     }
 }
 

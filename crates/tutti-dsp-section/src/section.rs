@@ -1,3 +1,4 @@
+use crate::decay::{chernoff, frames_to_tail};
 use tutti_dsp_interpolation::Lerp;
 use tutti_units::{Db, Real, Tail};
 
@@ -37,7 +38,7 @@ pub trait Section: Copy + Lerp {
     type Sample: Real;
 
     /// The memory of one channel: the values the recurrence carries from one frame to the next.
-    type State: Copy + Default + core::fmt::Debug;
+    type State: Copy + Default + PartialEq + core::fmt::Debug;
 
     /// The section that passes its input unchanged (`H(z) = 1`). It fills the unused places of a
     /// [`Series`](crate::Series), which lets a [`SeriesFilter`](crate::SeriesFilter) blend two of
@@ -74,5 +75,29 @@ pub trait Section: Copy + Lerp {
     /// default, is always a lower bound.
     fn head(&self) -> f64 {
         0.0
+    }
+
+    /// A bound of `sum_n |y[n]| s^n` over what the section gives from `state` with no input, for
+    /// `s >= 1` with `s * radius` under 1, as [`weight`](Self::weight) is for the impulse response.
+    /// A section that saturates answers for its linear regime, as its [`tail`](Self::tail) does.
+    fn state_weight(&self, state: &Self::State, s: f64) -> f64;
+
+    /// The frame from which what the section gives from `state` with no input stays at most
+    /// `level`. A [`Filter`](crate::Filter) asks it after its coefficients changed, since a state
+    /// an earlier design left can ring past [`tail`](Self::tail), which is a figure for states
+    /// the present design makes.
+    ///
+    /// The default reads [`state_weight`](Self::state_weight) on circles inside the pole of
+    /// [`radius`](Self::radius). A section of one response states a shorter figure with
+    /// [`Decay::zero_input`](crate::Decay::zero_input).
+    fn state_tail(&self, state: &Self::State, level: f64) -> Tail {
+        let radius = self.radius();
+        if level.is_nan() || level <= 0.0 || radius.is_nan() || radius >= 1.0 {
+            return Tail::Unbounded;
+        }
+        if self.state_weight(state, 1.0) <= level {
+            return Tail::None;
+        }
+        frames_to_tail(chernoff(radius, level, |s| self.state_weight(state, s)) + 1.0)
     }
 }

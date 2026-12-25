@@ -43,6 +43,8 @@ tutti-dsp-oscillator.workspace = true
 tutti-dsp-window.workspace = true
 # `Filter`, `Parallel` and `SecondOrder`: the modal bank is a parallel sum of two-pole sections.
 tutti-dsp-section.workspace = true
+# `Complex64`, the poles of a rotor.
+num-complex.workspace = true
 # `Law`, the shape of a curved envelope stage; `cubic_hermite` and `lerp`, the reads of a wavetable and of a grain's source and window.
 tutti-dsp-interpolation.workspace = true
 # `Oversampler`, which runs the operators of an FM voice at a multiple of the rate.

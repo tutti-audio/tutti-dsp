@@ -402,6 +402,25 @@ impl<S: Section, const MAX: usize> Section for Parallel<S, MAX> {
             .map(|section| section.weight(s))
             .sum()
     }
+
+    fn state_weight(&self, state: &Self::State, s: f64) -> f64 {
+        self.as_slice()
+            .iter()
+            .zip(&state.0)
+            .map(|(section, state)| section.state_weight(state, s))
+            .sum()
+    }
+
+    /// As [`tail`](Section::tail): each section under its share of the level, by its own figure.
+    fn state_tail(&self, state: &Self::State, level: f64) -> Tail {
+        let share = level / self.len.max(1) as f64;
+        self.as_slice()
+            .iter()
+            .zip(&state.0)
+            .fold(Tail::None, |tail, (section, state)| {
+                tail.max(section.state_tail(state, share))
+            })
+    }
 }
 
 /// Reads the saved sections: at most `MAX`, each already checked by its own `Deserialize`.

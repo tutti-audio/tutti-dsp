@@ -429,6 +429,22 @@ impl<F: Real> Lerp for DiodeLadderCoefficients<F> {
     }
 }
 
+impl<F: Real> DiodeLadderCoefficients<F> {
+    /// The bound of what the filter's linear regime gives from `state` with no input.
+    fn zero_input(&self, state: &DiodeLadderState<F>) -> Decay {
+        if self.radius() == 0.0 {
+            return Decay::NONE;
+        }
+        let linear = Self {
+            saturation: DiodeSaturation::Linear,
+            ..*self
+        };
+        let mut state = *state;
+        let y = [(); 4].map(|()| linear.tick(&mut state, F::ZERO).into());
+        Decay::zero_input(&self.poles(), &y)
+    }
+}
+
 impl<F: Real> Section for DiodeLadderCoefficients<F> {
     type Sample = F;
     type State = DiodeLadderState<F>;
@@ -465,6 +481,14 @@ impl<F: Real> Section for DiodeLadderCoefficients<F> {
 
     fn head(&self) -> f64 {
         self.decay().head()
+    }
+
+    fn state_weight(&self, state: &Self::State, s: f64) -> f64 {
+        self.zero_input(state).weight(s)
+    }
+
+    fn state_tail(&self, state: &Self::State, level: f64) -> Tail {
+        self.zero_input(state).peak_tail(level)
     }
 }
 

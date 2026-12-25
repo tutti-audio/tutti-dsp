@@ -3,6 +3,7 @@ use tutti_dsp_interpolation::{Lerp, lerp_step, step_distance};
 use tutti_units::{Db, Hz, Q, Real, SampleRate, Tail};
 
 use crate::Decay;
+use crate::decay::quadratic_poles;
 use crate::design::{DesignError, half_gain, omega, unit_delay};
 use crate::{FirstOrder, Section, negligible};
 
@@ -419,6 +420,15 @@ impl<F: Real> Lerp for SecondOrder<F> {
     }
 }
 
+impl<F: Real> SecondOrder<F> {
+    /// The bound of what the section gives from `state` with no input.
+    fn zero_input(&self, state: &SecondOrderState<F>) -> Decay {
+        let mut state = *state;
+        let y = [(); 2].map(|()| self.tick(&mut state, F::ZERO).into());
+        Decay::zero_input(&quadratic_poles(self.a1.into(), self.a2.into()), &y)
+    }
+}
+
 impl<F: Real> Section for SecondOrder<F> {
     type Sample = F;
     const IDENTITY: Self = Self::IDENTITY;
@@ -447,6 +457,14 @@ impl<F: Real> Section for SecondOrder<F> {
 
     fn head(&self) -> f64 {
         self.decay().head()
+    }
+
+    fn state_weight(&self, state: &Self::State, s: f64) -> f64 {
+        self.zero_input(state).weight(s)
+    }
+
+    fn state_tail(&self, state: &Self::State, level: f64) -> Tail {
+        self.zero_input(state).peak_tail(level)
     }
 }
 
