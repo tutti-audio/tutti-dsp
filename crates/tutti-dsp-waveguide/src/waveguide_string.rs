@@ -1,3 +1,4 @@
+use crate::since::Since;
 use core::cell::Cell;
 use core::f64::consts::TAU;
 use core::num::NonZeroUsize;
@@ -192,6 +193,7 @@ pub struct WaveguideString<F> {
     bound: LoopBound,
     /// The floor and the answer of the last [`tail`](Self::tail), for the loops as they are.
     tail: Cell<Option<(Db, Tail)>>,
+    since: Since,
     /// The same for [`still_bow_tail`](Self::still_bow_tail).
     still_tail: Cell<Option<(Db, Tail)>>,
     /// The circles of the stored-energy figures, of the loop and of a still bow's two sides.
@@ -285,6 +287,7 @@ impl<F: Real> WaveguideString<F> {
             glide: Glide::new(longest),
             bound: LoopBound::SILENT,
             tail: Cell::new(None),
+            since: Since::default(),
             still_tail: Cell::new(None),
             circle: Cell::new(None),
             still_circle: Cell::new(None),
@@ -403,7 +406,10 @@ impl<F: Real> WaveguideString<F> {
             .map_or_else(|| frames_at(controls.excitation), |split| split.excite_at);
         self.pick_at = frames_at(controls.pickup);
         self.rho = rho;
-        self.bound = Self::bound_of(rho, &design);
+        let bound = Self::bound_of(rho, &design);
+        let at_rest = self.is_at_rest();
+        self.since.design(at_rest, bound != self.bound);
+        self.bound = bound;
         self.tail.set(None);
         self.still_tail.set(None);
         self.circle.set(None);
@@ -602,6 +608,7 @@ impl<F: Real> WaveguideString<F> {
 
     /// Silences the waves. The tuning, the decay and the positions are kept.
     pub fn reset(&mut self) {
+        self.since.forget();
         self.right.reset();
         self.left.reset();
         self.bridge_state = FirstOrderState::default();
@@ -698,6 +705,8 @@ impl<F: Real> WaveguideString<F> {
     /// [`tick`](Self::tick). Returns the string's output at the pickup.
     #[inline]
     pub fn tick_reflected(&mut self, reflected: F, x: F) -> F {
+        // The caller's reflection may be of any kind, so what it gives back is not bounded ahead.
+        self.since.excite();
         self.advance_rails(reflected);
         self.inject(x);
         self.read_pickup()
@@ -732,6 +741,7 @@ impl<F: Real> WaveguideString<F> {
     /// Adds `x`, half into each rail, at the excitation position.
     #[inline]
     pub(crate) fn inject(&mut self, x: F) {
+        self.since.input(x.into());
         let injected = x * F::lit(0.5);
         self.right.add(Samples::new(self.excite_at), injected);
         self.left
@@ -800,11 +810,27 @@ impl<F: Real> WaveguideString<F> {
     /// is for a loop that does not: the answer is [`Tail::Unknown`] until the target is reached, and
     /// then the figure of the loop at the target. A tail asked at a fixed pitch is kept until the loop
     /// changes.
+    ///
+    /// A state made before the loop last changed, under a lower loss or another reflection, can ring
+    /// past that figure. After such a change, and until the string is silent at a later one or is
+    /// [reset](Self::reset), the figure is the longer of the loop's and of
+    /// [`tail_now`](Self::tail_now)'s, both at half the floor. That figure reads every stored
+    /// frame at the first ask after a change, 0.1 to 2 µs, which for a loop changed every block is
+    /// as much as a short block costs; it is then kept, and does not shorten as the state rings out.
     #[must_use]
     pub fn tail(&self, floor: Db) -> Tail {
         if self.glide.is_moving() {
             return Tail::Unknown;
         }
+        self.since.tail(
+            floor,
+            |floor| self.design_tail(floor),
+            |level| self.tail_now(level),
+        )
+    }
+
+    /// The figure of the loop in force to `floor`, kept for the next ask.
+    fn design_tail(&self, floor: Db) -> Tail {
         if let Some((at, tail)) = self.tail.get()
             && at == floor
         {
@@ -1049,6 +1075,16 @@ impl<F: Real> WaveguideString<F> {
 
     /// The tail of this string under a bow at the excitation position that presses and does not
     /// move, as [`StillBow`] bounds it; `Unknown` on a glide.
+    /// What the string has taken since it was last silent.
+    pub(crate) fn since(&self) -> &Since {
+        &self.since
+    }
+
+    /// Drops the figure kept from the string as it was: a bow has moved on it.
+    pub(crate) fn excite(&mut self) {
+        self.since.excite();
+    }
+
     pub(crate) fn still_bow_tail(&self, floor: Db) -> Tail {
         if self.glide.is_moving() {
             return Tail::Unknown;

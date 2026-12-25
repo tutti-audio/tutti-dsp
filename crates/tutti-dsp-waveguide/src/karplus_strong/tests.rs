@@ -1434,3 +1434,38 @@ fn advance_of_any_count_on_a_glide_of_a_karplus_strong_string_returns() {
     s.advance(Samples::new(usize::MAX / 2));
     assert_ne!(s.tail(Db::new(-120.0)), Tail::Unknown);
 }
+
+/// A state pumped by a long decay rings past the figure of the shorter decay that follows: the tail
+/// counts it.
+#[test]
+fn the_tail_counts_what_an_earlier_decay_left_in_the_loop() {
+    let frequency = 100.0;
+    for (to, floor) in [
+        (0.02, TAIL_FLOOR),
+        (0.02, Db::new(-120.0)),
+        (0.2, TAIL_FLOOR),
+    ] {
+        let mut s = string(frequency, 1_000.0, 48_000.0);
+        for n in 0..2_400_000u32 {
+            s.tick((TAU * frequency * f64::from(n) / 48_000.0).sin());
+        }
+        let short = KarplusStrongControls {
+            frequency: Hz::new(frequency),
+            decay: Some(Seconds::new(to)),
+            ..KarplusStrongControls::DEFAULT
+        };
+        let design = s.tail_at(&short, floor).samples().unwrap().get();
+        s.retarget(&short);
+        let stated = s.tail(floor).samples().unwrap().get();
+        // The input's peak was 1.
+        let level = floor.to_amplitude().get();
+        let out: Vec<f64> = (0..stated + 20_000).map(|_| s.tick(0.0)).collect();
+        let rung = out
+            .iter()
+            .rposition(|y| y.abs() > level)
+            .map_or(0, |last| last + 1);
+        assert!(rung > design, "{to} {floor:?}: {rung} is within {design}");
+        assert!(rung <= stated, "{to} {floor:?}: {rung} against {stated}");
+        assert!(stated <= 2 * rung, "{to} {floor:?}: {stated} for {rung}");
+    }
+}

@@ -1,3 +1,4 @@
+use crate::since::Since;
 use core::cell::Cell;
 use core::f64::consts::{PI, TAU};
 
@@ -364,6 +365,7 @@ pub struct ConicalBore<F: Real> {
     bound: ConeBound,
     /// The floor and the answer of the last [`tail`](Self::tail), for the bore as it is.
     tail: Cell<Option<(Db, Tail)>>,
+    since: Since,
     /// The circle of the figure from the state.
     circle: Cell<Option<f64>>,
 }
@@ -402,6 +404,7 @@ impl<F: Real> ConicalBore<F> {
                 compliance: 0.0,
             },
             tail: Cell::new(None),
+            since: Since::default(),
             circle: Cell::new(None),
         };
         bore.retarget(&ConeControls::DEFAULT);
@@ -447,7 +450,7 @@ impl<F: Real> ConicalBore<F> {
         self.leak = F::from_design(leak);
         self.c = F::from_design(c);
         self.impedance = F::from_design(1.0 / (1.0 + 0.5 * k + c));
-        self.bound = ConeBound {
+        let bound = ConeBound {
             whole,
             weight,
             pole: -a,
@@ -455,6 +458,9 @@ impl<F: Real> ConicalBore<F> {
             leak,
             compliance: c,
         };
+        let at_rest = self.is_at_rest();
+        self.since.design(at_rest, bound != self.bound);
+        self.bound = bound;
         self.tail.set(None);
         self.circle.set(None);
     }
@@ -470,8 +476,29 @@ impl<F: Real> ConicalBore<F> {
     /// as the bore's one sure loss: it is far longer than the ring a reed leaves, since the open
     /// end and the reed take much more. [`is_at_rest`](Self::is_at_rest) tells when the bore has
     /// in fact rung out.
+    ///
+    /// A state made before the loop last changed, under a lower loss or another reflection, can ring
+    /// past that figure. After such a change, and until the bore is silent at a later one or is
+    /// [reset](Self::reset), the figure is the longer of the loop's and of
+    /// [`tail_now`](Self::tail_now)'s, both at half the floor. That figure reads every stored
+    /// frame at the first ask after a change, 0.1 to 2 µs, which for a loop changed every block is
+    /// as much as a short block costs; it is then kept, and does not shorten as the state rings out.
     #[must_use]
     pub fn tail(&self, floor: Db) -> Tail {
+        self.since.tail(
+            floor,
+            |floor| self.design_tail(floor),
+            |level| self.tail_now(level),
+        )
+    }
+
+    /// The loop as the tail bound reads it.
+    pub(crate) fn bound(&self) -> impl PartialEq + Copy + use<F> {
+        self.bound
+    }
+
+    /// The figure of the loop in force to `floor`, kept for the next ask.
+    pub(crate) fn design_tail(&self, floor: Db) -> Tail {
         if let Some((at, tail)) = self.tail.get()
             && at == floor
         {
@@ -553,6 +580,7 @@ impl<F: Real> ConicalBore<F> {
 
     /// Silences the bore. The controls are kept.
     pub fn reset(&mut self) {
+        self.since.forget();
         self.line.reset();
         self.interpolator.reset();
         self.reflect_state = FirstOrderState::default();
@@ -574,6 +602,10 @@ impl<F: Real> ConicalBore<F> {
     /// value is the pressure radiated from the open end.
     #[inline]
     pub fn tick(&mut self, reed: impl FnOnce(F, F) -> F) -> F {
+        // The bore does not see the mouth: the figure is that of a mouth pressure of 1.
+        self.since.input(1.0);
+        // The reed may be blowing, so no figure from the state is kept past a frame.
+        self.since.excite();
         let arriving = self
             .interpolator
             .tick(self.line.loop_tap(self.tap, InterpolationMode::Nearest));

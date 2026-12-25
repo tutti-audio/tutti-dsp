@@ -1,3 +1,4 @@
+use crate::since::Since;
 use core::cell::Cell;
 use core::f64::consts::TAU;
 
@@ -231,6 +232,7 @@ pub struct Flute<F: Real> {
     blowing: bool,
     /// The floor and the answer of the last [`tail`](Self::tail), for the bore as it is.
     tail: Cell<Option<(Db, Tail)>>,
+    since: Since,
     /// The circle of the stored-energy figure.
     circle: Cell<Option<f64>>,
 }
@@ -264,6 +266,7 @@ impl<F: Real> Flute<F> {
             },
             blowing: false,
             tail: Cell::new(None),
+            since: Since::default(),
             circle: Cell::new(None),
         };
         flute.retarget(&FluteControls::DEFAULT);
@@ -290,12 +293,15 @@ impl<F: Real> Flute<F> {
             a1: F::from_design(a),
         };
         self.noise = F::from_design(controls.noise.get());
-        self.bound = OpenBore {
+        let bound = OpenBore {
             whole,
             weight,
             reflect: -a,
             noise: controls.noise.get(),
         };
+        let at_rest = self.is_at_rest();
+        self.since.design(at_rest, bound != self.bound);
+        self.bound = bound;
         self.tail.set(None);
         self.circle.set(None);
     }
@@ -323,11 +329,27 @@ impl<F: Real> Flute<F> {
     /// flute.tick(0.0);
     /// assert!(matches!(flute.tail(Db::new(-60.0)), Tail::Finite(_)));
     /// ```
+    ///
+    /// A state made before the loop last changed, under a lower loss or another reflection, can ring
+    /// past that figure. After such a change, and until the bore is silent at a later one or is
+    /// [reset](Self::reset), the figure is the longer of the loop's and of
+    /// [`tail_now`](Self::tail_now)'s, both at half the floor. That figure reads every stored
+    /// frame at the first ask after a change, 0.1 to 2 µs, which for a loop changed every block is
+    /// as much as a short block costs; it is then kept, and does not shorten as the state rings out.
     #[must_use]
     pub fn tail(&self, floor: Db) -> Tail {
         if self.blowing {
             return Tail::Unknown;
         }
+        self.since.tail(
+            floor,
+            |floor| self.design_tail(floor),
+            |level| self.tail_now(level),
+        )
+    }
+
+    /// The figure of the loop in force to `floor`, kept for the next ask.
+    fn design_tail(&self, floor: Db) -> Tail {
         if let Some((at, tail)) = self.tail.get()
             && at == floor
         {
@@ -432,6 +454,7 @@ impl<F: Real> Flute<F> {
     /// have given without the reset.
     pub fn reset(&mut self) {
         self.blowing = false;
+        self.since.forget();
         self.bore.reset();
         self.jet.reset();
         self.interpolator.reset();
@@ -456,6 +479,10 @@ impl<F: Real> Flute<F> {
     /// radiated from the far end.
     #[inline]
     pub fn tick(&mut self, pressure: F) -> F {
+        self.since.input(pressure.into());
+        if !self.blowing && pressure != F::ZERO {
+            self.since.excite();
+        }
         let arriving = self
             .interpolator
             .tick(self.bore.loop_tap(self.tap, InterpolationMode::Nearest));

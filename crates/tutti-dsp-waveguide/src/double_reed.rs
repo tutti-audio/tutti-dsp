@@ -1,6 +1,7 @@
 use tutti_units::{Amplitude, Db, Hz, Real, SampleRate, Samples, Tail, Unit};
 
 use crate::conical_bore::{ApexRatio, ConeControls, ConicalBore, RadiationLoss};
+use crate::since::Since;
 use crate::tuning::{HighestPitch, LowestPitch};
 
 /// The opening of a double reed at rest times the bore's wave impedance, `zeta`, in the units of
@@ -279,6 +280,7 @@ pub struct DoubleReed<F: Real> {
     reed: DoubleReedFlow,
     /// Whether the mouth pressure of the last frame was not 0.
     blowing: bool,
+    since: Since,
 }
 
 impl<F: Real> DoubleReed<F> {
@@ -291,6 +293,7 @@ impl<F: Real> DoubleReed<F> {
             bore: ConicalBore::new(lowest, highest, rate),
             reed: DoubleReedFlow::DEFAULT,
             blowing: false,
+            since: Since::default(),
         };
         reed.retarget(&DoubleReedControls::DEFAULT);
         reed
@@ -299,14 +302,18 @@ impl<F: Real> DoubleReed<F> {
     /// Takes `controls` at once; the bore's contents are kept, so a change that moves the pitch by
     /// more than a fraction of a semitone at once is not click-free.
     pub fn retarget(&mut self, controls: &DoubleReedControls) {
+        let at_rest = self.bore.is_at_rest();
+        let before = self.bore.bound();
         self.reed = controls.reed;
         self.bore.retarget(&controls.cone());
+        self.since.design(at_rest, self.bore.bound() != before);
     }
 
     /// Returns [`Tail::Unknown`] while the instrument is blown (the last frame's mouth pressure was
     /// not 0), and otherwise the [`ConicalBore::tail`] of its bore: how long it rings until nothing
     /// it can still output is above `floor` of the largest mouth pressure it took, for the controls
-    /// last taken. The result may be longer than the true ring-out but never shorter.
+    /// last taken, and what an earlier bore left is counted as there. The result may be longer than
+    /// the true ring-out but never shorter.
     ///
     /// ```
     /// use tutti_dsp_waveguide::{DoubleReed, HighestPitch, LowestPitch};
@@ -324,7 +331,11 @@ impl<F: Real> DoubleReed<F> {
         if self.blowing {
             Tail::Unknown
         } else {
-            self.bore.tail(floor)
+            self.since.tail(
+                floor,
+                |floor| self.bore.design_tail(floor),
+                |level| self.bore.tail_now(level),
+            )
         }
     }
 
@@ -365,6 +376,7 @@ impl<F: Real> DoubleReed<F> {
     /// Silences the bore. The controls are kept.
     pub fn reset(&mut self) {
         self.blowing = false;
+        self.since.forget();
         self.bore.reset();
     }
 
@@ -379,6 +391,10 @@ impl<F: Real> DoubleReed<F> {
     /// radiated from the open end.
     #[inline]
     pub fn tick(&mut self, pressure: F) -> F {
+        self.since.input(pressure.into());
+        if !self.blowing && pressure != F::ZERO {
+            self.since.excite();
+        }
         self.blowing = pressure != F::ZERO;
         let reed = &self.reed;
         self.bore

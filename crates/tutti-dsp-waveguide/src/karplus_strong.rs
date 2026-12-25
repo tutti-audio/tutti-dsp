@@ -1,3 +1,4 @@
+use crate::since::Since;
 use core::cell::Cell;
 use core::f64::consts::TAU;
 use core::num::NonZeroUsize;
@@ -142,6 +143,7 @@ pub struct KarplusStrong<F> {
     bound: LoopBound,
     /// The floor and the answer of the last [`tail`](Self::tail), for the loops as they are.
     tail: Cell<Option<(Db, Tail)>>,
+    since: Since,
     /// The circle of the stored-energy figure.
     circle: Cell<Option<f64>>,
 }
@@ -192,6 +194,7 @@ impl<F: Real> KarplusStrong<F> {
             glide: Glide::new(longest),
             bound: LoopBound::SILENT,
             tail: Cell::new(None),
+            since: Since::default(),
             circle: Cell::new(None),
         };
         string.retarget(&KarplusStrongControls::DEFAULT);
@@ -260,7 +263,11 @@ impl<F: Real> KarplusStrong<F> {
         self.stretch = controls.stretch;
         self.loss = self.stretch.filter();
         self.dispersion.retarget(design.fit.map(|f| f.coefficient));
-        self.bound = self.bound_of(controls, rho, &design);
+        let bound = self.bound_of(controls, rho, &design);
+        let differs = bound != self.bound;
+        let at_rest = self.is_at_rest();
+        self.since.design(at_rest, differs);
+        self.bound = bound;
         self.tail.set(None);
         self.circle.set(None);
         self.tuning = design.tuning;
@@ -347,6 +354,7 @@ impl<F: Real> KarplusStrong<F> {
 
     /// Silences the loop. The tuning and the decay are kept.
     pub fn reset(&mut self) {
+        self.since.forget();
         self.line.reset();
         self.loss_state = FirstOrderState::default();
         self.dispersion.reset();
@@ -370,6 +378,7 @@ impl<F: Real> KarplusStrong<F> {
         if let Some(period) = self.glide.tick() {
             self.step_glide(period);
         }
+        self.since.input(x.into());
         let x = self.dynamics.tick(&mut self.dynamics_state, x);
         // The frame `N` steps before the one pushed now.
         let old = self.line.loop_tap(self.tap, InterpolationMode::Nearest);
@@ -439,11 +448,27 @@ impl<F: Real> KarplusStrong<F> {
     /// is for a loop that does not: the answer is [`Tail::Unknown`] until the target is reached, and
     /// then the figure of the loop at the target. A tail asked at a fixed pitch is kept until the loop
     /// changes.
+    ///
+    /// A state made before the loop last changed, under a longer decay or a lower loss, can ring past
+    /// that figure. After such a change, and until the string is silent at a later one or is
+    /// [reset](Self::reset), the figure is the longer of the loop's and of
+    /// [`tail_now`](Self::tail_now)'s, both at half the floor. That figure reads every stored
+    /// frame at the first ask after a change, 0.1 to 2 µs, which for a loop changed every block is
+    /// as much as a short block costs; it is then kept, and does not shorten as the state rings out.
     #[must_use]
     pub fn tail(&self, floor: Db) -> Tail {
         if self.glide.is_moving() {
             return Tail::Unknown;
         }
+        self.since.tail(
+            floor,
+            |floor| self.design_tail(floor),
+            |level| self.tail_now(level),
+        )
+    }
+
+    /// The figure of the loop in force to `floor`, kept for the next ask.
+    fn design_tail(&self, floor: Db) -> Tail {
         if let Some((at, tail)) = self.tail.get()
             && at == floor
         {

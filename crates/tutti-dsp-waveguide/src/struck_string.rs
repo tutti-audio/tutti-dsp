@@ -1,5 +1,6 @@
 use core::cell::Cell;
 
+use crate::since::Since;
 use tutti_buffers::Float;
 use tutti_dsp_fir::OversamplingFactor;
 use tutti_units::{
@@ -315,6 +316,7 @@ pub struct StruckString<F: Float> {
     decimator: Option<Decimator<F>>,
     /// The floor and the answer of the last [`tail`](Self::tail), for the strings as they are.
     tail: Cell<Option<(Db, Tail)>>,
+    since: Since,
     /// The circle of the stored-energy figure.
     circle: Cell<Option<f64>>,
 }
@@ -379,6 +381,7 @@ impl<F: Float> StruckString<F> {
             round_trip: 0,
             decimator: factor.map(Decimator::new),
             tail: Cell::new(None),
+            since: Since::default(),
             circle: Cell::new(None),
         };
         note.retarget(&StruckControls::DEFAULT);
@@ -471,6 +474,8 @@ impl<F: Float> StruckString<F> {
     /// stiffness while the note rings changes the length of the rails, which is not click-free
     /// and may add energy: a piano's note does neither.
     pub fn retarget(&mut self, controls: &StruckControls) {
+        let at_rest = self.is_at_rest();
+        self.since.design(at_rest, *controls != self.controls);
         self.controls = *controls;
         let mut longest = 0.0f64;
         let kappa = self.kappa(controls);
@@ -501,6 +506,7 @@ impl<F: Float> StruckString<F> {
     /// ring or not. See [`Hammer::strike`].
     pub fn strike(&mut self, hammer: &HammerControls, speed: StrikeSpeed) {
         self.hammer.strike(hammer, speed);
+        self.since.excite();
         self.idle = 0;
     }
 
@@ -547,6 +553,7 @@ impl<F: Float> StruckString<F> {
         };
         let along = UPRIGHT * at(&self.strings) + ACROSS * at(&self.horizontal);
         let force = self.hammer.tick(along / self.count.get() as f64, self.load);
+        self.since.input(force);
         let x = force * self.share;
         for (strings, part) in [(&mut self.strings, UPRIGHT), (&mut self.horizontal, ACROSS)] {
             let x = F::from_design(part * x);
@@ -603,6 +610,7 @@ impl<F: Float> StruckString<F> {
 
     /// Silences the strings and takes the hammer away. The controls are kept.
     pub fn reset(&mut self) {
+        self.since.forget();
         self.strings
             .iter_mut()
             .chain(&mut self.horizontal)
@@ -654,11 +662,28 @@ impl<F: Float> StruckString<F> {
     /// its bridge takes, since what the strings do against each other does not move the bridge.
     /// Above a factor of 1 the figure counts the half-bands as a
     /// [`BowedString`](crate::BowedString::tail)'s does.
+    ///
+    /// Strings struck before the controls last changed, under a longer decay or a lower loss, can
+    /// ring past that figure. After such a change, and until the note is silent at a later one or is
+    /// [reset](Self::reset), the figure is the longer of the controls' and of
+    /// [`tail_now`](Self::tail_now)'s at the largest force the hammer has given, both at half the
+    /// floor. That figure reads every stored
+    /// frame at the first ask after a change, about 2 µs, which for controls changed every block is
+    /// a cost each block; it is then kept, and does not shorten as the note rings out.
     #[must_use]
     pub fn tail(&self, floor: Db) -> Tail {
         if !self.hammer.is_free() {
             return Tail::Unknown;
         }
+        self.since.tail(
+            floor,
+            |floor| self.design_tail(floor),
+            |level| self.tail_now(level),
+        )
+    }
+
+    /// The figure of the controls in force to `floor`, kept for the next ask.
+    fn design_tail(&self, floor: Db) -> Tail {
         if let Some((at, tail)) = self.tail.get()
             && at == floor
         {

@@ -1,3 +1,4 @@
+use crate::since::Since;
 use core::cell::Cell;
 use core::num::NonZeroUsize;
 
@@ -247,6 +248,7 @@ pub struct Clarinet<F> {
     blowing: bool,
     /// The floor and the answer of the last [`tail`](Self::tail), for the bore as it is.
     tail: Cell<Option<(Db, Tail)>>,
+    since: Since,
     /// The circle of the figure from the state.
     circle: Cell<Option<Option<StateCircle>>>,
 }
@@ -284,6 +286,7 @@ impl<F: Real> Clarinet<F> {
             },
             blowing: false,
             tail: Cell::new(None),
+            since: Since::default(),
             circle: Cell::new(None),
         };
         clarinet.retarget(&ClarinetControls::DEFAULT);
@@ -321,11 +324,14 @@ impl<F: Real> Clarinet<F> {
         };
         self.reed = controls.reed;
         self.trip_gain = pole_gain(a, w);
-        self.bound = ShutBore {
+        let bound = ShutBore {
             whole: self.tuning.whole().get(),
             tuning: self.tuning.coefficient().get().abs(),
             pole: -a,
         };
+        let at_rest = self.is_at_rest();
+        self.since.design(at_rest, bound != self.bound);
+        self.bound = bound;
         self.tail.set(None);
         self.circle.set(None);
     }
@@ -360,11 +366,27 @@ impl<F: Real> Clarinet<F> {
     /// clarinet.tick(0.0);
     /// assert!(matches!(clarinet.tail(Db::new(-60.0)), Tail::Finite(_)));
     /// ```
+    ///
+    /// A state made before the loop last changed, under a lower loss or another reflection, can ring
+    /// past that figure. After such a change, and until the bore is silent at a later one or is
+    /// [reset](Self::reset), the figure is the longer of the loop's and of
+    /// [`tail_now`](Self::tail_now)'s, both at half the floor. That figure reads every stored
+    /// frame at the first ask after a change, 0.1 to 2 µs, which for a loop changed every block is
+    /// as much as a short block costs; it is then kept, and does not shorten as the state rings out.
     #[must_use]
     pub fn tail(&self, floor: Db) -> Tail {
         if self.blowing {
             return Tail::Unknown;
         }
+        self.since.tail(
+            floor,
+            |floor| self.design_tail(floor),
+            |level| self.tail_now(level),
+        )
+    }
+
+    /// The figure of the loop in force to `floor`, kept for the next ask.
+    fn design_tail(&self, floor: Db) -> Tail {
         if let Some((at, tail)) = self.tail.get()
             && at == floor
         {
@@ -494,6 +516,7 @@ impl<F: Real> Clarinet<F> {
     /// Silences the bore. The tuning, the reed and the reflection are kept.
     pub fn reset(&mut self) {
         self.blowing = false;
+        self.since.forget();
         self.line.reset();
         self.allpass.reset();
         self.reflect_state = FirstOrderState::default();
@@ -521,6 +544,10 @@ impl<F: Real> Clarinet<F> {
     /// at the open end.
     #[inline]
     pub fn tick(&mut self, pressure: F) -> F {
+        self.since.input(pressure.into());
+        if !self.blowing && pressure != F::ZERO {
+            self.since.excite();
+        }
         let (arriving, back) = self.arrive();
         let half = pressure * F::lit(0.5);
         let h = half - back;

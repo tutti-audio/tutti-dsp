@@ -1,3 +1,4 @@
+use crate::since::Since;
 use tutti_buffers::Float;
 use tutti_dsp_fir::OversamplingFactor;
 use tutti_units::{
@@ -436,6 +437,7 @@ impl<F: Float> BowedString<F> {
     /// Returns the string's velocity at the pickup, [`latency`](Self::latency) frames late.
     #[inline]
     pub fn tick(&mut self, velocity: F, force: Normalized) -> F {
+        let was = self.bow;
         self.bow = if force.get() <= 0.0 {
             Bow::Lifted
         } else if velocity == F::ZERO {
@@ -443,6 +445,11 @@ impl<F: Float> BowedString<F> {
         } else {
             Bow::Moving
         };
+        // A bow on the string is not an input the loop's figure covers, so a figure kept from the
+        // string as it was is dropped where the bow comes, goes or starts or stops moving.
+        if self.bow != was {
+            self.string.excite();
+        }
         let table = BowTable::new(
             force,
             CaptureVelocity::new(self.capture.get() * force.get()).unwrap_or(self.capture),
@@ -503,10 +510,25 @@ impl<F: Float> BowedString<F> {
     /// can gain, in frames of the sample rate, plus the [`latency`](Self::latency) again for the
     /// second half of their response. As every [`Tail`], it does not count the latency itself.
     ///
+    /// A string left by a longer decay or a lower loss can ring past the figure of the loop in
+    /// force. After such a change, and until the string is silent at a later one or is
+    /// [reset](Self::reset), a bow still or lifted gives the longer of the loop's figure and of
+    /// [`tail_now`](Self::tail_now)'s, both at half the floor. A still bow reads every stored frame
+    /// at each such ask, under 1 µs.
+    ///
     /// On a glide the answer is [`Tail::Unknown`], as for [`WaveguideString::tail`].
     #[must_use]
     pub fn tail(&self, floor: Db) -> Tail {
         let floor_of_loop = self.decimator.as_ref().map_or(floor, |d| floor - d.gain());
+        // What an earlier loop left is counted through the string as it is, the half-bands'
+        // frames with it.
+        if self.bow == Bow::Still && self.string.since().changed() {
+            let half = Since::half(floor);
+            let floor = self.decimator.as_ref().map_or(half, |d| half - d.gain());
+            let design = self.string.still_bow_tail(floor);
+            let design = self.decimator.as_ref().map_or(design, |d| d.tail(design));
+            return design.max(self.tail_now(self.string.since().level(half)));
+        }
         let tail = match self.bow {
             Bow::Moving => Tail::Unknown,
             Bow::Still => self.string.still_bow_tail(floor_of_loop),
