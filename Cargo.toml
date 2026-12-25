@@ -51,7 +51,6 @@ tutti-dsp-window = { path = "crates/tutti-dsp-window", version = "0.1.0" }
 # The signals and checks the tests of more than one crate share; a dev-dependency only.
 tutti-dsp-fixtures = { path = "testing/tutti-dsp-fixtures" }
 # Measurements of a note and published figures of instruments; a dev-dependency only.
-tutti-dsp-acoustics = { path = "testing/tutti-dsp-acoustics" }
 # Pinned by full revision of their repositories until they are on crates.io. Every repository of
 # the build takes the same `tutti-units` revision, or its types do not unify.
 tutti-units = { git = "https://github.com/tutti-audio/tutti-units", rev = "b7752d4a40076f8052e7917121231ea7e8094245", version = "0.1.0", default-features = false }
