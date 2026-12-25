@@ -63,3 +63,14 @@ fn a_bad_shape_is_refused() {
         assert!(WindowedSinc::new(c, n, w).is_none(), "{c} {n}");
     }
 }
+
+/// A shape at the end of the floats reads finite everywhere: the centre is the cutoff, and far out
+/// the sinc is at its limit, 0.
+#[test]
+fn a_shape_at_the_end_of_the_floats_reads_finite() {
+    let w = CosineWindow::BLACKMAN;
+    let narrow = WindowedSinc::new(1e308, 32.0, w).unwrap();
+    assert!((narrow.weight(0.0) / 1e308 - 1.0).abs() < 1e-7);
+    let wide = WindowedSinc::new(1.0, 1e308, w).unwrap();
+    assert_eq!(wide.weight(9e307), 0.0);
+}

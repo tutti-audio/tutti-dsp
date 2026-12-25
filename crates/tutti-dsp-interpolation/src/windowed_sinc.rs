@@ -79,8 +79,12 @@ impl WindowedSinc {
             return 0.0;
         }
         let x = core::f64::consts::PI * self.cutoff * t;
-        let sinc = if x == 0.0 {
+        // A cutoff or a half-width near `f64::MAX` takes `x` past the floats: the sinc's limit is
+        // 0 there, and `inf * 0` at the centre is 1 like any centre.
+        let sinc = if t == 0.0 || x == 0.0 {
             1.0
+        } else if x.is_infinite() {
+            0.0
         } else {
             <f64 as Real>::sin(x) / x
         };
