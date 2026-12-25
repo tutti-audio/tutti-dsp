@@ -1067,7 +1067,7 @@ fn a_renderer_at_another_rate_than_the_sets_is_refused() {
         HrtfBinaural::new(Arc::clone(set), rate, direction(0.0, 0.0), Samples::new(8)).map(|_| ())
     };
     let built_at = set(8);
-    assert_eq!(built_at.rate(), RATE);
+    assert_eq!(built_at.sample_rate(), RATE);
     assert_eq!(
         new(&built_at, other),
         Err(HrtfRateMismatch {

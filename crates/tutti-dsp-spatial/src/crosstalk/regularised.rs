@@ -347,7 +347,7 @@ impl CrosstalkFilters {
 
     /// The sample rate the filters were designed at.
     #[must_use]
-    pub fn rate(&self) -> SampleRate {
+    pub fn sample_rate(&self) -> SampleRate {
         self.rate
     }
 

@@ -120,7 +120,7 @@ impl Fir {
         let scale = 1.0 / size as f64;
         Ok(MinimumPhaseFir {
             taps: taps[..len].iter().map(|h| h * scale).collect(),
-            rate: self.rate(),
+            rate: self.sample_rate(),
         })
     }
 }
@@ -175,7 +175,7 @@ impl MinimumPhaseFir {
 
     /// The sample rate the filter was designed at.
     #[must_use]
-    pub fn rate(&self) -> SampleRate {
+    pub fn sample_rate(&self) -> SampleRate {
         self.rate
     }
 }

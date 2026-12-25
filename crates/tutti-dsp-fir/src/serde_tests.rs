@@ -178,7 +178,7 @@ fn low_pass() -> Fir {
 fn a_fir_round_trips_with_its_taps_and_rate() {
     let fir = low_pass();
     let back = round_trip(&fir);
-    assert_eq!(back.rate(), fir.rate());
+    assert_eq!(back.sample_rate(), fir.sample_rate());
     assert_eq!(back.taps(), fir.taps());
     assert_eq!(back, fir);
 }

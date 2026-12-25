@@ -70,7 +70,7 @@ impl Fir {
 
     /// The sample rate the filter was designed at.
     #[must_use]
-    pub fn rate(&self) -> SampleRate {
+    pub fn sample_rate(&self) -> SampleRate {
         self.rate
     }
 }

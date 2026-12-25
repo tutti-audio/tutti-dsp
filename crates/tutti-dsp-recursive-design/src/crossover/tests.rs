@@ -1208,7 +1208,7 @@ fn octaves_up(from: CrossoverDesign, octaves: &[f64]) -> CrossoverDesign {
     let moved: Vec<Hz> = (0..from.bands() - 1)
         .map(|j| Hz::new(from.frequency(j).unwrap().get() * 2f64.powf(octaves[j])))
         .collect();
-    CrossoverDesign::clamped(moved[0], &moved[1..], from.rate())
+    CrossoverDesign::clamped(moved[0], &moved[1..], from.sample_rate())
 }
 
 /// Offsets that move nothing give the bits of the crossover without offsets, in the loop that reads

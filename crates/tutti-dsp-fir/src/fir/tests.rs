@@ -52,7 +52,7 @@ fn a_fir_is_a_stable_system_with_its_delay_as_latency() {
         })
         .fold(0.0, f64::max);
     assert!(peak <= fir.hinf_norm().unwrap());
-    assert_eq!(fir.rate(), SampleRate::HZ_48000);
+    assert_eq!(fir.sample_rate(), SampleRate::HZ_48000);
 }
 
 #[test]

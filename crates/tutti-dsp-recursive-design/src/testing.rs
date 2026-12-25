@@ -38,7 +38,7 @@ pub(crate) fn magnitude(sos: &Sos, f: f64) -> f64 {
 /// `H(e^jw)` of the sections of `sos` in direct form, in `f64`.
 pub(crate) fn direct_response(sos: &Sos, f: f64) -> Complex64 {
     sos.sections().fold(Complex64::new(1.0, 0.0), |h, section| {
-        h * section.response(Hz::new(f), sos.rate())
+        h * section.response(Hz::new(f), sos.sample_rate())
     })
 }
 
@@ -63,7 +63,7 @@ pub(crate) fn mapped(response: crate::FilterType, omega: f64, fc: f64, rate: Sam
 /// highpass (the prototype's `omega = 0`).
 pub(crate) fn pass_end_db(sos: &Sos, response: crate::FilterType) -> f64 {
     match response {
-        crate::FilterType::HighPass => gain_db(sos, sos.rate().get() / 2.0),
+        crate::FilterType::HighPass => gain_db(sos, sos.sample_rate().get() / 2.0),
         _ => gain_db(sos, 0.0),
     }
 }

@@ -319,7 +319,7 @@ impl CrossoverDesign {
 
     /// The sample rate the design is for.
     #[must_use]
-    pub const fn rate(&self) -> SampleRate {
+    pub const fn sample_rate(&self) -> SampleRate {
         self.rate
     }
 

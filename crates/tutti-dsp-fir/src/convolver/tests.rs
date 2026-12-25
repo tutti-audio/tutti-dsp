@@ -976,7 +976,7 @@ fn a_response_of_another_rate_is_refused() {
         response_at_rate(SampleRate::HZ_48000),
         response_at_rate(SampleRate::HZ_44100),
     );
-    assert_eq!(there.rate(), SampleRate::HZ_44100);
+    assert_eq!(there.sample_rate(), SampleRate::HZ_44100);
     let want = ResponseRefused::Rate {
         rate: SampleRate::HZ_48000,
         found: SampleRate::HZ_44100,
@@ -984,7 +984,7 @@ fn a_response_of_another_rate_is_refused() {
     let built = Convolver::new(ChannelCount::MONO, SampleRate::HZ_48000, &there);
     assert_eq!(built.unwrap_err(), want);
     let mut c = Convolver::new(ChannelCount::MONO, SampleRate::HZ_48000, &here).unwrap();
-    assert_eq!(c.shape().rate(), SampleRate::HZ_48000);
+    assert_eq!(c.shape().sample_rate(), SampleRate::HZ_48000);
     assert_eq!(c.shape().admits(&there), Err(want));
     assert_eq!(c.fade_to(&there, Samples::new(8)), Err(want));
     assert!(c.is_on(&here) && !c.is_fading());

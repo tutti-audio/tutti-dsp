@@ -251,7 +251,7 @@ fn a_cascade_has_one_output() {
             .is_err()
     );
     assert_eq!(sos.latency(), Latency::ZERO);
-    assert_eq!(sos.rate(), SampleRate::HZ_48000);
+    assert_eq!(sos.sample_rate(), SampleRate::HZ_48000);
     assert!(!sos.is_empty());
     let _ = direct_response(&sos, 100.0);
 }

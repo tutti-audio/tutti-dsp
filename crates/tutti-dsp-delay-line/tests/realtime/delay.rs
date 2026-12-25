@@ -76,7 +76,7 @@ fn a_delay_processes_and_retargets_without_allocating() {
                 .unwrap();
                 delay.process(signals, &mut block).unwrap();
                 let _ = delay.tail(TAIL_FLOOR);
-                let _ = (delay.latency(), delay.width(), delay.rate());
+                let _ = (delay.latency(), delay.width(), delay.sample_rate());
             }
             delay.reset();
         });

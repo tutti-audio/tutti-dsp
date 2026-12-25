@@ -1,7 +1,7 @@
 use alloc::vec;
 use alloc::vec::Vec;
 
-use tutti_units::{Hz, Real, SampleRate, Seconds};
+use tutti_units::{Hz, Losses, Real, SampleRate, Seconds};
 
 use crate::granular::MaxGrains;
 
@@ -89,7 +89,7 @@ impl Grain {
 /// the next grain; the fundamental is an argument of each [`tick`](Self::tick) and can glide. The
 /// grains alive at once are at most the [`MaxGrains`] given to [`new`](Self::new), which allocates
 /// their slots; a grain that finds none free is not started and is counted in
-/// [`dropped`](Self::dropped). The output is not normalised: the grain's peak is below 1 and the
+/// [`losses`](Self::losses). The output is not normalised: the grain's peak is below 1 and the
 /// sum of the grains of a low fundamental is larger.
 ///
 /// A fundamental that is not finite, not above 0 Hz or above the sample rate gives silence, ends
@@ -99,7 +99,7 @@ impl Grain {
 ///
 /// ```
 /// use tutti_dsp_synthesis::{Fof, FofControls, MaxGrains};
-/// use tutti_units::{Hz, SampleRate, Seconds};
+/// use tutti_units::{Hz, Losses, SampleRate, Seconds};
 ///
 /// let rate = SampleRate::HZ_48000;
 /// let mut fof = Fof::new(
@@ -114,7 +114,7 @@ impl Grain {
 /// );
 /// let block: Vec<f32> = (0..480).map(|_| fof.tick(Hz::new(110.0))).collect();
 /// assert!(block.iter().any(|&y| y != 0.0));
-/// assert_eq!(fof.dropped(), 0);
+/// assert_eq!(fof.losses(), Losses::ZERO);
 /// ```
 #[derive(Clone, Debug)]
 pub struct Fof {
@@ -123,7 +123,7 @@ pub struct Fof {
     /// Frames since the last grain started, `None` before the first.
     clock: Option<f64>,
     slots: Vec<Option<Grain>>,
-    dropped: u64,
+    losses: Losses,
 }
 
 impl Fof {
@@ -136,7 +136,7 @@ impl Fof {
             design: None,
             clock: None,
             slots: vec![None; usize::from(max.get())],
-            dropped: 0,
+            losses: Losses::ZERO,
         };
         fof.retarget(controls);
         fof
@@ -166,11 +166,11 @@ impl Fof {
         }
     }
 
-    /// The grains that found every slot busy and were not started, since the start or the last
-    /// [`restart`](Self::restart), which clears the count.
+    /// Returns the grains that found every slot busy and were not started, as refused events, since the
+    /// start or the last [`restart`](Self::restart), which clears the count.
     #[must_use]
-    pub const fn dropped(&self) -> u64 {
-        self.dropped
+    pub const fn losses(&self) -> Losses {
+        self.losses
     }
 
     /// The grains sounding now.
@@ -184,7 +184,7 @@ impl Fof {
     pub fn restart(&mut self) {
         self.slots.fill(None);
         self.clock = None;
-        self.dropped = 0;
+        self.losses = Losses::ZERO;
     }
 
     /// The next sample, with a grain every `rate / fundamental` frames. Allocates nothing.
@@ -214,7 +214,7 @@ impl Fof {
             self.clock = Some(age);
             match self.slots.iter_mut().find(|s| s.is_none()) {
                 Some(slot) => *slot = Some(Grain { design, age }),
-                None => self.dropped += 1,
+                None => self.losses += Losses::refused(1),
             }
         }
         let mut y = 0.0;

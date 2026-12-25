@@ -139,12 +139,12 @@ fn the_remaining_methods_run_without_allocating() {
             checksum +=
                 d.frequency(1).unwrap().get() + d.spectral_radius().unwrap() + d.l1_norm().unwrap();
             checksum += f64::from(u8::from(d.band(2).is_some()));
-            let _ = (d.bands(), d.rate(), d.latency(), d.outputs());
+            let _ = (d.bands(), d.sample_rate(), d.latency(), d.outputs());
             checksum +=
                 sos.spectral_radius().unwrap() + sos.l1_norm().unwrap() + sos.hinf_norm().unwrap();
             let _ = (
                 sos.len(),
-                sos.rate(),
+                sos.sample_rate(),
                 sos.is_empty(),
                 sos.sections().count(),
             );

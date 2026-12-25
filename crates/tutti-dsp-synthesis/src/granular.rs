@@ -7,8 +7,8 @@ use tutti_dsp_interpolation::cubic_hermite;
 use tutti_dsp_noise::{Noise, NoiseColour};
 use tutti_dsp_window::{CosineWindow, Window};
 use tutti_units::{
-    Bipolar, Cents, Hz, Normalized, PlaybackRate, ReadPosition, Real, SampleRate, SampleSpan,
-    Samples, Seconds, Unit,
+    Bipolar, Cents, Hz, Losses, Normalized, PlaybackRate, ReadPosition, Real, SampleRate,
+    SampleSpan, Samples, Seconds, Unit,
 };
 
 /// The most grains a [`Granular`] sounds at once: `1..=1024`.
@@ -302,7 +302,7 @@ impl Grain {
 /// a seeded white noise ([`Noise`]): the same seed and settings give the same onsets and positions.
 ///
 /// The grain slots are allocated once, by [`Granular::new`] (so a `clone` allocates too). A grain
-/// whose onset finds every slot busy is not started and is counted ([`Granular::dropped`]), never
+/// whose onset finds every slot busy is not started and is counted ([`Granular::losses`]), never
 /// waited on.
 ///
 /// A grain reads every source channel at the same position. A mono source feeds every output plane;
@@ -338,7 +338,7 @@ pub struct Granular<F: Float> {
     /// Output frames rendered since the start.
     now: usize,
     slots: Vec<Option<Grain>>,
-    dropped: u64,
+    losses: Losses,
 }
 
 impl<F: Float> Granular<F> {
@@ -355,7 +355,7 @@ impl<F: Float> Granular<F> {
             pending: None,
             now: 0,
             slots: vec![None; usize::from(max.get())],
-            dropped: 0,
+            losses: Losses::ZERO,
         }
     }
 
@@ -367,11 +367,11 @@ impl<F: Float> Granular<F> {
         self
     }
 
-    /// The onsets that found every slot busy and were not started, since the start or the last
-    /// [`restart`](Self::restart), which clears the count.
+    /// Returns the onsets that found every slot busy and were not started, as refused events, since the
+    /// start or the last [`restart`](Self::restart), which clears the count.
     #[must_use]
-    pub const fn dropped(&self) -> u64 {
-        self.dropped
+    pub const fn losses(&self) -> Losses {
+        self.losses
     }
 
     /// The grains sounding now.
@@ -387,13 +387,13 @@ impl<F: Float> Granular<F> {
         self.pending = None;
         self.now = 0;
         self.slots.fill(None);
-        self.dropped = 0;
+        self.losses = Losses::ZERO;
     }
 
     /// Starts the grain of `onset` in a free slot, or counts it dropped.
     fn start(&mut self, onset: GrainStart, settings: &GrainSettings) {
         let Some(slot) = self.slots.iter_mut().find(|s| s.is_none()) else {
-            self.dropped += 1;
+            self.losses += Losses::refused(1);
             return;
         };
         let frames = self.source.audio.frames().get() as f64;
