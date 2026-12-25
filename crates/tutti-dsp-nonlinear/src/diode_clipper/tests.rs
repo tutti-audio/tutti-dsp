@@ -804,3 +804,64 @@ fn reset_keeps_the_frames_the_chunks_fall_on() {
         );
     }
 }
+
+/// Runs `x`, then silence, and returns the frames past `x` the output stays over `floor` of the
+/// steady level a constant full-scale input has at `controls`, beside the tail stated as `x` ends.
+fn rung_past(
+    mut c: DiodeClipper<f64>,
+    x: &[f64],
+    then: Option<DiodeClipperControls>,
+    reference: f64,
+    floor: Db,
+) -> (usize, usize) {
+    run(&mut c, x);
+    if let Some(controls) = then {
+        c.retarget(&controls).unwrap();
+    }
+    let stated = c.tail(floor).samples().expect("a finite tail").get();
+    let silent = run(&mut c, &vec![0.0; 40_000]);
+    let level = floor.to_amplitude().get() * reference;
+    let rung = silent
+        .iter()
+        .rposition(|v| v.abs() > level)
+        .map_or(0, |last| last + 1);
+    (rung, stated)
+}
+
+/// The output of a constant full-scale input once it is steady.
+fn steady_level(cutoff: f64, drive: f64) -> f64 {
+    let y = run(&mut clipper(cutoff, drive), &vec![1.0; 100_000]);
+    y.last().copied().unwrap().abs()
+}
+
+/// A full-scale input that alternates each frame winds the trapezoid's state up at a hot drive and
+/// a high cutoff, and it unwinds over hundreds of frames.
+#[test]
+fn the_tail_covers_the_alternating_mode_of_an_alternating_input() {
+    let x: Vec<f64> = (0..6_000)
+        .map(|n| if n % 2 == 0 { 1.0 } else { -1.0 })
+        .collect();
+    let cutoff = 0.4 * FS;
+    let reference = steady_level(cutoff, 60.0);
+    for floor in [TAIL_FLOOR, Db::new(-120.0)] {
+        let (rung, stated) = rung_past(clipper(cutoff, 60.0), &x, None, reference, floor);
+        assert!(rung <= stated, "{floor:?}: {rung} against {stated}");
+        assert!(stated <= 2 * rung, "{floor:?}: {stated} for {rung}");
+    }
+}
+
+/// What an earlier harder drive and higher cutoff left in the state is counted while the ramps move
+/// to a soft drive and a low cutoff.
+#[test]
+fn the_tail_counts_what_an_earlier_drive_left_while_the_controls_ramp() {
+    let soft = DiodeClipperControls {
+        cutoff: Hz::new(300.0),
+        drive: ClipperDrive::new(Db::new(-40.0)).unwrap(),
+    };
+    let x = vec![1.0; 3_000];
+    let reference = steady_level(300.0, -40.0);
+    for floor in [TAIL_FLOOR, Db::new(-120.0)] {
+        let (rung, stated) = rung_past(clipper(300.0, 40.0), &x, Some(soft), reference, floor);
+        assert!(rung <= stated, "{floor:?}: {rung} against {stated}");
+    }
+}

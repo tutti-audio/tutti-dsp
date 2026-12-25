@@ -1,4 +1,5 @@
 use alloc::boxed::Box;
+use core::cell::Cell;
 
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
 use tutti_dsp_interpolation::{Ramp, Steps};
@@ -209,6 +210,93 @@ impl<F: Float> Step<F> {
     }
 }
 
+/// The frames [`unwind`] follows the bound on the state one at a time, before it takes it down by
+/// halves.
+const FOLLOWED: usize = 32;
+
+/// The steady `u` of a constant input `x`, both in units of the diodes' slope voltage: the root of
+/// `u + beta sinh u = x`.
+fn steady(x: f64) -> f64 {
+    let step = Step {
+        g: 1.0,
+        a: 1.0,
+        inv_a: 1.0,
+        gb: BETA,
+        ln_ab: <f64 as Real>::ln(2.0 / BETA),
+        gain: 1.0,
+    };
+    newton_warm::<f64, NEWTON_CAP>(|u| step.residual(x, u), step.seed(x), step.seed(x))
+}
+
+/// The frames of silence after which the output stays at most `level`, from a state `p` within
+/// `from`, under prewarps between `low` and `high` that may move from frame to frame.
+///
+/// A frame of silence takes `p` to `2 h(p) - p`, which over `|p| <= P` is at most the larger of
+/// `2 h(P') - P'` at the lowest prewarp, `P'` the lesser of `P` and where that peaks, and
+/// `P - 2 h(P)` at the highest. It is also at most `k |p|`, `k` the larger of `1 - 2 h(P) / P` at
+/// the highest prewarp and the magnitude of the linear circuit's pole at the lowest.
+fn unwind(from: f64, level: f64, [low, high]: [f64; 2]) -> Tail {
+    let step = |g: f64| Step::<f64>::new(g, 1.0);
+    let (slowest, fastest) = (step(low), step(high));
+    let root = |step: &Step<f64>, q: f64| {
+        let seed = step.seed(q);
+        newton_warm::<f64, NEWTON_CAP>(|u| step.residual(q, u), seed, seed)
+    };
+    // The output of a state `p` is at most `h(p)` at the lowest prewarp.
+    let done = slowest.a * level + slowest.gb * <f64 as Real>::sinh(level);
+    if !(from.is_finite() && done > 0.0) {
+        return Tail::Unbounded;
+    }
+    // Where `2 h(q) - q` peaks: where `h` has the slope 1/2.
+    let cosh = (1.0 - low) / slowest.gb;
+    let peaks_at = if cosh > 1.0 {
+        let u = <f64 as Real>::ln(cosh + <f64 as Real>::sqrt(cosh * cosh - 1.0));
+        slowest.a * u + slowest.gb * <f64 as Real>::sinh(u)
+    } else {
+        0.0
+    };
+    let linear = (1.0 - (1.0 + BETA) * low) / (1.0 + (1.0 + BETA) * low);
+    if from <= done {
+        return Tail::None;
+    }
+    let mut p = from;
+    let mut frames = 0usize;
+    for _ in 0..FOLLOWED {
+        if p <= done {
+            break;
+        }
+        let q = p.min(peaks_at);
+        let rising = 2.0 * root(&slowest, q) - q;
+        p = <f64 as Real>::max(rising, p - 2.0 * root(&fastest, p)).max(0.0);
+        frames += 1;
+    }
+    // Each pass halves `p` or is the last: an `f64` halves no more often than this.
+    for _ in 0..2_100 {
+        if p <= done {
+            break;
+        }
+        let u = root(&fastest, p);
+        let k = <f64 as Real>::max(1.0 - 2.0 * u / p, linear);
+        if k.is_nan() || k >= 1.0 {
+            return Tail::Unbounded;
+        }
+        // Where the diodes have let go, `k` is as low as it gets and the rest is one decay.
+        let next = if u < LET_GO { done } else { done.max(p / 2.0) };
+        if k > 0.0 {
+            let steps = <f64 as Real>::ln(p / next) / -<f64 as Real>::ln(k);
+            frames = frames.saturating_add(<f64 as Real>::ceil(steps) as usize);
+        } else {
+            frames = frames.saturating_add(1);
+        }
+        p = next;
+    }
+    // One frame more: the output of a frame is read from the state before it.
+    Tail::Finite(Samples::new(frames.saturating_add(1)))
+}
+
+/// A `u` small enough that `beta sinh u` is `beta u` to a part in 600.
+const LET_GO: f64 = 0.1;
+
 /// A model of a diode clipper, of any width in the float `F`: every channel a resistor and a
 /// capacitor with an antiparallel pair of diodes across the capacitor, after Yeh, Abel and Smith
 /// (2007). The resistor is 2.2 kOhm and the diodes are 1N4148 (`I_s` 2.52 nA, `n` 1.752). The
@@ -349,6 +437,9 @@ pub struct DiodeClipper<F: Float> {
     step: Step<F>,
     /// The frames into the current chunk, `0..CHUNK`.
     into: usize,
+    /// The part of the last tail that the controls alone decide, and the prewarp, drive and floor
+    /// it is of.
+    aimed: Cell<Option<([f64; 2], Db, Tail)>>,
     /// Each channel's last solution `u` and the trapezoid's state `p`.
     state: Box<[(F, F)]>,
 }
@@ -373,6 +464,7 @@ impl<F: Float> DiodeClipper<F> {
             steps,
             step: Step::new(F::ONE, F::ONE),
             into: 0,
+            aimed: Cell::new(None),
             state: (0..width.count()).map(|_| (F::ZERO, F::ZERO)).collect(),
         };
         clipper.step = clipper.design(cutoff, drive);
@@ -454,7 +546,8 @@ impl<F: Float> DiodeClipper<F> {
     }
 
     /// How long the circuit rings after a full-scale input stops, until it is `floor` down from
-    /// its peak, for the controls it is aimed at: [`tail_at`](Self::tail_at) of the targets.
+    /// the steady output of a full-scale input at the drive it is aimed at:
+    /// [`tail_at`](Self::tail_at) of the targets.
     /// [`TAIL_FLOOR`](tutti_dsp_lti::TAIL_FLOOR) is the usual `floor`.
     #[must_use]
     pub fn tail(&self, floor: Db) -> Tail {
@@ -469,20 +562,26 @@ impl<F: Float> DiodeClipper<F> {
     /// [`Tail::Unknown`] for a cutoff that is not finite, which [`retarget`](Self::retarget)
     /// refuses.
     ///
-    /// With the prewarp `g = tan(pi f_c / f_s)` the tail is the sum of:
+    /// With no input the trapezoid's state `p` steps `p' = 2 h(p) - p`, `h(q)` the root `u` of
+    /// `(1 + g) u + g beta sinh u = q` and the output, so `|p|` never grows, whatever the cutoff
+    /// does from frame to frame. A bound `P` on `|p|` is followed down until `h(P)` is under the
+    /// floor. While the diodes conduct hard, `h(p)` is small beside `p` and `p` alternates, losing
+    /// about `2 h(p)` a frame; once they let go it decays by the linear circuit's pole
+    /// `(1 - g') / (1 + g')`, `g' = (1 + beta) g`.
     ///
-    /// - the linear circuit's decay to the floor: the pole `(1 - g') / (1 + g')`, `g' = (1 + beta)
-    ///   g`, which is all a signal under the diodes' knee rings;
-    /// - the stiff mode of a conducting pair: with the diodes on, the trapezoid's pole at the
-    ///   operating point `g (1 + beta cosh u)` is near `-1`, and `u` leaves its peak `u_p` (the
-    ///   root of `u + beta sinh u = x` for the input `x` at full scale, which is `x - omega(x +
-    ///   ln(beta / 2))` by [`wright_omega()`]) by that alternating mode for `6 u_p g / (1 + g)`
-    ///   frames more, measured at most 0.7 of that over cutoffs from 20 Hz to 0.4 of the rate and
-    ///   drives from -40 dB to +60 dB.
+    /// The tail is the longest of:
     ///
-    /// The decay is counted one frame past the geometric decay (the first frame of the response is not
-    /// on it), and the stiff mode's frames are rounded up, so at least one while the diodes conduct at
-    /// all. The figure is for an input of at most full scale (1 V at 0 dB drive).
+    /// - the linear circuit's decay to the floor at `controls`, for a signal under the diodes'
+    ///   knee, with one frame for the first frame of the response, which is not on the geometric
+    ///   decay, and one for the stiff mode of a pair that conducts at all;
+    /// - the frames from `P = X max(1, g)` at `controls`, `X` the drive's peak in units of `u`,
+    ///   which no input within full scale takes `|p|` past; with `g` over 1 an input that
+    ///   alternates each frame winds `p` up to it;
+    /// - the frames from the state as it is, what an earlier drive or cutoff left in it included,
+    ///   at the cutoffs from the one in force to that of `controls`.
+    ///
+    /// So the figure is known while the ramps move. It is for input of at most full scale (1 V at
+    /// 0 dB drive).
     #[must_use]
     pub fn tail_at(&self, controls: &DiodeClipperControls, floor: Db) -> Tail {
         let drive = controls.drive.get().to_amplitude().get();
@@ -493,21 +592,35 @@ impl<F: Float> DiodeClipper<F> {
 
     fn tail_for(&self, cutoff: Hz, drive: f64, floor: Db) -> Tail {
         // A cutoff is limited to 0.4 of the rate, under Nyquist, so it has a prewarp.
-        let Ok(g) = prewarp(cutoff, self.rate) else {
+        let Ok(to) = prewarp(cutoff, self.rate) else {
             return Tail::Unknown;
         };
-        let linear = (1.0 + BETA) * g;
-        let pole = ((1.0 - linear) / (1.0 + linear)).abs();
         let x = drive * SCALE;
-        let peak = x - wright_omega(x + <f64 as Real>::ln(BETA / 2.0));
-        let stiff = 6.0 * peak.max(0.0) * g / (1.0 + g);
-        let frames = ring(pole, floor).to_samples_ceil().get();
-        // `as` saturates, and a figure that is not a number is no frames.
-        Tail::Finite(Samples::new(
-            frames
-                .saturating_add(1)
-                .saturating_add(<f64 as Real>::ceil(stiff) as usize),
-        ))
+        let level = floor.to_amplitude().get() * steady(x);
+        let aimed = match self.aimed.get() {
+            Some((of, at, tail)) if of == [to, x] && at == floor => tail,
+            _ => {
+                let pole = (1.0 - (1.0 + BETA) * to) / (1.0 + (1.0 + BETA) * to);
+                let linear = ring(pole.abs(), floor)
+                    .to_samples_ceil()
+                    .get()
+                    .saturating_add(2);
+                let hot = unwind(x * <f64 as Real>::max(to, 1.0), level, [to, to]);
+                let tail = Tail::Finite(Samples::new(linear)).max(hot);
+                self.aimed.set(Some(([to, x], floor, tail)));
+                tail
+            }
+        };
+        // The prewarps from those of the step in force and of the ramp to the one asked for.
+        let ramped = self.design(self.cutoff.now(), self.drive.now());
+        let now = [self.step.g.into(), ramped.g.into()];
+        let low = now.into_iter().fold(to, <f64 as Real>::min);
+        let high = now.into_iter().fold(to, <f64 as Real>::max);
+        let from = self.state.iter().fold(0.0, |p, state| {
+            <f64 as Real>::max(p, <F as Into<f64>>::into(state.1).abs())
+        });
+        let left = unwind(from, level, [low, high]);
+        aimed.max(left)
     }
 
     /// The coefficients at a cutoff in hertz and a drive amplitude.
