@@ -865,3 +865,21 @@ fn the_tail_counts_what_an_earlier_drive_left_while_the_controls_ramp() {
         assert!(rung <= stated, "{floor:?}: {rung} against {stated}");
     }
 }
+
+/// A figure kept from an ask over a small state is not given for a larger one made later.
+#[test]
+fn the_figure_kept_for_a_small_state_is_not_given_for_a_larger_one() {
+    let at = |drive: f64| DiodeClipperControls {
+        cutoff: Hz::new(300.0),
+        drive: ClipperDrive::new(Db::new(drive)).unwrap(),
+    };
+    let reference = steady_level(300.0, -40.0);
+    let mut c = clipper(300.0, -20.0);
+    run(&mut c, &vec![1.0; 3_000]);
+    c.retarget(&at(-40.0)).unwrap();
+    let small = c.tail(TAIL_FLOOR).samples().unwrap().get();
+    c.retarget(&at(40.0)).unwrap();
+    let (rung, stated) = rung_past(c, &vec![1.0; 3_000], Some(at(-40.0)), reference, TAIL_FLOOR);
+    assert!(rung > small, "{rung} is within {small}");
+    assert!(rung <= stated, "{rung} against {stated}");
+}

@@ -440,6 +440,9 @@ pub struct DiodeClipper<F: Float> {
     /// The part of the last tail that the controls alone decide, and the prewarp, drive and floor
     /// it is of.
     aimed: Cell<Option<([f64; 2], Db, Tail)>>,
+    /// The last figure from a state past what the controls wind it to: the bound on the state, the
+    /// lowest and highest prewarp and the drive it is of, and its floor.
+    left: Cell<Option<([f64; 4], Db, Tail)>>,
     /// Each channel's last solution `u` and the trapezoid's state `p`.
     state: Box<[(F, F)]>,
 }
@@ -465,6 +468,7 @@ impl<F: Float> DiodeClipper<F> {
             step: Step::new(F::ONE, F::ONE),
             into: 0,
             aimed: Cell::new(None),
+            left: Cell::new(None),
             state: (0..width.count()).map(|_| (F::ZERO, F::ZERO)).collect(),
         };
         clipper.step = clipper.design(cutoff, drive);
@@ -582,6 +586,14 @@ impl<F: Float> DiodeClipper<F> {
     ///
     /// So the figure is known while the ramps move. It is for input of at most full scale (1 V at
     /// 0 dB drive).
+    ///
+    /// # Real-time
+    ///
+    /// Allocates nothing. With the controls at rest and the state within what they wind it to, an
+    /// ask reads the states and the kept figure. A first ask for new controls, and one while the
+    /// cutoff ramps or the state is past them, solves the step equation some tens of times, 10 to 15
+    /// microseconds in release; the answer is kept until the state has fallen or the cutoff moved
+    /// by a step, so asking once a block is safe.
     #[must_use]
     pub fn tail_at(&self, controls: &DiodeClipperControls, floor: Db) -> Tail {
         let drive = controls.drive.get().to_amplitude().get();
@@ -596,7 +608,8 @@ impl<F: Float> DiodeClipper<F> {
             return Tail::Unknown;
         };
         let x = drive * SCALE;
-        let level = floor.to_amplitude().get() * steady(x);
+        // The floor's level in units of `u`: a solve, so only a figure worked out asks it.
+        let level = || floor.to_amplitude().get() * steady(x);
         let aimed = match self.aimed.get() {
             Some((of, at, tail)) if of == [to, x] && at == floor => tail,
             _ => {
@@ -605,7 +618,7 @@ impl<F: Float> DiodeClipper<F> {
                     .to_samples_ceil()
                     .get()
                     .saturating_add(2);
-                let hot = unwind(x * <f64 as Real>::max(to, 1.0), level, [to, to]);
+                let hot = unwind(x * <f64 as Real>::max(to, 1.0), level(), [to, to]);
                 let tail = Tail::Finite(Samples::new(linear)).max(hot);
                 self.aimed.set(Some(([to, x], floor, tail)));
                 tail
@@ -619,8 +632,48 @@ impl<F: Float> DiodeClipper<F> {
         let from = self.state.iter().fold(0.0, |p, state| {
             <f64 as Real>::max(p, <F as Into<f64>>::into(state.1).abs())
         });
-        let left = unwind(from, level, [low, high]);
-        aimed.max(left)
+        // With the cutoff at rest, a state within what the controls wind it to is counted by
+        // `aimed`: the usual case, which solves nothing.
+        if low == to && high == to && from <= x * <f64 as Real>::max(to, 1.0) {
+            return aimed;
+        }
+        aimed.max(self.left_of(from, [low, high], x, floor, &level))
+    }
+
+    /// The figure from a state within `from` under the prewarps of `range`, or from one up to 4
+    /// times it kept from an earlier ask: a longer figure, so still a bound.
+    fn left_of(
+        &self,
+        from: f64,
+        [low, high]: [f64; 2],
+        x: f64,
+        floor: Db,
+        level: &dyn Fn() -> f64,
+    ) -> Tail {
+        if let Some(([p, l, h, of], at, tail)) = self.left.get()
+            && (at, of) == (floor, x)
+            && (l..=h).contains(&low)
+            && (l..=h).contains(&high)
+            && from <= p
+            && 4.0 * from >= p
+        {
+            return tail;
+        }
+        // Outward to a step of a quarter octave of the prewarp and of an octave of the state, so
+        // that a ramp and a state that rings down ask again only at each step.
+        let quarter = |g: f64, up: fn(f64) -> f64| {
+            <f64 as Real>::powf(2.0, up(4.0 * <f64 as Real>::log2(g)) / 4.0)
+        };
+        let low = quarter(low, <f64 as Real>::floor);
+        let high = quarter(high, <f64 as Real>::ceil);
+        let p = if from > 0.0 {
+            <f64 as Real>::powf(2.0, <f64 as Real>::ceil(<f64 as Real>::log2(from)))
+        } else {
+            0.0
+        };
+        let tail = unwind(p, level(), [low, high]);
+        self.left.set(Some(([p, low, high, x], floor, tail)));
+        tail
     }
 
     /// The coefficients at a cutoff in hertz and a drive amplitude.
