@@ -4,6 +4,7 @@ use tutti_dsp_lti::TAIL_FLOOR;
 use tutti_test_support::range_contract::{RangeContract, check_range_contract};
 
 use super::*;
+use crate::TruePeakMeter;
 use crate::testing::{
     CUTS, Rested, amplitude, assert_resumes_as_rested, decibels, linear, octaves, render, true_peak,
 };
@@ -390,8 +391,8 @@ fn a_true_peak_limiter_holds_the_inter_sample_peak_a_sample_limiter_leaves() {
     assert!(top > 0.9, "and not far under the ceiling: {top}");
 }
 
-/// The true-peak limiter holds the true peak of loud, broadband material to the ceiling plus the
-/// margin, and its latency covers the oversampler's up delay.
+/// The true-peak limiter holds the true peak of this loud, broadband material to within 1 dB of the
+/// ceiling, and its latency covers the oversampler's up delay.
 #[test]
 fn a_true_peak_limiter_holds_the_reconstructed_peak_of_loud_material() {
     let limit = amplitude(-3.0) * amplitude(1.0);
@@ -407,15 +408,25 @@ fn a_true_peak_limiter_holds_the_reconstructed_peak_of_loud_material() {
     }
 }
 
-/// The margin is the figure the documentation states, 1 dB: 0.69 dB of a four times oversampled
-/// detector at half the sample rate and the rest the gain's motion.
+/// The margin holds for noise as the BS.1770 meter reads it, at the shortest lookahead and release,
+/// where the detector and the step of the gain leave the most: some frames read over 1 dB, none over
+/// [`TRUE_PEAK_MARGIN`](Limiter::TRUE_PEAK_MARGIN).
 #[test]
-fn the_true_peak_margin_is_one_decibel() {
-    assert_eq!(Limiter::<f64>::TRUE_PEAK_MARGIN, Db::new(1.0));
-    // 20 log10 cos(pi f / n) at f = 1/2, n = 4: BS.1770-5 Annex 2, Attachment 1.
-    let under_read = -20.0 * (core::f64::consts::PI / 8.0).cos().log10();
-    assert!((under_read - 0.688).abs() < 1e-3, "{under_read}");
-    assert!(under_read < Limiter::<f64>::TRUE_PEAK_MARGIN.get());
+fn the_true_peak_of_noise_is_within_the_margin() {
+    let margin = Limiter::<f64>::TRUE_PEAK_MARGIN.get();
+    let ceiling = -1.0;
+    let mut l = Limiter::<f64>::true_peak(ChannelCount::MONO, RATE, lookahead(0.0001)).unwrap();
+    l.retarget(&controls(ceiling, ceiling, 0.001)).unwrap();
+    let mut meter = TruePeakMeter::<f64>::new(ChannelCount::MONO);
+    let input: Vec<f64> = noise(100_000, 3).iter().map(|&v| 4.0 * v).collect();
+    let out = run(&mut l, ChannelCount::MONO, &input);
+    meter.process(&Planes::mono(&out)).unwrap();
+    let over = meter.peak().get() - ceiling;
+    assert!(over <= margin, "{over} dB over {margin}");
+    assert!(
+        over > 1.0,
+        "the signal reaches what the detector misses: {over} dB"
+    );
 }
 
 /// The documented rule: the lookahead of a true-peak limiter is at least the oversampler's

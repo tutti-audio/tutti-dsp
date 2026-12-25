@@ -29,8 +29,9 @@
 //!   with a [`KeyFilter`] on the detector's side;
 //! - [`Gate`], a noise gate with a hold, and with a ratio (not `None`) a downward expander;
 //! - [`Limiter`], a lookahead peak limiter: no output sample is over its ceiling, and with
-//!   [`Limiter::true_peak`] no point between samples is either, measured on a copy of the signal
-//!   oversampled four times by [`tutti_dsp_fir::Oversampler`];
+//!   [`Limiter::true_peak`] the peaks between samples are limited too, measured on a copy of the
+//!   signal oversampled four times by [`tutti_dsp_fir::Oversampler`] (how close they come to the
+//!   ceiling is [`Limiter::TRUE_PEAK_MARGIN`]);
 //! - [`Brickwall`], a hard clip at a ceiling;
 //! - [`TransientShaper`], the gain from a fast and a slow envelope of the same signal, and
 //!   [`TransientDetector`], the position of each attack in them to the sample;

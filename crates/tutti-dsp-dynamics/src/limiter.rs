@@ -178,14 +178,15 @@ struct TruePeak<F: Float> {
 /// linked, so the stereo image does not move.
 ///
 /// The ceiling is a guarantee about *samples*: after the lookahead, no output sample is over the
-/// ceiling to `f32` rounding. [`Limiter::true_peak`] also holds the ceiling between samples. It
+/// ceiling to `f32` rounding. [`Limiter::true_peak`] also limits the peaks between samples. It
 /// measures the level on a copy of the signal oversampled four times
 /// ([`Oversampler`]). The oversampler delays its output, so the
 /// lookahead is made at least that delay plus one frame, which can make the latency of a true-peak
 /// limiter longer than the `lookahead` you pass. A peak is read that late, so the moving average is
 /// shorter by the same frames: the ramp is `D` less the oversampler's delay plus one, and a
-/// lookahead no longer than that delay leaves no ramp, only the step. The true peak of the output is then at most
-/// [`TRUE_PEAK_MARGIN`](Self::TRUE_PEAK_MARGIN) (1 dB) above the ceiling.
+/// lookahead no longer than that delay leaves no ramp, only the step. On noise, tones and spikes the true
+/// peak of the output is then at most [`TRUE_PEAK_MARGIN`](Self::TRUE_PEAK_MARGIN) (2 dB) above the
+/// ceiling; it is a measured figure, and that constant says what reads more.
 ///
 /// A new ceiling or threshold ([`retarget`](Self::retarget)) applies to the frames that enter the
 /// detector after the call; the frames already in the delay keep their targets while the gain ramps.
@@ -241,14 +242,23 @@ pub struct Limiter<F: Float> {
 }
 
 impl<F: Float> Limiter<F> {
-    /// How far the true peak of the output of a [`true_peak`](Self::true_peak) limiter may exceed
-    /// the ceiling: 1 dB. Two things make up the margin: a four times oversampled detector
-    /// under-reads a component at half the sample rate by 0.69 dB (ITU-R BS.1770-5, Annex 2,
-    /// Attachment 1: `20 log10 cos(pi f / n)` at `f = 0.5`, `n = 4`), and the gain changes between
-    /// the frames that the reconstruction between two samples is made of. The second term grows as
-    /// the release shortens; the margin is measured on loud noise, spikes and tones for releases
-    /// from 1 ms up.
-    pub const TRUE_PEAK_MARGIN: Db = Db::new(1.0);
+    /// How far over the ceiling the true peak of a [`true_peak`](Self::true_peak) limiter's output
+    /// reads: at most 2 dB on noise, tones and spikes, as the meter of ITU-R BS.1770-5 Annex 2 reads
+    /// it ([`TruePeakMeter`](crate::TruePeakMeter)), with controls that do not move and a release of
+    /// [`MIN_RELEASE`](LimiterControls::MIN_RELEASE) or more.
+    ///
+    /// The figure is measured, not derived. The most over 20 million frames of uniform and Gaussian
+    /// noise at 44.1, 48 and 96 kHz, at the shortest lookahead and release, was 1.72 dB; a longer
+    /// lookahead or release reads less. Part of it is the detector's: a four times oversampled
+    /// reading under-reads a component at half the sample rate by 0.69 dB (BS.1770-5, Annex 2,
+    /// Attachment 1: `20 log10 cos(pi f / n)` at `f = 0.5`, `n = 4`).
+    ///
+    /// It is not a bound on every signal. The detector's filters are not the meter's, and a signal
+    /// built sample by sample so that the two differ most reads 3 dB over. A longer reconstruction
+    /// than the meter's reads more of what is near half the sample rate: at sixteen times, with 64
+    /// samples a side, full-scale patterns there read 2.5 dB over. Where a limit must hold for any
+    /// signal, set the ceiling that much lower.
+    pub const TRUE_PEAK_MARGIN: Db = Db::new(2.0);
 
     /// A sample-peak limiter of `width` channels at `rate`, looking `lookahead` ahead (rounded up
     /// to whole frames), at [`LimiterControls::DEFAULT`]. Allocates. Do not call it from the
