@@ -121,7 +121,7 @@ fn the_result_is_a_minimum_phase_filter_with_no_delay() {
     let fir = low_pass(60.0, 2_000.0);
     let min = fir.to_minimum_phase().unwrap();
     assert_eq!(min.len(), fir.len());
-    assert_eq!(min.rate(), fir.rate());
+    assert_eq!(min.sample_rate(), fir.sample_rate());
     assert!(min.latency().is_zero());
     assert_eq!(
         min.tail(Db::new(-60.0)),

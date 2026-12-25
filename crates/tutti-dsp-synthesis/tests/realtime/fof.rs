@@ -26,7 +26,7 @@ fn an_oscillator_runs_without_allocating() {
             // A fundamental high enough to fill the four slots and drop grains.
             sum += fof.tick::<f32>(Hz::new(300.0 + f64::from(n) / 400.0));
         }
-        assert!(fof.dropped() > 0);
+        assert!(fof.losses().dropped() > 0);
         fof.tick::<f32>(Hz::new(f64::NAN));
         fof.restart();
         assert!(sum.is_finite());

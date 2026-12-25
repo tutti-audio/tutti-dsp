@@ -87,7 +87,7 @@ impl<F: Float + FftFloat> MatrixResponse<F> {
                 found: responses.len(),
             });
         }
-        let shape = |r: &PartitionedResponse<F>| (r.rate(), r.partition(), r.latency());
+        let shape = |r: &PartitionedResponse<F>| (r.sample_rate(), r.partition(), r.latency());
         if let Some(path) = responses
             .iter()
             .position(|r| shape(r) != shape(&responses[0]))
@@ -123,8 +123,8 @@ impl<F: Float + FftFloat> MatrixResponse<F> {
 
     /// The sample rate the taps were made at, which every path has.
     #[must_use]
-    pub fn rate(&self) -> SampleRate {
-        self.paths[0].rate()
+    pub fn sample_rate(&self) -> SampleRate {
+        self.paths[0].sample_rate()
     }
 
     /// The partition, which every path has.

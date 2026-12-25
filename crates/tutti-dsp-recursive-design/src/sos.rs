@@ -111,7 +111,7 @@ impl Sos {
 
     /// The sample rate the coefficients are for.
     #[must_use]
-    pub const fn rate(&self) -> SampleRate {
+    pub const fn sample_rate(&self) -> SampleRate {
         self.rate
     }
 

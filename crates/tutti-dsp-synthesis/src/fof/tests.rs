@@ -184,16 +184,16 @@ fn the_cap_refuses_and_counts() {
     }
     assert_eq!(most, 2);
     // A grain starts every 320 frames and lives 960, so a third one finds both slots busy.
-    assert!(small.dropped() > 0);
+    assert!(small.losses().dropped() > 0);
     let mut roomy = fof(4, &c);
     let mut most = 0;
     for _ in 0..6_400 {
         let _ = roomy.tick::<f64>(Hz::new(150.0));
         most = most.max(roomy.active());
     }
-    assert_eq!((roomy.dropped(), most), (0, 3));
+    assert_eq!((roomy.losses().dropped(), most), (0, 3));
     small.restart();
-    assert_eq!((small.dropped(), small.active()), (0, 0));
+    assert_eq!((small.losses().dropped(), small.active()), (0, 0));
 }
 
 /// A grain keeps the design it started with: a retarget in the middle of the first grain leaves

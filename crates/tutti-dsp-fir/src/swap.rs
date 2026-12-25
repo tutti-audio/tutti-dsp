@@ -63,7 +63,7 @@ pub struct ConvolverShape {
 impl ConvolverShape {
     /// The sample rate the convolver runs at.
     #[must_use]
-    pub fn rate(&self) -> SampleRate {
+    pub fn sample_rate(&self) -> SampleRate {
         self.rate
     }
 
@@ -120,7 +120,7 @@ impl ConvolverShape {
         response: &PartitionedResponse<F>,
     ) -> Result<(), ResponseRefused> {
         self.check(
-            response.rate(),
+            response.sample_rate(),
             ChannelCount::MONO,
             ChannelCount::MONO,
             response.partition(),
@@ -140,7 +140,7 @@ impl ConvolverShape {
         response: &MatrixResponse<F>,
     ) -> Result<(), ResponseRefused> {
         self.check(
-            response.rate(),
+            response.sample_rate(),
             response.inputs(),
             response.outputs(),
             response.partition(),

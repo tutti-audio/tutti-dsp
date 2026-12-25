@@ -219,7 +219,7 @@ impl<F: Float + FftFloat> HrtfSet<F> {
 
     /// The sample rate the responses are played at, which a renderer of this set runs at.
     #[must_use]
-    pub fn rate(&self) -> SampleRate {
+    pub fn sample_rate(&self) -> SampleRate {
         self.rate
     }
 

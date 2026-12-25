@@ -469,7 +469,7 @@ mod crosstalk {
         let back = round_trip(&filters);
         assert_eq!(back.len(), filters.len());
         assert_eq!(back.delay(), filters.delay());
-        assert_eq!(back.rate(), SampleRate::HZ_48000);
+        assert_eq!(back.sample_rate(), SampleRate::HZ_48000);
         for input in 0..2 {
             for output in 0..2 {
                 assert_eq!(back.taps(input, output), filters.taps(input, output));

@@ -216,7 +216,7 @@ impl<F: Float + FftFloat> PartitionedResponse<F> {
 
     /// The sample rate the taps were made at.
     #[must_use]
-    pub fn rate(&self) -> SampleRate {
+    pub fn sample_rate(&self) -> SampleRate {
         self.rate
     }
 

@@ -232,7 +232,7 @@ fn a_crossover_design_is_remade_from_its_frequencies() {
     let design = CrossoverDesign::new(&frequencies, RATE).unwrap();
     let read = round_trip(&design);
     assert_eq!(read.bands(), 4);
-    assert_eq!(read.rate(), RATE);
+    assert_eq!(read.sample_rate(), RATE);
     for (index, &frequency) in frequencies.iter().enumerate() {
         let got = read.frequency(index).unwrap().get();
         assert!(

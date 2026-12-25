@@ -179,7 +179,7 @@ impl<F: Float> Delay<F> {
 
     /// The rate the lines were sized at.
     #[must_use]
-    pub fn rate(&self) -> SampleRate {
+    pub fn sample_rate(&self) -> SampleRate {
         self.rate
     }
 

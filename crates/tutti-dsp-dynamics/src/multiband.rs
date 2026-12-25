@@ -265,7 +265,7 @@ impl<F: Float> Multiband<F> {
         interval: Samples,
     ) -> Result<Self, CrossoverError> {
         let bands = crossover.bands();
-        let rate = crossover.rate();
+        let rate = crossover.sample_rate();
         let mut multiband = Self {
             width,
             bands,
