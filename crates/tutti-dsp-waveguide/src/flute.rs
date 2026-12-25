@@ -207,13 +207,19 @@ impl Embouchure {
 ///   fourth to sixth mode. With a corner at 3.5 or 6 times the pitch the same notes sound, the
 ///   second harmonic moves by under 1 dB and the third by 2.
 ///
+/// # Limits
+///
+/// - **It speaks from a pressure of about 0.55.** Under that it sounds a higher mode in place of
+///   its note: the third, at C4 and at a pressure of 0.5.
+/// - **A hard attack starts on the octave**: blown at once at 2 or more, C4 and C5 do, C6 does
+///   from 2.5, and C7 has no clean octave from there. Raise the pressure over some time to blow
+///   harder and keep the note.
+///
 /// # Pitch and register
 ///
 /// At a pressure of 1 and a ratio of 0.25 every note from C4 to C7 sounds its own pitch, within 2
-/// cents. It sounds from 0.55 (14 to 16 cents flat there) up; under that it sounds the third mode.
-/// How hard it can be blown depends on how: after a slow crescendo C4 keeps its note to a pressure
-/// of 4, 28 cents sharp, and goes to the octave past 5; blown at once at 2 or more, C4 and C5 start
-/// on the octave, C6 does from 2.5 and C7 has no clean octave from there.
+/// cents; at 0.55 it is 14 to 16 cents flat. After a slow crescendo C4 keeps its note to a pressure
+/// of 4, 28 cents sharp, and goes to the octave past 5.
 ///
 /// The tone grows richer with the breath up to the jump: at C4 the second harmonic goes from 19 dB
 /// under the first at 0.6 to 9 under at 4.5, the third from 10 under to 5 to 6 under, levelling off
@@ -229,6 +235,11 @@ impl Embouchure {
 /// [`process`](Self::process) resets it after the block that wrote it; a caller of
 /// [`tick`](Self::tick) asks [`is_finite`](Self::is_finite) at the end of its block. A finite
 /// pressure under 0 is taken as 0. Only [`new`](Self::new) allocates.
+///
+/// # Cost
+///
+/// A frame of [`tick`](Self::tick) takes about 34 ns over `f64` and 30 ns over `f32`, at 48 kHz
+/// on one core of an AMD Ryzen 9 9950X.
 ///
 /// # Examples
 ///
