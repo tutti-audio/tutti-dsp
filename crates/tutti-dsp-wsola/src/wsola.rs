@@ -49,6 +49,24 @@ pub enum WsolaError {
 /// reach half the longest period of the sound for the joins to be able to line up in phase: 20 ms of
 /// tolerance serves a voice down to 25 Hz. A tolerance of zero is plain overlap-add.
 ///
+/// # The work of a call
+///
+/// A grain is cut for every half grain of output, and its whole search falls in the one call of
+/// [`process`](Wsola::process) that reaches it: `(2 T + 1) N` pairs of a template frame and a
+/// candidate frame, for a grain of `N` and a tolerance of `T`, however short the block. The other
+/// calls only copy. Measured for one grain of a stereo `f32` stretcher on an AMD Ryzen 9 9950X:
+///
+/// | grain and tolerance | pairs | one grain |
+/// | ------------------- | ----- | --------- |
+/// | 1024 and 480 | 0.98 million | 0.19 ms |
+/// | 2048 and 960 | 3.9 million | 0.8 ms |
+/// | 16384 and 16384 | 537 million | 99 ms |
+///
+/// A block of 64 frames at 48 kHz lasts 1.33 ms, and one of 512 frames 10.7 ms. Stretchers built
+/// and fed together reach their grains in the same calls, so their searches add up there: size the
+/// layout so that all of them fit. For a small block, take a shorter tolerance first, as the cost
+/// is proportional to it, then a shorter grain.
+///
 /// # Examples
 ///
 /// ```
@@ -216,8 +234,10 @@ fn correlate(template: &[f64], region: &[f64], scores: &mut [f64]) {
 /// frame is overwritten or added out within a grain and nothing latches.
 ///
 /// Everything is allocated in [`new`](Self::new); [`process`](Self::process), [`retarget`](Self::retarget)
-/// and [`reset`](Self::reset) allocate nothing, and a grain costs `(2 T + 1) N` multiplications and as
-/// many additions (twice that for the energy) whatever the signal.
+/// and [`reset`](Self::reset) allocate nothing. A grain's search reads `(2 T + 1) N` pairs of frames,
+/// with a multiplication and an addition each for the correlation and for the energy, whatever the
+/// signal; the candidates are summed 32 at a time and the last 32 may repeat some, at most `31 N`
+/// pairs more. [`WsolaLayout`] states the time.
 ///
 /// # Examples
 ///
