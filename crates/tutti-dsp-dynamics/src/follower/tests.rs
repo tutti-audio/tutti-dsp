@@ -224,3 +224,37 @@ fn a_long_f32_release_keeps_its_time_constant() {
         );
     }
 }
+
+/// The public figure is the frames a detector's level takes on silence to fall to the floor of
+/// what it was, and no frame more than one past it: for a peak and a mean square, whose RMS takes
+/// the figure of twice the decibels.
+#[test]
+fn a_detectors_tail_is_the_fall_of_its_level_on_silence() {
+    fn fall<M: Measure>(level_after: impl Fn(f64) -> f64, floor: Db, asked: Db) {
+        let times = Ballistics::new(Seconds::ZERO, Seconds::new(0.01)).unwrap();
+        let mut detector = Detector::<f64, M>::new(times, SampleRate::HZ_48000);
+        detector.step(0.8);
+        let start = level_after(detector.level());
+        let tail = detector.tail(asked).samples().expect("a finite tail").get();
+        let bound = start * floor.to_amplitude().get();
+        let first = (1..=tail + 1)
+            .find(|_| level_after(detector.step(0.0)) <= bound)
+            .expect("the level comes down inside the figure");
+        assert!(first <= tail && tail <= first + 2, "{first} against {tail}");
+    }
+    let floor = Db::new(-60.0);
+    fall::<Peak>(|level| level, floor, floor);
+    fall::<MeanSquare>(|level| level, floor, floor);
+    fall::<MeanSquare>(f64::sqrt, floor, Db::new(-120.0));
+}
+
+/// A release of 0 has no tail and one so long that the level never moves has no end.
+#[test]
+fn a_detector_that_jumps_has_no_tail_and_one_that_never_moves_an_unbounded_one() {
+    let tail = |release: f64| {
+        let times = Ballistics::new(Seconds::new(0.5), Seconds::new(release)).unwrap();
+        PeakDetector::<f32>::new(times, SampleRate::HZ_48000).tail(Db::new(-60.0))
+    };
+    assert_eq!(tail(0.0), Tail::None);
+    assert_eq!(tail(f64::MAX), Tail::Unbounded);
+}

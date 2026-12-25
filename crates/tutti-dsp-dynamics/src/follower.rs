@@ -76,13 +76,36 @@ impl<F: Real> Follower<F> {
 
 impl<F: Real> Follower<F> {
     /// The frames the value takes, stepping toward a constant target with the attack pole, to
-    /// cover all but `floor` of its distance to it: see [`pole_tail`].
-    pub(crate) fn attack_tail(&self, floor: Db) -> Tail {
+    /// cover all but `floor` of its distance to it, `floor` as an amplitude ratio:
+    /// `ceil(ln(floor) / ln(decay))` (the time constant in frames times the natural log of the
+    /// ratio) and one frame more, so that the step that crosses `floor` is inside it. A bound on
+    /// the count, from any value toward any target on that side of it. [`Tail::None`] for a time
+    /// of 0, which jumps there, [`Tail::Unbounded`] for a time so long that the value never moves.
+    ///
+    /// The fraction is of the followed quantity's distance. A follower of a gain in dB leaves that
+    /// gain off by more than `floor` of itself when the distance is above `20 / ln 10` dB.
+    #[must_use]
+    pub fn attack_tail(&self, floor: Db) -> Tail {
         pole_tail(self.attack, floor)
     }
 
-    /// As [`attack_tail`](Self::attack_tail) for the release pole.
-    pub(crate) fn release_tail(&self, floor: Db) -> Tail {
+    /// As [`attack_tail`](Self::attack_tail) with the release pole, the one a value above its
+    /// target takes.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_dynamics::Follower;
+    /// use tutti_units::{Ballistics, Db, SampleRate, Seconds, Tail};
+    ///
+    /// let times = Ballistics::new(Seconds::ZERO, Seconds::new(0.01)).unwrap();
+    /// let follower = Follower::<f32>::new(times, SampleRate::HZ_48000);
+    /// // 480 frames to the time constant, and `ln(0.001)` of them to 60 dB down.
+    /// assert!(matches!(follower.release_tail(Db::new(-60.0)), Tail::Finite(_)));
+    /// assert_eq!(follower.attack_tail(Db::new(-60.0)), Tail::None);
+    /// ```
+    #[must_use]
+    pub fn release_tail(&self, floor: Db) -> Tail {
         pole_tail(self.release, floor)
     }
 }
@@ -280,6 +303,16 @@ impl<F: Real, M: Measure> Detector<F, M> {
     #[must_use]
     pub fn level(&self) -> F {
         self.state.get()
+    }
+
+    /// The frames of silence after which the level is at most `floor`, as an amplitude ratio, of
+    /// what it was when they began: the release pole's
+    /// [count](Follower::release_tail), whatever the level. `floor` is read against
+    /// [`level`](Self::level), the followed quantity: a mean-square detector's RMS is its root, so
+    /// is down to `floor` after the count for twice the decibels.
+    #[must_use]
+    pub fn tail(&self, floor: Db) -> Tail {
+        self.follower.release_tail(floor)
     }
 
     /// Follows the measure of `x` one frame and returns the new level.
