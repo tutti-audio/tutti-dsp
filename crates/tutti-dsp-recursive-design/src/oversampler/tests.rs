@@ -421,3 +421,50 @@ fn f32_holds_the_gain() {
     }
     assert!((amplitude(&y[WARMUP..], f, RATE) - 1.0).abs() < 1e-3);
 }
+
+/// The widest transitions with the most attenuation: all-pass coefficients near 0 to 1, every one
+/// inside, and a constant comes through at unit gain in `f32` and `f64`.
+fn assert_a_constant_comes_through<F: Float>() {
+    for factor in [
+        IirOversamplingFactor::X2,
+        IirOversamplingFactor::X4,
+        IirOversamplingFactor::X8,
+    ] {
+        for db in [20.0, 80.0, 140.0, 150.0] {
+            for passband in [1e-12, 1e-6, 1e-3, 0.5] {
+                let plan = IirOversampling::new(factor)
+                    .with_attenuation(attenuation(db))
+                    .with_passband(IirPassband::new(passband).unwrap())
+                    .plan(RATE)
+                    .unwrap();
+                let name = format!("{factor:?} {db} dB, passband {passband:e}");
+                for j in 0..factor.stages() {
+                    let a = plan.stage(j).unwrap().coefficients();
+                    assert!(a.iter().all(|&a| a > 0.0 && a < 1.0), "{name}: {a:?}");
+                }
+                let mut oversampler = plan.oversampler::<F>(ChannelCount::MONO, max_block(256));
+                let input = [F::ONE; 256];
+                let mut output = [F::ZERO; 256];
+                for _ in 0..8 {
+                    oversampler.upsample(&Planes::mono(&input)).unwrap();
+                    let (up, mut processed) = oversampler.oversampled();
+                    processed.plane_mut(0).copy_from_slice(up.plane(0));
+                    oversampler
+                        .downsample(&mut PlanesMut::mono(&mut output))
+                        .unwrap();
+                }
+                let worst = output
+                    .iter()
+                    .map(|&y| (y.into() - 1.0f64).abs())
+                    .fold(0.0, f64::max);
+                assert!(worst < 1e-5, "{name}: {worst}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_constant_comes_through_the_widest_transitions() {
+    assert_a_constant_comes_through::<f32>();
+    assert_a_constant_comes_through::<f64>();
+}

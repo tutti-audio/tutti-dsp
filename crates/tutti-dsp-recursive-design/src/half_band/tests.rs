@@ -1,4 +1,5 @@
 use super::*;
+use core::f64::consts::PI;
 use tutti_test_support::range_contract::{RangeContract, check_range_contract};
 
 const RATE: SampleRate = SampleRate::HZ_96000;
@@ -224,4 +225,83 @@ fn the_range_types_keep_their_shape() {
         valid: &[1e-6, 0.1, 0.4999],
         invalid: &[0.0, 0.5, -0.1, 1.0, f64::NAN, f64::INFINITY],
     });
+}
+
+/// The coefficients by the theta series of the nome (Valenzuela and Constantinides, "Digital
+/// Signal Processing Schemes for Efficient Interpolation and Decimation", 1983), which shares no
+/// arithmetic with the design: its terms only shrink, and are exact however wide the transition.
+fn by_theta_series(n: u8, w: f64) -> Vec<f64> {
+    let t = (PI * (0.25 - 0.5 * w)).tan();
+    let k = t * t;
+    let kc_root = (1.0 - k * k).sqrt().sqrt();
+    // The nome of `k`, from `e = (1 - sqrt(k')) / (2 (1 + sqrt(k')))`, without the
+    // cancellation in `1 - sqrt(k')` for a small `k`.
+    let e = 0.5 * k * k / ((1.0 + kc_root) * (1.0 + kc_root) * (1.0 + kc_root * kc_root));
+    let q = [1.0, 2.0, 15.0, 150.0, 1707.0, 20910.0, 268_616.0]
+        .iter()
+        .zip((0..).map(|i| e.powi(4 * i + 1)))
+        .map(|(c, p)| c * p)
+        .sum::<f64>();
+    (1..=i32::from(n / 2))
+        .map(|c| {
+            let angle = PI * f64::from(c) / f64::from(n);
+            let sign = |i: i32| if i % 2 == 0 { 1.0 } else { -1.0 };
+            let num: f64 = (0..60)
+                .map(|i| sign(i) * q.powi(i * (i + 1)) * (f64::from(2 * i + 1) * angle).sin())
+                .sum();
+            let den: f64 = (1..60)
+                .map(|i| sign(i) * q.powi(i * i) * (f64::from(2 * i) * angle).cos())
+                .sum();
+            let ww = num * q.sqrt().sqrt() / (den + 0.5);
+            let ww = ww * ww;
+            // `ww / k` with `q^(1/4)` against `k`, whole for a small `k`.
+            let x = ((1.0 - ww * k) * (1.0 - ww / k)).sqrt() / (1.0 + ww);
+            (1.0 - x) / (1.0 + x)
+        })
+        .collect()
+}
+
+/// Transitions from the narrowest a design takes to the widest a [`TransitionWidth`] holds.
+fn widths() -> Vec<f64> {
+    let mut widths = vec![1e-5, 1e-4, 1e-3, 0.01, 0.05, 0.1, 0.2, 0.25, 0.3, 0.4, 0.45];
+    widths.extend((2..=16).map(|e| 0.5 - 10f64.powi(-e)));
+    widths.push(0.5f64.next_down());
+    widths
+}
+
+#[test]
+fn every_design_has_its_coefficients_and_stops_its_stop_band() {
+    let mut designed = 0;
+    for n in (1..=15u8).step_by(2) {
+        for w in widths() {
+            let Ok(f) = PolyphaseHalfBand::new(order(n), width(w)) else {
+                continue;
+            };
+            designed += 1;
+            let a = f.coefficients();
+            let inside = |x: f64| x > 0.0 && x < 1.0 && (x as f32) > 0.0 && (x as f32) < 1.0;
+            assert!(a.iter().all(|&x| inside(x)), "{n} {w}: {a:?}");
+            assert!(a.windows(2).all(|p| p[0] < p[1]), "{n} {w}: {a:?}");
+            // Where the nome is under 1/2 the series is good to rounding.
+            if w >= 0.01 {
+                for (got, want) in a.iter().zip(by_theta_series(n, w)) {
+                    assert!(
+                        (got - want).abs() <= 1e-9 * want,
+                        "{n} {w}: {got} against {want}"
+                    );
+                }
+            }
+            assert!((power(&f, 0.0) - 1.0).abs() < 1e-12, "{n} {w}");
+            // The stop band's gain is under the figure stated, to the rounding of the sum of the
+            // two branches.
+            let limit = 10f64.powf(-f.stopband_attenuation().get() / 20.0) * (1.0 + 1e-6) + 1e-14;
+            for i in 0..=400 {
+                let edge = f.stopband_edge() * RATE.get();
+                let at = edge + (RATE.get() / 2.0 - edge) * f64::from(i) / 400.0;
+                let gain = power(&f, at).sqrt();
+                assert!(gain <= limit, "{n} {w} at {at}: {gain}");
+            }
+        }
+    }
+    assert!(designed > 150, "{designed}");
 }

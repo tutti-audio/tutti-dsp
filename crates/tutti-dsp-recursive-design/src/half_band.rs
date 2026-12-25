@@ -4,8 +4,7 @@ use num_complex::Complex64;
 use tutti_units::{Db, Hz, Real, SampleRate, Unit};
 
 use crate::StopbandAttenuation;
-use crate::elliptic::EdgePoles;
-use crate::jacobi::{Modulus, complete_k};
+use crate::jacobi::{Modulus, complete_k, sn_cn_dn};
 
 /// The most all-pass coefficients a [`PolyphaseHalfBand`] holds: those of the order-15 filter.
 const MAX_COEFFICIENTS: usize = 7;
@@ -64,9 +63,9 @@ pub struct TransitionWidth(f64);
 #[derive(Clone, Copy, Debug, PartialEq, thiserror::Error)]
 #[non_exhaustive]
 pub enum HalfBandError {
-    /// The transition is narrower than `f64` can place at this order: the selectivity is above
-    /// `max`.
-    #[error("the selectivity {selectivity} is above {max}")]
+    /// The transition is narrower than can be placed at this order: the selectivity is above
+    /// `max`, or a coefficient rounds to 1 in `f32`, where its all-pass would not be stable.
+    #[error("the selectivity {selectivity} is too near 1 (the limit is {max})")]
     TooNarrow {
         /// The selectivity the width gives, `tan^2` of the passband edge.
         selectivity: f64,
@@ -155,8 +154,8 @@ impl PolyphaseHalfBand {
     ///
     /// # Errors
     ///
-    /// [`HalfBandError::TooNarrow`] for a transition too narrow for `f64` to place the poles at
-    /// this order.
+    /// [`HalfBandError::TooNarrow`] for a transition too narrow for the poles to be placed at
+    /// this order inside the unit circle, in `f64` and `f32`.
     pub fn new(order: HalfBandOrder, width: TransitionWidth) -> Result<Self, HalfBandError> {
         let n = usize::from(order.get());
         let passband = PI * (0.25 - 0.5 * width.get());
@@ -172,17 +171,29 @@ impl PolyphaseHalfBand {
         // The nome of `k1` is the n-th power of the nome of `k`.
         let q1 = <f64 as Real>::exp(-PI * n as f64 * complete_k(m.complement()) / complete_k(m));
         let k1 = Modulus::from_nome(q1);
-        let ripple_factor = <f64 as Real>::sqrt(k1.k());
-        let poles = EdgePoles::new(m, k1, ripple_factor, n);
-        let scale = <f64 as Real>::sqrt(selectivity);
+        let k = m.k();
+        let quarter = complete_k(m);
         let mut coefficients = [0.0; MAX_COEFFICIENTS];
         let count = n / 2;
         for (i, slot) in coefficients.iter_mut().take(count).enumerate() {
-            let p = poles.pole(i + 1) * scale;
-            let z = (Complex64::new(1.0, 0.0) + p) / (Complex64::new(1.0, 0.0) - p);
-            *slot = z.norm_sqr();
+            // The pole at `x = (2i + 1) K / n`, in the closed form the half-band condition
+            // gives it: `e^2 = k1` puts the prototype's `y` at `K'/2`, where `sn`, `cn` and
+            // `dn` of the complement are `1/sqrt(1 + k)`, `sqrt(k/(1 + k))` and `sqrt(k)`.
+            // The scaled pole is then `(cn dn + j (1 + k) sn) / (1 + k sn^2)` at `x + K`, on
+            // the unit circle, and `a` is a square with no difference of near values in it.
+            // Going through the ripple factor loses it: `atan(1/e)` rounds to `pi/2` for the
+            // tiny `e` of a wide transition.
+            let x = (2 * i + 1) as f64 / n as f64 * quarter;
+            let (sn, cn, dn) = sn_cn_dn(x + quarter, m);
+            let root = sn * (1.0 + k) / (1.0 + k * sn * sn + cn.abs() * dn);
+            *slot = root * root;
         }
         coefficients[..count].sort_unstable_by(f64::total_cmp);
+        // Past rounding an all-pass is not stable, in `f64` or the `f32` it may run in.
+        let inside = |a: &f64| *a > 0.0 && (*a as f32) < 1.0;
+        if !coefficients[..count].iter().all(inside) {
+            return Err(HalfBandError::TooNarrow { selectivity, max });
+        }
         Ok(Self {
             order,
             width,
