@@ -255,6 +255,7 @@ impl<F: Real> SaturatedSvfCoefficients<F> {
         let y_hp = x - damp - y_lp;
         state.0[0] = y_bp + y_bp - state.0[0];
         state.0[1] = y_lp + y_lp - state.0[1];
+        crate::rest::snap(&mut state.0);
         self.low * y_lp + self.high * y_hp + self.band * damp
     }
 
@@ -301,12 +302,42 @@ impl<F: Real> SaturatedSvfCoefficients<F> {
     }
 }
 
-/// `sinh y` and `cosh y`.
+/// The coefficients of `y^3`, `y^5` and on in the series of `sinh y`: `1 / 3!`, `1 / 5!` to
+/// `1 / 17!`.
+const SINH_SERIES: [f64; 8] = [
+    1.0 / 6.0,
+    1.0 / 120.0,
+    1.0 / 5_040.0,
+    1.0 / 362_880.0,
+    1.0 / 39_916_800.0,
+    1.0 / 6_227_020_800.0,
+    1.0 / 1_307_674_368_000.0,
+    1.0 / 355_687_428_096_000.0,
+];
+
+/// `sinh y` and `cosh y`, each within 4 ulp at any size of `y`.
+///
+/// Under `|y| = 1`, `sinh` is its series, to `y^9` in `f32` and `y^17` in `f64`, where the first
+/// term left out is under 0.3 of an ulp, and `cosh` is `sqrt(1 + sinh^2 y)`. From 1 up both come
+/// from `e^y`, whose difference cancels no more than 1 bit there. That difference near 0 gives 0
+/// for a small `y`, and a `sinh` short there turns the damping `2 ((R - 1) y + sinh y)` negative
+/// and sustains a ring.
 #[inline(always)]
 fn sinh_cosh<F: Real>(y: F) -> (F, F) {
-    let e = y.exp();
-    let inverse = F::ONE / e;
-    (F::lit(0.5) * (e - inverse), F::lit(0.5) * (e + inverse))
+    if y.abs() < F::ONE {
+        let terms = if core::mem::size_of::<F>() <= 4 { 4 } else { 8 };
+        let square = y * y;
+        let sum = SINH_SERIES[..terms]
+            .iter()
+            .rev()
+            .fold(F::ZERO, |sum, &c| (sum + F::from_design(c)) * square);
+        let sinh = y + y * sum;
+        (sinh, (F::ONE + sinh * sinh).sqrt())
+    } else {
+        let e = y.exp();
+        let inverse = F::ONE / e;
+        (F::lit(0.5) * (e - inverse), F::lit(0.5) * (e + inverse))
+    }
 }
 
 impl<F: Real> Lerp for SaturatedSvfCoefficients<F> {

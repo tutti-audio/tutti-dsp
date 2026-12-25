@@ -64,9 +64,11 @@
 //! its input has gone silent, as the sum of the response past it: output stays under the floor of the input's peak for every input. The figure holds for the filter with no saturator and, for a model with one, for a signal small against its knees. A voice calls `tick` itself. A nonlinear model is solved by a fixed
 //! number of Newton steps, so the cost of a frame does not depend on the signal. A [`Ladder`]
 //! renders the same bits however the stream is cut into blocks, resets a channel whose state a NaN or an
-//! infinity has reached, and allocates nothing after it is built. An `f32` ladder ends in a
-//! subnormal limit cycle and relies on the caller's flush-to-zero (the `flush_denormals` crate's
-//! `with_no_denormals`), as the filters of `tutti-dsp-section` do. The crate is `no_std`, and uses
+//! infinity has reached, and allocates nothing after it is built. A ring ends at exactly 0: every
+//! filter here sets its state to 0 once it is under
+//! [`negligible()`](tutti_dsp_section::negligible), as the sections of `tutti-dsp-section` do, and
+//! relies on the caller's flush-to-zero (the `flush_denormals` crate's `with_no_denormals`) to keep
+//! the way there fast. The crate is `no_std`, and uses
 //! `alloc` for the per-channel states.
 //!
 //! Each coefficient set has a fallible `new`, which refuses a cutoff outside `(0, Nyquist)`, and an
@@ -116,6 +118,9 @@ mod decay;
 mod diode;
 mod ladder;
 mod range;
+mod rest;
+#[cfg(test)]
+mod rest_tests;
 mod sallen_key;
 mod saturated_svf;
 #[cfg(all(test, feature = "serde"))]

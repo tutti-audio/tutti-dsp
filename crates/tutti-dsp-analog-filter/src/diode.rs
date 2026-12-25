@@ -316,6 +316,7 @@ impl<F: Real> DiodeLadderCoefficients<F> {
         for (s, y) in state.0.iter_mut().zip(y) {
             *s = y + y - *s;
         }
+        crate::rest::snap(&mut state.0);
         y[3]
     }
 

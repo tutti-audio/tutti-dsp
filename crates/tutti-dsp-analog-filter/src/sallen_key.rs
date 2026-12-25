@@ -157,8 +157,25 @@ pub struct SallenKeyCoefficients<F> {
 #[inline(always)]
 fn saturate<F: Real>(a: F, y: F) -> (F, F) {
     let root = (F::ONE + y * y).sqrt();
-    let asinh = (y + root).ln();
-    (a * y + (F::ONE - a) * asinh, a + (F::ONE - a) / root)
+    (
+        a * y + (F::ONE - a) * asinh(y, root),
+        a + (F::ONE - a) / root,
+    )
+}
+
+/// `asinh y` with `root` its `sqrt(1 + y^2)`, within 4 ulp at any size of `y`: the logarithm of
+/// `|y| + root`, under 1/2 as `ln_1p(|y| + y^2 / (1 + root))`, given the sign of `y`. Its terms are
+/// of one sign. `ln(y + root)` itself cancels near 0 and under 0 (a small `y` gives 0, and a large
+/// negative one in `f32` an infinity), and near 0 that sustains a ring.
+#[inline(always)]
+fn asinh<F: Real>(y: F, root: F) -> F {
+    let size = y.abs();
+    let asinh = if size < F::lit(0.5) {
+        (size + size * (size / (F::ONE + root))).ln_1p()
+    } else {
+        (size + root).ln()
+    };
+    if y < F::ZERO { -asinh } else { asinh }
 }
 
 impl<F: Real> SallenKeyCoefficients<F> {
@@ -273,7 +290,7 @@ impl<F: Real> SallenKeyCoefficients<F> {
             lp
         };
         let [s1, s2] = &mut state.0;
-        match self.mode {
+        let out = match self.mode {
             SallenKeyMode::LowPass => {
                 let p = pole(s1, x - w);
                 pole(s2, p + w)
@@ -287,7 +304,9 @@ impl<F: Real> SallenKeyCoefficients<F> {
                 let u = p + x;
                 u - pole(s2, u)
             }
-        }
+        };
+        crate::rest::snap(&mut state.0);
+        out
     }
 
     /// The two poles of the linearised filter, the roots of `s^2 + (2 - k) s + 1` mapped by the bilinear

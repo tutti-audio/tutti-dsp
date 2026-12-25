@@ -121,6 +121,7 @@ impl<F: Real> Chain<F> {
         for ((s, y), v) in s.iter_mut().zip(self.y).zip(self.v) {
             *s = y + v;
         }
+        crate::rest::snap(s);
         let [a0, ..] = self.a;
         let [y1, y2, y3, y4] = self.y;
         match ladder_type {

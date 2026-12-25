@@ -356,3 +356,44 @@ fn a_non_finite_input_is_reset_after_its_block() {
         assert_eq!(run(&mut filter, &after), run(&mut fresh, &after));
     }
 }
+
+/// `sinh` and `cosh` are within 4 ulp of the `f64` library's `sinh` and `cosh` in `f32`, and within
+/// 4 ulp of `f64` of a series or the exponentials where those are exact to it.
+#[test]
+fn sinh_and_cosh_are_accurate_at_every_size() {
+    let mut worst = [0.0f64; 2];
+    // From under the smallest `f32` that matters to past any signal.
+    for n in 0..=20_000 {
+        let magnitude = 10f64.powf(-30.0 + 31.9 * f64::from(n) / 20_000.0);
+        for y in [magnitude, -magnitude] {
+            let narrow = y as f32;
+            let (sinh, cosh) = super::sinh_cosh(narrow);
+            let exact = f64::from(narrow);
+            for (got, want) in [(sinh, exact.sinh()), (cosh, exact.cosh())] {
+                let ulps = (f64::from(got) - want).abs() / want.abs() / f64::from(f32::EPSILON);
+                worst[0] = worst[0].max(ulps);
+            }
+            // In `f64`: the series under 1, the exponentials above, where neither cancels.
+            let square = y * y;
+            let series = |first: f64, from: u32| {
+                let mut term = first;
+                let mut sum = first;
+                for k in 1..12 {
+                    term *= square / f64::from((2 * k + from) * (2 * k + from - 1));
+                    sum += term;
+                }
+                sum
+            };
+            let want = if magnitude < 1.0 {
+                [series(y, 1), series(1.0, 0)]
+            } else {
+                [(y.exp() - (-y).exp()) / 2.0, (y.exp() + (-y).exp()) / 2.0]
+            };
+            let (sinh, cosh) = super::sinh_cosh(y);
+            for (got, want) in [sinh, cosh].into_iter().zip(want) {
+                worst[1] = worst[1].max((got - want).abs() / want.abs() / f64::EPSILON);
+            }
+        }
+    }
+    assert!(worst[0] <= 4.0 && worst[1] <= 4.0, "{worst:?} ulp");
+}

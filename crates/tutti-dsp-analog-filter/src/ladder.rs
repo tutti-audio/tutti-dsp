@@ -26,9 +26,9 @@ use crate::{LadderCoefficients, LadderControls};
 ///
 /// Everything is allocated in [`new`](Self::new); [`process`](Self::process),
 /// [`retarget`](Self::retarget), [`reset`](Self::reset) and [`tail`](Self::tail) allocate nothing.
-/// Like every `f32` filter here, a ladder ends in a subnormal limit cycle rather than at zero
-/// and relies on the caller's flush-to-zero (the `flush_denormals` crate's `with_no_denormals`)
-/// to keep that fast.
+/// Like every filter here, a ladder's ring ends at exactly 0, its state set there once under
+/// [`negligible()`](tutti_dsp_section::negligible); the caller's flush-to-zero (the
+/// `flush_denormals` crate's `with_no_denormals`) keeps the way there fast.
 ///
 /// # Examples
 ///

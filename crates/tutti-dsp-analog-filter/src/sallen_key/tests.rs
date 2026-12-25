@@ -393,3 +393,35 @@ fn a_non_finite_input_is_reset_after_its_block() {
         }
     }
 }
+
+/// `asinh` is within 4 ulp at every size: in `f32` of the `f64` library's, in `f64` of the series
+/// under 1/2 and of the logarithm above, where it does not cancel.
+#[test]
+fn asinh_is_accurate_at_every_size() {
+    let mut worst = [0.0f64; 2];
+    for n in 0..=20_000 {
+        let magnitude = 10f64.powf(-30.0 + 36.0 * f64::from(n) / 20_000.0);
+        for y in [magnitude, -magnitude] {
+            let narrow = y as f32;
+            let got = super::asinh(narrow, (1.0 + narrow * narrow).sqrt());
+            let want = f64::from(narrow).asinh();
+            let ulps = (f64::from(got) - want).abs() / want.abs() / f64::from(f32::EPSILON);
+            worst[0] = worst[0].max(ulps);
+            let want = if magnitude < 0.5 {
+                // `y - y^3/6 + 3 y^5/40 - ...`, the coefficient of each power from the last.
+                let (mut term, mut sum) = (y, y);
+                for k in 0..30 {
+                    let odd = f64::from(2 * k + 1);
+                    term *= -y * y * odd * odd / ((odd + 1.0) * (odd + 2.0));
+                    sum += term;
+                }
+                sum
+            } else {
+                (magnitude + magnitude.hypot(1.0)).ln().copysign(y)
+            };
+            let got = super::asinh(y, (1.0 + y * y).sqrt());
+            worst[1] = worst[1].max((got - want).abs() / want.abs() / f64::EPSILON);
+        }
+    }
+    assert!(worst[0] <= 4.0 && worst[1] <= 4.0, "{worst:?} ulp");
+}
