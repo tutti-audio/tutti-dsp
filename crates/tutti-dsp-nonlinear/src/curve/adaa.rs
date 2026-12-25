@@ -102,7 +102,7 @@ fn softsign_mean_f1<F: Real>(p: F, q: F) -> F {
         (softsign_f2_magnitude(big_p) + softsign_f2_magnitude(big_q)) / (big_p + big_q)
     } else if big_p - big_q == F::ZERO {
         // As computed: under flush-to-zero two different magnitudes can be 0 apart.
-        softsign_f1(F::lit(0.5) * (big_p + big_q))
+        softsign_f1(p)
     } else {
         let one = F::ONE;
         F::lit(0.5) * (big_p + big_q) + one
@@ -178,6 +178,18 @@ impl Curve {
         }
     }
 
+    /// An antialiased output limited to the curve's range: it is a weighted mean of the curve over
+    /// an interval, so it lies where the curve does, but the quotient's rounding grows with the
+    /// arguments and can leave that range at a high drive. A NaN stays NaN. The two staircases
+    /// have no bound.
+    #[inline(always)]
+    fn within_range<F: Real>(self, y: F) -> F {
+        match self {
+            Self::Crush | Self::SoftCrush => y,
+            _ => y.clamp(-F::ONE, F::ONE),
+        }
+    }
+
     /// The unit curve.
     #[inline(always)]
     fn unit<F: Real>(self, u: F) -> F {
@@ -204,7 +216,7 @@ impl Curve {
 
     /// First-order ADAA: the mean of the curve over the segment from `b` to `a`, the quotient
     /// `(F1(a) - F1(b)) / (a - b)` of the curve's antiderivative formed from differences that do
-    /// not cancel, or `g` at the midpoint where the ends are 0 apart as computed; `SoftCrush` has
+    /// not cancel, or `g(a)` where the ends are 0 apart as computed; `SoftCrush` has
     /// no such form and takes `g` at the midpoint where the ends are within the guard, whose
     /// threshold is relative to no less than 1 and so does not shrink with the signal.
     #[inline(always)]
@@ -214,7 +226,7 @@ impl Curve {
         // under flush-to-zero two different values can be 0 apart.
         let gap = a - b;
         if gap == F::ZERO {
-            return self.unit(half * (a + b));
+            return self.unit(a);
         }
         match self {
             Self::Tanh => {
@@ -328,7 +340,7 @@ impl Curve {
         self.specialize(|k| {
             each_frame(hardness, input, output, history, |h, x, inputs| {
                 let [a, b, _] = k.arguments(h, x, inputs);
-                k.first(guard, a, b) * k.post(h)
+                k.within_range(k.first(guard, a, b) * k.post(h))
             });
         });
     }
@@ -353,14 +365,14 @@ impl SecondOrderCurve {
                 const K: Curve = Curve::HardClip;
                 each_frame(hardness, input, output, history, |h, x, inputs| {
                     let [a, b, c] = K.arguments(h, x, inputs);
-                    hard_clip_second(a, b, c) * K.post(h)
+                    K.within_range(hard_clip_second(a, b, c) * K.post(h))
                 });
             }
             Self::Softsign => {
                 const K: Curve = Curve::Softsign;
                 each_frame(hardness, input, output, history, |h, x, inputs| {
                     let [a, b, c] = K.arguments(h, x, inputs);
-                    softsign_second(guard, a, b, c) * K.post(h)
+                    K.within_range(softsign_second(guard, a, b, c) * K.post(h))
                 });
             }
         }

@@ -1,10 +1,10 @@
 use core::f64::consts::{FRAC_PI_2, PI, TAU};
 
 use super::*;
-use crate::{SecondOrderCurve, Waveshape, Waveshaper, testing};
+use crate::{SecondOrderCurve, Waveshape, Waveshaper, WaveshaperControls, testing};
 use tutti_buffers::{ChannelCount, Float};
 use tutti_dsp_fixtures::{amplitude_at, scaled_noise};
-use tutti_units::{Hz, SampleRate, Samples};
+use tutti_units::{Drive, Hz, SampleRate, Samples};
 
 pub(crate) const CURVES: [Curve; 8] = [
     Curve::Tanh,
@@ -478,4 +478,47 @@ fn a_signal_fading_in_from_nothing_and_out_again_is_shaped_under_flush_to_zero()
             .collect();
         assert_flushed_output_is_finite(&fade);
     }
+}
+
+/// Each bounded curve, antialiased at either order, stays within `-1..=1` at any drive: its value
+/// is a mean of the curve, whatever the quotient's rounding does.
+fn assert_antialiased_curves_stay_in_range<F: Float>() {
+    let len = 4_800;
+    let sine = |f: f64| {
+        (0..len)
+            .map(|n| F::from_design((TAU * f * f64::from(n) / 48_000.0).sin()))
+            .collect::<Vec<_>>()
+    };
+    let noise = tutti_dsp_fixtures::noise(4_800, 3)
+        .into_iter()
+        .map(F::from_design)
+        .collect::<Vec<_>>();
+    let signals = [sine(50.0), sine(440.0), sine(7_000.0), noise];
+    let bounded = antialiased().filter(|s| !matches!(s.curve(), Curve::Crush | Curve::SoftCrush));
+    for shape in bounded {
+        for drive in [1.0, 1e4, 1e6, 1e8, 1e30] {
+            for signal in &signals {
+                let mut shaper = Waveshaper::<F>::new(ChannelCount::MONO, shape, Samples::new(1));
+                shaper
+                    .retarget(&WaveshaperControls::clamped(Drive::new(drive)))
+                    .unwrap();
+                shaper.jump_to_target();
+                let (out, result) = testing::run(core::slice::from_ref(signal), |block| {
+                    shaper.process(None, block)
+                });
+                result.unwrap();
+                let worst = out[0].iter().fold(0.0f64, |worst, &y| {
+                    let y: f64 = y.into();
+                    if y.abs() <= worst { worst } else { y.abs() }
+                });
+                assert!(worst <= 1.0, "{shape:?} at drive {drive}: {worst}");
+            }
+        }
+    }
+}
+
+#[test]
+fn an_antialiased_bounded_curve_stays_in_range_at_any_drive() {
+    assert_antialiased_curves_stay_in_range::<f32>();
+    assert_antialiased_curves_stay_in_range::<f64>();
 }
