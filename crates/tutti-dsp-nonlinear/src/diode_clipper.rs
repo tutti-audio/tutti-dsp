@@ -1,7 +1,9 @@
 use alloc::boxed::Box;
+use core::array::from_fn;
 use core::cell::Cell;
+use core::ops::Range;
 
-use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
+use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float, Planes, PlanesMut};
 use tutti_dsp_interpolation::{Ramp, Steps};
 use tutti_dsp_section::{prewarp, ring};
 use tutti_units::{Db, Hz, Latency, Real, SampleRate, Samples, Tail, Unit};
@@ -210,6 +212,46 @@ impl<F: Float> Step<F> {
     fn state(&self, u: F, x: F) -> F {
         let (sinh, _) = Self::hyperbolic(u);
         (F::ONE - self.g) * u + self.g * x - self.gb * sinh
+    }
+
+    /// The frames of `frames` of the `N` channels from `first` on, whose states are `states`: each
+    /// frame goes through all of them before the next, so the compiler overlaps their solves.
+    #[inline]
+    fn side_by_side<const N: usize>(
+        &self,
+        states: &mut [(F, F); N],
+        first: usize,
+        input: &Planes<'_, F>,
+        output: &mut PlanesMut<'_, F>,
+        frames: Range<usize>,
+    ) where
+        F: Float,
+    {
+        let volts = F::from_design(1.0 / SCALE);
+        // The solve squares what drives it. `2^56` diode units are past `1e13` times full scale at
+        // the largest drive, and their square is finite in `f32`.
+        let loudest = F::from_design(LOUDEST_DRIVEN);
+        let x: [&[F]; N] = from_fn(|l| &input.plane(first + l)[frames.clone()]);
+        let mut side = *states;
+        for (k, frame) in frames.enumerate() {
+            for (c, (x, state)) in x.iter().zip(&mut side).enumerate() {
+                let x = x[k];
+                let (u, p) = *state;
+                // A finite sample is limited, whatever its product with the gain; a NaN or an
+                // infinity is passed on.
+                let driven = self.gain * x;
+                let x = if x.is_finite() {
+                    driven.clamp(-loudest, loudest)
+                } else {
+                    driven
+                };
+                let q = p + self.g * x;
+                let u = newton_warm::<F, NEWTON_CAP>(|u| self.residual(q, u), self.seed(q), u);
+                *state = (u, self.state(u, x));
+                output.plane_mut(first + c)[frame] = u * volts;
+            }
+        }
+        *states = side;
     }
 }
 
@@ -705,10 +747,6 @@ impl<F: Float> DiodeClipper<F> {
         let drive = self.drive.block(frames);
         let (input, mut output) = block.split();
         let frames = frames.get();
-        let volts = F::from_design(1.0 / SCALE);
-        // The solve squares what drives it. `2^56` diode units are past `1e13` times full scale at
-        // the largest drive, and their square is finite in `f32`.
-        let loudest = F::from_design(LOUDEST_DRIVEN);
         let mut start = 0;
         while start < frames {
             if self.into == 0 {
@@ -716,24 +754,13 @@ impl<F: Float> DiodeClipper<F> {
             }
             let end = (start + CHUNK - self.into).min(frames);
             let step = self.step;
-            for (c, state) in self.state.iter_mut().enumerate() {
-                let x = &input.plane(c)[start..end];
-                let y = &mut output.plane_mut(c)[start..end];
-                for (y, &x) in y.iter_mut().zip(x) {
-                    let (u, p) = *state;
-                    // A finite sample is limited, whatever its product with the gain; a NaN or an
-                    // infinity is passed on.
-                    let driven = step.gain * x;
-                    let x = if x.is_finite() {
-                        driven.clamp(-loudest, loudest)
-                    } else {
-                        driven
-                    };
-                    let q = p + step.g * x;
-                    let u = newton_warm::<F, NEWTON_CAP>(|u| step.residual(q, u), step.seed(q), u);
-                    *state = (u, step.state(u, x));
-                    *y = u * volts;
-                }
+            let (pairs, last) = self.state.as_chunks_mut::<2>();
+            for (i, pair) in pairs.iter_mut().enumerate() {
+                step.side_by_side(pair, 2 * i, &input, &mut output, start..end);
+            }
+            if let [state] = last {
+                let state = core::array::from_mut(state);
+                step.side_by_side(state, width.count() - 1, &input, &mut output, start..end);
             }
             self.into = (self.into + end - start) % CHUNK;
             start = end;

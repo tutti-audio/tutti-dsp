@@ -912,3 +912,48 @@ fn a_finite_input_however_loud_gives_a_finite_output() {
         run_at::<f64>(level);
     }
 }
+
+/// The channels of a clipper are independent: each channel of several is a mono clipper of that
+/// channel, bit for bit, with the controls still and ramping, over blocks of odd sizes, through a
+/// NaN in one channel and after it.
+#[test]
+fn each_channel_of_a_clipper_is_a_mono_clipper() {
+    for width in [2, 3, 5] {
+        let count = ChannelCount::clamped(width);
+        let new = |width| DiodeClipper::<f64>::new(width, rate(), Samples::new(48));
+        let mut wide = new(count);
+        let mut mono = vec![new(ChannelCount::MONO); width];
+        for (block, &n) in [1, 15, 33, 7, 65].iter().enumerate() {
+            if block == 1 || block == 4 {
+                let controls = DiodeClipperControls {
+                    cutoff: Hz::new(900.0 * block as f64),
+                    drive: ClipperDrive::new(Db::new(6.0 * block as f64)).unwrap(),
+                };
+                wide.retarget(&controls).unwrap();
+                mono.iter_mut().for_each(|c| c.retarget(&controls).unwrap());
+            }
+            let mut x: Vec<f64> = (0..width)
+                .flat_map(|c| sine(700.0 * (c + 1) as f64, 0.8, n + block).split_off(block))
+                .collect();
+            if block == 2 {
+                x[(width - 2) * n + n / 3] = f64::NAN;
+            }
+            let through = |c: &mut DiodeClipper<f64>, x: &[f64], width| {
+                let mut y = vec![0.0; x.len()];
+                let mut block = Block::new(
+                    Planes::new(x, width).unwrap(),
+                    PlanesMut::new(&mut y, width).unwrap(),
+                )
+                .unwrap();
+                c.process(&mut block).unwrap();
+                y.iter().map(|y| y.to_bits()).collect::<Vec<_>>()
+            };
+            let got = through(&mut wide, &x, count);
+            for (c, mono) in mono.iter_mut().enumerate() {
+                let range = c * n..(c + 1) * n;
+                let alone = through(mono, &x[range.clone()], ChannelCount::MONO);
+                assert_eq!(got[range], alone, "channel {c} of {width}, block {block}");
+            }
+        }
+    }
+}
