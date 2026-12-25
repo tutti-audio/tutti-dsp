@@ -13,6 +13,9 @@ use crate::stft::FrameContext;
 /// antiphase) has no phase worth tracking.
 const SUM_FLOOR: f64 = 1e-3;
 
+/// The ratio of a bin's power to what it was a frame ago from which it counts as rising: 3 dB.
+pub(crate) const RISE: f64 = 2.0;
+
 /// Zero for a bin whose parts are finite, NaN for one that holds a NaN or an infinity (and NaN
 /// absorbs, so a sum of them tests every bin at once).
 #[expect(
@@ -64,6 +67,11 @@ pub(crate) struct PhaseLock<F: Float + FftFloat> {
     /// The phase advance of each bin per input frame, in radians, as last measured, or NaN with
     /// nothing measured: what a frame that does not move through the input carries on with.
     frequency: Vec<f64>,
+    /// Whether the frame in hand is one of a transient's.
+    transient: bool,
+    /// The bins that have risen in the transient in hand, which keep their analysis phases until
+    /// it is over.
+    risen: Vec<bool>,
     /// Whether a frame has been solved since the last reset.
     primed: bool,
 }
@@ -83,6 +91,8 @@ impl<F: Float + FftFloat> Clone for PhaseLock<F> {
             peaks,
             rotation: self.rotation.clone(),
             frequency: self.frequency.clone(),
+            transient: self.transient,
+            risen: self.risen.clone(),
             primed: self.primed,
         }
     }
@@ -100,6 +110,8 @@ impl<F: Float + FftFloat> PhaseLock<F> {
             peaks: Vec::with_capacity(bins),
             rotation: vec![Complex::new(F::ONE, F::ZERO); bins],
             frequency: vec![f64::NAN; bins],
+            transient: false,
+            risen: vec![false; bins],
             primed: false,
         }
     }
@@ -110,7 +122,14 @@ impl<F: Float + FftFloat> PhaseLock<F> {
         self.previous.fill(zero);
         self.synthesized.fill(zero);
         self.frequency.fill(f64::NAN);
+        self.risen.fill(false);
         self.primed = false;
+    }
+
+    /// Says whether the frames from the next one on are a transient's: a bin that rises in one
+    /// keeps its analysis phase (no rotation) for as long as they are.
+    pub(crate) fn set_transient(&mut self, transient: bool) {
+        self.transient = transient;
     }
 
     /// Rotates the bins of every channel of the frame in hand so its partials continue where the
@@ -164,6 +183,11 @@ impl<F: Float + FftFloat> PhaseLock<F> {
             // A frame that keeps its own phases measures nothing.
             None => self.frequency.fill(f64::NAN),
         }
+        if self.transient {
+            self.keep_risen();
+        } else {
+            self.risen.fill(false);
+        }
         for ((previous, synthesized), (&reference, &rotation)) in self
             .previous
             .iter_mut()
@@ -175,6 +199,26 @@ impl<F: Float + FftFloat> PhaseLock<F> {
         }
         self.primed = true;
         &self.rotation
+    }
+
+    /// Gives every bin that has risen in the transient in hand its analysis phase (Röbel,
+    /// "A new approach to transient processing in the phase vocoder", DAFx 2003: the phases of a
+    /// transient's bins are reinitialised; the bins are told by their rise, as the percussive
+    /// detector of Rubber Band tells them).
+    fn keep_risen(&mut self) {
+        let rise = F::from_design(RISE);
+        let one = Complex::new(F::ONE, F::ZERO);
+        for ((risen, rotation), (&power, previous)) in self
+            .risen
+            .iter_mut()
+            .zip(&mut self.rotation)
+            .zip(self.power.iter().zip(&self.previous))
+        {
+            *risen |= power > rise * previous.norm_sqr();
+            if *risen {
+                *rotation = one;
+            }
+        }
     }
 
     /// The reference: the channel sum, or the loudest channel's bin where the sum cancels. Whether

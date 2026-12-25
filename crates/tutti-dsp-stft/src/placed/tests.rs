@@ -7,6 +7,8 @@ use super::*;
 use crate::testing::{RATE, measured_frequency};
 use crate::{HopSize, StftGeometry, WindowLength};
 
+mod transients;
+
 const LENGTH: usize = 1_024;
 const HOP: usize = 256;
 

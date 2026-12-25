@@ -36,6 +36,14 @@
 )]
 #![cfg_attr(
     feature = "fft",
+    doc = " - [`TransientDetector`] finds the attacks of a signal ahead of the frames, and a `PlacedVocoder`\n   told of one keeps it whole: one copy, where the path puts it (phase reset, after Röbel)."
+)]
+#![cfg_attr(
+    not(feature = "fft"),
+    doc = " - `TransientDetector` finds the attacks of a signal ahead of the frames, and a `PlacedVocoder`\n   told of one keeps it whole: one copy, where the path puts it (phase reset, after Röbel)."
+)]
+#![cfg_attr(
+    feature = "fft",
     doc = " - [`PitchShifter`] is a phase vocoder and a cubic read of its output\n   ([`cubic_hermite`](tutti_dsp_interpolation::cubic_hermite)): a shift by a [`PitchShift`] of up\n   to two octaves either way, independent of the stretch, so the two combine. It keeps `n` frames\n   in giving `n` out at any shift, with a fixed lead, and reports a total\n   [`latency`](PitchShifter::latency)."
 )]
 #![cfg_attr(
@@ -75,7 +83,7 @@
 //!
 //! # Features
 //!
-//! - `fft` (off by default): `Stft`, `analyze`, `PhaseVocoder`, `PlacedVocoder` and `PitchShifter`. The real FFT needs `std`, so the feature makes the crate `std`; without it the crate is the `no_std` geometry (`StftGeometry`, `ColaGeometry`) and its error.
+//! - `fft` (off by default): `Stft`, `analyze`, `PhaseVocoder`, `PlacedVocoder`, `TransientDetector` and `PitchShifter`. The real FFT needs `std`, so the feature makes the crate `std`; without it the crate is the `no_std` geometry (`StftGeometry`, `ColaGeometry`) and its error.
 //! - `serde` (off by default): `Serialize` and `Deserialize` of the geometry, its window and the pitch shift. It enables no `std`.
 //!
 //! # Examples
@@ -122,6 +130,8 @@ mod stft;
 #[cfg(all(test, feature = "fft"))]
 mod testing;
 #[cfg(feature = "fft")]
+mod transient;
+#[cfg(feature = "fft")]
 mod vocoder;
 
 pub use error::StftError;
@@ -129,9 +139,11 @@ pub use geometry::{ColaGeometry, HopSize, StftGeometry, StftWindow, WindowLength
 #[cfg(feature = "fft")]
 pub use pitch::{PitchShift, PitchShifter};
 #[cfg(feature = "fft")]
-pub use placed::{Frame, HopOffset, PlaceError, Placed, PlacedVocoder};
+pub use placed::{Frame, HopOffset, PlaceError, Placed, PlacedVocoder, TransientError, Transients};
 #[cfg(feature = "fft")]
 pub use stft::{Stft, analyze};
+#[cfg(feature = "fft")]
+pub use transient::{Scan, TransientDetector};
 #[cfg(feature = "fft")]
 pub use tutti_spectrum::FftFloat;
 #[cfg(feature = "fft")]

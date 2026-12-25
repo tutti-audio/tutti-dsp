@@ -6,6 +6,49 @@ use tutti_units::{Samples, Tail};
 use crate::vocoder::lock::PhaseLock;
 use crate::{ColaGeometry, FftFloat, Stft};
 
+/// The transients a vocoder can have ahead of it at once.
+const AHEAD: usize = 8;
+
+/// Whether a [`PlacedVocoder`] keeps a transient whole.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Transients {
+    /// The frames over a [`transient`](PlacedVocoder::transient) are read at unit step, so their
+    /// copies of it coincide, and its bins keep their analysis phases.
+    #[default]
+    Preserve,
+    /// Transients are not told apart: every frame is read where the path says.
+    Off,
+}
+
+/// Why [`PlacedVocoder::transient`] left a transient to be read as any other sound. Nothing
+/// changes then.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum TransientError {
+    /// The first frame over it has been run, a frame has already been read too far on in the
+    /// signal, or it is before one already given.
+    #[error("the transient is too close to the frames already run")]
+    TooLate,
+    /// It is a window or more after the first of the transients taken as one before it, and less
+    /// than a window after the last: it can be neither one of them nor on its own.
+    #[error("the transient is too close to the ones before it")]
+    TooClose,
+    /// Eight transients are ahead already.
+    #[error("no room for another transient ahead")]
+    Full,
+}
+
+/// A transient ahead, or in hand.
+#[derive(Clone, Copy, Debug, Default)]
+struct Zone {
+    /// The output frame it lands on.
+    output: i64,
+    /// Where it is in the signal.
+    position: i64,
+    /// The frames from it to the last transient that is taken as one with it.
+    reach: i64,
+}
+
 /// Where a [`PlacedVocoder`]'s hop grid sits: the fraction of a hop its frames start past the
 /// stream's frame 0.
 ///
@@ -59,7 +102,9 @@ pub enum PlaceError {
 struct Position {
     /// As the caller stated it.
     stated: i64,
-    /// Where its window was read around: the stated one, or one window past the one before.
+    /// The path's position: the stated one, or one window past the path's before.
+    path: i64,
+    /// Where its window was read around: the path's position, moved by a transient near it.
     taken: i64,
 }
 
@@ -93,6 +138,35 @@ struct Position {
 /// centre is in the signal, and the frame's centre is at [`Frame::centre`] of the output, so a
 /// path `p(n)` is followed by placing each frame at `p(centre)`, rounded. With `p(n) = n + d`
 /// every frame's output is the signal `d` frames on, to the rounding of the transforms.
+///
+/// **Transients.** A phase vocoder spreads an attack over the positions its path gives the frames
+/// that cover it. A caller that knows where one is, from a
+/// [`TransientDetector`](crate::TransientDetector) reading ahead, says so with
+/// [`transient`](Self::transient): where it is in the signal and the output frame the path puts it
+/// on. Then, unless [`Transients::Off`]:
+///
+/// - the frames centred within half a window and a hop of that output frame are read at unit step
+///   about the transient, so each has it at the same output frame: there is one copy, on the frame
+///   given;
+/// - the bins that rise in those frames keep their analysis phases (Röbel 2003), and every other
+///   bin, such as a tone's under the attack, carries its phase on as before;
+/// - the frames before are kept from reading into it, and the frames after from going back: a
+///   slow path waits there, a fast one jumps, each partial running on at its measured frequency.
+///
+/// The path is so left for up to `(window / 2 + hop) |1 - speed|` frames of the signal near one
+/// transient, and for under `(window * 3 / 2 + hop) |1 - speed|` near several taken as one. With
+/// [`Transients::Off`] an attack can come out anywhere within `window / (2 speed) + window / 2`
+/// of where the path puts it: that far are the frames that read it, and their ends.
+///
+/// Transients less than a window apart in the signal are taken as one: each keeps its distance
+/// from the first in the output as in the signal, not where the path puts it. A series of them longer
+/// than that is not followed to its end: what is a window or more after the first and less than a
+/// window after the last is read as any other sound ([`TransientError::TooClose`]), so the path is
+/// never left for longer. From a window apart each lands where the path puts it, once. Where they are less than a window and two
+/// hops apart, in the signal or in the output, they divide the frames between them: the position
+/// of each may then be out by less than a hop, and, at a speed over 1, where they are less than a
+/// window apart in the output, no frame can hold both as they are, so each loses the level of the
+/// frames it gives up.
 ///
 /// **Holding.** The same position again measures nothing, so each partial runs on at the frequency
 /// last measured, or at its bin's where none has been.
@@ -149,6 +223,10 @@ pub struct PlacedVocoder<F: Float + FftFloat> {
     /// The output frame the next frame starts on.
     next: i64,
     last: Option<Position>,
+    transients: Transients,
+    /// The transients ahead or in hand, in order: the first `ahead` of them.
+    zones: [Zone; AHEAD],
+    ahead: usize,
 }
 
 impl<F: Float + FftFloat> fmt::Debug for PlacedVocoder<F> {
@@ -172,6 +250,9 @@ impl<F: Float + FftFloat> PlacedVocoder<F> {
             offset,
             next: 0,
             last: None,
+            transients: Transients::Preserve,
+            zones: [Zone::default(); AHEAD],
+            ahead: 0,
         };
         vocoder.start(0);
         vocoder
@@ -207,13 +288,140 @@ impl<F: Float + FftFloat> PlacedVocoder<F> {
         self.stft.clear();
         self.stft.skip_output((first - self.next) as usize);
         self.last = None;
+        self.ahead = 0;
     }
 
     /// Makes the next frame take any position, forward or back, and keep the phases it is read
     /// with, as after [`start`](Self::start); the output goes on, and the frames on either side
     /// overlap. For a jump there is no time to prime.
+    /// The transients ahead are forgotten: they were placed on the path left.
     pub fn relocate(&mut self) {
         self.last = None;
+        self.ahead = 0;
+    }
+
+    /// Whether transients are kept whole; [`Transients::Preserve`] unless set.
+    #[must_use]
+    pub fn transients(&self) -> Transients {
+        self.transients
+    }
+
+    /// Sets whether transients are kept whole. [`Transients::Off`] forgets those ahead.
+    pub fn set_transients(&mut self, transients: Transients) {
+        self.transients = transients;
+        if transients == Transients::Off {
+            self.ahead = 0;
+        }
+    }
+
+    /// Says that the signal has a transient at `position` which the path puts on output frame
+    /// `output`. Under [`Transients::Off`] it does nothing.
+    ///
+    /// Transients are given in order, each in time: before the frame centred on `c` is run, every
+    /// transient the path puts no further than `c + m`, or no further than `m` past its position at
+    /// `c`, in the signal, where `m` is the window's length and two hops. A detector takes two
+    /// hops of the signal more to tell one, so a caller reads that far ahead of its path.
+    ///
+    /// # Errors
+    ///
+    /// [`TransientError`]: it is then read as any other sound.
+    pub fn transient(&mut self, output: i64, position: i64) -> Result<(), TransientError> {
+        if self.transients == Transients::Off {
+            return Ok(());
+        }
+        let length = self.stft.length() as i64;
+        let (margin, hop) = (self.margin(), self.stft.hop() as i64);
+        // The centre of the last frame run.
+        let last_centre = self.next + length / 2 - hop;
+        let mut before = margin;
+        if let Some(zone) = self.zones[..self.ahead].last_mut() {
+            if position < zone.position {
+                return Err(TransientError::TooLate);
+            }
+            let end = (zone.position + zone.reach, zone.output + zone.reach);
+            let apart = (position - end.0).min(output - end.1);
+            if position - zone.position < length {
+                // A frame past the ones it shares has been run.
+                if self.last.is_some() && last_centre > end.1 + margin {
+                    return Err(TransientError::TooLate);
+                }
+                zone.reach = zone.reach.max(position - zone.position);
+                return Ok(());
+            }
+            if position - end.0 < length {
+                return Err(TransientError::TooClose);
+            }
+            before = margin.min(apart / 2).max(0);
+        }
+        if self
+            .last
+            .is_some_and(|last| last_centre > output - before || last.taken > position - before)
+        {
+            return Err(TransientError::TooLate);
+        }
+        let Some(zone) = self.zones.get_mut(self.ahead) else {
+            return Err(TransientError::Full);
+        };
+        *zone = Zone {
+            output,
+            position,
+            reach: 0,
+        };
+        self.ahead += 1;
+        Ok(())
+    }
+
+    /// The frames each side of a transient that are read at unit step about it, and by as much
+    /// the others keep from it: half a window, so that no other frame reads it, and a hop, by
+    /// which the position given may be out.
+    fn margin(&self) -> i64 {
+        (self.stft.length() / 2 + self.stft.hop()) as i64
+    }
+
+    /// The margin between the transient at `index` and the one after it: the whole one, or half
+    /// of what lies between them, in the signal or in the output, when that is less.
+    fn between(&self, index: usize) -> i64 {
+        let zone = self.zones[index];
+        match self.zones[..self.ahead].get(index + 1) {
+            None => self.margin(),
+            Some(next) => {
+                let apart = (next.position - zone.position).min(next.output - zone.output);
+                self.margin().min((apart - zone.reach) / 2).max(0)
+            }
+        }
+    }
+
+    /// Where to read the frame centred on output frame `centre`, whose path position is `path`,
+    /// and whether it is one of a transient's.
+    fn steer(&self, centre: i64, path: i64) -> (i64, bool) {
+        let mut taken = path;
+        let mut before = self.margin();
+        for (index, zone) in self.zones[..self.ahead].iter().enumerate() {
+            let past = centre - zone.output;
+            if past < -before {
+                return (taken.min(zone.position - before), false);
+            }
+            let after = self.between(index);
+            if past <= zone.reach + after {
+                return (zone.position + past, true);
+            }
+            taken = taken.max(zone.position + zone.reach + after);
+            before = after;
+        }
+        (taken, false)
+    }
+
+    /// Forgets the transients the frames and the path are past.
+    fn retire(&mut self, centre: i64, path: i64) {
+        while self.ahead > 0 {
+            let zone = self.zones[0];
+            let after = zone.reach + self.between(0);
+            if centre <= zone.output + after || path < zone.position + after {
+                return;
+            }
+            self.zones.copy_within(1..self.ahead, 0);
+            self.ahead -= 1;
+        }
     }
 
     /// The output frames that are finished and not read.
@@ -265,7 +473,7 @@ impl<'a, F: Float + FftFloat> Frame<'a, F> {
     /// frame past it.
     pub fn at(self, position: i64) -> Result<Placed<'a, F>, PlaceError> {
         let length = self.vocoder.stft.length() as i64;
-        let taken = match self.vocoder.last {
+        let path = match self.vocoder.last {
             None => position,
             Some(last) => {
                 let (from, to) = (last.stated, position);
@@ -275,15 +483,21 @@ impl<'a, F: Float + FftFloat> Frame<'a, F> {
                 if to.saturating_sub(from) > length + 1 {
                     return Err(PlaceError::TooFar { from, to });
                 }
-                to.min(last.taken.saturating_add(length))
+                to.min(last.path.saturating_add(length))
             }
         };
+        let (mut taken, transient) = self.vocoder.steer(self.centre(), path);
+        if let Some(last) = self.vocoder.last {
+            taken = taken.max(last.taken);
+        }
         Ok(Placed {
             vocoder: self.vocoder,
             position: Position {
                 stated: position,
+                path,
                 taken,
             },
+            transient,
         })
     }
 }
@@ -293,6 +507,8 @@ impl<'a, F: Float + FftFloat> Frame<'a, F> {
 pub struct Placed<'a, F: Float + FftFloat> {
     vocoder: &'a mut PlacedVocoder<F>,
     position: Position,
+    /// Whether the frame is one of a transient's.
+    transient: bool,
 }
 
 impl<F: Float + FftFloat> Placed<'_, F> {
@@ -320,16 +536,21 @@ impl<F: Float + FftFloat> Placed<'_, F> {
                 found: window.frames(),
             });
         }
-        // At most a window, as `at` placed it.
-        let analysis = vocoder
-            .last
-            .map(|last| (self.position.taken - last.taken) as usize);
+        // A step past a window, as round a transient, measures nothing: the partials run on as
+        // last measured, as over a step of nothing.
+        let analysis = vocoder.last.map(|last| {
+            let step = (self.position.taken - last.taken) as usize;
+            if step > length { 0 } else { step }
+        });
+        let centre = vocoder.next + (length / 2) as i64;
         let lock = &mut vocoder.lock;
+        lock.set_transient(self.transient);
         vocoder
             .stft
             .run_window(&window, analysis, &mut |frame, spectra| {
                 lock.rotate(&frame, spectra, length, hop);
             });
+        vocoder.retire(centre, self.position.path);
         vocoder.last = Some(self.position);
         vocoder.next += hop as i64;
         Ok(())

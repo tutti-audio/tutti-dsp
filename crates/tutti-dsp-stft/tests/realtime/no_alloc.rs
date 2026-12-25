@@ -7,7 +7,7 @@ use tutti_buffers::{ChannelCount, Float, Planes, PlanesMut};
 use tutti_dsp_fixtures::noise;
 use tutti_dsp_stft::{
     ColaGeometry, FftFloat, HopOffset, HopSize, PhaseVocoder, PitchShift, PitchShifter,
-    PlacedVocoder, Stft, StftGeometry, WindowLength,
+    PlacedVocoder, Stft, StftGeometry, TransientDetector, WindowLength,
 };
 use tutti_dsp_window::CosineWindow;
 use tutti_units::{SampleRate, Samples, StretchFactor};
@@ -307,4 +307,59 @@ fn placing_frames_allocates_nothing() {
         }
     });
     assert!(produced > 0);
+}
+
+/// Detecting onsets and placing the frames over them allocate nothing, a refused transient
+/// included.
+#[test]
+fn keeping_transients_allocates_nothing() {
+    let width = ChannelCount::STEREO;
+    let mut detector = TransientDetector::<f32>::new(width, geometry());
+    let mut vocoder = PlacedVocoder::<f32>::new(width, geometry(), HopOffset::spread(0));
+    // Two channels of silence with a click each, close enough for the short frames to tell them
+    // apart.
+    let mut signal = vec![0.0f32; 2 * 8_192];
+    signal[3_000] = 1.0;
+    signal[8_192 + 3_500] = 1.0;
+    let window = vec![0.0f32; 2 * 1_024];
+    let mut output = vec![0.0f32; 2 * 512];
+    let mut found = 0;
+    assert_no_alloc(|| {
+        for _ in 0..2 {
+            detector.start(0);
+            vocoder.start(0);
+            let mut at = 0;
+            while at < 8_192 {
+                let input = Planes::with_stride(
+                    &signal[at..],
+                    width,
+                    Samples::new((8_192 - at).min(100)),
+                    Samples::new(8_192),
+                )
+                .unwrap();
+                let scan = detector.scan(input).unwrap();
+                at += scan.consumed.get();
+                if let Some(onset) = scan.onset {
+                    found += 1;
+                    assert!(vocoder.transient(onset, onset).is_ok());
+                }
+            }
+            assert!(vocoder.transient(0, 0).is_err());
+            let mut position = 0;
+            for _ in 0..40 {
+                while vocoder.next_frame().is_none() {
+                    vocoder
+                        .read(PlanesMut::new(&mut output, width).unwrap())
+                        .unwrap();
+                }
+                let frame = vocoder.next_frame().unwrap();
+                position += 128;
+                let placed = frame.at(position).unwrap();
+                placed
+                    .analyse(Planes::new(&window, width).unwrap())
+                    .unwrap();
+            }
+        }
+    });
+    assert_eq!(found, 4);
 }
