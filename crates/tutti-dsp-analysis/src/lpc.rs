@@ -135,6 +135,30 @@ pub struct Lpc<F: Real> {
     error: F,
 }
 
+/// Writes into the first `N` of `lags` the autocorrelation of `frame` at the `N` lags from `first`,
+/// `sum_n frame[n] frame[n + k]`, each sum taking its terms in the order of `n`. The sums go
+/// through the frame together, so none waits for the addition before it of another. The frame is
+/// longer than the last lag.
+fn sum_lags<F: Real, const N: usize>(frame: &[F], first: usize, lags: &mut [f64]) {
+    // -0 is the empty sum.
+    let mut sums = [-0.0f64; N];
+    // The terms every lag has.
+    let shared = frame.len() + 1 - first - N;
+    for (&a, window) in frame[..shared].iter().zip(frame[first..].windows(N)) {
+        let a: f64 = a.into();
+        for (sum, &b) in sums.iter_mut().zip(window) {
+            *sum += a * b.into();
+        }
+    }
+    for (k, (lag, mut sum)) in lags.iter_mut().zip(sums).enumerate() {
+        let delayed = &frame[first + k..];
+        for (&a, &b) in frame.iter().zip(delayed).skip(shared) {
+            sum += a.into() * b.into();
+        }
+        *lag = sum;
+    }
+}
+
 impl<F: Real> Lpc<F> {
     /// The neutral fit of `order`: `A(z) = 1`, no reflection, no error.
     fn neutral(order: usize) -> Self {
@@ -193,14 +217,19 @@ impl<F: Real> Lpc<F> {
             });
         }
         let mut lags = [0.0f64; MAX_LPC_ORDER + 1];
-        for (k, lag) in lags[..=order].iter_mut().enumerate() {
-            *lag = frame
-                .iter()
-                .zip(&frame[k..])
-                .map(|(&a, &b)| Into::<f64>::into(a) * Into::<f64>::into(b))
-                .sum();
+        let lags_used = &mut lags[..=order];
+        let mut k = 0;
+        while k + 8 <= lags_used.len() {
+            sum_lags::<F, 8>(frame, k, &mut lags_used[k..]);
+            k += 8;
         }
-        // A frame of finite samples can still overflow the sum; the result is not a model.
+        if k + 4 <= lags_used.len() {
+            sum_lags::<F, 4>(frame, k, &mut lags_used[k..]);
+            k += 4;
+        }
+        for (k, lag) in lags_used.iter_mut().enumerate().skip(k) {
+            sum_lags::<F, 1>(frame, k, core::slice::from_mut(lag));
+        }
         Self::levinson(&lags[..=order], order)
     }
 

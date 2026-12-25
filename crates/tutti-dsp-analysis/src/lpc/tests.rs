@@ -326,3 +326,20 @@ fn an_order_is_one_to_the_largest() {
         invalid: &[0, LpcOrder::MAX.get() + 1, usize::MAX],
     });
 }
+
+/// The lags of a frame are summed together, and each is its sum taken alone, bit for bit: at every
+/// order, with frames from one sample longer than the order up, where the fit of those lags is the
+/// same.
+#[test]
+fn a_frame_fits_as_its_autocorrelation_does() {
+    let x = tutti_dsp_fixtures::noise(300, 9);
+    for p in 1..=LpcOrder::MAX.get() {
+        for len in [p + 1, p + 2, p + 9, 300] {
+            let frame = &x[..len];
+            let lags = autocorrelation(frame, p);
+            let got = Lpc::from_frame(frame, order(p));
+            let want = Lpc::from_autocorrelation(&lags, order(p));
+            assert_eq!(got, want, "order {p}, {len} samples");
+        }
+    }
+}
