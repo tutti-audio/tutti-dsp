@@ -96,11 +96,18 @@ pub struct HighestPitch(Hz);
 /// A 1 kHz string at 48 kHz has a loop of 48 frames, which is `46 + 1/2 + 3/2`:
 ///
 /// ```
-/// use tutti_dsp_waveguide::{KarplusStrong, KarplusStrongControls, LowestPitch};
+/// use tutti_dsp_waveguide::{
+///     DecayStretch, KarplusStrong, KarplusStrongControls, LowestPitch, StringLoss,
+/// };
 /// use tutti_units::{Hz, SampleRate, Seconds};
 ///
 /// let mut s = KarplusStrong::<f64>::new(LowestPitch::DEFAULT, SampleRate::HZ_48000);
-/// s.retarget(&KarplusStrongControls { frequency: Hz::new(1_000.0), decay: Some(Seconds::new(1.0)), ..KarplusStrongControls::DEFAULT });
+/// s.retarget(&KarplusStrongControls {
+///     frequency: Hz::new(1_000.0),
+///     decay: Some(Seconds::new(1.0)),
+///     loss: StringLoss::Average(DecayStretch::AVERAGE),
+///     ..KarplusStrongControls::DEFAULT
+/// });
 /// let t = s.tuning();
 /// assert_eq!(t.whole().get(), 46);
 /// assert_eq!(t.allpass_delay().get(), 1.5);

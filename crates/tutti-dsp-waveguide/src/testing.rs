@@ -4,6 +4,8 @@ use core::f64::consts::TAU;
 use tutti_dsp_fixtures::{assert_tail_covers_worst_input, dtft_magnitude, impulse, noise};
 use tutti_units::{Db, Tail};
 
+use crate::{DecayStretch, KarplusStrongControls, StringLoss, WaveguideControls};
+
 /// The angular frequency in `[lo, hi]` where the Hann-windowed DTFT of `x` is largest, found by
 /// golden-section search on the peak (unimodal over a band a few bins wide).
 pub(crate) fn peak(x: &[f64], lo: f64, hi: f64) -> f64 {
@@ -145,4 +147,31 @@ pub(crate) fn frames_to_rest<S>(
         assert!(silence.iter().all(|y| y.is_finite()));
     }
     None
+}
+
+/// The loss of the published algorithm, the two-point average.
+pub(crate) const AVERAGE: StringLoss = StringLoss::Average(DecayStretch::AVERAGE);
+
+/// The default controls with the two-point average, for the tests of the published loop.
+pub(crate) const PLAIN_KARPLUS: KarplusStrongControls = KarplusStrongControls {
+    loss: AVERAGE,
+    ..KarplusStrongControls::DEFAULT
+};
+
+/// The same for the two-rail string.
+pub(crate) const PLAIN_WAVEGUIDE: WaveguideControls = WaveguideControls {
+    loss: AVERAGE,
+    ..WaveguideControls::DEFAULT
+};
+
+/// The T60 of the partial at `w` radians a frame in `y`, rendered at `rate`, from its amplitude in
+/// two Hann windows `len` seconds long that start at `early` and `late` seconds: an exponential
+/// decay keeps the same share of itself from one window to the other whatever the window.
+pub(crate) fn t60(y: &[f64], w: f64, rate: f64, early: f64, late: f64, len: f64) -> f64 {
+    let at = |start: f64| {
+        let start = (start * rate) as usize;
+        amplitude(&y[start..start + (len * rate) as usize], w)
+    };
+    let apart = ((late * rate) as usize - (early * rate) as usize) as f64 / rate;
+    -60.0 * apart / (20.0 * (at(late) / at(early)).log10())
 }

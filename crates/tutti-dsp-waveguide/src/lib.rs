@@ -6,15 +6,15 @@
 //! "Extensions of the Karplus-Strong Plucked-String Algorithm" (1983), which tunes the loop with an
 //! all-pass. *T60* is the time for a level to fall by 60 dB, and `fs` the sample rate.
 //!
-//! - [`KarplusStrong`] is the plucked string of Karplus and Strong (1983): one delay loop with a
-//!   two-point-average loss filter, excited by the signal summed into it. [`DecayStretch`] weights
-//!   that filter to stretch the decay of the upper partials, and [`DynamicsBandwidth`] is the
+//! - [`KarplusStrong`] is the plucked string as Karplus and Strong (1983) build it: one delay loop
+//!   with a loss filter in it, excited by the signal summed into it. The filter is by default the
+//!   losses of a guitar string ([`StringLoss`]); the 1983 two-point average, weighted by
+//!   [`DecayStretch`], is [`StringLoss::Average`], and [`DynamicsBandwidth`] is the
 //!   low-pass on the excitation that makes a pluck soft or bright, and [`Inharmonicity`] is the
 //!   stiffness whose dispersion all-pass stretches the partials above the harmonics.
 //! - [`WaveguideString`] is a string as two traveling waves between two reflecting ends, excited
-//!   and read at a position along it. It can be stiff ([`Inharmonicity`]), lose through one
-//!   low-pass whose two decay times hold at any rate or one designed to decay times at two
-//!   frequencies ([`StringLoss`]), and leave its bridge end to
+//!   and read at a position along it. It can be stiff ([`Inharmonicity`]), lose as a guitar string
+//!   does or by decay times given, at any rate ([`StringLoss`]), and leave its bridge end to
 //!   the caller, so that several strings meet at one bridge.
 //! - [`StruckString`] is one note of a piano: one to three stiff waveguide strings on one bridge,
 //!   each in a vertical and a horizontal polarization, mistuned a little, struck by one
@@ -141,6 +141,7 @@ mod double_reed;
 mod dynamics;
 mod flute;
 mod glide;
+mod guitar_strings;
 mod hammer;
 mod karplus_strong;
 mod loop_bound;
@@ -170,6 +171,7 @@ pub use double_reed::{
 };
 pub use dynamics::DynamicsBandwidth;
 pub use flute::{Flute, FluteControls, JetRatio};
+pub use guitar_strings::GuitarStrings;
 pub use hammer::{
     Felt, FeltExponent, FeltHysteresis, FeltRelaxation, FeltStiffness, Hammer, HammerControls,
     HammerMass, StrikeSpeed, StringImpedance,

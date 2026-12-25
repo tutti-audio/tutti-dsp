@@ -11,11 +11,13 @@ use tutti_units::{
 };
 
 use crate::glide::Glide;
+use crate::guitar_strings::GuitarStrings;
 use crate::loop_bound::{Entry, Fraction, LoopBound};
 use crate::stiffness::{self, Dispersion, Inharmonicity, SECTIONS};
 use crate::still_bow::StillBow;
 use crate::stored::{self, Chain, Read, Section, Stage, Stored};
-use crate::string_loss::{ENDS_DELAY, LossDesign, StringLoss, Targets, allpass_group_delay};
+use crate::stretch::DecayStretch;
+use crate::string_loss::{ENDS_DELAY, LossDesign, StringLoss, allpass_group_delay};
 use crate::tuning::{
     BowedTuning, Interpolator, LowestPitch, StringTuning, period, two_point_average,
 };
@@ -30,8 +32,9 @@ pub struct WaveguideControls {
     /// frequency outside that moves to the nearest limit, and one that is not finite and above zero
     /// is taken as the lowest.
     pub frequency: Hz,
-    /// The time for the ring to fall by 60 dB (the T60 decay time), not counting the extra damping of
-    /// the ends' averages (with [`StringLoss::OnePole`] it is the T60 at 0 Hz), or `None` for no
+    /// The time for the ring to fall by 60 dB (the T60 decay time): at the fundamental with
+    /// [`StringLoss::Guitar`] or [`StringLoss::Fitted`], at 0 Hz with [`StringLoss::OnePole`], and
+    /// with [`StringLoss::Average`] not counting what the ends' averages take; `None` for no
     /// limit: the ring never falls. A value that is not finite and
     /// above zero gives a string that does not ring. With the `serde` feature a `None` saves as
     /// `null`; a missing field is an error, not `None`.
@@ -51,20 +54,20 @@ pub struct WaveguideControls {
     /// [`Inharmonicity`] says. The all-pass takes a part of the loop from the rails, so the taps
     /// are whole frames of shorter rails.
     pub inharmonicity: Inharmonicity,
-    /// What the ends lose besides the decay: [`StringLoss::Average`] by default.
+    /// What the string loses beside its decay: a nylon guitar string's losses by default.
     pub loss: StringLoss,
 }
 
 impl WaveguideControls {
     /// A string at 220 Hz that rings for 2 s, excited a fifth of the way along and read a third of
-    /// the way along, with no stiffness and the two-point average at each end.
+    /// the way along, with no stiffness and the losses of a nylon guitar string.
     pub const DEFAULT: Self = Self {
         frequency: Hz::new(220.0),
         decay: Some(Seconds::new(2.0)),
         excitation: Normalized::new(0.2).unwrap(),
         pickup: Normalized::new(0.33).unwrap(),
         inharmonicity: Inharmonicity::NONE,
-        loss: StringLoss::Average,
+        loss: StringLoss::Guitar(GuitarStrings::Nylon),
     };
 }
 
@@ -92,8 +95,8 @@ const PRIME: usize = 96;
 /// Smith, *Physical Audio Signal Processing*, "Digital Waveguide Models": the traveling-wave
 /// solution of the ideal string, with the loss lumped at the ends).
 ///
-/// Two rails of `M` frames carry the waves, one from the nut to the bridge and one back. By default
-/// (no stiffness, [`StringLoss::Average`]) each end
+/// Two rails of `M` frames carry the waves, one from the nut to the bridge and one back. With no
+/// stiffness and [`StringLoss::Average`] at `S = 1/2` each end
 /// reflects with an inversion (a rigid termination), the gain `sqrt(rho)` and the two-point average
 /// `(1 + z^-1) / 2` (a delay of half a frame and the magnitude `cos(w / 2)`), and the nut holds the
 /// all-pass that supplies the fraction of a frame of the tuning ([`StringTuning`]). A round trip is
@@ -106,8 +109,8 @@ const PRIME: usize = 96;
 /// ([`DelayLine::add`]), and the output is the sum of the two waves at the pickup position (the
 /// displacement of the string is the sum of its traveling waves). A mode `j` has the shape
 /// `sin(j pi x)` along the string of length 1, so an excitation or a pickup at a node of it
-/// leaves the mode out of the output, to within the end filters' loss: the average makes the
-/// ends reflect a little less than a vibration node's perfect cancellation needs.
+/// leaves the mode out of the output, to within the end filters' loss: they make the ends
+/// reflect a little less than a vibration node's perfect cancellation needs.
 ///
 /// A NaN or an infinity that enters a rail is carried round the string until
 /// [`process`](Self::process) resets it after the block that wrote it; a caller of
@@ -117,7 +120,8 @@ const PRIME: usize = 96;
 ///
 /// [`inharmonicity`](WaveguideControls::inharmonicity) adds the dispersion all-pass of a stiff
 /// string at the nut, and [`loss`](WaveguideControls::loss) can replace the two averages with one
-/// low-pass at the bridge whose two decay times hold at any sample rate. Both are off by default.
+/// low-pass at the bridge whose decay times hold at any sample rate. The default is no stiffness and
+/// the low-pass of a nylon guitar string ([`StringLoss::Guitar`]).
 ///
 /// The bridge is a fixed end of the string's own, or the caller's: [`bridge_wave`](Self::bridge_wave)
 /// gives the wave that reaches it in a frame and [`tick_reflected`](Self::tick_reflected) takes the
@@ -127,12 +131,14 @@ const PRIME: usize = 96;
 ///
 /// # Examples
 ///
-/// A string of 500 Hz at 49 kHz has a round trip of 98 frames, rails of 48, and an all-pass that
+/// A string of 500 Hz at 49 kHz with the two-point averages has a round trip of 98 frames, rails of 48, and an all-pass that
 /// is one frame of delay: the pickup repeats at the round trip, each time through the two ends'
 /// averages, `h[n] = rho (h[n - 97] + 2 h[n - 98] + h[n - 99]) / 4`:
 ///
 /// ```
-/// use tutti_dsp_waveguide::{LowestPitch, WaveguideControls, WaveguideString};
+/// use tutti_dsp_waveguide::{
+///     DecayStretch, LowestPitch, StringLoss, WaveguideControls, WaveguideString,
+/// };
 /// use tutti_units::{Hz, SampleRate, Seconds};
 ///
 /// let rate = SampleRate::new(49_000.0).unwrap();
@@ -140,6 +146,7 @@ const PRIME: usize = 96;
 /// string.retarget(&WaveguideControls {
 ///     frequency: Hz::new(500.0),
 ///     decay: Some(Seconds::new(0.5)),
+///     loss: StringLoss::Average(DecayStretch::AVERAGE),
 ///     ..WaveguideControls::DEFAULT
 /// });
 /// let mut h = vec![0.0; 400];
@@ -271,7 +278,7 @@ impl<F: Real> WaveguideString<F> {
                 AllPassCoefficient::NEUTRAL,
             ),
             dispersion: Dispersion::new(),
-            loss: LossDesign::Average,
+            loss: LossDesign::Average(DecayStretch::AVERAGE),
             tuning,
             struck: None,
             interpolator,
@@ -292,7 +299,16 @@ impl<F: Real> WaveguideString<F> {
             circle: Cell::new(None),
             still_circle: Cell::new(None),
         };
-        string.retarget(&WaveguideControls::DEFAULT);
+        // A bow's linear interpolator leaves the pole no delay to tune: it has the averages.
+        let loss = if string.interpolator.is_some() {
+            StringLoss::Average(DecayStretch::AVERAGE)
+        } else {
+            WaveguideControls::DEFAULT.loss
+        };
+        string.retarget(&WaveguideControls {
+            loss,
+            ..WaveguideControls::DEFAULT
+        });
         string
     }
 
@@ -383,7 +399,9 @@ impl<F: Real> WaveguideString<F> {
             self.dispersion.share(split.nut_sections);
         }
         // A filter of another kind has another memory.
-        if matches!(design.loss, LossDesign::Average) != matches!(self.loss, LossDesign::Average) {
+        if matches!(design.loss, LossDesign::Average(_))
+            != matches!(self.loss, LossDesign::Average(_))
+        {
             self.bridge_state = FirstOrderState::default();
             self.nut_state = FirstOrderState::default();
         }
@@ -419,13 +437,9 @@ impl<F: Real> WaveguideString<F> {
     /// The split of a loop of `period` frames at `controls`: the loss, the dispersion all-pass,
     /// then the whole delay and the tuning stage that take up what they leave.
     fn design(&self, controls: &WaveguideControls, rho: PerTripDecay, period: f64) -> Design {
-        let StringLoss::Fitted { high } = controls.loss else {
+        let Some(targets) = controls.loss.targets(controls.decay, period, self.rate) else {
             let loss = LossDesign::new(controls.loss, controls.decay, rho, period, self.rate);
             return self.split(controls, period, loss, rho);
-        };
-        let targets = Targets {
-            decay: controls.decay,
-            high,
         };
         // The filter's gains depend on the loop's group delay, and the all-passes of the loop on
         // the filter's phase delay. The second is small, so this converges at once.
@@ -928,7 +942,7 @@ impl<F: Real> WaveguideString<F> {
     /// What a wave passes from the nut's end of the left rail to the start of the right one.
     fn push_nut(&self, chain: &mut Chain<'_, F>) {
         // The one-pole's nut is rigid: its filter is the identity and holds nothing.
-        if matches!(self.loss, LossDesign::Average) {
+        if matches!(self.loss, LossDesign::Average(_)) {
             let state = self.nut_state.get().into();
             chain.push(Stage::One(Section::of(&self.nut_loss), state));
         }
@@ -1123,7 +1137,7 @@ impl<F: Real> WaveguideString<F> {
     /// dispersion cascade and one tuning stage.
     fn bound_of(rho: PerTripDecay, design: &Design) -> LoopBound {
         let (loss, ends, pole) = match design.loss {
-            LossDesign::Average => (0.5, 2, 0.0),
+            LossDesign::Average(stretch) => (stretch.get(), 2, 0.0),
             LossDesign::Pole(b) => (0.0, 0, b),
         };
         LoopBound {

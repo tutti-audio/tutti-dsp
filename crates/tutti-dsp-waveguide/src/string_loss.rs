@@ -5,6 +5,8 @@ use tutti_dsp_section::FirstOrder;
 use tutti_units::{Hz, PerTripDecay, Real, SampleRate, Seconds};
 
 use crate::clarinet::pole_phase_delay;
+use crate::guitar_strings::GuitarStrings;
+use crate::stretch::DecayStretch;
 
 /// How long a string's partials near one frequency take to fall 60 dB: one of the points a loss
 /// filter is designed through ([`StringLoss::Fitted`]).
@@ -25,7 +27,13 @@ pub struct DecayPoint {
     pub time: Seconds,
 }
 
-/// What a [`WaveguideString`](crate::WaveguideString) loses at its ends.
+/// What a plucked string loses beside its `decay`: a [`KarplusStrong`](crate::KarplusStrong)'s loop
+/// or a [`WaveguideString`](crate::WaveguideString)'s ends.
+///
+/// Every variant but [`Average`](Self::Average) is stated in seconds and hertz, so the string
+/// decays the same at any sample rate. A higher frequency loses more by one one-pole low-pass,
+/// which is exact at the two frequencies it is designed through, and between and beyond them loses
+/// a rate near `c1 + c3 f^2` a second.
 ///
 /// # Examples
 ///
@@ -41,17 +49,44 @@ pub struct DecayPoint {
 ///     loss: StringLoss::OnePole { high_decay: Some(Seconds::new(0.5)) },
 ///     ..WaveguideControls::DEFAULT
 /// };
-/// assert_ne!(controls.loss, StringLoss::Average);
+/// assert_ne!(controls.loss, StringLoss::default());
 /// ```
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum StringLoss {
-    /// The two-point average `(1 + z^-1) / 2` at each end, with the decay's gain split between the
-    /// ends: the loss of Karplus and Strong. What it takes from a partial is set by the partial's
-    /// frequency in the loop's own frames, so a string run at a higher rate keeps its highs longer.
-    #[default]
-    Average,
-    /// Ends that reflect flat but for one one-pole low-pass at the bridge,
+    /// The loop filter of Karplus and Strong (1983), `(1 - S) + S z^-1`, the two-point average at
+    /// `S = 1/2`, with Jaffe and Smith's weight ([`DecayStretch`]); a waveguide string has one at
+    /// each end. The algorithm defines it per trip round the loop and in frames: what it takes from
+    /// a partial is set by the partial's frequency over the sample rate, so **the string decays
+    /// differently at another sample rate**, the upper partials longer at a higher one. The
+    /// controls' `decay` is the T60 at 0 Hz.
+    Average(DecayStretch),
+    /// A guitar's string, plucked: the measured losses of [`GuitarStrings`], beside a `decay` the
+    /// caller gives. It is not a law for a string in general, and not for a bowed or a struck one.
+    ///
+    /// The controls' `decay` is the T60 at the fundamental and carries everything the fundamental
+    /// loses: the air, the string and above all the guitar's body and bridge, which no figure of a
+    /// string holds. A partial above it dies faster by what the string's material adds: Valette's
+    /// loss factor for the string, its rate at the partial less its rate at the fundamental
+    /// ([`GuitarStrings`] has the figures). What the body takes at other frequencies is not
+    /// modelled.
+    ///
+    /// The one-pole is designed through the fundamental and the higher of 4 kHz and twice the
+    /// fundamental, or a quarter of the sample rate where that is lower (under a 16 kHz rate, or
+    /// for a Karplus-Strong note above `fs / 8`). Where 0 Hz would have to lose less than half of
+    /// what the fundamental does to reach the upper time (a high note with a long `decay`), the
+    /// upper point rings longer than the measured string, as [`Fitted`](Self::Fitted) says. Between
+    /// the two points the one-pole loses less than the string, and far above them far less: its
+    /// loss rises with the frequency squared where the string's rises near the cube.
+    ///
+    /// A `decay` of `None` loses nothing at any frequency.
+    ///
+    /// The notes of the six open strings, 82.4 to 329.6 Hz, take that string's figures; one between
+    /// takes a mean of its neighbours' in the logarithm of its pitch, which is this crate's choice,
+    /// not a measurement; one under the low E takes the low E's and one above the high E the high
+    /// E's, which there is that string stopped.
+    Guitar(GuitarStrings),
+    /// A loop flat but for one one-pole low-pass (a waveguide string's at the bridge),
     /// `gain (1 - b) / (1 - b z^-1)`, fitted to two decay times (T60, the time to fall 60 dB): the
     /// controls' `decay` at 0 Hz and `high_decay` at 4 kHz, or at a quarter of the sample rate
     /// where that is lower. The two times hold at any sample rate.
@@ -98,6 +133,45 @@ pub enum StringLoss {
 /// The reference frequency of [`StringLoss::OnePole::high_decay`], in Hz.
 const HIGH_REFERENCE: f64 = 4_000.0;
 
+/// `ln 1000`, the nepers of the 60 dB a T60 is of.
+const NEPERS: f64 = 3.0 * core::f64::consts::LN_10;
+
+impl Default for StringLoss {
+    /// A nylon guitar string.
+    fn default() -> Self {
+        Self::Guitar(GuitarStrings::Nylon)
+    }
+}
+
+impl StringLoss {
+    /// The two decay times a loop of `period` frames at `rate` is designed to, for the variants
+    /// designed so: [`Guitar`](Self::Guitar) and [`Fitted`](Self::Fitted).
+    pub(crate) fn targets(
+        self,
+        decay: Option<Seconds>,
+        period: f64,
+        rate: SampleRate,
+    ) -> Option<Targets> {
+        let high = match self {
+            Self::Fitted { high } => high,
+            Self::Guitar(strings) => {
+                let f0 = rate.get() / period;
+                let frequency = HIGH_REFERENCE.max(2.0 * f0).min(0.25 * rate.get());
+                let more = strings.decay_rate(f0, frequency) - strings.decay_rate(f0, f0);
+                // With no `decay` the fundamental keeps all, and the design is then flat whatever
+                // the upper time: any finite one does.
+                let own = decay.map_or(0.0, |d| NEPERS / d.get());
+                DecayPoint {
+                    frequency: Hz::new(frequency),
+                    time: Seconds::new(NEPERS / (own + more)),
+                }
+            }
+            Self::Average(_) | Self::OnePole { .. } => return None,
+        };
+        Some(Targets { decay, high })
+    }
+}
+
 /// The largest pole of the one-pole loss.
 const MOST_POLE: f64 = 0.9;
 
@@ -105,13 +179,13 @@ const MOST_POLE: f64 = 0.9;
 /// these.
 const KEPT_FRAMES: f64 = 6.0;
 
-/// The two ends' averages together hold a delay of one frame.
+/// The two ends' two-point averages together hold a delay of one frame.
 pub(crate) const ENDS_DELAY: f64 = 1.0;
 
 /// The loss of a loop as it is designed for one period.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum LossDesign {
-    Average,
+    Average(DecayStretch),
     /// The pole `b` of the one-pole, in `[0, 1)`.
     Pole(f64),
 }
@@ -197,7 +271,11 @@ impl LossDesign {
     /// The group delay of the loop's loss filters at `w` radians a frame.
     pub(crate) fn group_delay(self, w: f64) -> f64 {
         match self {
-            Self::Average => ENDS_DELAY,
+            // Both ends' `(1 - S) + S z^-1`.
+            Self::Average(stretch) => {
+                let (s, c) = (stretch.get(), <f64 as Real>::cos(w));
+                2.0 * s * (s + (1.0 - s) * c) / (1.0 - 2.0 * s * (1.0 - s) * (1.0 - c))
+            }
             Self::Pole(b) => {
                 let c = <f64 as Real>::cos(w);
                 b * (c - b) / (1.0 - 2.0 * b * c + b * b)
@@ -214,8 +292,11 @@ impl LossDesign {
         period: f64,
         rate: SampleRate,
     ) -> Self {
-        let StringLoss::OnePole { high_decay } = loss else {
-            return Self::Average;
+        let high_decay = match loss {
+            StringLoss::Average(stretch) => return Self::Average(stretch),
+            StringLoss::OnePole { high_decay } => high_decay,
+            // These are designed through their `targets`.
+            StringLoss::Guitar(_) | StringLoss::Fitted { .. } => return Self::Pole(0.0),
         };
         let high = loop_gain(Seconds::new(period / rate.get()), high_decay.or(decay));
         // The pole's gain at the reference, over the whole gain at 0 Hz.
@@ -233,10 +314,10 @@ impl LossDesign {
         Self::Pole(b.min(most_pole(period)).max(0.0))
     }
 
-    /// The phase delay of the loop's loss filters at `w` radians a frame.
+    /// The phase delay of a waveguide string's loss filters at `w` radians a frame.
     pub(crate) fn phase_delay(self, w: f64) -> f64 {
         match self {
-            Self::Average => ENDS_DELAY,
+            Self::Average(stretch) => 2.0 * stretch.phase_delay(w),
             Self::Pole(b) => pole_phase_delay(-b, w),
         }
     }
@@ -245,11 +326,11 @@ impl LossDesign {
     /// keeps `rho`.
     pub(crate) fn ends<F: Real>(self, rho: PerTripDecay) -> Ends<F> {
         match self {
-            Self::Average => {
+            Self::Average(stretch) => {
                 let gain = F::from_design(<f64 as Real>::sqrt(rho.get()));
                 Ends {
-                    nut: crate::tuning::two_point_average(),
-                    bridge: crate::tuning::two_point_average(),
+                    nut: stretch.filter(),
+                    bridge: stretch.filter(),
                     nut_gain: gain,
                     bridge_gain: gain,
                 }

@@ -12,10 +12,11 @@ use tutti_units::{
 
 use crate::dynamics::DynamicsBandwidth;
 use crate::glide::Glide;
+use crate::guitar_strings::GuitarStrings;
 use crate::loop_bound::{Entry, Fraction, LoopBound};
-use crate::stiffness::{self, Dispersion, Inharmonicity};
+use crate::stiffness::{self, Dispersion, Inharmonicity, SECTIONS};
 use crate::stored::{self, Chain, Read, Section, Stage, Stored};
-use crate::stretch::DecayStretch;
+use crate::string_loss::{LossDesign, StringLoss, allpass_group_delay};
 use crate::tuning::{LowestPitch, StringTuning, period};
 
 /// The pitch and decay time of a [`KarplusStrong`] string.
@@ -26,8 +27,9 @@ pub struct KarplusStrongControls {
     /// frequency outside that moves to the nearest limit, and one that is not finite and above zero
     /// is taken as the lowest.
     pub frequency: Hz,
-    /// The time for the ring to fall by 60 dB (the T60 decay time), not counting the extra damping of
-    /// the loss filter, or `None` for no limit: the ring never falls. A value that is not finite and
+    /// The time for the ring to fall by 60 dB (the T60 decay time): at the fundamental with
+    /// [`StringLoss::Guitar`] or [`StringLoss::Fitted`], at 0 Hz with [`StringLoss::OnePole`], and
+    /// with [`StringLoss::Average`] not counting what that filter takes; or `None` for no limit: the ring never falls. A value that is not finite and
     /// above zero gives a string that does not ring. With the `serde` feature a `None` saves as
     /// `null`; a missing field is an error, not `None`.
     #[cfg_attr(
@@ -35,9 +37,9 @@ pub struct KarplusStrongControls {
         serde(deserialize_with = "serde::Deserialize::deserialize")
     )]
     pub decay: Option<Seconds>,
-    /// The weight of the loss filter, which sets how fast the upper partials die against the
-    /// fundamental ([`DecayStretch`]).
-    pub stretch: DecayStretch,
+    /// What the string loses beside its decay, which sets how fast the upper partials die against
+    /// the fundamental: a nylon guitar string's losses by default.
+    pub loss: StringLoss,
     /// The bandwidth of the low-pass the excitation passes before it enters the loop, which sets how
     /// bright the pluck is ([`DynamicsBandwidth`]), or `None` for no limit: the excitation enters
     /// the loop unfiltered. With the `serde` feature a `None` saves as `null`; a missing field is
@@ -57,7 +59,7 @@ impl KarplusStrongControls {
     pub const DEFAULT: Self = Self {
         frequency: Hz::new(220.0),
         decay: Some(Seconds::new(2.0)),
-        stretch: DecayStretch::AVERAGE,
+        loss: StringLoss::Guitar(GuitarStrings::Nylon),
         dynamics: None,
         inharmonicity: Inharmonicity::NONE,
     };
@@ -78,16 +80,19 @@ impl Default for KarplusStrongControls {
 /// `x` is the excitation, passed through the dynamics low-pass ([`DynamicsBandwidth`]) and summed
 /// into the loop (a burst of noise is the plucked string of the
 /// original, which filled the delay with it), and `y` is the output. The loop is a delay line of
-/// `N` whole frames, the loss filter `L(z) = (1 - S) + S z^-1` ([`DecayStretch`]; at the default
-/// `S = 1/2` the two-point average `(1 + z^-1) / 2`, magnitude `cos(w / 2)` and a delay of half a
-/// frame at every frequency), a first-order all-pass `A(z)` that supplies the fraction of a frame
-/// ([`StringTuning`]) and the gain `rho`. A string with an [`Inharmonicity`] holds a cascade of
-/// first-order all-passes in the loop as well, whose phase delay `s` falls with frequency, so the
-/// upper partials sound sharp. The loop is `P = N + l + s + d` frames long, `l` the loss filter's
-/// phase delay, `s` the cascade's (zero with no stiffness) and `d` the all-pass's, all at the
-/// fundamental, so the string sounds `fs / P` exactly. Each period the fundamental keeps `rho |L(w0)|`, and harmonic `k` keeps
-/// `rho |L(k w0)|` (`rho cos(pi k f0 / fs)` for the average): the upper partials die sooner and
-/// the tone darkens as it rings. The resonance of harmonic `k` has the height
+/// `N` whole frames, the loss filter `L(z)` ([`StringLoss`]), a first-order all-pass `A(z)` that
+/// supplies the fraction of a frame ([`StringTuning`]) and the gain `rho`. A string with an
+/// [`Inharmonicity`] holds a cascade of first-order all-passes in the loop as well, whose phase
+/// delay `s` falls with frequency, so the upper partials sound sharp. The loop is
+/// `P = N + l + s + d` frames long, `l` the loss filter's phase delay, `s` the cascade's (zero with
+/// no stiffness) and `d` the all-pass's, all at the fundamental, so the string sounds `fs / P`
+/// exactly. Each trip harmonic `k` keeps `rho |L(k w0)|`, so the upper partials die sooner and the
+/// tone darkens as it rings.
+///
+/// The filter of the 1983 algorithm is [`StringLoss::Average`], `(1 - S) + S z^-1`: at `S = 1/2`
+/// the two-point average, magnitude `cos(w / 2)` and a delay of half a frame at every frequency.
+/// The default is instead the one-pole of a guitar string ([`StringLoss::Guitar`]), whose decay is
+/// the same at any sample rate. The resonance of harmonic `k` has the height
 /// `1 / (1 - rho |L(k w0)|)` when the loop is a whole number of periods at it, as the fundamental
 /// always is.
 ///
@@ -101,16 +106,24 @@ impl Default for KarplusStrongControls {
 ///
 /// # Examples
 ///
-/// A string of 1 kHz at 48 kHz plucked by an impulse has a loop of 48 frames: `N = 46` frames of
+/// A string of 1 kHz at 48 kHz with the two-point average, plucked by an impulse, has a loop of 48
+/// frames: `N = 46` frames of
 /// line, half a frame of average and an all-pass of one and a half, since `48 = 46 + 1/2 + 3/2`.
 /// Nothing sounds before the first echo, which the average spreads over frames 46 and 47:
 ///
 /// ```
-/// use tutti_dsp_waveguide::{KarplusStrong, KarplusStrongControls, LowestPitch};
+/// use tutti_dsp_waveguide::{
+///     DecayStretch, KarplusStrong, KarplusStrongControls, LowestPitch, StringLoss,
+/// };
 /// use tutti_units::{Hz, SampleRate, Seconds};
 ///
 /// let mut string = KarplusStrong::<f64>::new(LowestPitch::DEFAULT, SampleRate::HZ_48000);
-/// string.retarget(&KarplusStrongControls { frequency: Hz::new(1_000.0), decay: Some(Seconds::new(1.0)), ..KarplusStrongControls::DEFAULT });
+/// string.retarget(&KarplusStrongControls {
+///     frequency: Hz::new(1_000.0),
+///     decay: Some(Seconds::new(1.0)),
+///     loss: StringLoss::Average(DecayStretch::AVERAGE),
+///     ..KarplusStrongControls::DEFAULT
+/// });
 /// let mut y = vec![0.0; 200];
 /// y[0] = 1.0;
 /// string.process(&mut y);
@@ -124,7 +137,8 @@ pub struct KarplusStrong<F> {
     lowest: LowestPitch,
     line: DelayLine<F>,
     loss: FirstOrder<F>,
-    stretch: DecayStretch,
+    /// The loss as designed for the period.
+    design: LossDesign,
     dynamics: FirstOrder<F>,
     dynamics_state: FirstOrderState<F>,
     loss_state: FirstOrderState<F>,
@@ -169,8 +183,8 @@ impl<F: Real> KarplusStrong<F> {
             rate,
             lowest,
             line: DelayLine::new(Samples::new(capacity.get())),
-            loss: DecayStretch::AVERAGE.filter(),
-            stretch: DecayStretch::AVERAGE,
+            loss: FirstOrder::IDENTITY,
+            design: LossDesign::Pole(0.0),
             dynamics: FirstOrder::IDENTITY,
             dynamics_state: FirstOrderState::default(),
             loss_state: FirstOrderState::default(),
@@ -180,12 +194,7 @@ impl<F: Real> KarplusStrong<F> {
                 NonZeroUsize::MIN,
                 AllPassCoefficient::NEUTRAL,
             ),
-            tuning: StringTuning::design(
-                longest,
-                DecayStretch::AVERAGE.phase_delay(TAU / longest),
-                Self::SHORTEST_STEP,
-                0.0,
-            ),
+            tuning: StringTuning::design(longest, 0.0, Self::SHORTEST_STEP, 0.0),
             tap: ReadPosition::from_samples(Samples::new(1)),
             period: longest,
             rho: PerTripDecay::SILENT,
@@ -208,7 +217,8 @@ impl<F: Real> KarplusStrong<F> {
     }
 
     /// Returns the loop gain `rho` at the controls last taken, the fraction one trip keeps before
-    /// the loss filter.
+    /// the loss filter: with [`StringLoss::Guitar`] or [`StringLoss::Fitted`], the gain of the
+    /// designed filter at 0 Hz.
     #[must_use]
     pub fn loop_gain(&self) -> PerTripDecay {
         self.rho
@@ -219,11 +229,11 @@ impl<F: Real> KarplusStrong<F> {
     /// The tuning jumps with the call: the line's length changes and the all-pass coefficient steps,
     /// so a retune that moves the pitch by more than a fraction of a semitone is not click-free in
     /// itself; [`retarget_in`](Self::retarget_in) moves it in small steps. Each call costs a few
-    /// `sin`, `exp` and `sqrt` (and, with an [`Inharmonicity`], a fit of a few hundred `atan2`).
+    /// `sin`, `exp` and `sqrt` (a designed loss a few times more, and, with an [`Inharmonicity`], a fit of a few hundred `atan2`).
     /// For a per-frame change of delay (vibrato), use
     /// `tutti_dsp_time_varying_delay::ModulatedDelay`.
     pub fn retarget(&mut self, controls: &KarplusStrongControls) {
-        let (period, _) = self.loop_of(controls);
+        let period = self.period_of(controls);
         self.glide.jump(period);
         self.take(controls, period);
     }
@@ -231,7 +241,7 @@ impl<F: Real> KarplusStrong<F> {
     /// Takes `controls`, with the pitch reaching `controls.frequency` after `frames`: the loop's
     /// period moves in a straight line from where it is, and the loop is redesigned every 16 frames
     /// for the period it has reached, so the whole delay steps by a frame only where the period has
-    /// crossed one and the all-pass coefficient follows in between. The decay, the stretch, the
+    /// crossed one and the all-pass coefficient follows in between. The decay, the loss, the
     /// dynamics and the inharmonicity take effect at once. A glide on its way is left from where it
     /// is, and `frames` of zero is [`retarget`](Self::retarget).
     ///
@@ -239,7 +249,7 @@ impl<F: Real> KarplusStrong<F> {
     /// neighbouring frame of the ring, so the output has no step larger than the signal's own
     /// slope. [`tail`](Self::tail) is [`Tail::Unknown`] until the glide has reached its target.
     pub fn retarget_in(&mut self, controls: &KarplusStrongControls, frames: Samples) {
-        let (target, _) = self.loop_of(controls);
+        let target = self.period_of(controls);
         let from = self.period;
         self.glide.start(from, target, frames);
         self.take(controls, from);
@@ -256,14 +266,26 @@ impl<F: Real> KarplusStrong<F> {
 
     /// Sets the loop to `controls` at `period` frames.
     fn apply(&mut self, controls: &KarplusStrongControls, period: f64) {
-        let rho = loop_gain(Seconds::new(period / self.rate.get()), controls.decay);
-        let design = Self::design(period, controls);
+        let design = Self::design(period, controls, self.rate);
         self.period = period;
         self.dynamics = DynamicsBandwidth::filter(controls.dynamics, self.rate);
-        self.stretch = controls.stretch;
-        self.loss = self.stretch.filter();
+        // A filter of another kind has another memory.
+        if matches!(design.loss, LossDesign::Average(_))
+            != matches!(self.design, LossDesign::Average(_))
+        {
+            self.loss_state = FirstOrderState::default();
+        }
+        self.design = design.loss;
+        self.loss = match design.loss {
+            LossDesign::Average(stretch) => stretch.filter(),
+            LossDesign::Pole(b) => FirstOrder {
+                b0: F::from_design(1.0 - b),
+                b1: F::ZERO,
+                a1: F::from_design(-b),
+            },
+        };
         self.dispersion.retarget(design.fit.map(|f| f.coefficient));
-        let bound = self.bound_of(controls, rho, &design);
+        let bound = self.bound_of(controls, &design);
         let differs = bound != self.bound;
         let at_rest = self.is_at_rest();
         self.since.design(at_rest, differs);
@@ -273,39 +295,64 @@ impl<F: Real> KarplusStrong<F> {
         self.tuning = design.tuning;
         self.allpass.retarget(self.tuning.coefficient());
         self.tap = ReadPosition::from_samples(Samples::new(self.tuning.whole().get()));
-        self.rho = rho;
-        self.gain = F::from_design(rho.get());
+        self.rho = design.rho;
+        self.gain = F::from_design(design.rho.get());
     }
 
-    /// The loop's period in frames and its gain `rho` at `controls`, for this string's lowest pitch
-    /// and rate.
-    fn loop_of(&self, controls: &KarplusStrongControls) -> (f64, PerTripDecay) {
-        let period = period(
+    /// The loop's period in frames at `controls`, for this string's lowest pitch and rate.
+    fn period_of(&self, controls: &KarplusStrongControls) -> f64 {
+        period(
             controls.frequency,
             self.lowest,
             self.rate,
             Self::SHORTEST_STEP,
-        );
-        let rho = loop_gain(Seconds::new(period / self.rate.get()), controls.decay);
-        (period, rho)
+        )
     }
 
-    /// The split of a loop of `period` frames at `controls`: the dispersion all-pass, then the
-    /// whole delay and the tuning all-pass that take up what the loss filter and the dispersion
+    /// The loop of `period` frames at `controls` and `rate`: the loss filter and its gain, the
+    /// dispersion all-pass, then the whole delay and the tuning all-pass that take up what they
     /// leave.
-    fn design(period: f64, controls: &KarplusStrongControls) -> Design {
-        let w1 = TAU / period;
-        let stretch = controls.stretch;
-        let fit = stiffness::fit(controls.inharmonicity, period, Self::SHORTEST_STEP, |w| {
-            stretch.phase_delay(w)
-        });
+    fn design(period: f64, controls: &KarplusStrongControls, rate: SampleRate) -> Design {
+        let rho = loop_gain(Seconds::new(period / rate.get()), controls.decay);
+        let Some(targets) = controls.loss.targets(controls.decay, period, rate) else {
+            let loss = LossDesign::new(controls.loss, controls.decay, rho, period, rate);
+            return Self::split(period, controls.inharmonicity, loss, rho);
+        };
+        // The filter's gains depend on the loop's group delay, and the all-passes of the loop on
+        // the filter's phase delay. The second is small, so this converges at once.
+        let mut design = Self::split(period, controls.inharmonicity, LossDesign::Pole(0.0), rho);
+        for _ in 0..2 {
+            let (loss, rho) = targets.design(period, rate, |w| design.group_delay(w));
+            design = Self::split(period, controls.inharmonicity, loss, rho);
+        }
+        design
+    }
+
+    /// The split of a loop of `period` frames with the loss `loss` and the gain `rho`.
+    fn split(
+        period: f64,
+        inharmonicity: Inharmonicity,
+        loss: LossDesign,
+        rho: PerTripDecay,
+    ) -> Design {
+        // One filter a trip, where a waveguide string has one at each end.
+        let delay = |w: f64| match loss {
+            LossDesign::Average(stretch) => stretch.phase_delay(w),
+            LossDesign::Pole(_) => loss.phase_delay(w),
+        };
+        let fit = stiffness::fit(inharmonicity, period, Self::SHORTEST_STEP, delay);
         let tuning = StringTuning::design(
             period,
-            stretch.phase_delay(w1),
+            delay(TAU / period),
             Self::SHORTEST_STEP,
             fit.map_or(0.0, |f| f.delay),
         );
-        Design { tuning, fit }
+        Design {
+            tuning,
+            fit,
+            loss,
+            rho,
+        }
     }
 
     /// Moves the string on by `frames` frames without running them: a glide on its way is where
@@ -391,8 +438,8 @@ impl<F: Real> KarplusStrong<F> {
     /// tuning all-pass.
     #[inline]
     fn chain(&mut self, frame: F) -> F {
-        let average = self.loss.tick(&mut self.loss_state, frame);
-        self.allpass.tick(self.dispersion.tick(average))
+        let kept = self.loss.tick(&mut self.loss_state, frame);
+        self.allpass.tick(self.dispersion.tick(kept))
     }
 
     /// Redesigns the loop for `period` on a glide. Where the whole delay changes, the loss filter
@@ -582,25 +629,24 @@ impl<F: Real> KarplusStrong<F> {
     }
 
     /// The loop of `controls` as the tail bound reads it.
-    fn bound_at(&self, controls: &KarplusStrongControls) -> LoopBound {
-        let (period, rho) = self.loop_of(controls);
-        self.bound_of(controls, rho, &Self::design(period, controls))
+    pub(crate) fn bound_at(&self, controls: &KarplusStrongControls) -> LoopBound {
+        let period = self.period_of(controls);
+        self.bound_of(controls, &Self::design(period, controls, self.rate))
     }
 
-    /// The loop of `design` at `controls`, with the gain `rho`.
-    fn bound_of(
-        &self,
-        controls: &KarplusStrongControls,
-        rho: PerTripDecay,
-        design: &Design,
-    ) -> LoopBound {
+    /// The loop of `design` at `controls`.
+    fn bound_of(&self, controls: &KarplusStrongControls, design: &Design) -> LoopBound {
+        let (loss, ends, pole) = match design.loss {
+            LossDesign::Average(stretch) => (stretch.get(), 1, 0.0),
+            LossDesign::Pole(b) => (0.0, 0, b),
+        };
         LoopBound {
             entry: Entry::Loop,
             whole: design.tuning.whole().get(),
-            gain: rho.get(),
-            loss: controls.stretch.get(),
-            ends: 1,
-            pole: 0.0,
+            gain: design.rho.get(),
+            loss,
+            ends,
+            pole,
             tuning: Fraction::AllPass(design.tuning.coefficient().get().abs()),
             dispersion: design.fit.map(|f| f.coefficient),
             front: DynamicsBandwidth::pole(controls.dynamics, self.rate),
@@ -608,10 +654,27 @@ impl<F: Real> KarplusStrong<F> {
     }
 }
 
-/// A loop's split: the tuning, and the dispersion all-pass that went into it.
+/// A loop's split: its loss and gain, the dispersion all-pass and the tuning.
 struct Design {
     tuning: StringTuning,
     fit: Option<stiffness::Fit>,
+    loss: LossDesign,
+    /// The gain a trip keeps before the loss filter.
+    rho: PerTripDecay,
+}
+
+impl Design {
+    /// The group delay of the loop at `w`, in frames: the whole delay and that of every filter.
+    /// Only a designed one-pole asks it.
+    fn group_delay(&self, w: f64) -> f64 {
+        let dispersion = self.fit.map_or(0.0, |fit| {
+            SECTIONS as f64 * allpass_group_delay(fit.coefficient, w)
+        });
+        self.tuning.whole().get() as f64
+            + dispersion
+            + allpass_group_delay(self.tuning.coefficient().get(), w)
+            + self.loss.group_delay(w)
+    }
 }
 
 #[cfg(test)]

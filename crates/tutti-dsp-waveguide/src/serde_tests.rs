@@ -6,9 +6,9 @@ use tutti_units::{Cents, Hz, Normalized, Seconds};
 use crate::{
     ApexRatio, BowTable, BowedControls, BrassControls, CaptureVelocity, ClarinetControls,
     ConeControls, DecayStretch, DoubleReedControls, DoubleReedFlow, DynamicsBandwidth,
-    FluteControls, HighestPitch, Inharmonicity, JetRatio, KarplusStrongControls, LipDamping,
-    LowestPitch, PressureRecovery, RadiationLoss, ReedAperture, ReedClosure, ReedSlope, ReedTable,
-    ReflectionPole, StringLoss, WaveguideControls,
+    FluteControls, GuitarStrings, HighestPitch, Inharmonicity, JetRatio, KarplusStrongControls,
+    LipDamping, LowestPitch, PressureRecovery, RadiationLoss, ReedAperture, ReedClosure, ReedSlope,
+    ReedTable, ReflectionPole, StringLoss, WaveguideControls,
 };
 use crate::{
     Bridge, BridgeAdmittance, Felt, FeltExponent, FeltHysteresis, FeltRelaxation, FeltStiffness,
@@ -87,7 +87,7 @@ fn the_string_and_clarinet_controls_round_trip() {
     let plucked = KarplusStrongControls {
         frequency: Hz::new(110.0),
         decay: Some(Seconds::new(3.5)),
-        stretch: DecayStretch::new(0.75).unwrap(),
+        loss: StringLoss::Average(DecayStretch::new(0.75).unwrap()),
         dynamics: Some(DynamicsBandwidth::new(Hz::new(1_500.0)).unwrap()),
         inharmonicity: Inharmonicity::new(0.002).unwrap(),
     };
@@ -135,7 +135,9 @@ fn the_string_and_clarinet_controls_round_trip() {
         );
     }
     for loss in [
-        StringLoss::Average,
+        StringLoss::Average(DecayStretch::AVERAGE),
+        StringLoss::Guitar(GuitarStrings::Bronze),
+        StringLoss::default(),
         StringLoss::OnePole { high_decay: None },
     ] {
         assert_eq!(round_trip(&loss), loss);
@@ -181,16 +183,16 @@ fn the_string_and_clarinet_controls_round_trip() {
 #[test]
 fn the_controls_refuse_a_field_outside_its_range() {
     assert!(refused::<KarplusStrongControls>(
-        r#"{"frequency":220.0,"decay":2.0,"stretch":2.0,"dynamics":null,"inharmonicity":0.0}"#
+        r#"{"frequency":220.0,"decay":2.0,"loss":{"Average":2.0},"dynamics":null,"inharmonicity":0.0}"#
     ));
     assert!(refused::<KarplusStrongControls>(
-        r#"{"frequency":220.0,"decay":2.0,"stretch":0.5,"dynamics":0.0,"inharmonicity":0.0}"#
+        r#"{"frequency":220.0,"decay":2.0,"loss":{"Average":0.5},"dynamics":0.0,"inharmonicity":0.0}"#
     ));
     assert!(refused::<WaveguideControls>(
-        r#"{"frequency":220.0,"decay":2.0,"excitation":1.5,"pickup":0.3,"inharmonicity":0.0,"loss":"Average"}"#
+        r#"{"frequency":220.0,"decay":2.0,"excitation":1.5,"pickup":0.3,"inharmonicity":0.0,"loss":{"Average":0.5}}"#
     ));
     assert!(!refused::<WaveguideControls>(
-        r#"{"frequency":220.0,"decay":2.0,"excitation":0.5,"pickup":0.3,"inharmonicity":0.0,"loss":"Average"}"#
+        r#"{"frequency":220.0,"decay":2.0,"excitation":0.5,"pickup":0.3,"inharmonicity":0.0,"loss":{"Average":0.5}}"#
     ));
     assert!(refused::<BowedControls>(
         r#"{"frequency":220.0,"decay":1.0,"bow":0.1,"pickup":0.9,"capture":-1.0}"#

@@ -11,11 +11,10 @@
 //!
 //! Figures outside the law, with the default controls. No test pins them.
 //!
-//! - **Decay against sample rate:** a string's losses are its own, but the two-point average's go
-//!   with the sample rate. The 12th partial of 220 Hz falls 60 dB in 1.0 s at 48 kHz and 1.6 s at
-//!   96 kHz, the 5th of 659 Hz in 0.36 and 0.95 s.
-//! - **Low strings:** at 82 Hz partial 12 dies hardly sooner than the fundamental (1.9 s and
-//!   2.0 s), where a low string's upper partials are the first to go.
+//! - **Low strings:** by the measured nylon string (`GuitarStrings::Nylon`), the 12th partial of
+//!   the low E dies only 0.22 nepers a second faster than its fundamental, so with a `decay` of 2 s
+//!   the two ring nearly alike (1.7 and 2.0 s); the losses bite above 2 kHz. The guitar's body,
+//!   which takes more at some frequencies than others, is not modelled.
 //! - **The pluck point of a `WaveguideString`:** it is rounded to a whole frame of the rail, so the
 //!   harmonic at `n = L / a` is a dip and no null: a fifth of the way along, the fifth is 12 to
 //!   27 dB under its neighbours up to 147 Hz, under 10 at 220 Hz and none to see at 440 Hz, and
@@ -27,8 +26,8 @@ use tutti_dsp_acoustics::partials;
 use tutti_units::{Hz, Normalized, SampleRate, Seconds};
 
 use super::*;
-use crate::testing::amplitude;
-use crate::{PickComb, WaveguideControls, WaveguideString};
+use crate::testing::{AVERAGE, amplitude};
+use crate::{PickComb, StringLoss, WaveguideControls, WaveguideString};
 
 /// A fifth of the string from its end, `WaveguideControls`' own excitation.
 const PLUCK: f64 = 0.2;
@@ -41,10 +40,11 @@ fn harmonics(y: &[f64], f0: f64) -> Vec<f64> {
 }
 
 /// An impulse into a Karplus-Strong string of `f0` through `comb`, `seconds` long.
-fn karplus(f0: f64, comb: Option<&mut PickComb<f64>>, seconds: f64) -> Vec<f64> {
+fn karplus(f0: f64, loss: StringLoss, comb: Option<&mut PickComb<f64>>, seconds: f64) -> Vec<f64> {
     let mut s = KarplusStrong::<f64>::new(LowestPitch::DEFAULT, SampleRate::HZ_48000);
     s.retarget(&KarplusStrongControls {
         frequency: Hz::new(f0),
+        loss,
         ..KarplusStrongControls::DEFAULT
     });
     let mut x = vec![0.0; (48_000.0 * seconds) as usize];
@@ -87,7 +87,7 @@ fn a_pick_a_fifth_along_leaves_out_every_fifth_harmonic() {
     for f0 in [110.0, 220.0, 440.0] {
         let mut comb = PickComb::new(LowestPitch::DEFAULT, SampleRate::HZ_48000);
         comb.retarget(Normalized::new(PLUCK).unwrap(), Hz::new(f0));
-        let y = karplus(f0, Some(&mut comb), 0.35);
+        let y = karplus(f0, AVERAGE, Some(&mut comb), 0.35);
         assert_missing(&harmonics(&y, f0), &[5, 10], 15.0);
     }
 }
@@ -104,7 +104,8 @@ fn an_excitation_a_fifth_along_dips_the_fifth_harmonic_of_a_low_string() {
 /// default loss.
 #[test]
 fn a_higher_partial_dies_sooner() {
-    for y in [karplus(220.0, None, 1.5), waveguide(220.0, 1.5)] {
+    let guitar = StringLoss::default();
+    for y in [karplus(220.0, guitar, None, 1.5), waveguide(220.0, 1.5)] {
         let found = partials(&y, SampleRate::HZ_48000, Hz::new(220.0), 8);
         assert!(found.len() >= 6, "{} partials", found.len());
         let times: Vec<f64> = found

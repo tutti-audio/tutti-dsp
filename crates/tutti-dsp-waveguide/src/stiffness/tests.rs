@@ -1,4 +1,5 @@
 use super::*;
+use crate::testing::PLAIN_KARPLUS;
 use crate::{
     HammerControls, HighestPitch, KarplusStrong, KarplusStrongControls, LowestPitch, StrikeSpeed,
     StringCount, StruckControls, StruckString,
@@ -111,7 +112,7 @@ fn plucked_after(first: f64, second: f64) -> Vec<f64> {
     let mut string = KarplusStrong::<f64>::new(LowestPitch::DEFAULT, SampleRate::HZ_48000);
     let controls = |b| KarplusStrongControls {
         inharmonicity: Inharmonicity::new(b).unwrap(),
-        ..KarplusStrongControls::DEFAULT
+        ..PLAIN_KARPLUS
     };
     let pluck = || {
         let mut block = vec![0.0; 1_000];
@@ -134,7 +135,7 @@ fn plucked_in_blocks(again: bool) -> Vec<f64> {
     let mut string = KarplusStrong::<f64>::new(LowestPitch::DEFAULT, SampleRate::HZ_48000);
     let controls = KarplusStrongControls {
         inharmonicity: Inharmonicity::new(2e-3).unwrap(),
-        ..KarplusStrongControls::DEFAULT
+        ..PLAIN_KARPLUS
     };
     string.retarget(&controls);
     let mut out = vec![0.0; 1_280];

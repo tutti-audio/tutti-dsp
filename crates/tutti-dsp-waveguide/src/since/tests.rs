@@ -1,5 +1,6 @@
 //! Each resonator's tail after its loop changed while it rang.
 
+use crate::testing::PLAIN_WAVEGUIDE;
 use alloc::vec::Vec;
 use core::f64::consts::TAU;
 
@@ -83,7 +84,7 @@ fn a_waveguide_string_reads_its_state_again_after_a_reflection() {
     let controls = |decay| WaveguideControls {
         frequency: Hz::new(100.0),
         decay: Some(Seconds::new(decay)),
-        ..WaveguideControls::DEFAULT
+        ..PLAIN_WAVEGUIDE
     };
     let mut s = WaveguideString::<f64>::new(LowestPitch::DEFAULT, RATE);
     s.retarget(&controls(1.0));
@@ -111,7 +112,7 @@ fn a_waveguide_string_counts_what_an_earlier_decay_left() {
     let controls = |decay| WaveguideControls {
         frequency: Hz::new(100.0),
         decay: Some(Seconds::new(decay)),
-        ..WaveguideControls::DEFAULT
+        ..PLAIN_WAVEGUIDE
     };
     for floor in [TAIL_FLOOR, Db::new(-120.0)] {
         let mut s = WaveguideString::<f64>::new(LowestPitch::DEFAULT, RATE);

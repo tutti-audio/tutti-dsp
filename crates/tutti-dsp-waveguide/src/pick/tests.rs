@@ -1,4 +1,5 @@
 use super::*;
+use crate::testing::PLAIN_KARPLUS;
 use crate::{KarplusStrong, KarplusStrongControls};
 use core::f64::consts::{PI, TAU};
 use tutti_dsp_fixtures::{dtft_magnitude, impulse};
@@ -71,7 +72,7 @@ fn a_string_plucked_through_the_comb_lacks_the_harmonics_k_over_beta() {
     s.retarget(&KarplusStrongControls {
         frequency: Hz::new(f0),
         decay: Some(Seconds::new(0.1)),
-        ..KarplusStrongControls::DEFAULT
+        ..PLAIN_KARPLUS
     });
     let mut y = impulse(24_000);
     c.process(&mut y);

@@ -1,3 +1,4 @@
+use crate::testing::{PLAIN_KARPLUS, PLAIN_WAVEGUIDE};
 use core::f64::consts::TAU;
 
 use tutti_dsp_fir::OversamplingFactor;
@@ -99,7 +100,7 @@ fn karplus(f: f64, decay: f64, stiffness: f64) -> KarplusStrongControls {
         frequency: Hz::new(f),
         decay: Some(Seconds::new(decay)),
         inharmonicity: Inharmonicity::new(stiffness).unwrap(),
-        ..KarplusStrongControls::DEFAULT
+        ..PLAIN_KARPLUS
     }
 }
 
@@ -109,7 +110,16 @@ fn a_karplus_strong_string_is_bounded_from_every_state() {
         dynamics: Some(crate::DynamicsBandwidth::new(Hz::new(200.0)).unwrap()),
         ..karplus(440.0, 0.2, 0.0)
     };
-    for controls in [karplus(220.0, 1.0, 0.0), karplus(110.0, 0.5, 3e-4), dull] {
+    let guitar = KarplusStrongControls {
+        loss: StringLoss::default(),
+        ..karplus(82.4, 1.0, 1e-4)
+    };
+    for controls in [
+        karplus(220.0, 1.0, 0.0),
+        karplus(110.0, 0.5, 3e-4),
+        dull,
+        guitar,
+    ] {
         let period = (48_000.0 / controls.frequency.get()) as usize;
         for (k, x) in excitations(period).iter().enumerate() {
             let mut s = KarplusStrong::<f64>::new(LowestPitch::DEFAULT, RATE);
@@ -138,7 +148,7 @@ fn waveguide(f: f64, decay: f64, pickup: f64) -> WaveguideControls {
         frequency: Hz::new(f),
         decay: Some(Seconds::new(decay)),
         pickup: Normalized::new(pickup).unwrap(),
-        ..WaveguideControls::DEFAULT
+        ..PLAIN_WAVEGUIDE
     }
 }
 
@@ -155,6 +165,10 @@ fn a_waveguide_string_is_bounded_from_every_state() {
         waveguide(220.0, 0.5, 0.3),
         waveguide(987.0, 0.2, 0.9),
         stiff,
+        WaveguideControls {
+            loss: StringLoss::default(),
+            ..waveguide(82.4, 1.0, 0.3)
+        },
     ] {
         let period = (48_000.0 / controls.frequency.get()) as usize;
         for (k, x) in excitations(period).iter().enumerate() {

@@ -8,6 +8,7 @@ use tutti_units::{
 use crate::decimator::Decimator;
 use crate::stiffness::Inharmonicity;
 use crate::stored::Stored;
+use crate::stretch::DecayStretch;
 use crate::string_loss::StringLoss;
 use crate::tuning::{BowedTuning, HighestPitch, LowestPitch};
 use crate::waveguide_string::{StringTaps, WaveguideControls, WaveguideString};
@@ -364,7 +365,7 @@ impl<F: Float> BowedString<F> {
             excitation: controls.bow,
             pickup: controls.pickup,
             inharmonicity: Inharmonicity::NONE,
-            loss: StringLoss::Average,
+            loss: StringLoss::Average(DecayStretch::AVERAGE),
         }
     }
 

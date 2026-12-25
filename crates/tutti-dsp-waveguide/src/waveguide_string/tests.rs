@@ -1,6 +1,8 @@
 use super::*;
+use crate::stretch::DecayStretch;
+use crate::testing::{AVERAGE, PLAIN_WAVEGUIDE};
 use crate::testing::{
-    assert_covers_worst_input, cents, frames_to_rest, peak, peak_near, ring_frames,
+    assert_covers_worst_input, cents, frames_to_rest, peak, peak_near, ring_frames, t60,
 };
 use core::f64::consts::TAU;
 use num_complex::Complex64;
@@ -16,7 +18,7 @@ fn controls(frequency: f64, decay: f64, excitation: f64, pickup: f64) -> Wavegui
         decay: Some(Seconds::new(decay)),
         excitation: Normalized::new(excitation).unwrap(),
         pickup: Normalized::new(pickup).unwrap(),
-        ..WaveguideControls::DEFAULT
+        ..PLAIN_WAVEGUIDE
     }
 }
 
@@ -367,7 +369,7 @@ fn a_loop_past_the_longest_line_saturates_to_it() {
     let mut s = WaveguideString::<f32>::new(LowestPitch::new(Hz::new(1.0)).unwrap(), rate);
     s.retarget(&WaveguideControls {
         frequency: Hz::new(1.0),
-        ..WaveguideControls::DEFAULT
+        ..PLAIN_WAVEGUIDE
     });
     let t = s.tuning();
     let total = t.whole().get() as f64 + 1.0 + t.allpass_delay().get();
@@ -377,17 +379,19 @@ fn a_loop_past_the_longest_line_saturates_to_it() {
 }
 
 /// A new string is at the default controls, read from what it does and not from the constants: its
-/// round trip is `fs / 220` frames, its gain falls 60 dB in 2 s (`rho^(2 fs / P) = 1e-3`), and its
+/// fundamental is at 220 Hz and falls 60 dB in 2 s, and its
 /// excitation and pickup are within a frame of a fifth and a third of the rail.
 #[test]
-fn a_new_string_has_a_220_hz_loop_that_falls_60_db_in_two_seconds() {
+fn a_new_string_rings_at_220_hz_and_falls_60_db_in_two_seconds() {
     let rate = 48_000.0;
     let s = WaveguideString::<f64>::new(LowestPitch::DEFAULT, SampleRate::new(rate).unwrap());
+    let h = impulse_response(&mut s.clone(), 48_000);
+    let w = TAU * 220.0 / rate;
+    let got = peak(&h[..9_600], 0.98 * w, 1.02 * w);
+    assert!(cents(got, w).abs() < 0.5, "{} cents", cents(got, w));
+    let fall = t60(&h, got, rate, 0.05, 0.5, 0.1);
+    assert!((fall / 2.0 - 1.0).abs() < 0.01, "{fall} s");
     let t = s.tuning();
-    let period = t.whole().get() as f64 + ENDS_DELAY + t.allpass_delay().get();
-    assert!((period - rate / 220.0).abs() < 1e-9, "{period}");
-    let fall = s.loop_gain().get().powf(2.0 * rate / period);
-    assert!((fall / 1e-3 - 1.0).abs() < 1e-9, "{fall}");
     let rail = (t.whole().get() / 2) as f64;
     let StringTaps {
         excitation: excite,
@@ -937,10 +941,7 @@ fn a_bridge_that_gives_back_less_is_a_round_trip_that_keeps_less() {
 #[test]
 fn a_stiff_strings_partials_are_stretched_as_the_stiffness_says() {
     let (rate, f1, b) = (48_000.0, 261.63, 3.8e-4);
-    for loss in [
-        StringLoss::Average,
-        StringLoss::OnePole { high_decay: None },
-    ] {
+    for loss in [AVERAGE, StringLoss::OnePole { high_decay: None }] {
         let c = WaveguideControls {
             inharmonicity: Inharmonicity::new(b).unwrap(),
             loss,
@@ -1134,4 +1135,31 @@ pub(crate) fn wave_energy(s: &WaveguideString<f64>) -> f64 {
     sum += released(|| allpass.tick(0.0));
     let mut dispersion = struck.dispersion.clone();
     sum + released(|| dispersion.tick(0.0))
+}
+
+/// A weighted average at each end keeps the pitch and takes from the fundamental what the closed
+/// form says: each end has `|(1 - S) + S z^-1| = sqrt(1 - 2 S (1 - S) (1 - cos w))`, so a round
+/// trip keeps `rho` times its square.
+#[test]
+fn a_stretched_average_at_each_end_keeps_its_pitch_and_decays_by_the_closed_form() {
+    let (f0, rate) = (880.0, 48_000.0);
+    for weight in [0.5, 0.2, 0.05, 0.8] {
+        let c = WaveguideControls {
+            loss: StringLoss::Average(DecayStretch::new(weight).unwrap()),
+            ..controls(f0, 1.0, 0.13, 0.33)
+        };
+        let mut s = string(&c, rate);
+        let rho = s.loop_gain().get();
+        let h = impulse_response(&mut s, 24_000);
+        let w = TAU * f0 / rate;
+        let got = peak(&h[..4_800], 0.98 * w, 1.02 * w);
+        assert!(cents(got, w).abs() < 0.5, "S {weight}: {}", cents(got, w));
+        let kept = rho * (1.0 - 2.0 * weight * (1.0 - weight) * (1.0 - w.cos()));
+        let want = 1_000f64.ln() / -kept.ln() / f0;
+        let fall = t60(&h, got, rate, 0.05, 0.3, 0.05);
+        assert!(
+            (fall / want - 1.0).abs() < 0.01,
+            "S {weight}: {fall} s against {want}"
+        );
+    }
 }

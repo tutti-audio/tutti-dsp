@@ -2,6 +2,8 @@ use super::*;
 use crate::dynamics::DynamicsBandwidth;
 use crate::karplus_strong::{KarplusStrong, KarplusStrongControls};
 use crate::stretch::DecayStretch;
+use crate::string_loss::StringLoss;
+use crate::testing::PLAIN_KARPLUS;
 use crate::tuning::LowestPitch;
 use core::f64::consts::TAU;
 use num_complex::Complex64;
@@ -121,6 +123,14 @@ fn the_sections_suprema_are_the_largest_magnitudes_on_the_circle() {
     }
 }
 
+/// The weight of the average in `c`.
+fn average_weight(c: &KarplusStrongControls) -> f64 {
+    let StringLoss::Average(stretch) = c.loss else {
+        panic!("not the average: {:?}", c.loss);
+    };
+    stretch.get()
+}
+
 /// The loop of a Karplus-Strong string as the bound reads it, from what the string gives.
 fn string_loop(c: &KarplusStrongControls, rate: SampleRate) -> (KarplusStrong<f64>, LoopBound) {
     let mut s = KarplusStrong::<f64>::new(LowestPitch::DEFAULT, rate);
@@ -129,7 +139,7 @@ fn string_loop(c: &KarplusStrongControls, rate: SampleRate) -> (KarplusStrong<f6
         entry: Entry::Loop,
         whole: s.tuning().whole().get(),
         gain: s.loop_gain().get(),
-        loss: c.stretch.get(),
+        loss: average_weight(c),
         ends: 1,
         pole: 0.0,
         tuning: Fraction::AllPass(s.tuning().coefficient().get().abs()),
@@ -145,20 +155,33 @@ fn string_loop(c: &KarplusStrongControls, rate: SampleRate) -> (KarplusStrong<f6
 #[test]
 fn the_lemma_bounds_the_exact_response_of_a_string() {
     let rate = SampleRate::HZ_48000;
+    let average = |s| StringLoss::Average(DecayStretch::new(s).unwrap());
     let cases = [
-        (440.0, 0.1, 0.5, None),
-        (220.0, 0.3, 0.2, None),
-        (330.0, 0.1, 0.5, Some(200.0)),
+        (440.0, 0.1, average(0.5), None),
+        (220.0, 0.3, average(0.2), None),
+        (330.0, 0.1, average(0.5), Some(200.0)),
+        // A guitar string's one-pole, whose pole is in the loop.
+        (82.4, 0.05, StringLoss::default(), None),
     ];
-    for (f0, t60, weight, dynamics) in cases {
+    for (f0, t60, loss, dynamics) in cases {
         let c = KarplusStrongControls {
             frequency: Hz::new(f0),
             decay: Some(Seconds::new(t60)),
-            stretch: DecayStretch::new(weight).unwrap(),
+            loss,
             dynamics: dynamics.map(|hz| DynamicsBandwidth::new(Hz::new(hz)).unwrap()),
-            ..KarplusStrongControls::DEFAULT
+            ..PLAIN_KARPLUS
         };
-        let (mut string, bound) = string_loop(&c, rate);
+        // The average's loop is built here from what the string gives; a designed filter's pole
+        // and gain are the string's own.
+        let (mut string, bound) = match loss {
+            StringLoss::Average(_) => string_loop(&c, rate),
+            _ => {
+                let mut string = KarplusStrong::<f64>::new(LowestPitch::DEFAULT, rate);
+                string.retarget(&c);
+                let bound = string.bound_at(&c);
+                (string, bound)
+            }
+        };
         let mut h = impulse(12_000);
         string.process(&mut h);
         let reach = bound.reach();
