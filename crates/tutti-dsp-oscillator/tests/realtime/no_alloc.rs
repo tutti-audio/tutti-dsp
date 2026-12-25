@@ -7,9 +7,10 @@ use std::sync::Arc;
 use assert_no_alloc::assert_no_alloc;
 use tutti_dsp_oscillator::{
     Blit, Lfo, LfoWave, MinBlepOscillator, MinBlepSynced, MinBlepTable, MinBlepWave, Oscillator,
-    OscillatorStep, OscillatorWave, PulseOscillator, PulseWidth, SubWave, SyncedOscillator,
+    OscillatorStep, OscillatorWave, PulseOscillator, PulseWidth, SubWave, SyncedOscillator, Unison,
+    UnisonCopies, UnisonOscillator, UnisonTarget, UnisonWave,
 };
-use tutti_units::{Bipolar, Hz, Normalized, Phase, SampleRate, Samples, Seconds};
+use tutti_units::{Bipolar, Cents, Hz, Normalized, Phase, SampleRate, Samples, Seconds};
 
 const WAVES: [OscillatorWave; 4] = [
     OscillatorWave::Sine,
@@ -227,4 +228,41 @@ fn an_lfo_reads_steps_and_sub_waves_without_allocating() {
     });
     assert!(peak > 1.0, "{peak}");
     assert_eq!(lfo.mix(&waves), 0.0);
+}
+
+/// The law and the oscillator of its copies, of one copy and of eight, ramped on a grid and mixed
+/// as each wave, run without allocating.
+#[test]
+fn a_unison_is_set_and_mixed_without_allocating() {
+    let half = Normalized::new(0.5).unwrap();
+    let laws = [1, 8].map(|n| Unison::even(UnisonCopies::new(n).unwrap()));
+    let mut left = [0.0f32; 16];
+    let mut right = [0.0f32; 16];
+    let mut peak = 0.0f32;
+    assert_no_alloc(|| {
+        for law in laws.into_iter().chain([Unison::supersaw()]) {
+            let mut oscillator = UnisonOscillator::new(law.copies());
+            let mut target = UnisonTarget::default();
+            for (i, copy) in law.at(Cents::new(30.0), half, half).iter().enumerate() {
+                let hz = copy.ratio * Hz::new(1_000.0);
+                target.steps[i] = OscillatorStep::new(hz, SampleRate::HZ_48000);
+                (target.left[i], target.right[i]) = (copy.gain, copy.gain);
+            }
+            for wave in [
+                UnisonWave::Sine,
+                UnisonWave::Saw,
+                UnisonWave::Pulse,
+                UnisonWave::Triangle,
+            ] {
+                oscillator.ramp_to(&target, Samples::new(16));
+                for _ in 0..100 {
+                    (left, right) = ([0.0; 16], [0.0; 16]);
+                    oscillator.mix_into(wave, &mut left, &mut right);
+                    oscillator.mix_mono_into(wave, &mut left);
+                    peak = left.iter().fold(peak, |m, x| m.max(x.abs()));
+                }
+            }
+        }
+    });
+    assert!(peak > 0.5 && peak < 8.0, "{peak}");
 }

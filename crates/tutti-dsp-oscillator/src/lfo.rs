@@ -109,6 +109,12 @@ impl PulseWidth {
         Self((width.get() * CYCLE_COUNTS) as u64)
     }
 
+    /// The width in counts of `2^-64` cycles.
+    #[inline]
+    pub(crate) const fn counts(self) -> u64 {
+        self.0
+    }
+
     /// The width as a part of a cycle.
     #[must_use]
     pub fn get(self) -> Normalized {

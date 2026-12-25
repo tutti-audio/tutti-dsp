@@ -9,6 +9,7 @@ use serde::de::{Deserializer, IntoDeserializer, Visitor};
 
 use crate::{
     LfoWave, MinBlepTable, MinBlepWave, OscillatorWave, PulseWidth, SubWave, Unison, UnisonCopies,
+    UnisonWave,
 };
 
 fn round_trip<T>(value: &T) -> T
@@ -51,6 +52,14 @@ fn the_waves_round_trip() {
 fn a_unison_law_round_trips_and_an_impossible_count_is_refused() {
     let three = UnisonCopies::new(3).unwrap();
     assert_eq!(round_trip(&three), three);
+    for wave in [
+        UnisonWave::Sine,
+        UnisonWave::Saw,
+        UnisonWave::Pulse,
+        UnisonWave::Triangle,
+    ] {
+        assert_eq!(round_trip(&wave), wave);
+    }
     for law in [Unison::even(three), Unison::supersaw()] {
         assert_eq!(round_trip(&law), law);
     }

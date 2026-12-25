@@ -51,6 +51,8 @@
 //!
 //! [`Unison`] is the law of unison: from a detune, a spread and a blend it gives each copy of a note
 //! a frequency ratio, a pan position and a gain, evenly spaced or as the supersaw.
+//! A [`UnisonOscillator`] is the oscillator of those copies: up to eight phases read side by side
+//! as one [`UnisonWave`] into a stereo pair, in `f32` from 32-bit phases.
 //!
 //! Nothing here allocates, locks or waits, and no loop depends on the input, so every method is
 //! safe to call on the audio thread. A frequency or rate that is NaN or infinite stops the phase.
@@ -88,6 +90,7 @@ mod oscillator;
 mod pulse;
 mod sync;
 mod unison;
+mod unison_oscillator;
 
 pub use blit::Blit;
 pub use lfo::{Lfo, LfoWave, PulseWidth, SubWave};
@@ -97,6 +100,7 @@ pub use oscillator::{Oscillator, OscillatorStep, OscillatorWave};
 pub use pulse::PulseOscillator;
 pub use sync::SyncedOscillator;
 pub use unison::{Unison, UnisonCopies, UnisonCopy};
+pub use unison_oscillator::{UnisonOscillator, UnisonTarget, UnisonWave};
 
 #[cfg(all(test, feature = "serde"))]
 mod serde_tests;
