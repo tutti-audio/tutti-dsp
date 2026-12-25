@@ -232,6 +232,18 @@ pub struct Dynamics<F: Float, C> {
     modulated: bool,
 }
 
+/// One set of controls as the tail figure reads it: a gain that follows `curve` at `threshold`
+/// through `follower`, after the key filter's ring `key`, and the makeup `ramp` where one is in
+/// flight, `makeup` dB the most the output has.
+struct TailSet<'a, F: Float, C> {
+    key: Tail,
+    follower: &'a Follower<F>,
+    curve: &'a C,
+    threshold: F,
+    ramp: Option<Samples>,
+    makeup: f64,
+}
+
 impl<F: Float, C: GainCurve> Dynamics<F, C> {
     /// A processor of `width` channels at `rate` on `curve`, with instant times, no makeup and no key
     /// filter until [`retarget`](Self::retarget), whose makeup ramps over `steps` frames and whose
@@ -492,53 +504,46 @@ impl<F: Float, C: GainCurve> Dynamics<F, C> {
     #[must_use]
     pub fn tail(&self, floor: Db) -> Tail {
         let d = &self.design;
-        self.tail_of(
-            self.key.tail(floor),
-            &d.follower,
-            &d.curve,
-            d.threshold,
-            self.makeup.is_moving().then_some(self.ramp),
-            self.highest_makeup(),
-            floor,
-        )
+        let now = TailSet {
+            key: self.key.tail(floor),
+            follower: &d.follower,
+            curve: &d.curve,
+            threshold: d.threshold,
+            ramp: self.makeup.is_moving().then_some(self.ramp),
+            makeup: self.highest_makeup(),
+        };
+        self.tail_of(now, floor)
     }
 
     /// The tail [`tail`](Self::tail) would report if `controls` were taken, without changing the
     /// processor: the makeup ramp counts where it is moving now or the makeup would move it.
     pub(crate) fn tail_at(&self, controls: &DynamicsControls<C>, floor: Db) -> Tail {
         let makeup = F::from_design(clamp_db(controls.makeup, -MAX_MAKEUP, MAX_MAKEUP).get());
-        self.tail_of(
-            self.key.tail_at(controls.key_filter, floor),
-            &Follower::new(controls.times, self.rate),
-            &controls.curve,
-            F::from_unit(controls.curve.threshold()),
-            if self.makeup.target() != makeup {
+        let asked = TailSet {
+            key: self.key.tail_at(controls.key_filter, floor),
+            follower: &Follower::new(controls.times, self.rate),
+            curve: &controls.curve,
+            threshold: F::from_unit(controls.curve.threshold()),
+            ramp: if self.makeup.target() != makeup {
                 Some(self.steps)
             } else {
                 self.makeup.is_moving().then_some(self.ramp)
             },
-            self.highest_makeup().max(makeup.into()),
-            floor,
-        )
+            makeup: self.highest_makeup().max(makeup.into()),
+        };
+        self.tail_of(asked, floor)
     }
 
-    /// The tail of a gain that follows `curve` at `threshold` through `follower`, after the key
-    /// filter's ring `key`, and of the makeup `ramp` where one is in flight, `makeup` dB the most the
-    /// output has.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "each is one stage of the figure, asked of two sets of controls"
-    )]
-    fn tail_of(
-        &self,
-        key: Tail,
-        follower: &Follower<F>,
-        curve: &C,
-        threshold: F,
-        ramp: Option<Samples>,
-        makeup: f64,
-        floor: Db,
-    ) -> Tail {
+    /// The tail of the gain `set` describes.
+    fn tail_of(&self, set: TailSet<'_, F, C>, floor: Db) -> Tail {
+        let TailSet {
+            key,
+            follower,
+            curve,
+            threshold,
+            ramp,
+            makeup,
+        } = set;
         if self.modulated {
             return Tail::Unknown;
         }

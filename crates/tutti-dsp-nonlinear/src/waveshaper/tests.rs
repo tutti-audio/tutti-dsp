@@ -1160,6 +1160,9 @@ fn through_f64(curve: Curve, drive: f64, order: Antialiasing, x: &[f64]) -> Vec<
     run(&mut waveshaper, None, &[x.to_vec()]).remove(0)
 }
 
+/// A curve written out from its definition.
+type ClosedForm = Box<dyn Fn(f64) -> f64>;
+
 /// An `f64` waveshaper holds the drive and the signal in `f64`: on a 29-bit signal at a drive
 /// of 1.7, each curve is its closed form in `f64`
 /// (`tanh h x`, `atan(pi h x / 2) 2 / pi`, `h x / (1 + |h x|)`, `clamp(h x)` and
@@ -1170,7 +1173,7 @@ fn an_f64_waveshaper_is_each_curve_in_f64() {
     let x = wide_signal(200);
     let (drive, crush) = (1.7f64, 4096.0f64);
     let h = drive;
-    let closed: [(Curve, f64, Box<dyn Fn(f64) -> f64>); 5] = [
+    let closed: [(Curve, f64, ClosedForm); 5] = [
         (Curve::Tanh, drive, Box::new(move |x| (h * x).tanh())),
         (
             Curve::Atan,

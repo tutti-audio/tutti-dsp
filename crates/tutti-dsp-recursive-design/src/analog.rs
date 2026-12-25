@@ -171,6 +171,15 @@ pub(crate) fn or_empty(design: Result<Sos, DesignError>, rate: SampleRate) -> So
     design.unwrap_or_else(|_| Sos::new(rate))
 }
 
+/// The prototype sections of a cascade, apart from its pole pairs.
+pub(crate) struct Prototypes {
+    pub(crate) order: Order,
+    /// How many times each section goes into the cascade.
+    pub(crate) repeats: usize,
+    /// The real pole an odd order has.
+    pub(crate) real: f64,
+}
+
 /// Designs the order-`order` prototype at `cutoff` and `rate` into a cascade: the real pole `real`
 /// first for an odd order, then `pair(k)` for `k = order / 2` down to 1, so the poles nearest the
 /// unit circle come last, each stage `repeats` times (a Linkwitz-Riley filter is the Butterworth
@@ -184,11 +193,14 @@ pub(crate) fn design(
     edge: Edge,
     cutoff: Hz,
     rate: SampleRate,
-    order: Order,
-    repeats: usize,
-    real: f64,
+    prototypes: Prototypes,
     mut pair: impl FnMut(usize) -> Prototype,
 ) -> Result<Sos, DesignError> {
+    let Prototypes {
+        order,
+        repeats,
+        real,
+    } = prototypes;
     let g = edge.gain(cutoff, rate)?;
     let nyquist = Hz::new(rate.get() / 2.0);
     let mut sos = Sos::new(rate);

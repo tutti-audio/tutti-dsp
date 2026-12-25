@@ -221,8 +221,11 @@ type Rows = Vec<Vec<(usize, f64)>>;
 pub struct Fold<F: Float> {
     src: ChannelCount,
     /// One row per destination channel, its pairs in ascending source channel, one per source.
-    rows: Box<[Box<[(u16, F)]>]>,
+    rows: Box<[Row<F>]>,
 }
+
+/// The `(source channel, gain)` pairs of one destination channel.
+type Row<F> = Box<[(u16, F)]>;
 
 /// The gains a fold applies where a speaker folds.
 #[derive(Clone, Copy)]

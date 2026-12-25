@@ -4,7 +4,7 @@ use num_complex::Complex64;
 use tutti_dsp_section::DesignError;
 use tutti_units::{Hz, Normalized, Real, SampleRate};
 
-use crate::analog::{Edge, Poles, Prototype, design, or_empty};
+use crate::analog::{Edge, Poles, Prototype, Prototypes, design, or_empty};
 use crate::chebyshev::dc_gain;
 use crate::jacobi::{Modulus, cd, complete_k, incomplete_k, sn_cn_dn};
 use crate::tolerance::epsilon;
@@ -292,9 +292,11 @@ impl Elliptic {
             edge,
             cutoff,
             rate,
-            self.order,
-            1,
-            poles.real(),
+            Prototypes {
+                order: self.order,
+                repeats: 1,
+                real: poles.real(),
+            },
             |i| {
                 let zero = 1.0 / (m.k() * cd((2 * i - 1) as f64 / n as f64 * poles.k, m));
                 let pole = poles.pole(i);

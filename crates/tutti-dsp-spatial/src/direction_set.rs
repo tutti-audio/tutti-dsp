@@ -115,6 +115,13 @@ fn apply(m: &[[f64; 3]; 3], v: [f64; 3]) -> [f64; 3] {
     [dot(m[0], v), dot(m[1], v), dot(m[2], v)]
 }
 
+/// What two or more directions are cut into.
+struct Cut {
+    /// The two axes of the plane that holds every direction, where one does.
+    plane: Option<[[f64; 3]; 2]>,
+    bases: Vec<Base>,
+}
+
 /// A pair (arity 2, a plane) or triplet (arity 3, a sphere) of directions and the inverse of their
 /// matrix, in the set's coordinates.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -257,8 +264,11 @@ impl DirectionSet {
                 }
             }
         }
-        let (plane, bases) = if vectors.len() == 1 {
-            (None, Vec::new())
+        let Cut { plane, bases } = if vectors.len() == 1 {
+            Cut {
+                plane: None,
+                bases: Vec::new(),
+            }
         } else {
             Self::cut(&vectors)?
         };
@@ -270,11 +280,7 @@ impl DirectionSet {
     }
 
     /// Cuts two or more directions into bases.
-    #[allow(
-        clippy::type_complexity,
-        reason = "the plane and the bases are one result"
-    )]
-    fn cut(vectors: &[[f64; 3]]) -> Result<(Option<[[f64; 3]; 2]>, Vec<Base>), DirectionSetError> {
+    fn cut(vectors: &[[f64; 3]]) -> Result<Cut, DirectionSetError> {
         // A plane through the listener holds every direction, or none does.
         let mut normal = None;
         'search: for (i, a) in vectors.iter().enumerate() {
@@ -291,12 +297,15 @@ impl DirectionSet {
         if vectors.iter().all(|v| dot(normal, *v).abs() < PARALLEL) {
             Ok(Self::pairs(vectors, normal))
         } else {
-            Ok((None, Self::triplets(vectors)?))
+            Ok(Cut {
+                plane: None,
+                bases: Self::triplets(vectors)?,
+            })
         }
     }
 
     /// The pairs of neighbours around the plane with the normal `normal`.
-    fn pairs(vectors: &[[f64; 3]], normal: [f64; 3]) -> (Option<[[f64; 3]; 2]>, Vec<Base>) {
+    fn pairs(vectors: &[[f64; 3]], normal: [f64; 3]) -> Cut {
         let e1 = vectors[0];
         let e2 = cross(normal, e1);
         let coordinates = |v: [f64; 3]| [dot(v, e1), dot(v, e2)];
@@ -335,7 +344,10 @@ impl DirectionSet {
                 reach: -2.0,
             });
         }
-        (Some([e1, e2]), bases)
+        Cut {
+            plane: Some([e1, e2]),
+            bases,
+        }
     }
 
     /// The facets of the hull of the vectors that face away from the listener.

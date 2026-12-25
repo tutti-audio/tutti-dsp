@@ -609,6 +609,9 @@ fn a_non_finite_input_does_not_latch_in_a_loop() {
     }
 }
 
+/// A comb of the delay it is given.
+type WithDelay = fn(usize) -> CombFilter<f64>;
+
 /// A comb read at the whole delay it was built with is `tick`, bit for bit, in both forms; one built
 /// for more frames and read at fewer is the comb of fewer frames.
 #[test]
@@ -616,7 +619,7 @@ fn tick_at_is_the_filter_of_the_delay_it_reads() {
     let x = wide_signal(300);
     let at =
         |frames: f64| ReadPosition::from_samples(Samples::new(0)).saturating_add_frames(frames);
-    let forms: [(&str, fn(usize) -> CombFilter<f64>); 2] = [
+    let forms: [(&str, WithDelay); 2] = [
         ("feedback", |d| {
             CombFilter::new(CombForm::Feedback, non_zero(d), bipolar(0.7))
         }),

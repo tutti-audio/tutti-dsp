@@ -18,6 +18,9 @@ use tutti_units::{AllPassCoefficient, Bipolar, Feedback, SampleRate, Samples, Se
 const FRAMES: usize = 512;
 const RATE: SampleRate = SampleRate::HZ_48000;
 
+/// A filter's `tick`.
+type Tick<'a> = Box<dyn FnMut(f32) -> f32 + 'a>;
+
 fn filters(c: &mut Criterion) {
     let mut group = c.benchmark_group("filter_tick_512_frames");
     let delay = NonZeroUsize::new(1_116).unwrap();
@@ -28,7 +31,7 @@ fn filters(c: &mut Criterion) {
     feedback.retarget_damping(OnePole::from_coefficient(0.8));
     let mut lattice = AllPassFilter::<f32>::new(AllPassForm::Lattice, delay, a);
     let mut freeverb = AllPassFilter::<f32>::new(AllPassForm::Freeverb, delay, a);
-    let mut ticks: [(&str, Box<dyn FnMut(f32) -> f32>); 4] = [
+    let mut ticks: [(&str, Tick<'_>); 4] = [
         ("feedforward_comb", Box::new(|x| feedforward.tick(x))),
         ("damped_feedback_comb", Box::new(|x| feedback.tick(x))),
         ("lattice_all_pass", Box::new(|x| lattice.tick(x))),

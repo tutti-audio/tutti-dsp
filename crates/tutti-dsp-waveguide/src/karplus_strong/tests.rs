@@ -349,6 +349,20 @@ fn the_tail_covers_the_ring_out_of_every_stimulus() {
     }
 }
 
+/// One setting of the string's loop.
+struct Loop {
+    name: &'static str,
+    f0: f64,
+    /// The decay, in seconds.
+    t60: f64,
+    /// The weight of the loss filter.
+    weight: f64,
+    /// The inharmonicity.
+    b: f64,
+    /// The dynamics bandwidth in Hz, where the filter is in.
+    dynamics: Option<f64>,
+}
+
 /// The tail covers the worst input of peak 1, the one signed as the response reversed (an input of
 /// one sign adds every echo), at -60 and -120 dB, across the loop's parameters: the decay from short
 /// to long, the weight of the loss filter at both ends of its range, the dispersion at its largest
@@ -356,18 +370,89 @@ fn the_tail_covers_the_ring_out_of_every_stimulus() {
 #[test]
 fn the_tail_covers_the_worst_input_across_the_range() {
     let rate = 48_000.0;
-    let cases: [(&str, f64, f64, f64, f64, Option<f64>); 9] = [
-        ("low and long", 55.0, 0.5, 0.5, 0.0, None),
-        ("default", 220.0, 0.3, 0.5, 0.0, None),
-        ("short", 220.0, 0.02, 0.5, 0.0, None),
-        ("highest", 8_000.0, 0.5, 0.5, 0.0, None),
-        ("loss at one end", 330.0, 0.3, 1.0, 0.0, None),
-        ("loss at the other end", 330.0, 0.3, 0.0, 0.0, None),
-        ("stiff", 110.0, 0.3, 0.5, 0.05, None),
-        ("stiff and stretched", 400.0, 0.3, 0.9, 1e-3, None),
-        ("narrow dynamics", 330.0, 0.3, 0.5, 0.0, Some(20.0)),
+    let cases = [
+        Loop {
+            name: "low and long",
+            f0: 55.0,
+            t60: 0.5,
+            weight: 0.5,
+            b: 0.0,
+            dynamics: None,
+        },
+        Loop {
+            name: "default",
+            f0: 220.0,
+            t60: 0.3,
+            weight: 0.5,
+            b: 0.0,
+            dynamics: None,
+        },
+        Loop {
+            name: "short",
+            f0: 220.0,
+            t60: 0.02,
+            weight: 0.5,
+            b: 0.0,
+            dynamics: None,
+        },
+        Loop {
+            name: "highest",
+            f0: 8_000.0,
+            t60: 0.5,
+            weight: 0.5,
+            b: 0.0,
+            dynamics: None,
+        },
+        Loop {
+            name: "loss at one end",
+            f0: 330.0,
+            t60: 0.3,
+            weight: 1.0,
+            b: 0.0,
+            dynamics: None,
+        },
+        Loop {
+            name: "loss at the other end",
+            f0: 330.0,
+            t60: 0.3,
+            weight: 0.0,
+            b: 0.0,
+            dynamics: None,
+        },
+        Loop {
+            name: "stiff",
+            f0: 110.0,
+            t60: 0.3,
+            weight: 0.5,
+            b: 0.05,
+            dynamics: None,
+        },
+        Loop {
+            name: "stiff and stretched",
+            f0: 400.0,
+            t60: 0.3,
+            weight: 0.9,
+            b: 1e-3,
+            dynamics: None,
+        },
+        Loop {
+            name: "narrow dynamics",
+            f0: 330.0,
+            t60: 0.3,
+            weight: 0.5,
+            b: 0.0,
+            dynamics: Some(20.0),
+        },
     ];
-    for (name, f0, t60, weight, b, dynamics) in cases {
+    for Loop {
+        name,
+        f0,
+        t60,
+        weight,
+        b,
+        dynamics,
+    } in cases
+    {
         let controls = KarplusStrongControls {
             frequency: Hz::new(f0),
             decay: Some(Seconds::new(t60)),

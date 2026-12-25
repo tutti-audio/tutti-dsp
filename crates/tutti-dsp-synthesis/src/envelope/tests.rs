@@ -473,11 +473,14 @@ fn design_of(stages: &EnvelopeStages) -> EnvelopeDesign {
     EnvelopeDesign::new(stages, rate())
 }
 
+/// A law's `g` at a progress, written out from its definition.
+type LawFormula = fn(f64) -> f64;
+
 /// A curved attack of 480 frames reads the law's own value at its progress: the level `n` frames
 /// in is `g(n / 480)`, each `g` written out here from its definition.
 #[test]
 fn a_curved_attack_hits_the_laws_analytic_value_at_chosen_progress() {
-    let cases: [(Law, fn(f64) -> f64); 4] = [
+    let cases: [(Law, LawFormula); 4] = [
         (exponent(2.0), |p| p * p),
         (Law::PowerOut(Exponent::new(3.0).unwrap()), |p| {
             1.0 - (1.0 - p).powi(3)

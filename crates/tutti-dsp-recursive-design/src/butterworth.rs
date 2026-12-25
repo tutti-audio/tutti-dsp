@@ -4,7 +4,7 @@ use num_complex::Complex64;
 use tutti_dsp_section::DesignError;
 use tutti_units::{Hz, Real, SampleRate, Unit};
 
-use crate::analog::{Edge, Poles, Prototype, design, or_empty};
+use crate::analog::{Edge, Poles, Prototype, Prototypes, design, or_empty};
 use crate::{FilterType, Order, Sos};
 
 /// A Butterworth filter, described without a sample rate: maximally flat in the passband,
@@ -217,7 +217,12 @@ fn cascade(
     rate: SampleRate,
 ) -> Result<Sos, DesignError> {
     let n = usize::from(order.get());
-    design(filter_type, edge, cutoff, rate, order, repeats, -1.0, |k| {
+    let prototypes = Prototypes {
+        order,
+        repeats,
+        real: -1.0,
+    };
+    design(filter_type, edge, cutoff, rate, prototypes, |k| {
         let theta = PI * (2 * k - 1) as f64 / (2 * n) as f64;
         Prototype {
             poles: Poles::Pair(Complex64::new(

@@ -4,7 +4,7 @@ use num_complex::Complex64;
 use tutti_dsp_section::DesignError;
 use tutti_units::{Db, Hz, Real, SampleRate};
 
-use crate::analog::{Edge, Poles, Prototype, design, or_empty};
+use crate::analog::{Edge, Poles, Prototype, Prototypes, design, or_empty};
 use crate::tolerance::epsilon;
 use crate::{FilterType, Order, PassbandRipple, Sos, StopbandAttenuation};
 
@@ -97,9 +97,11 @@ impl ChebyshevI {
             edge,
             cutoff,
             rate,
-            self.order,
-            1,
-            -Real::sinh(a),
+            Prototypes {
+                order: self.order,
+                repeats: 1,
+                real: -Real::sinh(a),
+            },
             |k| Prototype {
                 poles: Poles::Pair(type_one_pole(a, k, n).1),
                 zero: None,
@@ -200,9 +202,11 @@ impl ChebyshevII {
             edge,
             cutoff,
             rate,
-            self.order,
-            1,
-            real,
+            Prototypes {
+                order: self.order,
+                repeats: 1,
+                real,
+            },
             |k| {
                 let (theta, type_one) = type_one_pole(a, k, n);
                 Prototype {

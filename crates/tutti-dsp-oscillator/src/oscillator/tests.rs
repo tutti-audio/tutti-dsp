@@ -172,13 +172,16 @@ fn an_f64_sine_is_the_closed_form_to_f64_precision() {
     }
 }
 
+/// The naive wave at a phase in cycles.
+type NaiveWave = fn(f64) -> f64;
+
 /// At `f64` the naive part of each wave is its closed form away from the edges: the phase is
 /// the running phase to `2^-53` cycles, so a saw (`2p - 1`), a square (`+-1`) and a triangle
 /// (`1 - 4|p - 1/2|`) at 1 kHz and 48 kHz hold to 1e-12 at the frames more than a sample from
 /// an edge.
 #[test]
 fn an_f64_saw_square_and_triangle_are_their_closed_forms_away_from_the_edges() {
-    let waves: [(OscillatorWave, fn(f64) -> f64); 3] = [
+    let waves: [(OscillatorWave, NaiveWave); 3] = [
         (OscillatorWave::Saw, |p| 2.0 * p - 1.0),
         (OscillatorWave::Square, |p| if p < 0.5 { 1.0 } else { -1.0 }),
         (OscillatorWave::Triangle, |p| 1.0 - 4.0 * (p - 0.5).abs()),

@@ -2,7 +2,7 @@ use num_complex::Complex64;
 use tutti_dsp_section::DesignError;
 use tutti_units::{Hz, Real, SampleRate};
 
-use crate::analog::{Edge, Poles, Prototype, design, or_empty};
+use crate::analog::{Edge, Poles, Prototype, Prototypes, design, or_empty};
 use crate::analog_filter::{AnalogFilter, MAX_POLES, Roots};
 use tutti_units::Unit;
 
@@ -171,9 +171,11 @@ impl Bessel {
             edge,
             cutoff,
             rate,
-            self.order.order(),
-            1,
-            real,
+            Prototypes {
+                order: self.order.order(),
+                repeats: 1,
+                real,
+            },
             // The pairs are ordered by `Q` falling, and a design asks for the pair `k`, `n / 2`
             // first: lowest `Q` first, as the Butterworth design orders its sections.
             |k| Prototype {
