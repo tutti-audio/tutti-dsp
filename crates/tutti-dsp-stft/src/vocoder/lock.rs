@@ -61,6 +61,9 @@ pub(crate) struct PhaseLock<F: Float + FftFloat> {
     peaks: Vec<usize>,
     /// The rotation of each bin, a unit complex number.
     rotation: Vec<Complex<F>>,
+    /// The phase advance of each bin per input frame, in radians, as last measured, or NaN with
+    /// nothing measured: what a frame that does not move through the input carries on with.
+    frequency: Vec<f64>,
     /// Whether a frame has been solved since the last reset.
     primed: bool,
 }
@@ -79,6 +82,7 @@ impl<F: Float + FftFloat> Clone for PhaseLock<F> {
             power: self.power.clone(),
             peaks,
             rotation: self.rotation.clone(),
+            frequency: self.frequency.clone(),
             primed: self.primed,
         }
     }
@@ -95,6 +99,7 @@ impl<F: Float + FftFloat> PhaseLock<F> {
             power: vec![F::ZERO; bins],
             peaks: Vec::with_capacity(bins),
             rotation: vec![Complex::new(F::ONE, F::ZERO); bins],
+            frequency: vec![f64::NAN; bins],
             primed: false,
         }
     }
@@ -104,6 +109,7 @@ impl<F: Float + FftFloat> PhaseLock<F> {
         let zero = Complex::new(F::ZERO, F::ZERO);
         self.previous.fill(zero);
         self.synthesized.fill(zero);
+        self.frequency.fill(f64::NAN);
         self.primed = false;
     }
 
@@ -153,8 +159,10 @@ impl<F: Float + FftFloat> PhaseLock<F> {
             return &self.rotation;
         }
         self.find_peaks();
-        if let Some((analysis, synthesis)) = hops.filter(|_| self.primed) {
-            self.rotate_peaks(analysis, synthesis, length);
+        match hops.filter(|_| self.primed) {
+            Some((analysis, synthesis)) => self.rotate_peaks(analysis, synthesis, length),
+            // A frame that keeps its own phases measures nothing.
+            None => self.frequency.fill(f64::NAN),
         }
         for ((previous, synthesized), (&reference, &rotation)) in self
             .previous
@@ -228,11 +236,20 @@ impl<F: Float + FftFloat> PhaseLock<F> {
         for (i, &peak) in self.peaks.iter().enumerate() {
             let current = self.reference[peak];
             let before = self.previous[peak];
-            let carried = if before.norm_sqr() > F::ZERO {
+            let mut measured_frequency = TAU * peak as f64 / length as f64;
+            let carried = if before.norm_sqr() > F::ZERO && analysis > 0 {
                 let expected = TAU * (peak as f64 * analysis as f64 / length as f64);
                 let measured = arg(current * before.conj());
                 let advance = expected + wrapped(measured - expected);
+                measured_frequency = advance / analysis as f64;
                 arg(self.synthesized[peak]) + advance * stretch
+            } else if before.norm_sqr() > F::ZERO {
+                // The same frame again measures nothing: the partial runs on as last measured, or
+                // at its bin's frequency.
+                if !self.frequency[peak].is_nan() {
+                    measured_frequency = self.frequency[peak];
+                }
+                arg(self.synthesized[peak]) + measured_frequency * synthesis as f64
             } else {
                 // A partial that was silent a frame ago has no advance to measure: it starts from
                 // the phase it has.
@@ -257,6 +274,7 @@ impl<F: Float + FftFloat> PhaseLock<F> {
                 .get(i + 1)
                 .map_or(bins, |&next| (peak + next) / 2 + 1);
             self.rotation[from..to].fill(rotation);
+            self.frequency[from..to].fill(measured_frequency);
         }
     }
 }

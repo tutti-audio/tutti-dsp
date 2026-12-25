@@ -248,6 +248,36 @@ impl<F: Float + FftFloat> Stft<F> {
         Self::build(width, width, geometry, finished_len, lead)
     }
 
+    /// A transform given each frame's window by [`run_window`](Self::run_window), which keeps no
+    /// input.
+    pub(crate) fn windowed(width: ChannelCount, geometry: ColaGeometry) -> Self {
+        let mut stft = Self::new(width, geometry);
+        stft.input.iter_mut().for_each(|ring| *ring = Vec::new());
+        stft
+    }
+
+    /// Back to no frame run: the overlap-add and the finished output are cleared.
+    pub(crate) fn clear(&mut self) {
+        self.reset();
+    }
+
+    /// The finished output frames not read yet.
+    pub(crate) fn unread(&self) -> usize {
+        self.cursor.finished.saturating_sub(self.cursor.read)
+    }
+
+    /// Passes over `frames` output frames from the first: they are never read.
+    pub(crate) fn skip_output(&mut self, frames: usize) {
+        self.cursor.read = frames;
+    }
+
+    /// Reads up to the finished output into `output`, and returns the frames written.
+    pub(crate) fn read_finished(&mut self, output: &mut PlanesMut<'_, F>) -> usize {
+        let count = self.unread().min(output.frames().get());
+        self.read_out(output, 0, count);
+        count
+    }
+
     fn build(
         inputs: ChannelCount,
         outputs: ChannelCount,
@@ -751,32 +781,68 @@ impl<F: Float + FftFloat> Stft<F> {
     where
         H: FnMut(FrameContext, GridViewMut<'_, Complex<F>, Bin>),
     {
-        let (length, hop) = (self.geometry.length().get(), self.geometry.hop().get());
-        let bins = self.geometry.bins().get();
-        for (ring, spectrum) in self
-            .input
-            .iter()
-            .zip(self.spectra.as_mut_slice().chunks_exact_mut(bins))
-        {
+        let inputs = self.input.len();
+        for c in 0..inputs {
+            let ring = &self.input[c];
             let mask = ring.len() - 1;
             for (i, (x, &w)) in self.frame.iter_mut().zip(&self.window).enumerate() {
                 *x = ring[(start + i) & mask] * w;
             }
-            // The lengths are fixed at `new`, so the transform cannot refuse them.
-            if self
-                .forward
-                .process_with_scratch(&mut self.frame, spectrum, &mut self.scratch)
-                .is_err()
-            {
-                spectrum.fill(Complex::new(F::ZERO, F::ZERO));
-            }
+            self.transform(c);
         }
+        let analysis_hop = self.cursor.last_start.map(|last| start - last);
+        self.shape_frame(analysis_hop, hook);
+        self.cursor.last_start = Some(start);
+    }
+
+    /// Runs the frame whose channels are the rows of `window`, each a window long, `analysis_hop`
+    /// input frames on from the last one: the analysis, the hook and the synthesis of one hop of
+    /// output, with no input ring.
+    pub(crate) fn run_window<H>(
+        &mut self,
+        window: &Planes<'_, F>,
+        analysis_hop: Option<usize>,
+        hook: &mut H,
+    ) where
+        H: FnMut(FrameContext, GridViewMut<'_, Complex<F>, Bin>),
+    {
+        for c in 0..self.input.len() {
+            for ((x, &w), &s) in self.frame.iter_mut().zip(&self.window).zip(window.plane(c)) {
+                *x = s * w;
+            }
+            self.transform(c);
+        }
+        self.shape_frame(analysis_hop, hook);
+    }
+
+    /// The spectrum of channel `c` from the windowed frame in hand.
+    fn transform(&mut self, c: usize) {
+        let bins = self.geometry.bins().get();
+        let spectrum = &mut self.spectra.as_mut_slice()[c * bins..(c + 1) * bins];
+        // The lengths are fixed at `new`, so the transform cannot refuse them.
+        if self
+            .forward
+            .process_with_scratch(&mut self.frame, spectrum, &mut self.scratch)
+            .is_err()
+        {
+            spectrum.fill(Complex::new(F::ZERO, F::ZERO));
+        }
+    }
+
+    /// Hands the spectra in hand to `hook` and overlap-adds the result, finishing one hop of
+    /// output.
+    fn shape_frame<H>(&mut self, analysis_hop: Option<usize>, hook: &mut H)
+    where
+        H: FnMut(FrameContext, GridViewMut<'_, Complex<F>, Bin>),
+    {
+        let (length, hop) = (self.geometry.length().get(), self.geometry.hop().get());
+        let bins = self.geometry.bins().get();
         // The rows past the input's were left as the last inverse transform used them.
         self.spectra.as_mut_slice()[self.input.len() * bins..].fill(Complex::new(F::ZERO, F::ZERO));
         hook(
             FrameContext {
                 index: FrameIndex::new(self.cursor.frames),
-                analysis_hop: self.cursor.last_start.map(|last| start - last),
+                analysis_hop,
             },
             self.spectra.as_view_mut(),
         );
@@ -785,7 +851,6 @@ impl<F: Float + FftFloat> Stft<F> {
         } else {
             self.synthesize(length, hop);
         }
-        self.cursor.last_start = Some(start);
         self.cursor.finished += hop;
         self.cursor.frames += 1;
     }

@@ -28,6 +28,14 @@
 )]
 #![cfg_attr(
     feature = "fft",
+    doc = " - [`PlacedVocoder`] is the phase vocoder for a signal at random access: the caller places\n   every analysis frame, so its path through the signal is its own, and primes a start so that the\n   first output frame wanted is as full as any."
+)]
+#![cfg_attr(
+    not(feature = "fft"),
+    doc = " - `PlacedVocoder` is the phase vocoder for a signal at random access: the caller places\n   every analysis frame, so its path through the signal is its own, and primes a start so that the\n   first output frame wanted is as full as any."
+)]
+#![cfg_attr(
+    feature = "fft",
     doc = " - [`PitchShifter`] is a phase vocoder and a cubic read of its output\n   ([`cubic_hermite`](tutti_dsp_interpolation::cubic_hermite)): a shift by a [`PitchShift`] of up\n   to two octaves either way, independent of the stretch, so the two combine. It keeps `n` frames\n   in giving `n` out at any shift, with a fixed lead, and reports a total\n   [`latency`](PitchShifter::latency)."
 )]
 #![cfg_attr(
@@ -67,7 +75,7 @@
 //!
 //! # Features
 //!
-//! - `fft` (off by default): `Stft`, `analyze`, `PhaseVocoder` and `PitchShifter`. The real FFT needs `std`, so the feature makes the crate `std`; without it the crate is the `no_std` geometry (`StftGeometry`, `ColaGeometry`) and its error.
+//! - `fft` (off by default): `Stft`, `analyze`, `PhaseVocoder`, `PlacedVocoder` and `PitchShifter`. The real FFT needs `std`, so the feature makes the crate `std`; without it the crate is the `no_std` geometry (`StftGeometry`, `ColaGeometry`) and its error.
 //! - `serde` (off by default): `Serialize` and `Deserialize` of the geometry, its window and the pitch shift. It enables no `std`.
 //!
 //! # Examples
@@ -105,6 +113,8 @@ mod error;
 mod geometry;
 #[cfg(feature = "fft")]
 mod pitch;
+#[cfg(feature = "fft")]
+mod placed;
 #[cfg(all(test, feature = "serde"))]
 mod serde_tests;
 #[cfg(feature = "fft")]
@@ -118,6 +128,8 @@ pub use error::StftError;
 pub use geometry::{ColaGeometry, HopSize, StftGeometry, StftWindow, WindowLength};
 #[cfg(feature = "fft")]
 pub use pitch::{PitchShift, PitchShifter};
+#[cfg(feature = "fft")]
+pub use placed::{Frame, HopOffset, PlaceError, Placed, PlacedVocoder};
 #[cfg(feature = "fft")]
 pub use stft::{Stft, analyze};
 #[cfg(feature = "fft")]

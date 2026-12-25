@@ -6,8 +6,8 @@ use assert_no_alloc::assert_no_alloc;
 use tutti_buffers::{ChannelCount, Float, Planes, PlanesMut};
 use tutti_dsp_fixtures::noise;
 use tutti_dsp_stft::{
-    ColaGeometry, FftFloat, HopSize, PhaseVocoder, PitchShift, PitchShifter, Stft, StftGeometry,
-    WindowLength,
+    ColaGeometry, FftFloat, HopOffset, HopSize, PhaseVocoder, PitchShift, PitchShifter,
+    PlacedVocoder, Stft, StftGeometry, WindowLength,
 };
 use tutti_dsp_window::CosineWindow;
 use tutti_units::{SampleRate, Samples, StretchFactor};
@@ -268,4 +268,43 @@ fn seeking_and_a_nan_allocate_nothing_in_f32() {
 #[test]
 fn seeking_and_a_nan_allocate_nothing_in_f64() {
     seeking::<f64>(ChannelCount::MONO, |x| x);
+}
+
+/// Starting, placing, running, reading and relocating a placed vocoder allocate nothing, refused
+/// positions and a hold included.
+#[test]
+fn placing_frames_allocates_nothing() {
+    let width = ChannelCount::STEREO;
+    let mut vocoder = PlacedVocoder::<f32>::new(width, geometry(), HopOffset::spread(1));
+    let window: Vec<f32> = noise(2 * 1_024, 90).into_iter().map(|x| x as f32).collect();
+    let mut output = vec![0.0f32; 2 * 512];
+    let mut produced = 0usize;
+    assert_no_alloc(|| {
+        for round in 0..4 {
+            vocoder.start(round * 1_000);
+            let mut position = -2_000i64;
+            for k in 0..24 {
+                let Some(frame) = vocoder.next_frame() else {
+                    let read = vocoder
+                        .read(PlanesMut::new(&mut output, width).unwrap())
+                        .unwrap();
+                    produced += read.get();
+                    continue;
+                };
+                // Forward, then the same position, then back, which is refused.
+                position += [256, 0, 700][k % 3];
+                let placed = frame.at(position).unwrap();
+                placed
+                    .analyse(Planes::new(&window, width).unwrap())
+                    .unwrap();
+                if k == 11 {
+                    vocoder.relocate();
+                }
+            }
+            if let Some(frame) = vocoder.next_frame() {
+                assert!(frame.at(-1_000_000).is_err());
+            }
+        }
+    });
+    assert!(produced > 0);
 }
