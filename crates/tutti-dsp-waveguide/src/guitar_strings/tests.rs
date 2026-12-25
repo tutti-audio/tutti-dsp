@@ -1,6 +1,6 @@
 use core::f64::consts::{LN_10, PI};
 
-use tutti_units::{SampleRate, Seconds};
+use tutti_units::{Hz, SampleRate, Seconds};
 
 use crate::{GuitarStrings, KarplusStrongControls, StringLoss, WaveguideControls};
 
@@ -121,6 +121,52 @@ fn a_note_between_two_strings_takes_the_mean_of_their_figures() {
     let bend = 0.5 * (a[1] / (a[0] * a[0]) + e[1] / (e[0] * e[0]));
     let row = [1.0, bend, mean(2), mean(3), mean(4)];
     assert_design(GuitarStrings::Nylon, row, f0, 48_000.0, 4_000.0);
+}
+
+/// The upper point an app is given is the one the string's figures make: with a `decay` of 4 s, at
+/// an open string, at a note above `fs / 8` taken as that, and at one that is no pitch taken as the
+/// low E.
+#[test]
+fn the_upper_point_given_is_the_table_rows() {
+    let rate = SampleRate::new(48_000.0).unwrap();
+    let t = 4.0;
+    for (strings, rows) in TABLE {
+        let (high_e, low_e) = (rows[0], rows[5]);
+        for (note, row, f0, upper) in [
+            (82.4, low_e, 82.4, 4_000.0),
+            (329.6, high_e, 329.6, 4_000.0),
+            (9_000.0, high_e, 6_000.0, 12_000.0),
+            (f64::NAN, low_e, 82.4, 4_000.0),
+            (0.0, low_e, 82.4, 4_000.0),
+        ] {
+            let point = strings.upper_point(Hz::new(note), Seconds::new(t), rate);
+            let more = rate_of(row, upper) - rate_of(row, f0);
+            let want = 3.0 * LN_10 / (3.0 * LN_10 / t + more);
+            let (frequency, time) = (point.frequency.get(), point.time.get());
+            assert!((frequency - upper).abs() < 1e-9 * upper, "{note}");
+            assert!((time / want - 1.0).abs() < 1e-9, "{note}: {time} s, {want}");
+        }
+    }
+}
+
+/// The `Fitted` loss through the point given is designed to the guitar string's own two times.
+#[test]
+fn a_fitted_loss_through_the_point_given_is_the_guitar_strings() {
+    let rate = SampleRate::new(48_000.0).unwrap();
+    let decay = Some(Seconds::new(4.0));
+    for (strings, _) in TABLE {
+        for note in [41.2, 82.4, 220.0, 1_318.5] {
+            let high = strings.upper_point(Hz::new(note), Seconds::new(4.0), rate);
+            let got = StringLoss::Fitted { high }.targets(decay, 48_000.0 / note, rate);
+            let (got, want) = (got.unwrap(), design(strings, note, 4.0, 48_000.0));
+            assert_eq!(got.decay, decay);
+            assert!(
+                (got.high.frequency.get() / want.0 - 1.0).abs() < 1e-9,
+                "{note}"
+            );
+            assert!((got.high.time.get() / want.1 - 1.0).abs() < 1e-9, "{note}");
+        }
+    }
 }
 
 /// The default loss of both strings is the nylon string's.

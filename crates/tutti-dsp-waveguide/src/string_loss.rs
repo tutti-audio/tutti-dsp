@@ -80,11 +80,15 @@ pub enum StringLoss {
     /// The one-pole's loss rises with the frequency squared, the string's has a part that rises
     /// with the frequency and one that rises near the cube. So between the two points it can lose
     /// more than the string or less: on the nylon low E, whose loss there is nearly all bending, a
-    /// partial near 2 kHz with a `decay` of 2 s falls in 0.76 of the string's time; on the plain
-    /// high E one near 1 kHz takes 1.13 times it, and 1.4 times with a `decay` of 8 s. Far above
-    /// the upper point it loses far less: at 8 kHz the low E rings twice as long as the string.
+    /// partial near 2 kHz falls in 0.76 of the string's time with a `decay` of 2 s, and in 0.6
+    /// with one of 8 s; on the plain high E one near 1 kHz takes 1.13 times it with a `decay` of
+    /// 2 s, and 1.4 times with one of 8 s. Far above the upper point it loses far less: at 8 kHz
+    /// the low E rings twice as long as the string, with a `decay` of 2 s.
     ///
     /// A `decay` of `None` loses nothing at any frequency.
+    ///
+    /// [`GuitarStrings::upper_point`] gives the upper time, for an app that goes on from it with
+    /// [`Fitted`](Self::Fitted).
     ///
     /// The notes of the six open strings, 82.4 to 329.6 Hz, take that string's figures; one between
     /// takes a mean of its neighbours' in the logarithm of its pitch, which is this crate's choice,
@@ -159,23 +163,64 @@ impl StringLoss {
     ) -> Option<Targets> {
         let high = match self {
             Self::Fitted { high } => high,
-            Self::Guitar(strings) => {
-                let f0 = rate.get() / period;
-                let frequency = HIGH_REFERENCE.max(2.0 * f0).min(0.25 * rate.get());
-                let more = strings.decay_rate(f0, frequency) - strings.decay_rate(f0, f0);
-                // With no `decay` the fundamental keeps all, and the design is then flat whatever
-                // the upper time: any finite one does.
-                let own = decay.map_or(0.0, |d| NEPERS / d.get());
-                DecayPoint {
-                    frequency: Hz::new(frequency),
-                    time: Seconds::new(NEPERS / (own + more)),
-                }
-            }
+            // With no `decay` the fundamental keeps all, and the design is then flat whatever the
+            // upper time: any finite one does.
+            Self::Guitar(strings) => strings.point(rate.get() / period, decay, rate),
             Self::Average(_) | Self::OnePole { .. } => return None,
         };
         Some(Targets { decay, high })
     }
 }
+
+impl GuitarStrings {
+    /// The upper of the two points [`StringLoss::Guitar`] designs the note at `note` through, at
+    /// `rate`, beside a `decay` at the fundamental: its frequency, and the time a partial there
+    /// takes to fall 60 dB by the string's figures. A string with the loss
+    /// [`StringLoss::Fitted`] through this point and the same `decay` is the one with
+    /// [`StringLoss::Guitar`], so an app that sets the upper time itself starts from here.
+    ///
+    /// A `note` above `fs / 8` is taken as `fs / 8`, and one that is not finite and above zero as
+    /// the low E.
+    ///
+    /// ```
+    /// use tutti_dsp_waveguide::{GuitarStrings, StringLoss, WaveguideControls};
+    /// use tutti_units::{Hz, SampleRate, Seconds};
+    ///
+    /// let decay = Seconds::new(2.0);
+    /// let high = GuitarStrings::Nylon.upper_point(Hz::new(220.0), decay, SampleRate::HZ_48000);
+    /// assert!(high.time.get() < decay.get());
+    /// let controls = WaveguideControls {
+    ///     decay: Some(decay),
+    ///     loss: StringLoss::Fitted { high },
+    ///     ..WaveguideControls::DEFAULT
+    /// };
+    /// assert_ne!(controls.loss, StringLoss::default());
+    /// ```
+    #[must_use]
+    pub fn upper_point(self, note: Hz, decay: Seconds, rate: SampleRate) -> DecayPoint {
+        let note = note.get();
+        let note = if note.is_finite() && note > 0.0 {
+            note.min(0.125 * rate.get())
+        } else {
+            LOW_E
+        };
+        self.point(note, Some(decay), rate)
+    }
+
+    /// The upper point for a fundamental at `f0` Hz.
+    fn point(self, f0: f64, decay: Option<Seconds>, rate: SampleRate) -> DecayPoint {
+        let frequency = HIGH_REFERENCE.max(2.0 * f0).min(0.25 * rate.get());
+        let more = self.decay_rate(f0, frequency) - self.decay_rate(f0, f0);
+        let own = decay.map_or(0.0, |d| NEPERS / d.get());
+        DecayPoint {
+            frequency: Hz::new(frequency),
+            time: Seconds::new(NEPERS / (own + more)),
+        }
+    }
+}
+
+/// The pitch of a guitar's low E, Hz.
+const LOW_E: f64 = 82.4;
 
 /// The largest pole of the one-pole loss.
 const MOST_POLE: f64 = 0.9;
