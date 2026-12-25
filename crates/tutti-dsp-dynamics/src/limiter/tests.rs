@@ -322,6 +322,63 @@ fn the_gain_recovers_with_the_release_time_constant() {
     assert!((out[latency] - 1.0).abs() < 1e-12);
 }
 
+/// The reading is the deepest the gain went under the drive since the last one: a peak 12.04 dB
+/// over a threshold of -6 dB is 18.04 dB of reduction, whatever the ceiling's drive; a quiet signal
+/// reads 0; reading clears it, and a reading in the recovery is of what is left.
+#[test]
+fn the_deepest_reduction_is_read_and_cleared() {
+    for true_peak in [false, true] {
+        let mut l = if true_peak {
+            Limiter::<f64>::true_peak(ChannelCount::MONO, RATE, lookahead(0.002)).unwrap()
+        } else {
+            Limiter::<f64>::new(ChannelCount::MONO, RATE, lookahead(0.002))
+        };
+        l.retarget(&controls(-6.0, -1.0, 0.01)).unwrap();
+        run(&mut l, ChannelCount::MONO, &[0.1; 500]);
+        assert_eq!(l.take_deepest(), Db::UNITY, "true peak {true_peak}");
+
+        // A step to 4 and back, read two calls later: the deepest of both.
+        run(&mut l, ChannelCount::MONO, &[4.0; 300]);
+        run(&mut l, ChannelCount::MONO, &[0.1; 10]);
+        let deepest = l.take_deepest().get();
+        let want = decibels(4.0) + 6.0;
+        // The oversampled detector reads the step's edge a little over the level.
+        let over = if true_peak { 1.5 } else { 1e-9 };
+        assert!(
+            deepest > want - 1e-9 && deepest < want + over,
+            "true peak {true_peak}: {deepest} against {want}"
+        );
+
+        run(&mut l, ChannelCount::MONO, &[0.1; 100]);
+        let recovering = l.take_deepest().get();
+        assert!(recovering > 0.1 && recovering < deepest, "{recovering}");
+        run(&mut l, ChannelCount::MONO, &[0.1; 20_000]);
+        l.take_deepest();
+        run(&mut l, ChannelCount::MONO, &[0.1; 100]);
+        assert!(l.take_deepest().get() < 1e-9);
+
+        run(&mut l, ChannelCount::MONO, &[4.0; 300]);
+        l.reset();
+        assert_eq!(l.take_deepest(), Db::UNITY, "reset forgets it");
+    }
+}
+
+/// The reduction is under the drive of each frame's own controls: a ceiling offset that lowers the
+/// drive of a quiet signal is no reduction, and a threshold offset deepens a loud one's by as much.
+#[test]
+fn a_moved_control_is_read_against_its_own_drive() {
+    let mut l = limiter::<f64>(ChannelCount::MONO, &controls(-6.0, -1.0, 0.01));
+    let mut drive = Drive::zeros(600);
+    drive.ceiling.fill(-4.0);
+    drive.render(&mut l, &[0.1; 600], usize::MAX);
+    assert!(l.take_deepest().get() < 1e-9);
+    drive.threshold.fill(-3.0);
+    drive.render(&mut l, &[4.0; 600], usize::MAX);
+    let got = l.take_deepest().get();
+    let want = decibels(4.0) + 9.0;
+    assert!((got - want).abs() < 1e-9, "{got} against {want}");
+}
+
 /// Any cut of the stream into blocks renders the same bits, in both detection modes.
 #[test]
 fn the_output_does_not_depend_on_how_the_stream_is_cut() {

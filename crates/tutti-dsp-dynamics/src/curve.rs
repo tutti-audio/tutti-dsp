@@ -735,6 +735,12 @@ pub(crate) struct FloatCurve<F> {
 }
 
 impl<F: Float> FloatCurve<F> {
+    /// The gain at or under the threshold, which a quiet signal gets.
+    #[inline]
+    pub(crate) fn below(&self) -> F {
+        self.below
+    }
+
     /// The gain for a peak given in `F`. A NaN takes `below`.
     #[inline]
     pub(crate) fn gain(&self, peak: F) -> F {

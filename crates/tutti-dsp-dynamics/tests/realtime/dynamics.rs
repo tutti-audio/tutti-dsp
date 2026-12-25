@@ -192,6 +192,7 @@ fn a_limiter_runs_in_both_modes_without_allocating() {
                 };
                 limiter.process(signals, &mut block).unwrap();
                 let _ = (limiter.width(), limiter.latency(), limiter.tail(TAIL_FLOOR));
+                let _ = limiter.take_deepest();
             }
             limiter.reset();
         }

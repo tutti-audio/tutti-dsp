@@ -234,6 +234,9 @@ pub struct Limiter<F: Float> {
     lines: Vec<DelayLine<F>>,
     window: SlidingMinimum<F>,
     ramp: GainRamp<F>,
+    /// The least, since the last [`take_deepest`](Self::take_deepest), of the envelope over the
+    /// gain a quiet signal gets: 1 for no reduction.
+    least: F,
     /// The frames between the first and the last reading of a peak by the detector.
     spread: usize,
     detector: Option<TruePeak<F>>,
@@ -353,6 +356,7 @@ impl<F: Float> Limiter<F> {
                 .collect(),
             window: SlidingMinimum::new(frames + 1 - early),
             ramp: GainRamp::new(frames + 1 - late),
+            least: F::ONE,
             spread: late - early,
             detector,
             modulated: false,
@@ -432,6 +436,7 @@ impl<F: Float> Limiter<F> {
         self.envelope = OnePoleState::new(F::INFINITY);
         self.window.clear();
         self.ramp.clear();
+        self.least = F::ONE;
         for line in &mut self.lines {
             line.reset();
         }
@@ -439,6 +444,41 @@ impl<F: Float> Limiter<F> {
             detector.oversampler.reset();
         }
         self.modulated = false;
+    }
+
+    /// The deepest the gain has been under the gain a quiet signal gets (the drive) since the last
+    /// call (or since [`reset`](Self::reset)), in dB and at least 0; 0 dB is none. Reading it
+    /// clears it, so call it once per display refresh to drive a gain meter, as
+    /// [`Dynamics::take_deepest`](crate::Dynamics::take_deepest). Allocates nothing.
+    ///
+    /// It is read in the detector, so a peak is counted when it enters,
+    /// [`latency`](Self::latency) frames before it plays; the ramp takes the gain that far down by
+    /// the time the peak plays. A frame's drive is that of its own controls, offsets included, so
+    /// a moved threshold or ceiling is not itself a reduction. After the drive rises the gain
+    /// follows by the release, and reads as reduced until it arrives.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
+    /// use tutti_dsp_dynamics::{Limiter, LimiterControls, LimiterSignals, Lookahead};
+    /// use tutti_dsp_interpolation::{Modulation, Offset};
+    /// use tutti_units::{Db, SampleRate};
+    ///
+    /// let mut limiter = Limiter::<f32>::new(ChannelCount::MONO, SampleRate::HZ_48000, Lookahead::DEFAULT);
+    /// limiter.retarget(&LimiterControls { threshold: Db::new(0.0), ceiling: Db::new(0.0), ..LimiterControls::DEFAULT }).unwrap();
+    /// let input = [2.0f32; 64]; // 6 dB over the ceiling
+    /// let mut output = [0.0f32; 64];
+    /// let mut block = Block::new(Planes::mono(&input), PlanesMut::mono(&mut output)).unwrap();
+    /// let zeros = [0.0f32; 64];
+    /// let still = Modulation { law: Offset::Linear, frames: &zeros };
+    /// limiter.process(LimiterSignals { threshold: still, ceiling: still, release: still }, &mut block).unwrap();
+    /// assert!((limiter.take_deepest().get() - 6.02).abs() < 0.01);
+    /// assert_eq!(limiter.take_deepest(), Db::new(0.0));
+    /// ```
+    pub fn take_deepest(&mut self) -> Db {
+        let least = core::mem::replace(&mut self.least, F::ONE);
+        Db::new(0.0 - level_db(least).into())
     }
 
     /// Takes `controls`: the curve and the release take effect at once. Allocates nothing.
@@ -507,32 +547,34 @@ impl<F: Float> Limiter<F> {
         };
     }
 
-    /// The target gain for a `peak` with the controls moved by the offsets of frame `i`: the set
-    /// curve's where neither the threshold nor the ceiling moves.
+    /// The target gain for a `peak` with the controls moved by the offsets of frame `i`, and the
+    /// gain a quiet signal gets under the same controls: the set curve's where neither the
+    /// threshold nor the ceiling moves.
     #[inline]
-    fn target_gain(&self, signals: &LimiterSignals<'_, F>, i: usize, peak: F) -> F {
+    fn target_gain(&self, signals: &LimiterSignals<'_, F>, i: usize, peak: F) -> (F, F) {
         let d = &self.design;
         let level = SIGNAL_DB_LIMIT;
         let threshold = moved(&signals.threshold, d.base_threshold, i, -level, level);
         let ceiling = moved(&signals.ceiling, d.base_ceiling, i, -level, level);
         if threshold.is_none() && ceiling.is_none() {
-            return d.curve.gain(peak);
+            return (d.curve.gain(peak), d.curve.below());
         }
         let limit = F::from_design(SIGNAL_DB_LIMIT);
         let threshold = threshold.map_or(d.threshold, F::from_design);
         let ceiling = ceiling.map_or_else(|| d.ceiling.min(limit), F::from_design);
         let peak_db = level_db(peak);
+        let rest = db_gain(ceiling - threshold);
         if peak_db > threshold {
-            db_gain(ceiling - peak_db)
+            (db_gain(ceiling - peak_db), rest)
         } else {
-            db_gain(ceiling - threshold)
+            (rest, rest)
         }
     }
 
-    /// One frame of the envelope toward `target` with the release `pole`, and the gain of the frame
-    /// that leaves the delay now.
+    /// One frame of the envelope toward `target` with the release `pole`, under the gain `rest` of
+    /// a quiet signal, and the gain of the frame that leaves the delay now.
     #[inline]
-    fn gain_frame(&mut self, target: F, pole: OnePole<F>) -> F {
+    fn gain_frame(&mut self, (target, rest): (F, F), pole: OnePole<F>) -> F {
         // The instant attack: an unset envelope (`+inf`) takes its first target here.
         if target < self.envelope.get() {
             self.envelope = OnePoleState::new(target);
@@ -540,6 +582,8 @@ impl<F: Float> Limiter<F> {
             pole.step(&mut self.envelope, target);
         }
         let envelope = self.envelope.get();
+        // A `rest` of 0 leaves a NaN or an infinity here, which `min` passes over.
+        self.least = self.least.min(envelope / rest);
         self.ramp.push(self.window.push(envelope), envelope)
     }
 
@@ -599,7 +643,8 @@ impl<F: Float> Limiter<F> {
                 }
             } else {
                 for g in peaks.iter_mut() {
-                    let target = self.design.curve.gain(*g);
+                    let curve = self.design.curve;
+                    let target = (curve.gain(*g), curve.below());
                     *g = self.gain_frame(target, self.design.release);
                 }
             }
