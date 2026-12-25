@@ -6,6 +6,7 @@ use tutti_dsp_section::{Cascade, DesignError, Section, SvfCoefficients, SvfState
 use tutti_units::{Db, SampleRate, Seconds};
 
 use crate::k_weighting::KWeighting;
+use crate::key::LOUDEST_INPUT;
 use crate::weights::ChannelWeights;
 
 /// The constant of BS.1770's loudness (eq. 2): the K-weighting's gain at 997 Hz (+0.691 dB) taken
@@ -63,7 +64,8 @@ const BINS: usize = 1000;
 ///
 /// The integrated measurement and the loudness range are read from histograms of 1000 bins of
 /// 0.1 LU, so the meter's memory is fixed when it is built whatever the length of the signal, and
-/// nothing is left out of a long one. A frame whose K-weighted value is not finite counts for
+/// nothing is left out of a long one. A finite sample louder than `2^100` (600 dB over full scale)
+/// is read as `2^100`, so no sum of squares overflows. A frame whose K-weighted value is not finite counts for
 /// nothing, and the weighting's state of that channel resets after the call, so a NaN shows in the
 /// reading for at most one call.
 ///
@@ -376,10 +378,21 @@ impl<F: Float> LoudnessMeter<F> {
                 found: input.channels(),
             });
         }
+        // A finite sample is limited to `2^100` where it enters. The K-weighting raises it by
+        // under 2^3, so it is finite in `f32` and its square at most 2^206 in `f64`, where every
+        // sum is taken: times 1.41 a channel, 2^6 channels, the fewer than 2^64 frames of a block
+        // and the fewer than 2^64 blocks a histogram counts, under 2^341 against `f64`'s 2^1024.
+        let loudest = F::from_design(LOUDEST_INPUT);
         for i in 0..input.frames().get() {
             let mut power = 0.0;
             for (c, (state, &weight)) in self.states.iter_mut().zip(&self.weights).enumerate() {
-                let y = Self::weigh(&self.weighting, state, input.plane(c)[i]);
+                let x = input.plane(c)[i];
+                let x = if x.is_finite() {
+                    x.clamp(-loudest, loudest)
+                } else {
+                    x
+                };
+                let y = Self::weigh(&self.weighting, state, x);
                 // A value that is not finite counts for nothing; its channel resets below.
                 if y.is_finite() {
                     let y: f64 = y.into();

@@ -528,3 +528,37 @@ fn the_range_does_not_depend_on_how_the_stream_is_cut() {
     }
     assert_eq!(m.loudness_range(), whole);
 }
+
+/// Finite input, however loud, leaves every reading finite, and the windows read the next signal's
+/// figure. A quarter of an hour near the top of `f64` overflow the integrated sum of squares when the input
+/// is not limited; 4 kHz keeps them short.
+#[test]
+fn a_loud_finite_input_does_not_latch_an_infinity() {
+    let rate = SampleRate::new(4_000.0).unwrap();
+    let mut m = LoudnessMeter::<f64>::new(rate, &weights(&[ChannelWeight::Unity])).unwrap();
+    let loud: Vec<f64> = (0..4_000)
+        .map(|i| 3e152 * (f64::from(i) * 0.7).sin())
+        .collect();
+    for _ in 0..900 {
+        m.process(&Planes::mono(&loud)).unwrap();
+    }
+    let integrated = m.integrated().expect("blocks passed the gate").get();
+    assert!(integrated.is_finite(), "{integrated}");
+    let quiet = vec![0.0; 16_000];
+    m.process(&Planes::mono(&quiet)).unwrap();
+    assert!(m.momentary().unwrap().get() < -70.0);
+}
+
+/// An `f32` sample near the top of its range reads loud, not as silence: its K-weighted value would
+/// overflow unlimited. It reads as `2^100`, about 600 dB over full scale.
+#[test]
+fn a_sample_near_f32_max_reads_loud() {
+    let mut m = meter::<f32>(&[ChannelWeight::Unity]);
+    let loud: Vec<f32> = tone(0.5, 0.0, 1, &[0])
+        .iter()
+        .map(|&x| (x * 3e38) as f32)
+        .collect();
+    m.process(&Planes::mono(&loud)).unwrap();
+    let got = m.momentary().unwrap().get();
+    assert!((590.0..610.0).contains(&got), "{got}");
+}
