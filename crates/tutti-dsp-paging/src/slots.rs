@@ -112,6 +112,17 @@ impl<S: Sample> FrameAccess for Slots<S> {
         let slot = *self.table.get(page)?;
         self.slots.get(slot as usize)?.as_ref()?.get(channel, into)
     }
+
+    /// The rest of the frame's page.
+    #[inline]
+    fn frames_from(&self, channel: usize, frame: usize) -> Option<&[S]> {
+        let (page, into) = self.shape.place(frame);
+        let slot = *self.table.get(page)?;
+        self.slots
+            .get(slot as usize)?
+            .as_ref()?
+            .frames_from(channel, into)
+    }
 }
 
 #[cfg(test)]

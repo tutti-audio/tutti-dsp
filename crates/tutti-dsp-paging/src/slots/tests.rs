@@ -1,3 +1,4 @@
+use alloc::vec::Vec;
 use core::num::NonZeroUsize;
 
 use super::*;
@@ -66,4 +67,41 @@ fn a_page_in_a_second_slot_is_still_found() {
     assert_eq!((stray.slot(), stray.page().is_some()), (1, true));
     assert_eq!(slots.get(0, 5), Some(3));
     assert_eq!(slots.get(0, 20), None);
+}
+
+/// The frames lent from any frame are the rest of its page, each what `get` gives: none for a
+/// page that is not there, a channel there is not, or past a short last page.
+#[test]
+fn lent_frames_are_the_rest_of_the_page() {
+    let shape = PageShape::new(Samples::new(40), ChannelCount::STEREO, page(16)).unwrap();
+    let (_, mut slots) = paging::<i16>(shape, page(2), 0);
+    for (slot, number) in [(0, 0), (1, 2)] {
+        let mut page = Page::new(shape);
+        page.start(number);
+        for channel in 0..2 {
+            for (i, value) in page.plane_mut(channel).unwrap().iter_mut().enumerate() {
+                *value = (1_000 * channel + 16 * number as usize + i) as i16;
+            }
+        }
+        drop(slots.install(Swap {
+            slot,
+            page: Some(page),
+        }));
+    }
+    for channel in 0..3 {
+        for frame in 0..48 {
+            let end = match frame {
+                0..16 => Some(16),
+                32..40 => Some(40),
+                _ => None,
+            };
+            let want: Option<Vec<i16>> = end.filter(|_| channel < 2).map(|end| {
+                (frame..end)
+                    .map(|f| slots.get(channel, f).unwrap())
+                    .collect()
+            });
+            let got = slots.frames_from(channel, frame).map(<[i16]>::to_vec);
+            assert_eq!(got, want, "channel {channel} frame {frame}");
+        }
+    }
 }

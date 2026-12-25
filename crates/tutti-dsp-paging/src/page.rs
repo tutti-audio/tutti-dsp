@@ -170,6 +170,17 @@ impl<S: Sample> Page<S> {
         self.data.get(channel * self.shape.stride() + into).copied()
     }
 
+    /// The frames of `channel` from frame `into` of the page to its end: what
+    /// [`get`](Self::get) gives from there on, or none where it gives none.
+    #[inline]
+    pub(crate) fn frames_from(&self, channel: usize, into: usize) -> Option<&[S]> {
+        if into >= self.len || channel >= self.shape.channels.count() {
+            return None;
+        }
+        let from = channel * self.shape.stride();
+        self.data.get(from + into..from + self.len)
+    }
+
     /// Makes this page number `number`, all of its frames silent.
     pub(crate) fn start(&mut self, number: u32) {
         self.number = number;
