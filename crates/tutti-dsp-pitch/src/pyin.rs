@@ -95,7 +95,7 @@ impl PitchTransitionWidth {
 #[non_exhaustive]
 pub struct PyinConfig {
     /// The sample rate of the frames.
-    pub rate: SampleRate,
+    pub sample_rate: SampleRate,
     /// The lowest pitch tracked, the first bin of the grid. It sets the frame length, twice its
     /// period.
     pub lowest: PositiveHz,
@@ -118,7 +118,7 @@ impl PyinConfig {
     #[must_use]
     pub fn new(rate: SampleRate) -> Self {
         Self {
-            rate,
+            sample_rate: rate,
             lowest: DEFAULT_LOWEST,
             highest: DEFAULT_HIGHEST,
             threshold_mean: ThresholdMean::NEUTRAL,
@@ -243,7 +243,7 @@ impl Pyin {
     /// checks above does not give.
     pub fn new(config: PyinConfig) -> Result<Self, PyinError> {
         let PyinConfig {
-            rate,
+            sample_rate: rate,
             lowest,
             highest,
             threshold_mean,

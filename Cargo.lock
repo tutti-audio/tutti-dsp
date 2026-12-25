@@ -644,7 +644,7 @@ dependencies = [
 [[package]]
 name = "tutti-buffers"
 version = "0.1.0"
-source = "git+https://github.com/tutti-audio/tutti-buffers?rev=e9b152310389d1a50e4f15551899f529997494bc#e9b152310389d1a50e4f15551899f529997494bc"
+source = "git+https://github.com/tutti-audio/tutti-buffers?rev=e91ac530d42c2286be0233c668fae4545e8a8fd7#e91ac530d42c2286be0233c668fae4545e8a8fd7"
 dependencies = [
  "bytemuck",
  "libm",
@@ -1193,7 +1193,7 @@ dependencies = [
 [[package]]
 name = "tutti-spectrum"
 version = "0.1.0"
-source = "git+https://github.com/tutti-audio/tutti-buffers?rev=e9b152310389d1a50e4f15551899f529997494bc#e9b152310389d1a50e4f15551899f529997494bc"
+source = "git+https://github.com/tutti-audio/tutti-buffers?rev=e91ac530d42c2286be0233c668fae4545e8a8fd7#e91ac530d42c2286be0233c668fae4545e8a8fd7"
 dependencies = [
  "libm",
  "num-complex",

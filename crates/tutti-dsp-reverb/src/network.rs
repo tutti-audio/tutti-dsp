@@ -383,7 +383,7 @@ impl Stage {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Network {
     /// The rate the frame counts are in.
-    pub rate: SampleRate,
+    pub sample_rate: SampleRate,
     /// The stages, in series.
     pub stages: Vec<Stage>,
 }
@@ -393,7 +393,7 @@ impl Network {
     #[must_use]
     pub fn new(rate: SampleRate) -> Self {
         Self {
-            rate,
+            sample_rate: rate,
             stages: Vec::new(),
         }
     }
@@ -411,7 +411,7 @@ impl Network {
     #[must_use]
     pub fn rt60(&self) -> [Option<Seconds>; 2] {
         self.fdns()
-            .map(|f| f.rt60(self.rate))
+            .map(|f| f.rt60(self.sample_rate))
             .fold([Some(Seconds::ZERO); 2], |slowest, t| {
                 [0, 1].map(|i| longer(slowest[i], t[i]))
             })
@@ -429,7 +429,7 @@ impl Network {
         let Some(sums) = self
             .stages
             .iter()
-            .map(|s| s.absolute_sum(self.rate))
+            .map(|s| s.absolute_sum(self.sample_rate))
             .collect::<Option<Vec<f64>>>()
         else {
             // A loop that never falls is unbounded; any other the bound cannot resolve is unknown.
@@ -450,7 +450,7 @@ impl Network {
                     .filter(|&(j, _)| j != i)
                     .map(|(_, x)| x)
                     .product();
-                tail.then(s.tail(self.rate, share_of(floor, count * others)))
+                tail.then(s.tail(self.sample_rate, share_of(floor, count * others)))
             })
     }
 

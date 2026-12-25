@@ -34,7 +34,10 @@ fn fdn(matrix: Matrix, low: f64, high: f64) -> Fdn {
 }
 
 fn network(stages: Vec<Stage>) -> Network {
-    Network { rate: RATE, stages }
+    Network {
+        sample_rate: RATE,
+        stages,
+    }
 }
 
 /// A loop whose lines absorb nothing is lossless and never falls; one that absorbs anything does not.

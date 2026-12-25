@@ -91,7 +91,7 @@ fn the_configs_round_trip_and_build_the_same_detector() {
 fn a_config_refuses_a_broken_field_or_a_missing_one() {
     let yin = |rate: &str, lowest: &str, highest: &str, threshold: &str| {
         serde_json::from_str::<YinConfig>(&format!(
-            r#"{{"rate":{rate},"lowest":{lowest},"highest":{highest},"threshold":{threshold}}}"#
+            r#"{{"sample_rate":{rate},"lowest":{lowest},"highest":{highest},"threshold":{threshold}}}"#
         ))
     };
     assert!(yin("44100.0", "50.0", "2000.0", "0.1").is_ok());
@@ -99,11 +99,11 @@ fn a_config_refuses_a_broken_field_or_a_missing_one() {
     assert!(yin("44100.0", "0.0", "2000.0", "0.1").is_err());
     assert!(yin("44100.0", "50.0", "-2000.0", "0.1").is_err());
     assert!(yin("44100.0", "50.0", "2000.0", "0.9").is_err());
-    assert!(serde_json::from_str::<YinConfig>(r#"{"rate":44100.0}"#).is_err());
+    assert!(serde_json::from_str::<YinConfig>(r#"{"sample_rate":44100.0}"#).is_err());
 
     let pyin = |switch: &str, width: &str| {
         serde_json::from_str::<PyinConfig>(&format!(
-            r#"{{"rate":16000.0,"lowest":55.0,"highest":880.0,"threshold_mean":0.1,"switch":{switch},"transition_width":{width}}}"#
+            r#"{{"sample_rate":16000.0,"lowest":55.0,"highest":880.0,"threshold_mean":0.1,"switch":{switch},"transition_width":{width}}}"#
         ))
     };
     assert!(pyin("0.01", "250.0").is_ok());
@@ -114,7 +114,7 @@ fn a_config_refuses_a_broken_field_or_a_missing_one() {
 #[test]
 fn a_saved_band_out_of_order_is_refused_when_the_detector_is_built() {
     // The config has public fields, so it reads back as written; the detector refuses the band.
-    let json = r#"{"rate":44100.0,"lowest":2000.0,"highest":50.0,"threshold":0.1}"#;
+    let json = r#"{"sample_rate":44100.0,"lowest":2000.0,"highest":50.0,"threshold":0.1}"#;
     let config = serde_json::from_str::<YinConfig>(json).unwrap();
     assert!(Yin::new(config).is_err());
 }
