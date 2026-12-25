@@ -1,0 +1,424 @@
+use alloc::boxed::Box;
+use alloc::vec;
+use alloc::vec::Vec;
+use core::marker::PhantomData;
+use core::ops::Range;
+
+use tutti_buffers::Sample;
+use tutti_units::Samples;
+
+use crate::page::NONE;
+use crate::{Page, PageShape, Swap};
+
+/// What the planner knows of a slot.
+#[derive(Clone, Copy, Debug)]
+struct Slot {
+    /// The page the slot has once every swap sent for it is installed.
+    page: u32,
+    /// Whether a swap for it has no answer yet.
+    unanswered: bool,
+    /// Whether that page was sent with fewer frames than it has.
+    short: bool,
+}
+
+/// A span that did not fit: there were no slots left of its share for the page of `frame`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("no slot is left for the page of frame {frame:?}")]
+pub struct Refused {
+    /// The first frame, in the order given, that was left out.
+    pub frame: Samples,
+}
+
+/// Says which page to load into which slot, and which slot to empty, so that the wanted spans of
+/// a sample come to be in its [`Slots`](crate::Slots).
+///
+/// Each time what is wanted may have changed, a caller takes a [`Plan`] from
+/// [`plan`](Self::plan), tells it the wanted spans, and takes [`Step`]s from it. Every answer to a
+/// swap goes to [`answered`](Self::answered).
+///
+/// - A slot has at most one unanswered swap, so at most [`slots`](Self::slots) swaps are on their
+///   way, and as many answers.
+/// - A wanted page is loaded into an empty slot, or else replaces one that is not wanted.
+/// - Slots are emptied when every wanted page has been sent. With nothing wanted, all of them
+///   are.
+/// - A sample of no more pages than there are slots is loaded whole as soon as any of it is
+///   wanted.
+///
+/// The caller has the pages: a page for each slot and one more is enough to go on, since a page
+/// comes back with the answer that takes it out of its slot. More let more swaps be on their way at
+/// once.
+///
+/// Telling a plan a span takes time in the span's pages, up to the slots, and a step takes time
+/// in the slots. Nothing allocates after [`paging`](crate::paging).
+#[derive(Debug)]
+pub struct Planner<S> {
+    shape: PageShape,
+    slots: Box<[Slot]>,
+    /// The slot each page is in once every swap sent is installed.
+    at: Box<[u32]>,
+    /// The wanted pages in priority order, at most one for each slot.
+    wanted: Vec<u32>,
+    /// Whether each page is in `wanted`.
+    marked: Box<[bool]>,
+    ahead: Share,
+    pinned: Share,
+    format: PhantomData<fn() -> S>,
+}
+
+/// How many of the slots one kind of want has taken.
+#[derive(Clone, Copy, Debug)]
+struct Share {
+    most: usize,
+    taken: usize,
+}
+
+impl<S: Sample> Planner<S> {
+    pub(crate) fn new(shape: PageShape, ahead: usize, pinned: usize) -> Self {
+        let pages = shape.pages() as usize;
+        let slots = ahead.saturating_add(pinned).min(pages);
+        // A sample that fits whole has no shares to keep apart.
+        let whole = slots == pages;
+        let share = |most: usize| Share {
+            most: if whole { pages } else { most },
+            taken: 0,
+        };
+        let empty = Slot {
+            page: NONE,
+            unanswered: false,
+            short: false,
+        };
+        Self {
+            shape,
+            slots: vec![empty; slots].into_boxed_slice(),
+            at: vec![NONE; pages].into_boxed_slice(),
+            wanted: Vec::with_capacity(slots),
+            marked: vec![false; pages].into_boxed_slice(),
+            ahead: share(ahead),
+            pinned: share(pinned),
+            format: PhantomData,
+        }
+    }
+
+    /// The number of slots.
+    #[must_use]
+    pub fn slots(&self) -> usize {
+        self.slots.len()
+    }
+
+    /// The swaps sent that have no answer yet.
+    #[must_use]
+    pub fn unanswered(&self) -> usize {
+        self.slots.iter().filter(|slot| slot.unanswered).count()
+    }
+
+    /// Starts over with nothing wanted.
+    pub fn plan(&mut self) -> Plan<'_, S> {
+        for &page in &self.wanted {
+            self.marked[page as usize] = false;
+        }
+        self.wanted.clear();
+        self.ahead.taken = 0;
+        self.pinned.taken = 0;
+        Plan { planner: self }
+    }
+
+    /// Takes the answer to a swap, and returns the page the slot had, which is the caller's again.
+    ///
+    /// # Errors
+    ///
+    /// The swap itself, when its slot has no unanswered swap: it is not an answer to one of this
+    /// planner's.
+    pub fn answered(&mut self, answer: Swap<S>) -> Result<Option<Box<Page<S>>>, Swap<S>> {
+        match self.slots.get_mut(answer.slot as usize) {
+            Some(slot) if slot.unanswered => {
+                slot.unanswered = false;
+                Ok(answer.page)
+            }
+            _ => Err(answer),
+        }
+    }
+
+    /// Adds the pages of `spans` to the wanted ones, out of `share`, and says the first frame left
+    /// out.
+    fn want(&mut self, spans: &[Range<Samples>], pinned: bool) -> Result<(), Refused> {
+        let mut share = if pinned { self.pinned } else { self.ahead };
+        let mut left = Ok(());
+        'spans: for span in spans {
+            let (start, end) = (
+                span.start.get(),
+                span.end.get().min(self.shape.frames().get()),
+            );
+            if start >= end {
+                continue;
+            }
+            for page in self.shape.place(start).0..=self.shape.place(end - 1).0 {
+                if self.marked[page] {
+                    continue;
+                }
+                if share.taken >= share.most || self.wanted.len() >= self.slots.len() {
+                    let first = self.shape.span(page as u32).start.max(start);
+                    left = Err(Refused {
+                        frame: Samples::new(first),
+                    });
+                    break 'spans;
+                }
+                share.taken += 1;
+                self.marked[page] = true;
+                self.wanted.push(page as u32);
+            }
+        }
+        if pinned {
+            self.pinned = share;
+        } else {
+            self.ahead = share;
+        }
+        left
+    }
+
+    /// Adds every page of a sample that fits its slots, after the ones asked for.
+    fn want_whole(&mut self) {
+        let pages = self.at.len();
+        if self.wanted.is_empty() || pages > self.slots.len() {
+            return;
+        }
+        for page in 0..pages {
+            if !self.marked[page] {
+                self.marked[page] = true;
+                self.wanted.push(page as u32);
+            }
+        }
+    }
+
+    fn step(&mut self) -> Step<'_, S> {
+        self.want_whole();
+        let marked = &self.marked;
+        let unwanted = |slot: &Slot| slot.page == NONE || !marked[slot.page as usize];
+        // An empty slot first, then one whose page is not wanted.
+        let free = self
+            .slots
+            .iter()
+            .position(|slot| !slot.unanswered && slot.page == NONE)
+            .or_else(|| {
+                self.slots
+                    .iter()
+                    .position(|slot| !slot.unanswered && unwanted(slot))
+            });
+        let mut waiting = false;
+        let mut load = None;
+        for &page in &self.wanted {
+            let at = self.at[page as usize];
+            let into = match self.slots.get(at as usize) {
+                // Loaded, or on its way.
+                Some(slot) if !slot.short => continue,
+                // Sent short: it is loaded again where it is, so a page is in one slot.
+                Some(slot) => (!slot.unanswered).then_some(at as usize),
+                None => free,
+            };
+            match into {
+                Some(slot) => {
+                    load = Some((slot as u32, page));
+                    break;
+                }
+                None => waiting = true,
+            }
+        }
+        if let Some((slot, page)) = load {
+            return Step::Load(Loading {
+                planner: self,
+                slot,
+                page,
+            });
+        }
+        if waiting {
+            return Step::Waiting;
+        }
+        let empty = self
+            .slots
+            .iter()
+            .position(|slot| !slot.unanswered && slot.page != NONE && unwanted(slot));
+        match empty {
+            Some(slot) => Step::Empty(Emptying {
+                planner: self,
+                slot: slot as u32,
+            }),
+            None => Step::Sent,
+        }
+    }
+
+    /// Records a swap for `slot` that leaves it with `page`.
+    fn send(&mut self, slot: u32, page: u32, short: bool) {
+        let place = &mut self.slots[slot as usize];
+        if let Some(at) = self
+            .at
+            .get_mut(place.page as usize)
+            .filter(|at| **at == slot)
+        {
+            *at = NONE;
+        }
+        if let Some(at) = self.at.get_mut(page as usize) {
+            *at = slot;
+        }
+        *place = Slot {
+            page,
+            unanswered: true,
+            short,
+        };
+    }
+}
+
+/// What is wanted of a sample, from [`Planner::plan`].
+///
+/// The spans are of the sample's stored frames, such as
+/// [`TouchedSpans`](tutti_dsp_sample::TouchedSpans) gives; what lies past its end is left out.
+/// They are given in priority order: the first span's pages are loaded first.
+#[derive(Debug)]
+pub struct Plan<'p, S> {
+    planner: &'p mut Planner<S>,
+}
+
+impl<S: Sample> Plan<'_, S> {
+    /// Wants the frames about to sound, in the order they are needed. They take the slots kept
+    /// for them.
+    ///
+    /// # Errors
+    ///
+    /// [`Refused`] when the slots run out. The pages before the refused one stay wanted.
+    pub fn ahead(&mut self, spans: &[Range<Samples>]) -> Result<(), Refused> {
+        self.planner.want(spans, false)
+    }
+
+    /// Wants a target's frames to stay loaded, all of them or none, out of the pinned slots. A
+    /// page already wanted costs nothing.
+    ///
+    /// # Errors
+    ///
+    /// [`Refused`] when they do not all fit. None of the target's pages is wanted by it then, and
+    /// a target given later may still fit.
+    pub fn target(&mut self, spans: &[Range<Samples>]) -> Result<(), Refused> {
+        let planner = &mut *self.planner;
+        let (wanted, taken) = (planner.wanted.len(), planner.pinned.taken);
+        let left = planner.want(spans, true);
+        if left.is_err() {
+            for &page in &planner.wanted[wanted..] {
+                planner.marked[page as usize] = false;
+            }
+            planner.wanted.truncate(wanted);
+            planner.pinned.taken = taken;
+        }
+        left
+    }
+
+    /// The next thing to do towards having the wanted pages loaded.
+    pub fn step(&mut self) -> Step<'_, S> {
+        self.planner.step()
+    }
+}
+
+/// What [`Plan::step`] asks for.
+#[derive(Debug)]
+pub enum Step<'p, S> {
+    /// Read a page of the sample and send it. Dropping this changes nothing.
+    Load(Loading<'p, S>),
+    /// Send a swap that empties a slot, whose page comes back with the answer. Dropping this
+    /// changes nothing.
+    Empty(Emptying<'p, S>),
+    /// A wanted page has no slot until a swap is answered.
+    Waiting,
+    /// Every wanted page has been sent. Swaps may still be [unanswered](Planner::unanswered).
+    Sent,
+}
+
+/// A page to load, and the slot it goes to.
+#[derive(Debug)]
+pub struct Loading<'p, S> {
+    planner: &'p mut Planner<S>,
+    slot: u32,
+    page: u32,
+}
+
+impl<'p, S: Sample> Loading<'p, S> {
+    /// The frames of the sample to read.
+    #[must_use]
+    pub fn frames(&self) -> Range<Samples> {
+        let span = self.planner.shape.span(self.page);
+        Samples::new(span.start)..Samples::new(span.end)
+    }
+
+    /// Takes `page` to fill with those frames, which are silent until written.
+    ///
+    /// # Errors
+    ///
+    /// The page itself, when it is of another [`PageShape`].
+    pub fn fill(self, mut page: Box<Page<S>>) -> Result<Filling<'p, S>, Box<Page<S>>> {
+        if page.shape() != self.planner.shape {
+            return Err(page);
+        }
+        page.start(self.page);
+        Ok(Filling {
+            planner: self.planner,
+            slot: self.slot,
+            page,
+        })
+    }
+}
+
+/// A page being written. It is [sent](Self::send) or [cancelled](Self::cancel).
+#[derive(Debug)]
+#[must_use = "a page that is neither sent nor cancelled is freed, and nothing is loaded"]
+pub struct Filling<'p, S> {
+    planner: &'p mut Planner<S>,
+    slot: u32,
+    page: Box<Page<S>>,
+}
+
+impl<S: Sample> Filling<'_, S> {
+    /// The frames of one channel, to write, or `None` past the sample's channels.
+    pub fn plane_mut(&mut self, channel: usize) -> Option<&mut [S]> {
+        self.page.plane_mut(channel)
+    }
+
+    /// Keeps only the first `frames` frames, for a source that failed part of the way through. The
+    /// rest are absent, and the planner loads the page again when it is next wanted.
+    pub fn truncate(&mut self, frames: Samples) {
+        self.page.truncate(frames.get());
+    }
+
+    /// The swap that installs the page. The slot is unanswered from here.
+    #[must_use = "the swap carries the page to the slots"]
+    pub fn send(self) -> Swap<S> {
+        let short = self.page.len() < self.planner.shape.span(self.page.number()).len();
+        self.planner.send(self.slot, self.page.number(), short);
+        Swap {
+            slot: self.slot,
+            page: Some(self.page),
+        }
+    }
+
+    /// Gives the page up unsent.
+    #[must_use]
+    pub fn cancel(self) -> Box<Page<S>> {
+        self.page
+    }
+}
+
+/// A slot whose page is not wanted.
+#[derive(Debug)]
+pub struct Emptying<'p, S> {
+    planner: &'p mut Planner<S>,
+    slot: u32,
+}
+
+impl<S: Sample> Emptying<'_, S> {
+    /// The swap that empties the slot. The slot is unanswered from here.
+    #[must_use = "the swap empties the slot"]
+    pub fn send(self) -> Swap<S> {
+        self.planner.send(self.slot, NONE, false);
+        Swap {
+            slot: self.slot,
+            page: None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

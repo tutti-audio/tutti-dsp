@@ -45,6 +45,7 @@ tutti-dsp-noise = { path = "crates/tutti-dsp-noise", version = "0.1.0" }
 tutti-dsp-nonlinear = { path = "crates/tutti-dsp-nonlinear", version = "0.1.0" }
 tutti-dsp-oscillator = { path = "crates/tutti-dsp-oscillator", version = "0.1.0" }
 tutti-dsp-recursive-design = { path = "crates/tutti-dsp-recursive-design", version = "0.1.0" }
+tutti-dsp-sample = { path = "crates/tutti-dsp-sample", version = "0.1.0" }
 tutti-dsp-section = { path = "crates/tutti-dsp-section", version = "0.1.0" }
 tutti-dsp-spatial = { path = "crates/tutti-dsp-spatial", version = "0.1.0" }
 tutti-dsp-stft = { path = "crates/tutti-dsp-stft", version = "0.1.0" }

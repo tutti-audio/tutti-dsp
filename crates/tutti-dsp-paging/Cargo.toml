@@ -1,0 +1,29 @@
+[package]
+name = "tutti-dsp-paging"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+description = "Pages of a long sample in a fixed number of slots, and the planner that says which to load"
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+keywords = ["audio", "dsp", "sampler", "streaming", "no_std"]
+categories = ["multimedia::audio", "no-std"]
+exclude.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# `FrameAccess`, the trait a reader reads a sample that lacks frames through.
+tutti-dsp-sample.workspace = true
+# `Samples`, the unit of a span of frames.
+tutti-units.workspace = true
+# `ChannelCount` and `Sample`: the width of a page and the format of its values.
+tutti-buffers.workspace = true
+# The `Error` derive of the crate's errors, with core's `Error`.
+thiserror.workspace = true
+
+[dev-dependencies]
+# The allocation gate of the calls made while playing: the test binary installs `AllocDisabler`.
+assert_no_alloc.workspace = true
