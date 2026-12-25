@@ -90,6 +90,10 @@ pub struct CombFilter<F> {
     store: OnePoleState<F>,
     /// Whether the loop is frozen: gain one, no damping.
     frozen: bool,
+    /// The largest input a frozen loop has taken, and the largest value it has written, since it was
+    /// last silent; 0 for none.
+    frozen_input: f64,
+    frozen_peak: f64,
 }
 
 impl<F: Real> CombFilter<F> {
@@ -104,6 +108,8 @@ impl<F: Real> CombFilter<F> {
             damping: OnePole::INSTANT,
             store: OnePoleState::ZERO,
             frozen: false,
+            frozen_input: 0.0,
+            frozen_peak: 0.0,
         }
     }
 
@@ -118,6 +124,9 @@ impl<F: Real> CombFilter<F> {
     /// ([`CombForm::clamp`]). The line and its contents are kept.
     pub fn retarget(&mut self, gain: Bipolar) {
         let ringing = !self.is_at_rest();
+        if !ringing {
+            self.forget_frozen();
+        }
         self.core.retarget(self.form.clamp(gain).get(), ringing);
     }
 
@@ -185,6 +194,12 @@ impl<F: Real> CombFilter<F> {
     pub fn reset(&mut self) {
         self.core.reset();
         self.store = OnePoleState::ZERO;
+        self.forget_frozen();
+    }
+
+    fn forget_frozen(&mut self) {
+        self.frozen_input = 0.0;
+        self.frozen_peak = 0.0;
     }
 
     /// Whether the loop holds only finite frames; a feedforward comb has no loop, so it always
@@ -274,7 +289,12 @@ impl<F: Real> CombFilter<F> {
                     (gain, self.damping)
                 };
                 let loop_out = damping.step(&mut self.store, old);
-                self.core.push(x + gain * loop_out);
+                let written = x + gain * loop_out;
+                if self.frozen {
+                    self.frozen_input = self.frozen_input.max(f64::abs(x.into()));
+                    self.frozen_peak = self.frozen_peak.max(f64::abs(written.into()));
+                }
+                self.core.push(written);
                 old
             }
         }
@@ -295,6 +315,7 @@ impl<F: Real> CombFilter<F> {
     pub fn process(&mut self, block: &mut [F]) {
         if self.is_at_rest() {
             self.core.forget();
+            self.forget_frozen();
         }
         for x in &mut *block {
             *x = self.tick(*x);
@@ -311,7 +332,10 @@ impl<F: Real> CombFilter<F> {
     /// What the loop holds was fed round at the coefficients it has had, so a feedback comb's figure
     /// is at the greatest of them since it was last [at rest](Self::is_at_rest) or reset: a lower one
     /// shortens it once the loop has fallen silent. Input fed to a
-    /// [frozen](Self::set_frozen) comb is added to a loop that loses nothing, and is not counted.
+    /// [frozen](Self::set_frozen) comb is added to a loop that loses nothing and piles up there, so
+    /// until the loop is at rest or reset the floor is counted from the largest value the frozen loop
+    /// wrote, over the peak of the input it took. A freeze fed silence only turns what the loop
+    /// holds, and leaves the figure as it was.
     ///
     /// A feedforward comb rings for its delay, at any floor: its response ends there. A feedback comb rings for its first echo and the
     /// trips to the floor at the coefficient it is aimed at. An input of one sign adds every echo (a
@@ -333,11 +357,20 @@ impl<F: Real> CombFilter<F> {
             CombForm::Feedback => {
                 let gain = f64::abs(self.core.gain.into());
                 // At rest, nothing is left of a higher coefficient.
-                let earlier = if self.is_at_rest() {
-                    0.0
+                let (earlier, piled) = if self.is_at_rest() {
+                    (0.0, 1.0)
+                } else if self.frozen_input > 0.0 {
+                    // How far what a frozen loop piled up is past the input that made it.
+                    let piled = f64::max(1.0, self.frozen_peak / self.frozen_input);
+                    (self.core.earlier(), piled)
                 } else {
-                    self.core.earlier()
+                    (self.core.earlier(), 1.0)
                 };
+                if !piled.is_finite() {
+                    return Tail::Unknown;
+                }
+                // The floor is that much further under what the loop holds.
+                let floor = Db::new(floor.get() - 20.0 * <f64 as Real>::log10(piled));
                 self.tail_at_gain(gain.max(earlier), floor)
             }
         }

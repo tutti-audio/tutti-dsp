@@ -745,3 +745,38 @@ fn the_tail_counts_what_an_earlier_higher_coefficient_left_in_the_loop() {
         assert_eq!(comb.tail(TAIL_FLOOR), fresh.tail(TAIL_FLOOR));
     }
 }
+
+/// Input added to a frozen loop piles up there, so the figure after the thaw counts the floor from
+/// how far the loop is past that input, until the loop is silent.
+#[test]
+fn the_tail_counts_what_a_frozen_loop_piled_up() {
+    let floor = TAIL_FLOOR.to_amplitude().get();
+    let fresh = CombFilter::<f64>::new(CombForm::Feedback, non_zero(100), bipolar(0.5));
+    let mut comb = fresh.clone();
+    comb.set_frozen(true);
+    for _ in 0..100_000 {
+        comb.tick(1.0);
+    }
+    comb.set_frozen(false);
+    let tail = comb.tail(TAIL_FLOOR).samples().unwrap().get();
+    let mut last = 0;
+    for n in 0..4 * tail {
+        if comb.tick(0.0).abs() > floor {
+            last = n + 1;
+        }
+    }
+    assert!(last <= tail, "{last} against {tail}");
+    // Silent again, the figure is the coefficient's.
+    comb.process(&mut vec![0.0; 1_000_000]);
+    let mut again = comb.clone();
+    again.process(&mut [1.0; 8]);
+    assert_eq!(again.tail(TAIL_FLOOR), fresh.tail(TAIL_FLOOR));
+    comb.retarget(bipolar(0.5));
+    comb.tick(1.0);
+    assert_eq!(comb.tail(TAIL_FLOOR), fresh.tail(TAIL_FLOOR));
+    // A freeze fed silence only turns what the loop holds.
+    comb.set_frozen(true);
+    comb.process(&mut [0.0; 1_000]);
+    comb.set_frozen(false);
+    assert_eq!(comb.tail(TAIL_FLOOR), fresh.tail(TAIL_FLOOR));
+}
