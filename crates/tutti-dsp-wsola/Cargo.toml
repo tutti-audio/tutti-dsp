@@ -47,3 +47,11 @@ tutti-dsp-fixtures.workspace = true
 tutti-test-support.workspace = true
 # The allocation gate of the per-block paths: the test binary installs `AllocDisabler`.
 assert_no_alloc.workspace = true
+# The flush-to-zero the benches run under, as the renderer does.
+flush-denormals.workspace = true
+# The bench of one grain.
+criterion.workspace = true
+
+[[bench]]
+name = "wsola"
+harness = false

@@ -1180,6 +1180,8 @@ name = "tutti-dsp-wsola"
 version = "0.1.0"
 dependencies = [
  "assert_no_alloc",
+ "criterion",
+ "flush-denormals",
  "serde",
  "serde_json",
  "thiserror",

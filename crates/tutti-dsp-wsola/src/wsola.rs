@@ -130,6 +130,59 @@ impl<'de> serde::Deserialize<'de> for WsolaLayout {
 /// The input ring holds this many grains of history and lookahead beyond the search's own width.
 const RING_GRAINS: usize = 4;
 
+/// The candidates a search scores side by side.
+const LANES: usize = 32;
+
+/// The score of each candidate `region[j..j + template.len()]` into `scores[j]`, for `N` candidates
+/// summed together: the dot product with the template over the root of the candidate's energy, 0
+/// for a silent candidate or one that holds a NaN, negative infinity for one that holds an
+/// infinity or overflows.
+///
+/// Each candidate's sums run in the order they would alone, so they are the same to the bit for any
+/// `N`, and no candidate's sum waits on another's.
+fn together<const N: usize>(template: &[f64], region: &[f64], scores: &mut [f64; N]) {
+    let (mut dot, mut energy) = ([0.0; N], [0.0; N]);
+    let frames = &region[..template.len() + N - 1];
+    for (&t, x) in template.iter().zip(frames.array_windows::<N>()) {
+        for k in 0..N {
+            dot[k] += t * x[k];
+            energy[k] += x[k] * x[k];
+        }
+    }
+    for (k, score) in scores.iter_mut().enumerate() {
+        let value = if energy[k] > 0.0 {
+            dot[k] / <f64 as Real>::sqrt(energy[k])
+        } else {
+            0.0
+        };
+        *score = if value.is_finite() {
+            value
+        } else {
+            f64::NEG_INFINITY
+        };
+    }
+}
+
+/// Every candidate of `region` scored into `scores`, [`LANES`] together; the last group overlaps
+/// the one before where the count is no multiple of it.
+fn correlate(template: &[f64], region: &[f64], scores: &mut [f64]) {
+    match scores.len().checked_sub(LANES) {
+        Some(last) => {
+            for first in (0..scores.len()).step_by(LANES) {
+                let at = first.min(last);
+                if let Some(group) = scores[at..].first_chunk_mut::<LANES>() {
+                    together(template, &region[at..], group);
+                }
+            }
+        }
+        None => {
+            for (at, score) in scores.iter_mut().enumerate() {
+                together(template, &region[at..], core::array::from_mut(score));
+            }
+        }
+    }
+}
+
 /// A streaming time-stretcher by waveform-similarity overlap-add (WSOLA) over `width` channels in
 /// the float `F`.
 ///
@@ -201,8 +254,10 @@ pub struct Wsola<F: Float> {
     mean: Box<[f64]>,
     /// The grain's weights.
     window: Box<[F]>,
-    /// The template of a search.
+    /// The template of a search, the frames its candidates read and their scores.
     template: Box<[f64]>,
+    region: Box<[f64]>,
+    scores: Box<[f64]>,
     /// The overlap-add of every channel, `grain` frames each, and the finished frames of the last
     /// grain, `hop` frames each, with how many of them are read.
     overlap: Box<[F]>,
@@ -240,6 +295,8 @@ impl<F: Float> Wsola<F> {
             mean: (0..ring).map(|_| 0.0).collect(),
             window,
             template: (0..grain).map(|_| 0.0).collect(),
+            region: (0..grain + 2 * tolerance).map(|_| 0.0).collect(),
+            scores: (0..2 * tolerance + 1).map(|_| 0.0).collect(),
             overlap: (0..channels * grain).map(|_| F::ZERO).collect(),
             ready: (0..channels * (grain / 2)).map(|_| F::ZERO).collect(),
             ready_at: grain / 2,
@@ -341,29 +398,18 @@ impl<F: Float> Wsola<F> {
         for n in 0..self.grain {
             self.template[n] = self.mean_at(start + n as i64);
         }
-        let score = |this: &Self, d: i64| -> f64 {
-            let from = nominal + d;
-            let (mut dot, mut energy) = (0.0, 0.0);
-            for (n, &t) in this.template.iter().enumerate() {
-                let x = this.mean_at(from + n as i64);
-                dot += t * x;
-                energy += x * x;
-            }
-            let value = if energy > 0.0 {
-                dot / <f64 as Real>::sqrt(energy)
-            } else {
-                0.0
-            };
-            if value.is_finite() {
-                value
-            } else {
-                f64::NEG_INFINITY
-            }
-        };
-        let (mut best_d, mut best) = (0, score(self, 0));
+        // Every frame any candidate reads, laid out in a row: candidate `j` is the `grain` frames
+        // from `j`, the offset `j - tolerance`.
+        let first = nominal - self.tolerance as i64;
+        for i in 0..self.region.len() {
+            self.region[i] = self.mean_at(first + i as i64);
+        }
+        correlate(&self.template, &self.region, &mut self.scores);
+        let score = |d: i64| self.scores[(self.tolerance as i64 + d) as usize];
+        let (mut best_d, mut best) = (0, score(0));
         for k in 1..=self.tolerance as i64 {
             for d in [k, -k] {
-                let s = score(self, d);
+                let s = score(d);
                 if s > best {
                     (best_d, best) = (d, s);
                 }

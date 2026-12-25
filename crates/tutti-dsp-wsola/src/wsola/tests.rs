@@ -365,3 +365,42 @@ fn a_stretch_that_jumps_across_its_range_never_stalls() {
     }
     assert!(total > 60_000 && at > 20_000, "{total} {at}");
 }
+
+/// A template cut from the region is found where it was cut, with the score of an exact match, the
+/// root of the template's energy, for candidate counts under, at and past a group of `LANES`.
+#[test]
+fn a_planted_template_scores_the_root_of_its_energy_where_it_was_cut() {
+    let template = noise(48, 11);
+    let energy: f64 = template.iter().map(|v| v * v).sum();
+    for candidates in [1, LANES - 1, LANES, 2 * LANES + 5] {
+        let mut scores = vec![0.0; candidates];
+        for at in 0..candidates {
+            let mut region = vec![0.0; template.len() + candidates - 1];
+            region[at..at + template.len()].copy_from_slice(&template);
+            correlate(&template, &region, &mut scores);
+            let found = scores[at];
+            assert!((found - energy.sqrt()).abs() <= 1e-12, "{at}: {found}");
+            assert!(scores.iter().all(|&v| v <= found), "{at}: {scores:?}");
+        }
+    }
+}
+
+/// A silent candidate scores 0, one that holds a NaN scores as silence does, and one that holds an
+/// infinity scores negative infinity.
+#[test]
+fn a_candidate_that_is_silent_or_not_finite_has_its_score() {
+    let template = [1.0, -1.0];
+    for candidates in [3, LANES + 3] {
+        for (poison, score) in [(f64::NAN, 0.0), (f64::INFINITY, f64::NEG_INFINITY)] {
+            let at = candidates - 2;
+            let mut region = vec![0.0; template.len() + candidates - 1];
+            region[at] = poison;
+            let mut scores = vec![1.0; candidates];
+            correlate(&template, &region, &mut scores);
+            for (j, &v) in scores.iter().enumerate() {
+                let want = if j == at || j + 1 == at { score } else { 0.0 };
+                assert_eq!(v, want, "{poison} of {candidates}: candidate {j}");
+            }
+        }
+    }
+}
