@@ -192,6 +192,9 @@ impl<F: Float> Shape<F> for FoldIn<F> {
 /// reaches the output at its own frame and the frame after it reads its segment from 0. Everything
 /// is allocated in [`new`](Self::new).
 ///
+/// The circuit is one of volts, made for audio signals at the drives they are played at: in `f32`
+/// a drive times a sample past about `1e16` V can overflow the series, and the frame is then NaN.
+///
 /// # Antialiasing
 ///
 /// The first-order antiderivative of `f` is also closed in `omega` (their equation 46): with
