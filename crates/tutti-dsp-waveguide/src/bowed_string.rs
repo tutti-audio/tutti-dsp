@@ -263,8 +263,25 @@ enum Bow {
 /// for its `N` steps of the loop, and the bridge's `N` frames come down to one through the
 /// half-bands of [`tutti_dsp_fir::Oversampling`], which delay the output by
 /// [`latency`](Self::latency) frames. [`tuning`](Self::tuning) and
-/// [`bow_position`](Self::bow_position) count frames of the loop, at `N fs`. The cost of a frame grows somewhat faster than `N`; keeping the
-/// largest excitation for the [tail](Self::tail) is some 5 % of a frame at the sample rate.
+/// [`bow_position`](Self::bow_position) count frames of the loop, at `N fs`.
+///
+/// # Cost
+///
+/// A frame costs more than in proportion to `N`, and more for a faster loss and a lower note: each
+/// end's kernel sums its frames one by one, as many as the loss's spread over that note's period
+/// asks. Nanoseconds a frame at 48 kHz in `f32`, bowed with the default force, on one core of a
+/// desktop x86-64 (100 ns a frame is 0.5 % of the core):
+///
+/// | Note, range     | `N` | [`CELLO`](BowedLoss::CELLO) | [`VIOLIN`](BowedLoss::VIOLIN) | Fastest loss |
+/// |-----------------|-----|-------|--------|--------------|
+/// | G3, to 1 kHz    | 1   | 14    | 15     | 20           |
+/// | A4, to 3.5 kHz  | 4   | 130   | 160    | 200          |
+/// | A4, to 5 kHz    | 8   | 260   | 380    | 620          |
+/// | 20 Hz, to 1 kHz | 1   | 18    | 26     | 39           |
+/// | 20 Hz, to 3.5 kHz | 4 | 190   | 330    | 520          |
+/// | 20 Hz, to 5 kHz | 8   | 580   | 1030   | 1840         |
+///
+/// The last row is the widest kernels there are at this rate.
 ///
 /// A NaN or an infinity in the bow velocity enters the rails and is carried round the string until
 /// [`process`](Self::process) resets it after the block that wrote it; a caller of

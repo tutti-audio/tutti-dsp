@@ -179,16 +179,11 @@ pub struct WaveguideString<F> {
     /// The bridge side of a struck string's tuning, which tunes each side of the strike on its
     /// own; `None` for every other.
     struck: Option<Struck<F>>,
-    /// The stage of a bowed string's fraction of a frame, which takes the all-pass's place; `None`
-    /// for a plucked one.
-    interpolator: Option<Interpolator<F>>,
+    /// What only a bowed string has; `None` for every other.
+    bowing: Option<Bowing<F>>,
     rail: usize,
     /// The rail's length as a read position, the argument of the loop tap.
     tap: ReadPosition,
-    /// The `D` of a bowed string's loss, seconds; 0 for every other string.
-    bow_loss: f64,
-    /// The kernels of that loss, at the nut and at the bridge.
-    smear: [Kernel<F>; 2],
     /// The excitation and the pickup, in whole frames from the nut.
     excite_at: usize,
     pick_at: usize,
@@ -227,7 +222,7 @@ impl<F: Real> WaveguideString<F> {
     /// The string of a bow: the fraction of a frame of its tuning is a linear interpolator
     /// ([`BowedTuning`]) and not an all-pass.
     pub(crate) fn bowed(lowest: LowestPitch, rate: SampleRate) -> Self {
-        Self::with(lowest, rate, Some(Interpolator::SILENT))
+        Self::with(lowest, rate, Some(Bowing::SILENT))
     }
 
     /// The string of a [`StruckString`](crate::StruckString): its excitation position is where
@@ -256,12 +251,12 @@ impl<F: Real> WaveguideString<F> {
         string
     }
 
-    fn with(lowest: LowestPitch, rate: SampleRate, interpolator: Option<Interpolator<F>>) -> Self {
+    fn with(lowest: LowestPitch, rate: SampleRate, bowing: Option<Bowing<F>>) -> Self {
         let longest = period(Hz::ZERO, lowest, rate, Self::RAILS);
         let tuning = StringTuning::design(longest, ENDS_DELAY, Self::RAILS, 0.0);
         // The interpolator's rails are up to a frame longer than the all-pass's, and a bowed
         // string's kernels read past the end of a rail.
-        let (rail, past) = match interpolator {
+        let (rail, past) = match bowing {
             None => (tuning.whole().get() / Self::RAILS, 0),
             Some(_) => {
                 let rail = BowedTuning::design(longest, 0.0).whole().get() / Self::RAILS;
@@ -286,11 +281,9 @@ impl<F: Real> WaveguideString<F> {
             loss: LossDesign::Average(DecayStretch::AVERAGE),
             tuning,
             struck: None,
-            interpolator,
+            bowing,
             rail,
             tap: ReadPosition::from_samples(Samples::new(rail)),
-            bow_loss: 0.0,
-            smear: [Kernel::IDENTITY; 2],
             excite_at: 1,
             pick_at: 1,
             period: longest,
@@ -322,7 +315,9 @@ impl<F: Real> WaveguideString<F> {
 
     /// Sets the `D` of a bowed string's loss, in seconds, for the next retarget.
     pub(crate) fn set_bow_loss(&mut self, d: f64) {
-        self.bow_loss = d;
+        if let Some(bowing) = &mut self.bowing {
+            bowing.loss = d;
+        }
     }
 
     /// Returns the round trip's gain `rho` at the controls last taken, the fraction one round trip
@@ -382,11 +377,7 @@ impl<F: Real> WaveguideString<F> {
         self.period = period;
         let design = self.design(controls, rho, period);
         let rho = design.rho;
-        if let Some(interpolator) = &mut self.interpolator {
-            let tuning = BowedTuning::design(period, 0.0);
-            interpolator.weight = F::from_design(tuning.weight().get());
-            interpolator.frames = usize::from(tuning.carries_a_frame());
-        } else if let Some(tuning) = design.tuning {
+        if let Some(tuning) = design.tuning {
             self.tuning = tuning;
             self.allpass.retarget(tuning.coefficient());
         }
@@ -424,11 +415,8 @@ impl<F: Real> WaveguideString<F> {
             .split
             .map_or_else(|| frames_at(controls.excitation), |split| split.excite_at);
         self.pick_at = frames_at(controls.pickup);
-        if self.interpolator.is_some() {
-            // A kernel of variance `2 D / f0` seconds squared a period, shared by length.
-            let variance = 2.0 * self.bow_loss * self.rate.get() * period;
-            let share = |side: usize| Kernel::new(variance * side as f64 / rail as f64, side);
-            self.smear = [share(self.excite_at), share(rail - self.excite_at)];
+        if let Some(bowing) = &mut self.bowing {
+            bowing.design(period, self.rate, self.excite_at, rail);
         }
         self.rho = rho;
         let bound = Self::bound_of(rho, &design);
@@ -464,7 +452,7 @@ impl<F: Real> WaveguideString<F> {
         loss: LossDesign,
         rho: PerTripDecay,
     ) -> Design {
-        if self.interpolator.is_some() {
+        if self.bowing.is_some() {
             let t = BowedTuning::design(period, 0.0);
             let fraction = Fraction::Linear {
                 weight: t.weight().get(),
@@ -620,9 +608,9 @@ impl<F: Real> WaveguideString<F> {
                 .as_ref()
                 .is_none_or(|s| s.allpass.is_at_rest() && s.dispersion.is_at_rest())
             && self
-                .interpolator
+                .bowing
                 .as_ref()
-                .is_none_or(Interpolator::is_at_rest)
+                .is_none_or(|b| b.interpolator.is_at_rest())
     }
 
     /// Silences the waves. The tuning, the decay and the positions are kept.
@@ -643,16 +631,16 @@ impl<F: Real> WaveguideString<F> {
             struck.allpass.reset();
             struck.dispersion.reset();
         }
-        if let Some(interpolator) = &mut self.interpolator {
-            interpolator.reset();
+        if let Some(bowing) = &mut self.bowing {
+            bowing.interpolator.reset();
         }
     }
 
     /// Runs one frame through the tuning stage.
     #[inline]
     fn fraction(&mut self, x: F) -> F {
-        match &mut self.interpolator {
-            Some(interpolator) => interpolator.tick(x),
+        match &mut self.bowing {
+            Some(bowing) => bowing.interpolator.tick(x),
             None => self.allpass.tick(self.dispersion.tick(x)),
         }
     }
@@ -726,11 +714,7 @@ impl<F: Real> WaveguideString<F> {
             self.step_glide(period);
         }
         // Each wave reaches the end of its rail `M` frames after it entered.
-        let wave = if self.interpolator.is_some() {
-            self.smear[1].read(&self.right, self.rail - 1)
-        } else {
-            self.right.loop_tap(self.tap, InterpolationMode::Nearest)
-        };
+        let wave = self.arriving(&self.right, BRIDGE, self.tap, 0);
         self.bridge_gain * self.bridge_loss.tick(&mut self.bridge_state, wave)
     }
 
@@ -754,11 +738,7 @@ impl<F: Real> WaveguideString<F> {
             Some(struck) => struck.allpass.tick(struck.dispersion.tick(reflected)),
             None => reflected,
         };
-        let wave = if self.interpolator.is_some() {
-            self.smear[0].read(&self.left, self.rail - 1)
-        } else {
-            self.left.loop_tap(self.tap, InterpolationMode::Nearest)
-        };
+        let wave = self.arriving(&self.left, NUT, self.tap, 0);
         let at_nut = self.nut_loss.tick(&mut self.nut_state, wave);
         let into_right = self.fraction(-(self.nut_gain * at_nut));
         self.right.push(into_right);
@@ -805,20 +785,29 @@ impl<F: Real> WaveguideString<F> {
             self.bridge_state = FirstOrderState::default();
             self.nut_state = FirstOrderState::default();
             self.reset_fraction();
-            let nearest = InterpolationMode::Nearest;
             for back in (1..=PRIME).rev() {
                 let at = ReadPosition::from_samples(Samples::new(self.rail + back));
-                let _ = self
-                    .bridge_loss
-                    .tick(&mut self.bridge_state, self.right.loop_tap(at, nearest));
-                let wave = if self.interpolator.is_some() {
-                    self.smear[0].read(&self.left, self.rail - 1 + back)
-                } else {
-                    self.left.loop_tap(at, nearest)
-                };
+                // The bridge's end filter runs on the wave as it lies on the rail: a bowed
+                // string's is the identity and has no memory to prime.
+                let _ = self.bridge_loss.tick(
+                    &mut self.bridge_state,
+                    self.right.loop_tap(at, InterpolationMode::Nearest),
+                );
+                let wave = self.arriving(&self.left, NUT, at, back);
                 let at_nut = self.nut_loss.tick(&mut self.nut_state, wave);
                 let _ = self.fraction(-(self.nut_gain * at_nut));
             }
+        }
+    }
+
+    /// The wave that reaches the end `end` of `line`, `back` frames before the newest to reach
+    /// it, `at` the read position of a loop `back` frames longer than the rail: a bowed string
+    /// takes it through that end's kernel.
+    #[inline]
+    fn arriving(&self, line: &DelayLine<F>, end: usize, at: ReadPosition, back: usize) -> F {
+        match &self.bowing {
+            Some(bowing) => bowing.kernels[end].read(line, self.rail - 1 + back),
+            None => line.loop_tap(at, InterpolationMode::Nearest),
         }
     }
 
@@ -947,7 +936,6 @@ impl<F: Real> WaveguideString<F> {
     /// The largest wave on a bowed string's lines, in what its next frames read, and in its
     /// tuning stage; NaN where a wave is one.
     pub(crate) fn largest_wave(&self) -> f64 {
-        let reach = self.smear[0].reach().max(self.smear[1].reach());
         let mut largest = 0.0_f64;
         let mut count = |wave: F| {
             let wave: f64 = wave.into();
@@ -955,13 +943,13 @@ impl<F: Real> WaveguideString<F> {
                 largest = wave.abs();
             }
         };
-        for at in 0..=self.rail + reach {
+        for at in 0..=self.rail + self.reach() {
             count(self.right.read_whole(Samples::new(at)));
             count(self.left.read_whole(Samples::new(at)));
         }
-        if let Some(interpolator) = &self.interpolator {
-            count(interpolator.past(0));
-            count(interpolator.past(1));
+        if let Some(bowing) = &self.bowing {
+            count(bowing.interpolator.past(0));
+            count(bowing.interpolator.past(1));
         }
         largest
     }
@@ -969,8 +957,14 @@ impl<F: Real> WaveguideString<F> {
     /// The frames of the rails' length, the bow's from the nut, and the kernels' reach, the
     /// larger of the two.
     pub(crate) fn lengths(&self) -> (usize, usize, usize) {
-        let reach = self.smear[0].reach().max(self.smear[1].reach());
-        (self.rail, self.excite_at, reach)
+        (self.rail, self.excite_at, self.reach())
+    }
+
+    /// The frames a bowed string's kernels read past an end, the larger of the two.
+    fn reach(&self) -> usize {
+        self.bowing
+            .as_ref()
+            .map_or(0, |b| b.kernels[NUT].reach().max(b.kernels[BRIDGE].reach()))
     }
 
     /// The word the line of the tuning all-pass of coefficient `g` holds, as its section.
@@ -1148,6 +1142,41 @@ struct Split {
     nut_sections: usize,
     /// The coefficient of the bridge side's all-pass as a number.
     bridge_allpass: f64,
+}
+
+/// The places of the two ends in [`Bowing::kernels`].
+const NUT: usize = 0;
+const BRIDGE: usize = 1;
+
+/// What only a bowed string has.
+#[derive(Clone, Copy, Debug)]
+struct Bowing<F> {
+    /// The stage of its fraction of a frame, which takes the all-pass's place.
+    interpolator: Interpolator<F>,
+    /// The `D` of its loss, seconds.
+    loss: f64,
+    /// The kernels of that loss, at the nut and at the bridge.
+    kernels: [Kernel<F>; 2],
+}
+
+impl<F: Real> Bowing<F> {
+    const SILENT: Self = Self {
+        interpolator: Interpolator::SILENT,
+        loss: 0.0,
+        kernels: [Kernel::IDENTITY; 2],
+    };
+
+    /// Sets the interpolator and the kernels for a loop of `period` frames at `rate`, bowed
+    /// `bow` frames from the nut of rails of `rail`.
+    fn design(&mut self, period: f64, rate: SampleRate, bow: usize, rail: usize) {
+        let tuning = BowedTuning::design(period, 0.0);
+        self.interpolator.weight = F::from_design(tuning.weight().get());
+        self.interpolator.frames = usize::from(tuning.carries_a_frame());
+        // A kernel of variance `2 D / f0` seconds squared a period, shared by length.
+        let variance = 2.0 * self.loss * rate.get() * period;
+        let share = |side: usize| Kernel::new(variance * side as f64 / rail as f64, side);
+        self.kernels = [share(bow), share(rail - bow)];
+    }
 }
 
 /// A loop's split: its loss, its dispersion all-pass and its tuning.
