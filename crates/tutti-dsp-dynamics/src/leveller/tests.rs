@@ -7,7 +7,8 @@ use tutti_units::Hz;
 use super::*;
 use crate::k_weighting::KWeighting;
 use crate::testing::{
-    CUTS, amplitude, exact_floor, followed, gain_within, linear, octaves, render, silence_frames,
+    CUTS, Rested, amplitude, assert_resumes_as_rested, exact_floor, followed, gain_within, linear,
+    octaves, render, silence_frames,
 };
 use crate::weights::ChannelWeight;
 
@@ -812,6 +813,24 @@ fn reset_keeps_the_frames_the_hops_fall_on() {
             run(&mut reset, &after),
             run(&mut moved, &after),
             "{sound} {skipped}"
+        );
+    }
+}
+
+#[test]
+fn a_signal_resumed_after_the_tail_is_within_the_floor_of_one_that_rested() {
+    // A -10 LKFS programme is cut, and a -40 LKFS one lifted.
+    for (what, loudness) in [("a cut", -10.0), ("a lift", -40.0)] {
+        let c = controls(-23.0, 0.3, 0.5);
+        let programme = tone(6.0, loudness);
+        assert_resumes_as_rested(
+            what,
+            leveller::<f64>(&c),
+            leveller::<f64>(&c),
+            [&programme, &programme[..48_000], &programme[..48_000]],
+            (Db::new(-100.0), Rested::Longer(480_000)),
+            Leveller::tail,
+            |l, input, _| run(l, input),
         );
     }
 }

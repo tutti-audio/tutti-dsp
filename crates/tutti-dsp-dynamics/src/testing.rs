@@ -5,7 +5,7 @@ use core::ops::Range;
 
 use tutti_buffers::{Block, ChannelCount, Float};
 use tutti_dsp_interpolation::{Modulation, Offset};
-use tutti_units::Db;
+use tutti_units::{Db, Tail};
 
 /// `frames` as offsets that are added to a control.
 pub(crate) fn linear<F>(frames: &[F]) -> Modulation<'_, F> {
@@ -98,9 +98,9 @@ pub(crate) fn exact_floor<F: Float>() -> Db {
 }
 
 /// The frames of a `tail` to count on: 0 for a tail that is none, never or not known.
-pub(crate) fn silence_frames(tail: tutti_units::Tail) -> usize {
+pub(crate) fn silence_frames(tail: Tail) -> usize {
     match tail {
-        tutti_units::Tail::Finite(frames) => frames.get(),
+        Tail::Finite(frames) => frames.get(),
         _ => 0,
     }
 }
@@ -122,4 +122,67 @@ pub(crate) fn gain_within(floor: Db, lift: f64) -> f64 {
 pub(crate) fn followed(floor: Db, travel: f64, lift: f64) -> Db {
     let over = 20.0 * (travel * core::f64::consts::LN_10 / 20.0).log10() + lift;
     Db::new(floor.get() - over.max(0.0))
+}
+
+/// What the runner a [`assert_resumes_as_rested`] compares with has heard.
+pub(crate) enum Rested {
+    /// Silence alone: the runner as it starts.
+    Unheard,
+    /// The same `before`, then silence for this many frames more: for a runner that holds what it
+    /// reached on silence, and so does not come back to where it started. A multiple of every grid
+    /// the runner designs on.
+    Longer(usize),
+}
+
+/// A runner that plays `before`, is then silent for the tail it states to `floor`, and hears `after`
+/// answers it as one that `rested` does: their outputs differ by at most `floor`
+/// of the peak of `before`.
+///
+/// `play(runner, input, key)` runs the frames through a runner and returns its output; a runner
+/// with no key input ignores `key`. `before` is its own key, and `after` is heard with `key`. A
+/// tail that is not known yet is asked again after 64 frames of silence, as a node asks. The one
+/// that rested is given as many frames in all as the other (and `Rested::Longer`'s more), so that
+/// what either does on a grid of frames falls on the same ones.
+pub(crate) fn assert_resumes_as_rested<P>(
+    what: &str,
+    mut moved: P,
+    mut rested: P,
+    [before, after, key]: [&[f64]; 3],
+    (floor, heard): (Db, Rested),
+    tail: impl Fn(&P, Db) -> Tail,
+    mut play: impl FnMut(&mut P, &[f64], &[f64]) -> Vec<f64>,
+) {
+    let peak = |x: &[f64]| x.iter().fold(0.0f64, |most, v| most.max(v.abs()));
+    play(&mut moved, before, before);
+    let mut silent = 0;
+    let stated = loop {
+        match tail(&moved, floor) {
+            Tail::Unknown => {
+                assert!(silent < 1 << 22, "{what}: no tail after {silent} frames");
+                play(&mut moved, &[0.0; 64], &[0.0; 64]);
+                silent += 64;
+            }
+            stated => break stated.samples().expect("a finite tail").get(),
+        }
+    };
+    let zeros = vec![0.0; stated];
+    play(&mut moved, &zeros, &zeros);
+    let frames = match heard {
+        Rested::Unheard => before.len() + silent + stated,
+        Rested::Longer(more) => {
+            play(&mut rested, before, before);
+            silent + stated + more
+        }
+    };
+    let zeros = vec![0.0; frames];
+    play(&mut rested, &zeros, &zeros);
+    let moved = play(&mut moved, after, key);
+    let rested = play(&mut rested, after, key);
+    assert!(peak(&rested) > 0.0, "{what}: nothing came out to compare");
+    let worst = moved
+        .iter()
+        .zip(&rested)
+        .fold(0.0f64, |most, (a, b)| most.max((a - b).abs()));
+    let bound = floor.to_amplitude().get() * peak(before);
+    assert!(worst <= bound, "{what}: {worst:e} over {bound:e}");
 }

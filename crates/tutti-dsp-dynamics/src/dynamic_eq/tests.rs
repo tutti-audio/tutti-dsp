@@ -5,7 +5,8 @@ use tutti_dsp_section::SvfState;
 
 use super::*;
 use crate::testing::{
-    CUTS, amplitude, decibels, exact_floor, linear, octaves, render, silence_frames,
+    CUTS, Rested, amplitude, assert_resumes_as_rested, decibels, exact_floor, linear, octaves,
+    render, silence_frames,
 };
 
 /// A call on the band's own signal whose offsets are all zero.
@@ -1499,31 +1500,23 @@ fn reset_keeps_the_frames_the_designs_fall_on() {
 /// of it: a cut of 57 dB, counted past the floor of its distance.
 #[test]
 fn a_tone_resumed_after_the_tail_is_within_the_floor_of_one_that_rested() {
-    let floor = Db::new(-100.0);
     let c = DynamicEqControls {
         ratio: CompressionRatio::new(20.0),
         range: Db::new(60.0),
         times: Ballistics::new(Seconds::new(0.001), Seconds::new(0.2)).unwrap(),
         ..controls(DynamicMode::Downward, -60.0, 4.0)
     };
-    let (mut moved, mut rested) = (eq::<f64>(&c), eq::<f64>(&c));
     let tone = sine(48_000, Hz::new(1_000.0), RATE);
-    run(&mut moved, &tone);
-    let tail = moved
-        .tail_at(&c, floor)
-        .samples()
-        .expect("a finite tail")
-        .get();
-    run(&mut moved, &vec![0.0; tail]);
-    // As many frames, so that both design their bells on the same ones.
-    run(&mut rested, &vec![0.0; tone.len() + tail]);
-    let worst = run(&mut moved, &tone[..64])
-        .iter()
-        .zip(run(&mut rested, &tone[..64]))
-        .map(|(a, b)| (a - b).abs())
-        .fold(0.0, f64::max);
-    let bound = floor.to_amplitude().get();
-    assert!(worst <= bound, "{worst:e} over {bound:e}");
+    assert_resumes_as_rested(
+        "a band",
+        eq::<f64>(&c),
+        eq::<f64>(&c),
+        [&tone, &tone[..64], &tone[..64]],
+        (Db::new(-100.0), Rested::Unheard),
+        // The figure from the start of the silence: `tail` is not known until the bell is still.
+        |e, floor| e.tail_at(&c, floor),
+        |e, input, _| run(e, input),
+    );
 }
 
 /// A band whose range drops from 40 dB to 1 dB keeps the states the loud boost built, which ring

@@ -6,7 +6,8 @@ use tutti_units::{CompressionRatio, Hz, Q};
 
 use super::*;
 use crate::testing::{
-    CUTS, amplitude, decibels, exact_floor, flush_frames, linear, octaves, render, silence_frames,
+    CUTS, Rested, amplitude, assert_resumes_as_rested, decibels, exact_floor, flush_frames, linear,
+    octaves, render, silence_frames,
 };
 
 const RATE: SampleRate = SampleRate::HZ_48000;
@@ -1089,4 +1090,35 @@ fn the_range_says_it_is_ramping_until_it_lands() {
     g.retarget(&hard(-30.0, -40.0)).unwrap();
     g.jump_to_target();
     assert!(!g.is_range_ramping());
+}
+
+#[test]
+fn a_signal_resumed_after_the_tail_is_within_the_floor_of_one_that_rested() {
+    let floor = Db::new(-100.0);
+    let base = GateControls {
+        times: times(0.01, 0.02),
+        hold: Seconds::new(0.01),
+        ..hard(-30.0, -60.0)
+    };
+    let expander = GateControls {
+        ratio: Some(CompressionRatio::new(2.0).unwrap()),
+        ..base
+    };
+    let loud = vec![1.0; 4_800];
+    for (what, c) in [("a gate", base), ("an expander", expander)] {
+        // Heard with a silent key: the gain left in the gate shows on the signal.
+        assert_resumes_as_rested(
+            what,
+            gate::<f64>(&c),
+            gate::<f64>(&c),
+            [&loud, &loud, &vec![0.0; loud.len()]],
+            (floor, Rested::Unheard),
+            Gate::tail,
+            |g, input, key| {
+                render(ChannelCount::MONO, input, usize::MAX, |range, block| {
+                    still(g, Planes::mono(&key[range]), block).unwrap();
+                })
+            },
+        );
+    }
 }

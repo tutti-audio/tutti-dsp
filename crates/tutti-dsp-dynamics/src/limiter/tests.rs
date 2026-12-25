@@ -4,7 +4,9 @@ use tutti_dsp_lti::TAIL_FLOOR;
 use tutti_test_support::range_contract::{RangeContract, check_range_contract};
 
 use super::*;
-use crate::testing::{CUTS, amplitude, decibels, linear, octaves, render, true_peak};
+use crate::testing::{
+    CUTS, Rested, amplitude, assert_resumes_as_rested, decibels, linear, octaves, render, true_peak,
+};
 
 const RATE: SampleRate = SampleRate::HZ_48000;
 
@@ -744,4 +746,22 @@ fn the_tail_is_unknown_after_a_call_that_was_driven() {
         l.reset();
         assert_eq!(l.tail(TAIL_FLOOR), figure);
     }
+}
+
+#[test]
+fn a_signal_resumed_after_the_tail_is_within_the_floor_of_one_that_rested() {
+    let c = controls(-12.0, -1.0, 0.05);
+    let programme = loud(9_600);
+    // What comes back is under the threshold: a gain left turned down shows on it, where a loud
+    // signal would turn it down again at once.
+    let quiet: Vec<f64> = programme.iter().map(|v| 0.01 * v).collect();
+    assert_resumes_as_rested(
+        "a limiter",
+        limiter::<f64>(ChannelCount::MONO, &c),
+        limiter::<f64>(ChannelCount::MONO, &c),
+        [&programme, &quiet, &quiet],
+        (Db::new(-100.0), Rested::Unheard),
+        Limiter::tail,
+        |l, input, _| run(l, ChannelCount::MONO, input),
+    );
 }

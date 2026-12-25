@@ -5,7 +5,7 @@ use tutti_dsp_lti::TAIL_FLOOR;
 use tutti_dsp_section::SvfState;
 
 use super::*;
-use crate::testing::{CUTS, linear, octaves, render};
+use crate::testing::{CUTS, Rested, assert_resumes_as_rested, linear, octaves, render};
 
 const RATE: SampleRate = SampleRate::HZ_48000;
 
@@ -1055,4 +1055,30 @@ fn a_filter_made_milder_counts_what_it_was_ringing() {
         .fold(0.0, |most: f64, y| most.max(y.abs()));
     let bound = floor.to_amplitude().get();
     assert!(past <= bound, "{past:e} over {bound:e}");
+}
+
+#[test]
+fn a_signal_resumed_after_the_tail_is_within_the_floor_of_one_that_rested() {
+    let tone = sine(24_000, Hz::new(1_000.0), RATE);
+    for response in [
+        FilterResponse::LowPass,
+        FilterResponse::BandPass,
+        FilterResponse::HighPass,
+    ] {
+        for depth in [36.0, -36.0] {
+            let c = EnvelopeFilterControls {
+                q: Q::new(8.0).unwrap(),
+                ..controls(depth, 0.001, 0.02)
+            };
+            assert_resumes_as_rested(
+                &format!("{response:?} at a depth of {depth}"),
+                wah::<f64>(response, &c),
+                wah::<f64>(response, &c),
+                [&tone, &tone, &tone],
+                (Db::new(-100.0), Rested::Unheard),
+                EnvelopeFilter::tail,
+                |w, input, _| render(ChannelCount::MONO, input, usize::MAX, |_, b| run(w, b)),
+            );
+        }
+    }
 }

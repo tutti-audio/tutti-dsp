@@ -8,7 +8,9 @@ use tutti_units::{Ballistics, CompressionRatio, Hz, SampleRate, Seconds};
 use super::*;
 use crate::Follower;
 use crate::KeyFilter;
-use crate::testing::{CUTS, amplitude, decibels, followed, linear, octaves, render};
+use crate::testing::{
+    CUTS, Rested, amplitude, assert_resumes_as_rested, decibels, followed, linear, octaves, render,
+};
 
 const RATE: SampleRate = SampleRate::HZ_48000;
 const RAMP: Samples = Samples::new(240);
@@ -1311,4 +1313,36 @@ fn the_tail_covers_a_band_with_a_filtered_key() {
             );
         }
     }
+}
+
+#[test]
+fn a_signal_resumed_after_the_tail_is_within_the_floor_of_one_that_rested() {
+    // Deep cuts in two bands, one with its key filtered, and a makeup on the third.
+    let mut c = MultibandControls::new(design(&[200.0, 2_000.0]));
+    for b in &mut c.bands[..3] {
+        *b = band(-60.0, 20.0);
+        b.compressor.times = Ballistics::new(Seconds::new(0.001), Seconds::new(0.01)).unwrap();
+    }
+    c.bands[1].compressor.key_filter = KeyFilter::high_pass(Hz::new(100.0));
+    c.bands[2].compressor.makeup = Db::new(12.0);
+    let made = || {
+        let mut m = multiband::<f64>(ChannelCount::MONO, &[200.0, 2_000.0]);
+        m.retarget(&c).unwrap();
+        m.jump_to_target();
+        m
+    };
+    let programme = noise(9_600, 11);
+    assert_resumes_as_rested(
+        "three bands",
+        made(),
+        made(),
+        [&programme, &programme, &programme],
+        (Db::new(-100.0), Rested::Unheard),
+        Multiband::tail,
+        |m, input, _| {
+            render(ChannelCount::MONO, input, usize::MAX, |_, b| {
+                still(m, b).unwrap();
+            })
+        },
+    );
 }

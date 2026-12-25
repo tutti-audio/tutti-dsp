@@ -7,8 +7,8 @@ use tutti_units::{CompressionRatio, Hz, Q};
 use super::*;
 use crate::curve::{CompressorCurve, UpwardCompressorCurve, UpwardExpanderCurve};
 use crate::testing::{
-    CUTS, amplitude, decibels, exact_floor, flush_frames, followed, linear, octaves, render,
-    silence_frames,
+    CUTS, Rested, amplitude, assert_resumes_as_rested, decibels, exact_floor, flush_frames,
+    followed, linear, octaves, render, silence_frames,
 };
 
 const RATE: SampleRate = SampleRate::HZ_48000;
@@ -894,33 +894,25 @@ fn the_tail_is_the_release_for_a_cut_and_the_slower_time_for_a_lift() {
 /// is over the floor of the output.
 #[test]
 fn a_signal_resumed_after_the_tail_is_within_the_floor_of_one_that_rested() {
-    fn worst<C: GainCurve>(
-        mut run_on: Dynamics<f64, C>,
-        mut rested: Dynamics<f64, C>,
-        loud: f64,
-        floor: Db,
-    ) -> f64 {
-        let tail = run_on.tail(floor).samples().expect("a finite tail").get();
-        gain_after_silence(&mut run_on, loud, 4_800, tail);
-        gain_after_silence(&mut rested, 0.0, 0, 48_000);
-        let resume = |c: &mut Dynamics<f64, C>| {
-            render(ChannelCount::MONO, &[1.0; 64], usize::MAX, |_, block| {
-                still(c, Planes::mono(&[0.0; 64]), block).unwrap();
-            })
-        };
-        resume(&mut run_on)
-            .iter()
-            .zip(resume(&mut rested))
-            .map(|(a, b)| (a - b).abs())
-            .fold(0.0, f64::max)
-    }
-
-    let floor = Db::new(-100.0);
-    let bound = floor.to_amplitude().get();
+    let loud = vec![1.0; 4_800];
+    // Heard with a silent key: the gain left in the runner shows on the signal.
+    let check = |what: &str, at_rest: Dynamics<f64, _>| {
+        assert_resumes_as_rested(
+            what,
+            at_rest.clone(),
+            at_rest,
+            [&loud, &[1.0; 64], &[0.0; 64]],
+            (Db::new(-100.0), Rested::Unheard),
+            Dynamics::tail,
+            |c, input, key| {
+                render(ChannelCount::MONO, input, usize::MAX, |range, block| {
+                    still(c, Planes::mono(&key[range]), block).unwrap();
+                })
+            },
+        );
+    };
     let deep = controls(-60.0, 20.0, 0.0, 0.01);
-    let at_rest = compressor::<f64>(ChannelCount::MONO, &deep);
-    let cut = worst(at_rest.clone(), at_rest, 1.0, floor);
-    assert!(cut <= bound, "cut: {cut:e} over {bound:e}");
+    check("a cut", compressor::<f64>(ChannelCount::MONO, &deep));
 
     let upward =
         UpwardCompressorCurve::new(Db::new(-24.0), None, Db::new(0.0), Db::new(24.0)).unwrap();
@@ -932,8 +924,22 @@ fn a_signal_resumed_after_the_tail_is_within_the_floor_of_one_that_rested() {
     })
     .unwrap();
     lift.jump_to_target();
-    let lifted = worst(lift.clone(), lift, 1.0, floor);
-    assert!(lifted <= bound, "lift: {lifted:e} over {bound:e}");
+    let check = |what: &str, at_rest: Dynamics<f64, _>| {
+        assert_resumes_as_rested(
+            what,
+            at_rest.clone(),
+            at_rest,
+            [&loud, &[1.0; 64], &[0.0; 64]],
+            (Db::new(-100.0), Rested::Unheard),
+            Dynamics::tail,
+            |c, input, key| {
+                render(ChannelCount::MONO, input, usize::MAX, |range, block| {
+                    still(c, Planes::mono(&key[range]), block).unwrap();
+                })
+            },
+        );
+    };
+    check("a lift", lift);
 }
 
 /// The makeup ramp counts while it moves, and nothing once it has arrived.
