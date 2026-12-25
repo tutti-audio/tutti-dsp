@@ -593,7 +593,7 @@ impl<F: Real> Svf<F> {
 
     /// `H(e^jw)` at `frequency`, read from the trapezoidal form: with `t = tan(w / 2) / g` the
     /// frequency in units of the prototype's corner, `H = m0 + (m2 + j m1 t) / (1 - t^2 + j k t)`.
-    /// Well conditioned at a low cutoff, where the direct form's coefficients are not.
+    /// Well conditioned at a low cutoff, where an `f32` direct form's coefficients are not.
     #[must_use]
     pub fn response(&self, frequency: Hz, rate: SampleRate) -> Complex64 {
         let [g, k, m0, m1, m2]: [f64; 5] = [
@@ -629,7 +629,7 @@ impl<F: Real> From<Svf<F>> for SvfCoefficients<F> {
     }
 }
 
-impl<F: Real> From<Svf<F>> for SecondOrder<F> {
+impl<F: Real> From<Svf<F>> for SecondOrder {
     /// The same transfer function as direct-form coefficients, what a transposed direct form II
     /// realizes.
     ///
@@ -650,11 +650,11 @@ impl<F: Real> From<Svf<F>> for SecondOrder<F> {
         let d1 = 2.0 * g * g - 2.0;
         let d2 = 1.0 - g * k + g * g;
         Self {
-            b0: F::from_design((m0 * d0 + m1 * g + m2 * g * g) / d0),
-            b1: F::from_design((m0 * d1 + 2.0 * m2 * g * g) / d0),
-            b2: F::from_design((m0 * d2 - m1 * g + m2 * g * g) / d0),
-            a1: F::from_design(d1 / d0),
-            a2: F::from_design(d2 / d0),
+            b0: (m0 * d0 + m1 * g + m2 * g * g) / d0,
+            b1: (m0 * d1 + 2.0 * m2 * g * g) / d0,
+            b2: (m0 * d2 - m1 * g + m2 * g * g) / d0,
+            a1: d1 / d0,
+            a2: d2 / d0,
         }
     }
 }

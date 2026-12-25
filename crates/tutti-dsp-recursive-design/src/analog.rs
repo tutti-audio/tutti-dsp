@@ -40,7 +40,7 @@ impl Prototype {
         Stage::new(self.direct(filter_type, g), self.parts(filter_type, g))
     }
 
-    fn direct(&self, filter_type: FilterType, g: f64) -> SecondOrder<f64> {
+    fn direct(&self, filter_type: FilterType, g: f64) -> SecondOrder {
         let low = filter_type == FilterType::LowPass;
         let map = |p: Complex64| {
             let s = if low {

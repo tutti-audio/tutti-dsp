@@ -93,7 +93,7 @@ fn check_single<S: Section<Sample = f64>>(name: &str, section: &S) {
     }
 }
 
-fn second_orders(fc: f64, raw: f64) -> Vec<(&'static str, SecondOrder<f64>)> {
+fn second_orders(fc: f64, raw: f64) -> Vec<(&'static str, SecondOrder)> {
     let (f, q) = (Hz::new(fc), q(raw));
     let gain = Db::new(12.0);
     vec![
@@ -183,7 +183,7 @@ fn the_tail_of_a_state_variable_section_covers_the_worst_input_within_one_and_a_
 fn the_tail_of_a_resonator_and_a_first_order_section_covers_the_worst_input() {
     for fc in CUTOFFS {
         for radius in [0.5, 0.9, 0.99, 0.9999] {
-            let section = SecondOrder::<f64>::resonator(Hz::new(fc), radius, RATE).unwrap();
+            let section = SecondOrder::resonator(Hz::new(fc), radius, RATE).unwrap();
             check_single(
                 &std::format!("resonator {fc} Hz, radius {radius}"),
                 &section,
@@ -218,8 +218,7 @@ fn the_tail_of_a_resonator_and_a_first_order_section_covers_the_worst_input() {
 #[test]
 fn the_radius_alone_falls_short_of_the_worst_input_and_the_cover_test_sees_it() {
     let section =
-        SecondOrder::<f64>::lowpass(Hz::new(100.0), q(core::f64::consts::FRAC_1_SQRT_2), RATE)
-            .unwrap();
+        SecondOrder::lowpass(Hz::new(100.0), q(core::f64::consts::FRAC_1_SQRT_2), RATE).unwrap();
     let floor = Db::new(-60.0);
     let alone = (<f64 as Real>::ln(floor.to_amplitude().get())
         / <f64 as Real>::ln(section.radius()))
@@ -246,7 +245,7 @@ fn the_radius_alone_falls_short_of_the_worst_input_and_the_cover_test_sees_it() 
 #[test]
 fn a_bound_without_one_residue_falls_short_of_the_worst_input() {
     // A pair of real poles of near moduli and residues of one sign: a Q of 0.4 lowpass.
-    let section = SecondOrder::<f64>::lowpass(Hz::new(300.0), q(0.3), RATE).unwrap();
+    let section = SecondOrder::lowpass(Hz::new(300.0), q(0.3), RATE).unwrap();
     let floor = Db::new(-120.0);
     let [p1, p2] = section.poles();
     let (rho1, rho2) = (p1.re.abs(), p2.re.abs());
@@ -464,7 +463,7 @@ fn the_tail_of_a_cascade_covers_the_worst_input() {
 /// Sections in parallel: the tails take a share of the floor and cover the worst input.
 #[test]
 fn the_tail_of_a_parallel_covers_the_worst_input() {
-    let mut modes = Parallel::<SecondOrder<f64>, 8>::new();
+    let mut modes = Parallel::<SecondOrder, 8>::new();
     for (k, radius) in [0.99, 0.999, 0.9995, 0.9, 0.5].into_iter().enumerate() {
         let f = Hz::new(150.0 * (k + 1) as f64);
         modes
@@ -475,8 +474,8 @@ fn the_tail_of_a_parallel_covers_the_worst_input() {
         check("parallel of resonators", &modes, floor).unwrap();
     }
     // One section is its own tail, and the share is the floor over the count.
-    let mut one = Parallel::<SecondOrder<f64>, 2>::new();
-    let section = SecondOrder::<f64>::lowpass(Hz::new(500.0), q(2.0), RATE).unwrap();
+    let mut one = Parallel::<SecondOrder, 2>::new();
+    let section = SecondOrder::lowpass(Hz::new(500.0), q(2.0), RATE).unwrap();
     one.push(section).unwrap();
     assert_eq!(one.tail(Db::new(-60.0)), section.tail(Db::new(-60.0)));
     let mut two = one;
@@ -484,7 +483,7 @@ fn the_tail_of_a_parallel_covers_the_worst_input() {
     let share = Db::new(-60.0 - 20.0 * 2f64.log10());
     assert_eq!(two.tail(Db::new(-60.0)), section.tail(share));
     assert_eq!(
-        Parallel::<SecondOrder<f64>, 2>::new().tail(Db::new(-60.0)),
+        Parallel::<SecondOrder, 2>::new().tail(Db::new(-60.0)),
         Tail::None
     );
 }
@@ -494,8 +493,8 @@ fn the_tail_of_a_parallel_covers_the_worst_input() {
 #[test]
 fn a_series_of_one_is_its_section_and_an_unstable_section_is_unbounded() {
     let floor = Db::new(-60.0);
-    let section = SecondOrder::<f64>::lowpass(Hz::new(500.0), q(2.0), RATE).unwrap();
-    let mut series = Series::<SecondOrder<f64>>::with_capacity(4);
+    let section = SecondOrder::lowpass(Hz::new(500.0), q(2.0), RATE).unwrap();
+    let mut series = Series::<SecondOrder>::with_capacity(4);
     assert_eq!(series.tail(floor), Tail::None);
     series.push(section).unwrap();
     assert_eq!(series.tail(floor), section.tail(floor));
@@ -513,7 +512,7 @@ fn a_series_of_one_is_its_section_and_an_unstable_section_is_unbounded() {
 }
 
 /// The numerator and the poles of two second-order sections in cascade.
-fn product_of_two(a: &SecondOrder<f64>, b: &SecondOrder<f64>) -> ([f64; 5], Vec<Complex64>) {
+fn product_of_two(a: &SecondOrder, b: &SecondOrder) -> ([f64; 5], Vec<Complex64>) {
     let multiply = |x: [f64; 3], y: [f64; 3]| {
         let mut out = [0.0; 5];
         for (i, xi) in x.iter().enumerate() {
@@ -536,26 +535,26 @@ fn the_figure_of_four_poles_covers_the_worst_input() {
     let pairs = [
         // Distinct radii and angles: the residues are well conditioned.
         (
-            SecondOrder::<f64>::lowpass(Hz::new(300.0), q(6.0), RATE).unwrap(),
-            SecondOrder::<f64>::peaking(Hz::new(2_000.0), q(3.0), Db::new(9.0), RATE).unwrap(),
+            SecondOrder::lowpass(Hz::new(300.0), q(6.0), RATE).unwrap(),
+            SecondOrder::peaking(Hz::new(2_000.0), q(3.0), Db::new(9.0), RATE).unwrap(),
             1.5,
         ),
         // The same section twice: every pole is repeated, and no residue form exists.
         (
-            SecondOrder::<f64>::lowpass(Hz::new(500.0), q(2.0), RATE).unwrap(),
-            SecondOrder::<f64>::lowpass(Hz::new(500.0), q(2.0), RATE).unwrap(),
+            SecondOrder::lowpass(Hz::new(500.0), q(2.0), RATE).unwrap(),
+            SecondOrder::lowpass(Hz::new(500.0), q(2.0), RATE).unwrap(),
             2.5,
         ),
         (
-            SecondOrder::<f64>::highpass(Hz::new(50.0), q(0.7), RATE).unwrap(),
-            SecondOrder::<f64>::bandpass(Hz::new(4_000.0), q(20.0), RATE).unwrap(),
+            SecondOrder::highpass(Hz::new(50.0), q(0.7), RATE).unwrap(),
+            SecondOrder::bandpass(Hz::new(4_000.0), q(20.0), RATE).unwrap(),
             1.5,
         ),
     ];
     for (a, b, within) in pairs {
         let (numerator, poles) = product_of_two(&a, &b);
         let decay = Decay::rational(&numerator, &poles);
-        let mut series = Series::<SecondOrder<f64>>::with_capacity(2);
+        let mut series = Series::<SecondOrder>::with_capacity(2);
         series.push(a).unwrap();
         series.push(b).unwrap();
         for floor in FLOORS {

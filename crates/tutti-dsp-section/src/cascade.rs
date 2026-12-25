@@ -189,9 +189,14 @@ impl<S: Section, const N: usize> Section for Cascade<S, N> {
 
     #[inline]
     fn tick(&self, state: &mut Self::State, x: S::Sample) -> S::Sample {
+        self.tick_for::<S::Sample>(state, x)
+    }
+
+    #[inline]
+    fn tick_for<A: Real>(&self, state: &mut Self::State, x: S::Sample) -> S::Sample {
         let mut y = x;
         for (section, state) in self.0.iter().zip(&mut state.0) {
-            y = section.tick(state, y);
+            y = section.tick_for::<A>(state, y);
         }
         y
     }

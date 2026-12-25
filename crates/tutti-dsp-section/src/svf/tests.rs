@@ -134,7 +134,7 @@ fn the_svf_has_the_response_of_the_biquad_of_the_same_design() {
                 ),
             ];
             for (n, (svf, biquad)) in pairs.into_iter().enumerate() {
-                let (svf, biquad): (Svf<f64>, SecondOrder<f64>) = (svf.unwrap(), biquad.unwrap());
+                let (svf, biquad): (Svf<f64>, SecondOrder) = (svf.unwrap(), biquad.unwrap());
                 for f in frequencies {
                     let f = Hz::new(f);
                     assert!(

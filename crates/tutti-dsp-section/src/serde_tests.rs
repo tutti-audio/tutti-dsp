@@ -34,9 +34,9 @@ fn the_coefficient_sets_round_trip() {
     assert_eq!(round_trip(&first), first);
     let first32 = FirstOrder::<f32>::highpass(Hz::new(120.0), RATE).unwrap();
     assert_eq!(round_trip(&first32), first32);
-    let second = SecondOrder::<f64>::lowpass(Hz::new(2_000.0), Q::BUTTERWORTH, RATE).unwrap();
+    let second = SecondOrder::lowpass(Hz::new(2_000.0), Q::BUTTERWORTH, RATE).unwrap();
     assert_eq!(round_trip(&second), second);
-    let second32 = SecondOrder::<f32>::resonator(Hz::new(220.0), 0.999, RATE).unwrap();
+    let second32 = SecondOrder::resonator(Hz::new(220.0), 0.999, RATE).unwrap();
     assert_eq!(round_trip(&second32), second32);
     let svf = Svf::<f64>::lowpass(Hz::new(80.0), Q::BUTTERWORTH, RATE).unwrap();
     let coefficients = SvfCoefficients::from(svf);
@@ -202,7 +202,7 @@ fn a_series_and_a_parallel_round_trip_as_their_sections() {
         0
     );
 
-    let mut parallel = Parallel::<SecondOrder<f32>, 3>::new();
+    let mut parallel = Parallel::<SecondOrder, 3>::new();
     for hz in [220.0, 331.0, 440.0] {
         parallel
             .push(SecondOrder::resonator(Hz::new(hz), 0.998, RATE).unwrap())
@@ -230,7 +230,7 @@ fn a_parallel_refuses_more_sections_than_it_holds_and_a_series_checks_each() {
 
 #[test]
 fn a_series_built_from_saved_sections_runs_as_the_original() {
-    let mut series = Series::<SecondOrder<f64>>::with_capacity(2);
+    let mut series = Series::<SecondOrder>::with_capacity(2);
     series
         .push(SecondOrder::lowpass(Hz::new(1_000.0), Q::BUTTERWORTH, RATE).unwrap())
         .unwrap();

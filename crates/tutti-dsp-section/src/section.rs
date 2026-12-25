@@ -47,6 +47,18 @@ pub trait Section: Copy + Lerp {
     /// Runs one frame: returns the output for the input `x` and moves `state` on by one frame.
     fn tick(&self, state: &mut Self::State, x: Self::Sample) -> Self::Sample;
 
+    /// [`tick`](Self::tick) for audio of `A`, which is what a [`Filter`](crate::Filter) and a
+    /// [`SeriesFilter`](crate::SeriesFilter) call.
+    ///
+    /// A section that ends a ring by setting a decayed state to 0, and computes in a type wider
+    /// than its audio, ends it at the level of `A`: it is at rest when its audio is, not when its
+    /// own type has nothing left. An implementor keeps the output of `tick`; only the level of
+    /// rest differs. A section made of sections passes `A` on to each. The default is `tick`.
+    #[inline]
+    fn tick_for<A: Real>(&self, state: &mut Self::State, x: Self::Sample) -> Self::Sample {
+        self.tick(state, x)
+    }
+
     /// Whether every value of `state` is a finite number. A [`Filter`](crate::Filter) resets a
     /// channel whose state is not, after the block that wrote it.
     fn is_finite(state: &Self::State) -> bool;

@@ -8,11 +8,11 @@ use tutti_units::{Hz, Q, SampleRate};
 const RATE: SampleRate = SampleRate::HZ_48000;
 const RAMP: Samples = Samples::new(48);
 
-fn low(f: f64) -> SecondOrder<f64> {
+fn low(f: f64) -> SecondOrder {
     SecondOrder::lowpass(Hz::new(f), Q::new(3.0).unwrap(), RATE).unwrap()
 }
 
-fn series<const N: usize>(f: [f64; N], capacity: usize) -> Series<SecondOrder<f64>> {
+fn series<const N: usize>(f: [f64; N], capacity: usize) -> Series<SecondOrder> {
     let mut series = Series::with_capacity(capacity);
     for f in f {
         series.push(low(f)).unwrap();
@@ -20,7 +20,7 @@ fn series<const N: usize>(f: [f64; N], capacity: usize) -> Series<SecondOrder<f6
     series
 }
 
-fn block(filter: &mut SeriesFilter<SecondOrder<f64>>, x: &[f64]) -> Vec<f64> {
+fn block(filter: &mut SeriesFilter<SecondOrder>, x: &[f64]) -> Vec<f64> {
     let width = filter.width();
     let mut y = vec![0.0; x.len()];
     let mut block = Block::new(
@@ -36,14 +36,14 @@ fn block(filter: &mut SeriesFilter<SecondOrder<f64>>, x: &[f64]) -> Vec<f64> {
 /// ends blended `min(f + 1, n) / n` of the way, a section one end lacks being the identity, and a
 /// section neither end has keeping no state.
 struct Reference {
-    from: Vec<SecondOrder<f64>>,
-    to: Vec<SecondOrder<f64>>,
+    from: Vec<SecondOrder>,
+    to: Vec<SecondOrder>,
     step: u32,
-    states: [crate::SecondOrderState<f64>; 8],
+    states: [crate::SecondOrderState; 8],
 }
 
 impl Reference {
-    fn now(&self) -> Vec<SecondOrder<f64>> {
+    fn now(&self) -> Vec<SecondOrder> {
         let n = RAMP.get() as u32;
         if self.step >= n {
             return self.to.clone();
@@ -53,13 +53,13 @@ impl Reference {
         }
         (0..self.from.len().max(self.to.len()))
             .map(|i| {
-                let at = |s: &[SecondOrder<f64>]| *s.get(i).unwrap_or(&SecondOrder::IDENTITY);
+                let at = |s: &[SecondOrder]| *s.get(i).unwrap_or(&SecondOrder::IDENTITY);
                 at(&self.from).lerp(&at(&self.to), self.step, n)
             })
             .collect()
     }
 
-    fn retarget(&mut self, to: &Series<SecondOrder<f64>>) {
+    fn retarget(&mut self, to: &Series<SecondOrder>) {
         self.from = self.now();
         self.to = to.as_slice().to_vec();
         self.step = 0;

@@ -1,6 +1,7 @@
 use core::marker::PhantomData;
 
 use num_complex::Complex64;
+use tutti_buffers::Float;
 use tutti_dsp_interpolation::{Lerp, lerp_step, step_distance};
 use tutti_dsp_section::{Decay, Parallel, SecondOrder, Section, negligible};
 use tutti_units::{Db, Real, Tail};
@@ -61,7 +62,7 @@ impl<F: Real> Rotor<F> {
 
     /// The transfer function as a direct-form section, in `f64` from the stored values: the
     /// bounds are read from it.
-    fn transfer(&self) -> SecondOrder<f64> {
+    fn transfer(&self) -> SecondOrder {
         let Self { cos, sin, gain, .. } = *self;
         SecondOrder {
             b0: 0.0,
@@ -153,7 +154,7 @@ impl<F: Real> Section for Rotor<F> {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Rotors<F, const MAX: usize>(pub(crate) Parallel<Rotor<F>, MAX>);
 
-impl<F: Real, const MAX: usize> Lerp for Rotors<F, MAX> {
+impl<F: Float, const MAX: usize> Lerp for Rotors<F, MAX> {
     #[inline]
     fn lerp(&self, to: &Self, k: u32, n: u32) -> Self {
         Self(self.0.lerp(&to.0, k, n))
@@ -165,14 +166,14 @@ impl<F: Real, const MAX: usize> Lerp for Rotors<F, MAX> {
     }
 }
 
-impl<F: Real, const MAX: usize> Section for Rotors<F, MAX> {
+impl<F: Float, const MAX: usize> Section for Rotors<F, MAX> {
     type Sample = F;
     type State = <Parallel<Rotor<F>, MAX> as Section>::State;
     const IDENTITY: Self = Self(Parallel::IDENTITY);
 
     #[inline]
     fn tick(&self, state: &mut Self::State, x: F) -> F {
-        F::from_design(self.0.tick(state, x.into()))
+        F::from_f64(self.0.tick(state, x.into()))
     }
 
     fn is_finite(state: &Self::State) -> bool {

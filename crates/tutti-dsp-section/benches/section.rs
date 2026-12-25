@@ -26,13 +26,13 @@ fn ticks(c: &mut Criterion) {
         });
     });
     let second =
-        SecondOrder::<f32>::peaking(Hz::new(1_000.0), Q::BUTTERWORTH, Db::new(6.0), RATE).unwrap();
+        SecondOrder::peaking(Hz::new(1_000.0), Q::BUTTERWORTH, Db::new(6.0), RATE).unwrap();
     group.bench_function("second_order_f32", |b| {
         let mut state = SecondOrderState::default();
         b.iter(|| {
             (0..FRAMES)
-                .map(|i| second.tick(&mut state, black_box((i % 64) as f32 * 0.015)))
-                .sum::<f32>()
+                .map(|i| second.tick(&mut state, black_box((i % 64) as f64 * 0.015)))
+                .sum::<f64>()
         });
     });
     group.finish();
@@ -40,8 +40,8 @@ fn ticks(c: &mut Criterion) {
 
 fn filters(c: &mut Criterion) {
     let mut group = c.benchmark_group("runner_512_frames");
-    let low = SecondOrder::<f32>::lowpass(Hz::new(300.0), Q::BUTTERWORTH, RATE).unwrap();
-    let high = SecondOrder::<f32>::lowpass(Hz::new(6_000.0), Q::BUTTERWORTH, RATE).unwrap();
+    let low = SecondOrder::lowpass(Hz::new(300.0), Q::BUTTERWORTH, RATE).unwrap();
+    let high = SecondOrder::lowpass(Hz::new(6_000.0), Q::BUTTERWORTH, RATE).unwrap();
     let input = [0.25f32; FRAMES];
     let mut output = [0.0f32; FRAMES];
     group.bench_function("second_order_at_rest", |b| {
@@ -167,15 +167,12 @@ fn per_sample_retarget(c: &mut Criterion) {
         b.iter(|| {
             (0..FRAMES)
                 .map(|i| {
-                    let design = SecondOrder::<f32>::lowpass(
-                        Hz::new(cutoff(black_box(i))),
-                        Q::BUTTERWORTH,
-                        RATE,
-                    )
-                    .unwrap();
+                    let design =
+                        SecondOrder::lowpass(Hz::new(cutoff(black_box(i))), Q::BUTTERWORTH, RATE)
+                            .unwrap();
                     design.tick(&mut state, 0.25)
                 })
-                .sum::<f32>()
+                .sum::<f64>()
         });
     });
     let fixed = SvfCoefficients::from(svf);

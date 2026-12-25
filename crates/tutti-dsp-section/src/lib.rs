@@ -78,7 +78,7 @@
 //!
 //! let rate = SampleRate::HZ_48000;
 //! let design = |gain: f64| {
-//!     SecondOrder::<f32>::peaking(Hz::new(1_000.0), Q::BUTTERWORTH, Db::new(gain), rate).unwrap()
+//!     SecondOrder::peaking(Hz::new(1_000.0), Q::BUTTERWORTH, Db::new(gain), rate).unwrap()
 //! };
 //! let mut eq = Filter::new(ChannelCount::STEREO, design(0.0), Samples::new(16));
 //! eq.retarget(design(6.0));
@@ -97,7 +97,7 @@
 //!
 //! # Numerical behaviour
 //!
-//! An `f32` direct-form section does not decay to zero by itself: its recursion ends in a
+//! An `f32` first-order direct-form section does not decay to zero by itself: its recursion ends in a
 //! subnormal limit cycle (a lowpass at 100 Hz still outputs 3.9e-44 after 20 million frames of
 //! silence; a 5 Hz DC blocker outputs -1.07e-42 after 30 million). Subnormal numbers (tiny values
 //! near zero) are slow on many CPUs, so a section relies on the caller's flush-to-zero: run the
@@ -113,16 +113,21 @@
 //! (see [`SvfCoefficients::tick`]). A runner can then ask whether a ring has ended by comparing its
 //! state with 0.
 //!
-//! The `f32` direct form places its coefficients with 24 bits, which is not enough for a low
-//! cutoff at a high rate: a [`SecondOrder`] lowpass at 20 Hz and 192 kHz in `f32` has a gain of
-//! 0.902 at 5 Hz where `f64` gives 0.998, though the pole radius agrees to 6e-9. Such a section
-//! is an `f64` section or an [`Svf`].
+//! **Which type a section computes in.** A second-order direct form computes in `f64`: its two
+//! poles near `z = 1` multiply the rounding of the coefficients, while a first-order one only adds
+//! it, and the state-variable form keeps its accuracy in `F`. So [`SecondOrder`] has no type
+//! parameter and filters `f32` and `f64` audio alike, a [`Filter`] converting at its input and its
+//! output; [`FirstOrder`] computes in `F` and states what that costs in its documentation; and an
+//! [`Svf`] computes in `F`. A [`SecondOrder`] in `f32` audio is still at rest at the level of `f32`
+//! ([`Section::tick_for`]).
 #![forbid(unsafe_code)]
 #![cfg_attr(not(test), no_std)]
 #![deny(missing_docs)]
 
 extern crate alloc;
 
+#[cfg(test)]
+mod accuracy_tests;
 mod carried;
 mod cascade;
 mod decay;

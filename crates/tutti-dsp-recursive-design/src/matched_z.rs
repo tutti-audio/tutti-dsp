@@ -191,11 +191,7 @@ fn from_reals(a: f64, b: f64) -> Quadratic {
 /// Writes the sections into `out`, returning how many: denominators the poles, grouped to second
 /// order, and numerators the zeros dealt to them, the sections with the poles nearest the unit
 /// circle last; `None` when the zeros do not fill the numerators.
-fn sections(
-    poles: &Mapped,
-    zeros: &Mapped,
-    out: &mut [SecondOrder<f64>; MAX_POLES],
-) -> Option<usize> {
+fn sections(poles: &Mapped, zeros: &Mapped, out: &mut [SecondOrder; MAX_POLES]) -> Option<usize> {
     let mut denominators = [(0.0, 0.0, 0); MAX_POLES];
     let mut count = 0;
     for p in &poles.pairs[..poles.pair_count] {

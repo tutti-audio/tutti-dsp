@@ -383,7 +383,7 @@ impl Kind {
             k: DAMPING,
             mix: self.mix(),
         };
-        let direct = SecondOrder::<f64>::from(parts.svf()?);
+        let direct = SecondOrder::from(parts.svf()?);
         Stage::new(direct, parts)
     }
 }

@@ -40,9 +40,9 @@ fn sections_in_series_multiply_their_gains() {
 /// the outputs, and at DC the gains add.
 #[test]
 fn sections_in_parallel_add_their_outputs() {
-    let a = SecondOrder::<f64>::resonator(Hz::new(500.0), 0.99, RATE).unwrap();
-    let b = SecondOrder::<f64>::resonator(Hz::new(1_700.0), 0.97, RATE).unwrap();
-    let mut modes = Parallel::<SecondOrder<f64>, 3>::new();
+    let a = SecondOrder::resonator(Hz::new(500.0), 0.99, RATE).unwrap();
+    let b = SecondOrder::resonator(Hz::new(1_700.0), 0.97, RATE).unwrap();
+    let mut modes = Parallel::<SecondOrder, 3>::new();
     modes.push(a).unwrap();
     modes.push(b).unwrap();
     let x = tutti_dsp_fixtures::noise(500, 9);
@@ -165,7 +165,7 @@ fn a_nan_word_in_any_section_is_not_finite() {
     let _ = Q::BUTTERWORTH;
 }
 
-fn four_resonant_lowpasses() -> [SecondOrder<f64>; 4] {
+fn four_resonant_lowpasses() -> [SecondOrder; 4] {
     [150.0, 300.0, 450.0, 600.0]
         .map(|f| SecondOrder::lowpass(Hz::new(f), Q::new(8.0).unwrap(), RATE).unwrap())
 }
@@ -276,7 +276,7 @@ fn a_flat_cascade_has_no_tail_and_one_that_is_almost_flat_has_a_short_one() {
     };
     let floor = Db::new(-60.0);
     for noise in [0.0, 1e-16, 1e-13] {
-        let mut series = Series::<SecondOrder<f64>>::with_capacity(31);
+        let mut series = Series::<SecondOrder>::with_capacity(31);
         for _ in 0..31 {
             assert!(series.push(flat(noise)).is_ok());
         }
@@ -284,7 +284,7 @@ fn a_flat_cascade_has_no_tail_and_one_that_is_almost_flat_has_a_short_one() {
     }
     // A section that does ring keeps its tail in a cascade with flat ones, whose poles (the same
     // four-fold cluster) lengthen the bound by the cluster's `ln(e n)` and no more.
-    let mut series = Series::<SecondOrder<f64>>::with_capacity(4);
+    let mut series = Series::<SecondOrder>::with_capacity(4);
     for _ in 0..3 {
         assert!(series.push(flat(0.0)).is_ok());
     }

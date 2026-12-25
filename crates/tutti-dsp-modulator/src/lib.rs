@@ -28,10 +28,9 @@
 //! value by their law and clamped into the control's range. A signal of zeros is the control alone,
 //! bit for bit.
 //!
-//! The frequency shifter's two all-pass chains are direct-form sections: in `f32` their output can
-//! stay in the subnormal range long after the input stops, which is slow on many CPUs. Wrap the
-//! render in `flush_denormals::with_no_denormals`, as the filters of `tutti-dsp-section` ask. The
-//! tremolo, the auto-pan and the ring modulator have no state that decays.
+//! The frequency shifter's two all-pass chains are direct-form sections, which compute in `f64` and
+//! set a decayed state to 0. Wrap the render in `flush_denormals::with_no_denormals`, as the filters
+//! of `tutti-dsp-section` ask. The tremolo, the auto-pan and the ring modulator have no state that decays.
 //!
 //! The crate is `no_std` and uses `alloc` for the per-channel states.
 //!

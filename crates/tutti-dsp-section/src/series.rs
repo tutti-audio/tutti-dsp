@@ -121,7 +121,7 @@ impl<S: Section> Series<S> {
     pub fn tick(&self, states: &mut [S::State], x: S::Sample) -> S::Sample {
         let (run, rest) = states.split_at_mut(self.len);
         rest.fill(S::State::default());
-        tick_through(self.as_slice(), run, x)
+        tick_through::<S, S::Sample>(self.as_slice(), run, x)
     }
 
     /// How long the cascade rings after its input stops: [`cascade_tail`] of its sections.
@@ -155,14 +155,14 @@ impl<S: Section> Series<S> {
 
 /// `x` through `sections` in order, with their states.
 #[inline]
-pub(crate) fn tick_through<S: Section>(
+pub(crate) fn tick_through<S: Section, A: Real>(
     sections: &[S],
     states: &mut [S::State],
     x: S::Sample,
 ) -> S::Sample {
     let mut y = x;
     for (section, state) in sections.iter().zip(states) {
-        y = section.tick(state, y);
+        y = section.tick_for::<A>(state, y);
     }
     y
 }
@@ -229,7 +229,7 @@ impl<'a, S> IntoIterator for &'a Series<S> {
 /// use tutti_units::{Hz, SampleRate};
 ///
 /// let rate = SampleRate::HZ_48000;
-/// let mut modes = Parallel::<SecondOrder<f32>, 4>::new();
+/// let mut modes = Parallel::<SecondOrder, 4>::new();
 /// modes.push(SecondOrder::resonator(Hz::new(220.0), 0.999, rate).unwrap()).unwrap();
 /// modes.push(SecondOrder::resonator(Hz::new(331.0), 0.998, rate).unwrap()).unwrap();
 /// assert_eq!(modes.len(), 2);
@@ -373,9 +373,14 @@ impl<S: Section, const MAX: usize> Section for Parallel<S, MAX> {
 
     #[inline]
     fn tick(&self, state: &mut Self::State, x: S::Sample) -> S::Sample {
-        let mut sum = <S::Sample as tutti_units::Real>::ZERO;
+        self.tick_for::<S::Sample>(state, x)
+    }
+
+    #[inline]
+    fn tick_for<A: Real>(&self, state: &mut Self::State, x: S::Sample) -> S::Sample {
+        let mut sum = <S::Sample as Real>::ZERO;
         for (section, state) in self.as_slice().iter().zip(&mut state.0) {
-            sum += section.tick(state, x);
+            sum += section.tick_for::<A>(state, x);
         }
         state.clear_from(self.len);
         sum

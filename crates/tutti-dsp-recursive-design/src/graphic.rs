@@ -133,7 +133,7 @@ impl GraphicBands {
         let mut sos = Sos::new(rate);
         for (&centre, &gain) in self.centres().iter().zip(gains) {
             let stage = if prewarp(centre, rate).is_ok() {
-                let direct = SecondOrder::<f64>::peaking(centre, q, gain, rate)?;
+                let direct = SecondOrder::peaking(centre, q, gain, rate)?;
                 Stage::from_direct(direct).ok_or(DesignError::Unstable)?
             } else {
                 Stage::IDENTITY
@@ -171,7 +171,7 @@ impl GraphicBands {
             // A centre at or above Nyquist is the identity, as in `design`; one in `0.499` of the
             // rate up to Nyquist is designed at the band's top edge.
             let stage = if prewarp(centre, rate).is_ok() {
-                SecondOrder::<f64>::peaking(clamp_cutoff(centre, rate), q, gain, rate)
+                SecondOrder::peaking(clamp_cutoff(centre, rate), q, gain, rate)
                     .ok()
                     .and_then(Stage::from_direct)
             } else {

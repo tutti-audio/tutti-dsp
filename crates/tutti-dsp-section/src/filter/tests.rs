@@ -166,8 +166,7 @@ fn a_design_that_is_not_finite_is_ignored() {
 #[test]
 fn a_sine_comes_out_at_the_gain_of_the_response() {
     let section =
-        SecondOrder::<f64>::peaking(Hz::new(1_000.0), Q::new(2.0).unwrap(), Db::new(9.0), RATE)
-            .unwrap();
+        SecondOrder::peaking(Hz::new(1_000.0), Q::new(2.0).unwrap(), Db::new(9.0), RATE).unwrap();
     for f in [250.0, 1_000.0, 3_000.0] {
         let x = tutti_dsp_fixtures::sine(48_000, Hz::new(f), RATE);
         let mut filter = Filter::new(ChannelCount::MONO, section, RAMP);
@@ -262,7 +261,7 @@ fn a_nan_or_an_infinity_does_not_latch() {
     assert_no_latch(FirstOrder::<f64>::dc_blocker(Hz::new(20.0), RATE).unwrap());
     assert_no_latch(lowpass(1_000.0));
     let q = Q::BUTTERWORTH;
-    assert_no_latch(SecondOrder::<f64>::peaking(Hz::new(900.0), q, Db::new(6.0), RATE).unwrap());
+    assert_no_latch(SecondOrder::peaking(Hz::new(900.0), q, Db::new(6.0), RATE).unwrap());
     let svf = crate::Svf::<f64>::lowpass(Hz::new(400.0), q, RATE).unwrap();
     assert_no_latch(crate::SvfCoefficients::from(svf));
     assert_no_latch(crate::Cascade::new([lowpass(2_000.0), lowpass(300.0)]));
@@ -370,10 +369,7 @@ fn a_biquad_retargeted_every_few_frames_can_diverge() {
         ((150.0, 9_000.0, 5.0), 2),
         ((150.0, 9_000.0, 5.0), 4),
     ] {
-        let (a, b) = lowpass_pair(
-            |f, q| SecondOrder::<f64>::lowpass(f, q, RATE).unwrap(),
-            case,
-        );
+        let (a, b) = lowpass_pair(|f, q| SecondOrder::lowpass(f, q, RATE).unwrap(), case);
         let (peak, finite) = alternate(a, b, period, 50_000);
         assert!(
             !finite || peak > 1e6,
@@ -385,7 +381,11 @@ fn a_biquad_retargeted_every_few_frames_can_diverge() {
 /// `design` at rest, run over each tail stimulus followed by silence in `f32`: the ring-out of the
 /// design measured, and the figure `Filter::tail` gives at `floor` for it covers it (below the
 /// floor from the last frame the tail keeps).
-fn assert_tail_covers<S: Section<Sample = f32>>(name: &str, design: S, floor: Db) {
+fn assert_tail_covers<S>(name: &str, design: S, floor: Db)
+where
+    S: Section,
+    S::Sample: From<f32>,
+{
     let asked = Filter::new(ChannelCount::MONO, design, RAMP).tail(floor);
     let Tail::Finite(tail) = asked else {
         panic!("{name}: {asked:?} is not finite");
@@ -435,7 +435,7 @@ fn the_tail_of_a_filter_covers_its_measured_ring_out_at_each_floor() {
         );
         assert_tail_covers(
             "second order, Q 20",
-            SecondOrder::<f32>::lowpass(Hz::new(1_000.0), Q::new(20.0).unwrap(), RATE).unwrap(),
+            SecondOrder::lowpass(Hz::new(1_000.0), Q::new(20.0).unwrap(), RATE).unwrap(),
             floor,
         );
     }

@@ -322,10 +322,7 @@ impl<S: Section> Filter<S> {
     }
 }
 
-impl<S: Section> Filter<S>
-where
-    S::Sample: Float,
-{
+impl<S: Section> Filter<S> {
     /// Filters one block: channel `c` of the input goes through the section into channel `c` of the
     /// output. While a retarget is in progress the coefficients advance one step per frame, so the
     /// output does not depend on how the stream is cut into blocks. Allocates nothing.
@@ -341,7 +338,10 @@ where
     ///
     /// [`BlockMismatch`] when the block's input or output is not the filter's width. Nothing is
     /// processed then.
-    pub fn process(&mut self, block: &mut Block<'_, S::Sample>) -> Result<(), BlockMismatch> {
+    pub fn process<A: Float>(&mut self, block: &mut Block<'_, A>) -> Result<(), BlockMismatch>
+    where
+        S::Sample: From<A>,
+    {
         let width = self.width();
         block.check_channels(width, width)?;
         let frames = block.frames();
@@ -359,10 +359,14 @@ where
             let (x_blended, x_rest) = x.split_at(blended);
             let (y_blended, y_rest) = y.split_at_mut(blended);
             for (i, (y, &x)) in y_blended.iter_mut().zip(x_blended).enumerate() {
-                *y = ramp.value_at(i).tick(state, x);
+                *y = A::from_f64(
+                    ramp.value_at(i)
+                        .tick_for::<A>(state, S::Sample::from(x))
+                        .into(),
+                );
             }
             for (y, &x) in y_rest.iter_mut().zip(x_rest) {
-                *y = target.tick(state, x);
+                *y = A::from_f64(target.tick_for::<A>(state, S::Sample::from(x)).into());
             }
             reset_non_finite::<S>(state);
         }
@@ -378,11 +382,14 @@ where
     /// # Errors
     ///
     /// [`BlockMismatch`] as [`process`](Self::process). `choose` is not called then.
-    pub fn process_choosing(
+    pub fn process_choosing<A: Float>(
         &mut self,
-        block: &mut Block<'_, S::Sample>,
+        block: &mut Block<'_, A>,
         mut choose: impl FnMut(usize, S) -> S,
-    ) -> Result<(), BlockMismatch> {
+    ) -> Result<(), BlockMismatch>
+    where
+        S::Sample: From<A>,
+    {
         let width = self.width();
         block.check_channels(width, width)?;
         let frames = block.frames();
@@ -407,7 +414,7 @@ where
                 let x = &input.plane(c)[start..end];
                 let y = &mut output.plane_mut(c)[start..end];
                 for ((y, &x), coefficients) in y.iter_mut().zip(x).zip(&*chunk) {
-                    *y = coefficients.tick(state, x);
+                    *y = A::from_f64(coefficients.tick_for::<A>(state, S::Sample::from(x)).into());
                 }
             }
         }
@@ -450,10 +457,13 @@ where
     /// // A step through a lowpass converges to its DC gain, 1.
     /// assert!((buffer[63] - 1.0).abs() < 1e-3);
     /// ```
-    pub fn process_in_place(
+    pub fn process_in_place<A: Float>(
         &mut self,
-        signal: &mut PlanesMut<'_, S::Sample>,
-    ) -> Result<(), BlockMismatch> {
+        signal: &mut PlanesMut<'_, A>,
+    ) -> Result<(), BlockMismatch>
+    where
+        S::Sample: From<A>,
+    {
         let width = self.width();
         if signal.channels() != width {
             return Err(BlockMismatch::Output {
@@ -472,10 +482,14 @@ where
         for (c, state) in self.states.iter_mut().enumerate() {
             let (y_blended, y_rest) = signal.plane_mut(c).split_at_mut(blended);
             for (i, y) in y_blended.iter_mut().enumerate() {
-                *y = ramp.value_at(i).tick(state, *y);
+                *y = A::from_f64(
+                    ramp.value_at(i)
+                        .tick_for::<A>(state, S::Sample::from(*y))
+                        .into(),
+                );
             }
             for y in y_rest {
-                *y = target.tick(state, *y);
+                *y = A::from_f64(target.tick_for::<A>(state, S::Sample::from(*y)).into());
             }
             reset_non_finite::<S>(state);
         }

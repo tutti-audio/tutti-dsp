@@ -49,11 +49,11 @@ pub fn quadrature_band(rate: SampleRate) -> (Hz, Hz) {
 
 /// The in-phase chain of a [`PhaseSplitter`]: one frame of delay followed by four all-pass
 /// sections in `z^-2`. Run it with a [`Filter`](tutti_dsp_section::Filter).
-pub type InPhase<F> = Cascade<SecondOrder<F>, 5>;
+pub type InPhase = Cascade<SecondOrder, 5>;
 
 /// The quadrature chain of a [`PhaseSplitter`]: four all-pass sections in `z^-2`. Run it with a
 /// [`Filter`](tutti_dsp_section::Filter).
-pub type Quadrature<F> = Cascade<SecondOrder<F>, 4>;
+pub type Quadrature = Cascade<SecondOrder, 4>;
 
 /// A pair of all-pass filter chains whose outputs differ in phase by 90 degrees.
 ///
@@ -87,29 +87,29 @@ pub type Quadrature<F> = Cascade<SecondOrder<F>, 4>;
 /// use tutti_dsp_section::Filter;
 /// use tutti_units::Samples;
 ///
-/// let splitter = PhaseSplitter::<f32>::new();
+/// let splitter = PhaseSplitter::new();
 /// let in_phase = Filter::new(ChannelCount::MONO, splitter.in_phase(), Samples::new(1));
 /// let quadrature = Filter::new(ChannelCount::MONO, splitter.quadrature(), Samples::new(1));
 /// assert_eq!(in_phase.width(), quadrature.width());
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct PhaseSplitter<F: Real> {
+pub struct PhaseSplitter {
     /// A frame of delay and four allpass sections.
-    in_phase: InPhase<F>,
+    in_phase: InPhase,
     /// Four allpass sections.
-    quadrature: Quadrature<F>,
+    quadrature: Quadrature,
 }
 
-impl<F: Real> PhaseSplitter<F> {
+impl PhaseSplitter {
     /// The two chains.
     #[must_use]
     pub fn new() -> Self {
         let delay = SecondOrder {
-            b0: F::ZERO,
-            b1: F::ONE,
-            b2: F::ZERO,
-            a1: F::ZERO,
-            a2: F::ZERO,
+            b0: 0.0,
+            b1: 1.0,
+            b2: 0.0,
+            a1: 0.0,
+            a2: 0.0,
         };
         Self {
             in_phase: Cascade::new(core::array::from_fn(|k| match k.checked_sub(1) {
@@ -125,13 +125,13 @@ impl<F: Real> PhaseSplitter<F> {
     /// at a time ticks it with [`Section::tick`](tutti_dsp_section::Section::tick). The chain is
     /// plain data: a consumer owns both beside its per-channel states.
     #[must_use]
-    pub fn in_phase(&self) -> InPhase<F> {
+    pub fn in_phase(&self) -> InPhase {
         self.in_phase
     }
 
     /// The chain whose output leads the in-phase chain's by 90 degrees: the `Q` of `I - jQ`.
     #[must_use]
-    pub fn quadrature(&self) -> Quadrature<F> {
+    pub fn quadrature(&self) -> Quadrature {
         self.quadrature
     }
 
@@ -165,7 +165,7 @@ impl<F: Real> PhaseSplitter<F> {
     }
 }
 
-impl<F: Real> Default for PhaseSplitter<F> {
+impl Default for PhaseSplitter {
     fn default() -> Self {
         Self::new()
     }
@@ -197,13 +197,13 @@ fn chain_tail(a: &[f64; 4], delay: usize, share: f64) -> Option<usize> {
 }
 
 /// `(z^-2 - a^2) / (1 - a^2 z^-2)`.
-fn allpass_in_z2<F: Real>(a: f64) -> SecondOrder<F> {
-    let a2 = F::from_design(a * a);
+fn allpass_in_z2(a: f64) -> SecondOrder {
+    let a2 = a * a;
     SecondOrder {
         b0: -a2,
-        b1: F::ZERO,
-        b2: F::ONE,
-        a1: F::ZERO,
+        b1: 0.0,
+        b2: 1.0,
+        a1: 0.0,
         a2: -a2,
     }
 }

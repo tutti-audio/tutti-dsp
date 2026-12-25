@@ -13,14 +13,13 @@ fn butterworth(n: u8, fc: f64, rate: SampleRate, filter_type: FilterType) -> Sos
 }
 
 /// Runs `x` through `filter` as one mono block.
-fn run<S: tutti_dsp_section::Section>(
-    filter: &mut SeriesFilter<S>,
-    x: &[S::Sample],
-) -> Vec<S::Sample>
+fn run<S, A>(filter: &mut SeriesFilter<S>, x: &[A]) -> Vec<A>
 where
-    S::Sample: tutti_buffers::Float,
+    S: tutti_dsp_section::Section,
+    S::Sample: From<A>,
+    A: tutti_buffers::Float,
 {
-    let mut y = vec![S::Sample::ZERO; x.len()];
+    let mut y = vec![A::ZERO; x.len()];
     let mut block = Block::new(Planes::mono(x), PlanesMut::mono(&mut y)).unwrap();
     filter.process(&mut block).unwrap();
     y
@@ -41,7 +40,7 @@ fn a_filter_of_either_form_has_the_gain_the_cascade_states() {
                 run(
                     &mut SeriesFilter::new(
                         ChannelCount::MONO,
-                        &sos.to_second_order::<f64>(),
+                        &sos.to_second_order(),
                         Samples::new(1),
                     ),
                     &x,
@@ -72,19 +71,15 @@ fn a_filter_of_either_form_has_the_gain_the_cascade_states() {
     }
 }
 
-/// The `f32` series are the `f64` design narrowed once: a section's coefficients are the design's,
-/// each rounded to the nearest `f32`.
+/// The direct-form series is the design itself, and the `f32` state-variable series is it narrowed
+/// once: each coefficient the design's, rounded to the nearest `f32`.
 #[test]
-fn the_series_are_the_design_narrowed_once() {
+fn the_series_are_the_design_narrowed_at_most_once() {
     let sos = butterworth(5, 700.0, SampleRate::HZ_44100, FilterType::HighPass);
-    let series = sos.to_second_order::<f32>();
+    let series = sos.to_second_order();
     assert_eq!(series.len(), sos.len());
-    for (narrow, wide) in series.as_slice().iter().zip(sos.sections()) {
-        assert_eq!(narrow.b0, wide.b0 as f32);
-        assert_eq!(narrow.b1, wide.b1 as f32);
-        assert_eq!(narrow.b2, wide.b2 as f32);
-        assert_eq!(narrow.a1, wide.a1 as f32);
-        assert_eq!(narrow.a2, wide.a2 as f32);
+    for (run, design) in series.as_slice().iter().zip(sos.sections()) {
+        assert_eq!(*run, design);
     }
     let svf = sos.to_svf::<f32>();
     assert_eq!(svf.len(), sos.len());
@@ -272,11 +267,11 @@ fn a_series_too_small_for_the_cascade_is_refused() {
     let mut svf = Series::with_capacity(2);
     let mut direct = Series::with_capacity(2);
     first.to_svf_into::<f32>(&mut svf).unwrap();
-    first.to_second_order_into::<f32>(&mut direct).unwrap();
+    first.to_second_order_into(&mut direct).unwrap();
     assert_eq!(sos.to_svf_into(&mut svf), refused);
     assert_eq!(sos.to_second_order_into(&mut direct), refused);
     assert_eq!(svf, first.to_svf::<f32>());
-    assert_eq!(direct, first.to_second_order::<f32>());
+    assert_eq!(direct, first.to_second_order());
     let mut wide = Series::with_capacity(MAX_SECTIONS);
     first.to_svf_into::<f32>(&mut wide).unwrap();
     sos.to_svf_into(&mut wide).unwrap();
@@ -372,11 +367,11 @@ fn a_section_with_an_unstable_pole_has_no_l1_bound() {
 
 /// Butterworth, a Linkwitz-Riley of order 32 (16 sections) and a 31-band graphic equalizer, run as
 /// a `SeriesFilter`, are the cascade of their biquads: in direct form, bit for bit, the chain of
-/// [`SecondOrder::tick`] over the design's sections computed here, in both widths; in the
-/// state-variable form, the same filter, to the rounding of `f64`.
+/// [`SecondOrder::tick`](tutti_dsp_section::SecondOrder::tick) over the design's sections computed
+/// here, in `f64` for audio of either width, converted before the first section and after the last;
+/// in the state-variable form, the same filter, to the rounding of `f64`.
 #[test]
 fn a_series_filter_is_the_cascade_of_the_designs_biquads() {
-    use tutti_dsp_section::SecondOrder;
     use tutti_units::Db;
     let rate = SampleRate::HZ_48000;
     let gains: [Db; 31] = core::array::from_fn(|i| Db::new((i % 5) as f64 * 3.0 - 6.0));
@@ -399,33 +394,23 @@ fn a_series_filter_is_the_cascade_of_the_designs_biquads() {
     let narrow: Vec<f32> = x.iter().map(|&v| v as f32).collect();
     for (sections, sos) in designs {
         assert_eq!(sos.len(), sections);
-        let mut wide = x.clone();
-        let mut single = narrow.clone();
-        for b in sos.sections() {
-            let (mut state, mut state_32) = Default::default();
-            let b_32 = SecondOrder {
-                b0: b.b0 as f32,
-                b1: b.b1 as f32,
-                b2: b.b2 as f32,
-                a1: b.a1 as f32,
-                a2: b.a2 as f32,
-            };
-            wide.iter_mut().for_each(|v| *v = b.tick(&mut state, *v));
-            single
-                .iter_mut()
-                .for_each(|v| *v = b_32.tick(&mut state_32, *v));
-        }
-        let mut filter = SeriesFilter::new(
-            ChannelCount::MONO,
-            &sos.to_second_order::<f64>(),
-            Samples::new(1),
-        );
+        let chain = |mut y: Vec<f64>| {
+            for b in sos.sections() {
+                let mut state = Default::default();
+                y.iter_mut().for_each(|v| *v = b.tick(&mut state, *v));
+            }
+            y
+        };
+        let wide = chain(x.clone());
+        let single: Vec<f32> = chain(narrow.iter().map(|&v| f64::from(v)).collect())
+            .iter()
+            .map(|&v| v as f32)
+            .collect();
+        let mut filter =
+            SeriesFilter::new(ChannelCount::MONO, &sos.to_second_order(), Samples::new(1));
         assert_eq!(run(&mut filter, &x), wide, "{sections} sections");
-        let mut filter = SeriesFilter::new(
-            ChannelCount::MONO,
-            &sos.to_second_order::<f32>(),
-            Samples::new(1),
-        );
+        let mut filter =
+            SeriesFilter::new(ChannelCount::MONO, &sos.to_second_order(), Samples::new(1));
         assert_eq!(run(&mut filter, &narrow), single, "{sections} sections");
         let mut filter =
             SeriesFilter::new(ChannelCount::MONO, &sos.to_svf::<f64>(), Samples::new(1));

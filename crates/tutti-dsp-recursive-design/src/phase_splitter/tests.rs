@@ -56,10 +56,10 @@ fn the_chains_are_in_quadrature_within_the_stated_error_over_the_stated_band() {
 /// of its `SecondOrder` sections, is the product above (the in-phase one times the frame of delay).
 #[test]
 fn the_sections_are_the_allpasses_in_z_squared() {
-    let splitter = PhaseSplitter::<f64>::new();
+    let splitter = PhaseSplitter::new();
     for w in grid(0.002, 0.998).step_by(500) {
         let f = Hz::new(w * RATE.get() / (2.0 * PI));
-        let product = |series: &InPhase<f64>| {
+        let product = |series: &InPhase| {
             series
                 .as_slice()
                 .iter()
@@ -95,7 +95,7 @@ fn run<S: tutti_dsp_section::Section<Sample = f64>>(filter: &mut Filter<S>, x: &
 /// equal (a quadrature pair), at a frequency under, in and over the band's middle.
 #[test]
 fn run_over_a_sine_the_outputs_are_a_quadrature_pair() {
-    let splitter = PhaseSplitter::<f64>::new();
+    let splitter = PhaseSplitter::new();
     let mut a = Filter::new(ChannelCount::MONO, splitter.in_phase, Samples::new(1));
     let mut b = Filter::new(ChannelCount::MONO, splitter.quadrature, Samples::new(1));
     for f in [100.0, 960.0, 9_600.0, 20_000.0] {
@@ -141,7 +141,7 @@ fn amplitude(y: &[f64], frequency: f64) -> f64 {
 /// test is the same for either sign; this one fails for the opposite.
 #[test]
 fn the_pair_shifts_a_sine_up_with_cosine_and_down_with_minus_sine() {
-    let splitter = PhaseSplitter::<f64>::new();
+    let splitter = PhaseSplitter::new();
     let mut a = Filter::new(ChannelCount::MONO, splitter.in_phase(), Samples::new(1));
     let mut b = Filter::new(ChannelCount::MONO, splitter.quadrature(), Samples::new(1));
     let (f, shift) = (2_000.0, 500.0);
@@ -178,7 +178,7 @@ const CHAINS: [&str; 2] = ["in-phase", "quadrature"];
 
 /// `x` through the named chain, in `f64`.
 fn through(name: &str, x: &[f64]) -> Vec<f64> {
-    let splitter = PhaseSplitter::<f64>::new();
+    let splitter = PhaseSplitter::new();
     if name == "quadrature" {
         let mut filter = Filter::new(ChannelCount::MONO, splitter.quadrature, Samples::new(1));
         run(&mut filter, x)
@@ -211,11 +211,7 @@ fn measured(h: &[f64], floor: Db) -> usize {
 }
 
 fn stated(floor: Db) -> usize {
-    PhaseSplitter::<f64>::new()
-        .tail(floor)
-        .samples()
-        .unwrap()
-        .get()
+    PhaseSplitter::new().tail(floor).samples().unwrap().get()
 }
 
 /// The output `j` frames after the last frame of the input of peak 1 that favours that frame: the
@@ -271,6 +267,6 @@ fn the_tail_is_within_one_and_a_half_times_the_measured_ring_out() {
 /// A floor that is NaN has no finite tail.
 #[test]
 fn a_nan_floor_is_unbounded() {
-    let splitter = PhaseSplitter::<f64>::new();
+    let splitter = PhaseSplitter::new();
     assert_eq!(splitter.tail(Db::new(f64::NAN)), Tail::Unbounded);
 }

@@ -10,11 +10,11 @@ use tutti_units::{Hz, SampleRate, Samples, Tail};
 const FRAMES: usize = 64;
 const RATE: SampleRate = SampleRate::HZ_48000;
 
-fn process<S: Section<Sample = f32>>(
-    filter: &mut SeriesFilter<S>,
-    input: &[f32],
-    output: &mut [f32],
-) {
+fn process<S>(filter: &mut SeriesFilter<S>, input: &[f32], output: &mut [f32])
+where
+    S: Section,
+    S::Sample: From<f32>,
+{
     let mut block = Block::new(
         Planes::new(input, ChannelCount::STEREO).unwrap(),
         PlanesMut::new(output, ChannelCount::STEREO).unwrap(),
@@ -32,9 +32,7 @@ fn a_design_remade_every_block_runs_without_allocating() {
     let mut svf = Series::with_capacity(4);
     let mut second_order = Series::with_capacity(4);
     first.to_svf_into::<f32>(&mut svf).unwrap();
-    first
-        .to_second_order_into::<f32>(&mut second_order)
-        .unwrap();
+    first.to_second_order_into(&mut second_order).unwrap();
     let mut state_variable = SeriesFilter::new(ChannelCount::STEREO, &svf, Samples::new(16));
     let mut direct = SeriesFilter::new(ChannelCount::STEREO, &second_order, Samples::new(16));
     let mut input = [0.25f32; 2 * FRAMES];
@@ -151,7 +149,7 @@ fn the_remaining_methods_run_without_allocating() {
                 sos.sections().count(),
             );
             sos.to_svf_into::<f32>(&mut wide).unwrap();
-            sos.to_second_order_into::<f32>(&mut second_order).unwrap();
+            sos.to_second_order_into(&mut second_order).unwrap();
             // A cascade that does not fit is refused by value.
             assert!(sos.to_svf_into::<f32>(&mut narrow).is_err());
             checksum += f64::from(u8::from(

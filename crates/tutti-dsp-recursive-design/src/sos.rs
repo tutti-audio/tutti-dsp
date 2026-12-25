@@ -143,13 +143,13 @@ impl Sos {
     /// let first = sos.sections().next().unwrap();
     /// assert_eq!((first.b2, first.a2), (0.0, 0.0));
     /// ```
-    pub fn sections(&self) -> impl ExactSizeIterator<Item = SecondOrder<f64>> + '_ {
+    pub fn sections(&self) -> impl ExactSizeIterator<Item = SecondOrder> + '_ {
         self.stages().iter().map(|stage| stage.direct)
     }
 
     /// Returns the cascade as the [`Series`] of direct-form sections a
-    /// [`SeriesFilter`](tutti_dsp_section::SeriesFilter) runs, each coefficient narrowed to `F` once
-    /// from the `f64` design, with room for exactly these sections.
+    /// [`SeriesFilter`](tutti_dsp_section::SeriesFilter) runs, with room for exactly these sections.
+    /// Their coefficients are `f64` whatever the audio is.
     ///
     /// A filter retargeted between designs of different counts is built with the room of the
     /// largest: make a series of that room and fill it with
@@ -157,8 +157,8 @@ impl Sos {
     /// [`LinkwitzRiley`](crate::LinkwitzRiley) filter of order 32 has 16, and [`MAX_SECTIONS`] bounds
     /// any cascade.
     ///
-    /// Direct-form sections lose precision at a low cutoff in `f32` and can diverge when their
-    /// coefficients change every few frames; use [`to_svf`](Self::to_svf) for those cases.
+    /// Direct-form sections can diverge when their coefficients change every few frames; use
+    /// [`to_svf`](Self::to_svf) for that.
     ///
     /// # Real-time
     ///
@@ -174,11 +174,11 @@ impl Sos {
     /// let sos = Butterworth::new(FilterType::LowPass, Order::new(4).unwrap())
     ///     .design(Hz::new(2_000.0), SampleRate::HZ_48000)
     ///     .unwrap();
-    /// let series = sos.to_second_order::<f64>();
+    /// let series = sos.to_second_order();
     /// assert_eq!((series.len(), series.capacity()), (2, 2));
     /// ```
     #[must_use]
-    pub fn to_second_order<F: Real>(&self) -> Series<SecondOrder<F>> {
+    pub fn to_second_order(&self) -> Series<SecondOrder> {
         let mut series = Series::with_capacity(self.len);
         self.fill_second_order(&mut series);
         series
@@ -204,13 +204,13 @@ impl Sos {
     ///     .unwrap();
     /// let mut series = Series::with_capacity(1);
     /// assert_eq!(
-    ///     sos.to_second_order_into::<f64>(&mut series),
+    ///     sos.to_second_order_into(&mut series),
     ///     Err(DesignError::Sections { needed: 2, room: 1 })
     /// );
     /// ```
-    pub fn to_second_order_into<F: Real>(
+    pub fn to_second_order_into(
         &self,
-        series: &mut Series<SecondOrder<F>>,
+        series: &mut Series<SecondOrder>,
     ) -> Result<(), DesignError> {
         self.fits(series.capacity())?;
         self.fill_second_order(series);
@@ -274,17 +274,10 @@ impl Sos {
     }
 
     /// The direct-form sections in place of those of `series`, which has the room.
-    fn fill_second_order<F: Real>(&self, series: &mut Series<SecondOrder<F>>) {
+    fn fill_second_order(&self, series: &mut Series<SecondOrder>) {
         series.clear();
         for stage in self.stages() {
-            let b = stage.direct;
-            let pushed = series.push(SecondOrder {
-                b0: narrow(b.b0),
-                b1: narrow(b.b1),
-                b2: narrow(b.b2),
-                a1: narrow(b.a1),
-                a2: narrow(b.a2),
-            });
+            let pushed = series.push(stage.direct);
             debug_assert!(pushed.is_ok(), "the caller checked the room");
         }
     }
@@ -311,7 +304,7 @@ impl Sos {
 /// times the l1 bound of the all-pole part, which is `min((1 - r)^-2, K / (1 - r))` for `r` its
 /// slowest pole and `K = 2r / |p1 - p2|` (the all-pole response is at most `min(n + 1, K) r^n`).
 /// `None` for a pole on or outside the unit circle, or a NaN, which has no bound.
-fn section_l1(c: &SecondOrder<f64>) -> Option<f64> {
+fn section_l1(c: &SecondOrder) -> Option<f64> {
     let [p, q] = c.poles();
     let r = <f64 as Real>::max(
         <f64 as Real>::sqrt(p.norm_sqr()),
@@ -421,7 +414,7 @@ pub(crate) struct SosForm {
 #[cfg(feature = "serde")]
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(crate) struct SectionForm {
-    pub(crate) direct: SecondOrder<f64>,
+    pub(crate) direct: SecondOrder,
     pub(crate) state_variable: SvfParts,
 }
 

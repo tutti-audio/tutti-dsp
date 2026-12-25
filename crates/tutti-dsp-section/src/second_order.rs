@@ -13,14 +13,16 @@ use crate::{FirstOrder, Section, negligible};
 /// notch, allpass, peaking and shelving filters, and the two-pole resonator.
 ///
 /// The coefficients are plain data: a response is a constructor, and every constructor returns
-/// this type. A design is solved in `f64` and narrowed to `F` once; its `a0` is divided out.
+/// this type. A design's `a0` is divided out.
+///
+/// The coefficients and the state are `f64` whatever the audio is: the two poles of a low cutoff are
+/// near `z = 1` and multiply the rounding of the coefficients, so that in `f32` a 20 Hz high-pass
+/// would be several percent off near DC. A [`Filter`](crate::Filter) takes `f32` or `f64` audio and
+/// converts a frame on its way into a channel's sections and once on the way out.
+///
 /// Each response is the bilinear transform of the analog prototype with its corner prewarped to
 /// the cutoff (after Zavalishin, *The Art of VA Filter Design*, section 3.8), so the figures the
 /// Cookbook gives at the cutoff hold exactly.
-///
-/// The direct form is badly conditioned for a pole close to `z = 1` (a low cutoff at a high
-/// rate): in `f32` the coefficients cannot place it. [`Svf`](crate::Svf) is the section for that
-/// range.
 ///
 /// Interpolating two designs ([`Lerp`]) gives sets that are each stable when fixed: the stable
 /// `(a1, a2)` pairs are the points of a triangle, which is convex. That says nothing about a
@@ -39,41 +41,35 @@ use crate::{FirstOrder, Section, negligible};
 ///
 /// let rate = SampleRate::HZ_48000;
 /// let q = Q::new(4.0).unwrap();
-/// let lowpass = SecondOrder::<f64>::lowpass(Hz::new(1_000.0), q, rate).unwrap();
+/// let lowpass = SecondOrder::lowpass(Hz::new(1_000.0), q, rate).unwrap();
 /// let h = lowpass.response(Hz::new(1_000.0), rate);
 /// assert!((h.re.hypot(h.im) - 4.0).abs() < 1e-9);
 /// ```
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct SecondOrder<F> {
+pub struct SecondOrder {
     /// The numerator at `z^0`.
-    pub b0: F,
+    pub b0: f64,
     /// The numerator at `z^-1`.
-    pub b1: F,
+    pub b1: f64,
     /// The numerator at `z^-2`.
-    pub b2: F,
+    pub b2: f64,
     /// The denominator at `z^-1`.
-    pub a1: F,
+    pub a1: f64,
     /// The denominator at `z^-2`.
-    pub a2: F,
+    pub a2: f64,
 }
 
 /// The two stored values (state variables) of a [`SecondOrder`] section for one channel.
 /// `Default` is the zero state: the filter has seen only zeros.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct SecondOrderState<F>([F; 2]);
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SecondOrderState([f64; 2]);
 
-impl<F: Real> Default for SecondOrderState<F> {
-    fn default() -> Self {
-        Self([F::ZERO; 2])
-    }
-}
-
-impl<F: Real> SecondOrderState<F> {
+impl SecondOrderState {
     /// Returns the stored values `[s0, s1]`: the next output for input `x` is `b0 * x + s0`, and
     /// `s0` then becomes `b1 * x - a1 * y + s1`.
     #[must_use]
-    pub fn get(&self) -> [F; 2] {
+    pub fn get(&self) -> [f64; 2] {
         self.0
     }
 }
@@ -97,44 +93,50 @@ impl Corner {
     }
 }
 
-impl<F: Real> SecondOrder<F> {
+impl SecondOrder {
     /// The section that passes its input unchanged: `H(z) = 1`.
     pub const IDENTITY: Self = Self {
-        b0: F::ONE,
-        b1: F::ZERO,
-        b2: F::ZERO,
-        a1: F::ZERO,
-        a2: F::ZERO,
+        b0: 1.0,
+        b1: 0.0,
+        b2: 0.0,
+        a1: 0.0,
+        a2: 0.0,
     };
 
-    /// The section of Cookbook numerator `b` and denominator `a`, divided by `a[0]` and narrowed.
+    /// The section of Cookbook numerator `b` and denominator `a`, divided by `a[0]`.
     fn cookbook(b: [f64; 3], a: [f64; 3]) -> Self {
-        let narrow = |x: f64| F::from_design(x / a[0]);
+        let divided = |x: f64| x / a[0];
         Self {
-            b0: narrow(b[0]),
-            b1: narrow(b[1]),
-            b2: narrow(b[2]),
-            a1: narrow(a[1]),
-            a2: narrow(a[2]),
+            b0: divided(b[0]),
+            b1: divided(b[1]),
+            b2: divided(b[2]),
+            a1: divided(a[1]),
+            a2: divided(a[2]),
         }
     }
 
     /// Runs one frame: `y = b0 x + s0`, then `s0 = b1 x - a1 y + s1` and `s1 = b2 x - a2 y`.
     ///
-    /// A frame that leaves both states under [`negligible()`] sets them to 0. Under flush-to-zero a
+    /// A frame that leaves both states under [`negligible()`] sets them to 0 (under the level of the
+    /// audio's type through [`Section::tick_for`]). Under flush-to-zero a
     /// product under the smallest normal float is 0, and the ring of a pair of poles near the unit
     /// circle ends in a rotation of the two states near 1e-37 in `f32` and never at 0; with the
     /// states at 0 the section is at its fixed point for silence. The output of the frame is that
     /// of the states it started from, and a signal whose states do not both fall under the level
     /// has the bits it would have without this.
     #[inline]
-    pub fn tick(&self, state: &mut SecondOrderState<F>, x: F) -> F {
+    pub fn tick(&self, state: &mut SecondOrderState, x: f64) -> f64 {
+        self.tick_to(state, x, negligible::<f64>())
+    }
+
+    /// [`tick`](Self::tick) with the state set to 0 once both its values are under `level`.
+    #[inline]
+    fn tick_to(&self, state: &mut SecondOrderState, x: f64, level: f64) -> f64 {
         let [s0, s1] = state.0;
         let y = self.b0 * x + s0;
         let next = [self.b1 * x - self.a1 * y + s1, self.b2 * x - self.a2 * y];
-        let level = negligible::<F>();
         state.0 = if next[0].abs() < level && next[1].abs() < level {
-            [F::ZERO; 2]
+            [0.0; 2]
         } else {
             next
         };
@@ -329,20 +331,13 @@ impl<F: Real> SecondOrder<F> {
     /// [`Decay`].
     #[must_use]
     pub fn decay(&self) -> Decay {
-        Decay::second_order(
-            self.b0.into(),
-            self.b1.into(),
-            self.b2.into(),
-            self.a1.into(),
-            self.a2.into(),
-        )
+        Decay::second_order(self.b0, self.b1, self.b2, self.a1, self.a2)
     }
 
     /// The two poles, the roots of `z^2 + a1 z + a2`, in `f64`.
     #[must_use]
     pub fn poles(&self) -> [Complex64; 2] {
-        let a1: f64 = self.a1.into();
-        let a2: f64 = self.a2.into();
+        let (a1, a2) = (self.a1, self.a2);
         let disc = a1 * a1 - 4.0 * a2;
         if disc < 0.0 {
             let im = <f64 as Real>::sqrt(-disc) / 2.0;
@@ -374,26 +369,25 @@ impl<F: Real> SecondOrder<F> {
     pub fn response(&self, frequency: Hz, rate: SampleRate) -> Complex64 {
         let z1 = unit_delay(frequency, rate);
         let z2 = z1 * z1;
-        let c = |x: F| -> f64 { x.into() };
-        (c(self.b0) + c(self.b1) * z1 + c(self.b2) * z2) / (1.0 + c(self.a1) * z1 + c(self.a2) * z2)
+        (self.b0 + self.b1 * z1 + self.b2 * z2) / (1.0 + self.a1 * z1 + self.a2 * z2)
     }
 }
 
-impl<F: Real> From<FirstOrder<F>> for SecondOrder<F> {
+impl<F: Real> From<FirstOrder<F>> for SecondOrder {
     /// The first-order section as a second-order one with a zero second numerator and
     /// denominator coefficient: the same transfer function.
     fn from(section: FirstOrder<F>) -> Self {
         Self {
-            b0: section.b0,
-            b1: section.b1,
-            b2: F::ZERO,
-            a1: section.a1,
-            a2: F::ZERO,
+            b0: section.b0.into(),
+            b1: section.b1.into(),
+            b2: 0.0,
+            a1: section.a1.into(),
+            a2: 0.0,
         }
     }
 }
 
-impl<F: Real> Lerp for SecondOrder<F> {
+impl Lerp for SecondOrder {
     /// Each coefficient blended linearly. The pairs `(a1, a2)` of the stable sections are the
     /// points of a triangle, which is convex, so every blend of two stable sets is stable as a
     /// frozen filter. A section whose coefficients move every few frames is not guaranteed
@@ -420,23 +414,28 @@ impl<F: Real> Lerp for SecondOrder<F> {
     }
 }
 
-impl<F: Real> SecondOrder<F> {
+impl SecondOrder {
     /// The bound of what the section gives from `state` with no input.
-    fn zero_input(&self, state: &SecondOrderState<F>) -> Decay {
+    fn zero_input(&self, state: &SecondOrderState) -> Decay {
         let mut state = *state;
-        let y = [(); 2].map(|()| self.tick(&mut state, F::ZERO).into());
-        Decay::zero_input(&quadratic_poles(self.a1.into(), self.a2.into()), &y)
+        let y = [(); 2].map(|()| self.tick(&mut state, 0.0));
+        Decay::zero_input(&quadratic_poles(self.a1, self.a2), &y)
     }
 }
 
-impl<F: Real> Section for SecondOrder<F> {
-    type Sample = F;
+impl Section for SecondOrder {
+    type Sample = f64;
     const IDENTITY: Self = Self::IDENTITY;
-    type State = SecondOrderState<F>;
+    type State = SecondOrderState;
 
     #[inline]
-    fn tick(&self, state: &mut Self::State, x: F) -> F {
+    fn tick(&self, state: &mut Self::State, x: f64) -> f64 {
         SecondOrder::tick(self, state, x)
+    }
+
+    #[inline]
+    fn tick_for<A: Real>(&self, state: &mut Self::State, x: f64) -> f64 {
+        self.tick_to(state, x, negligible::<A>().into())
     }
 
     fn is_finite(state: &Self::State) -> bool {

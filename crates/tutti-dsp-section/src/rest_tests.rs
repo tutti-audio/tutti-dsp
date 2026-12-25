@@ -69,8 +69,9 @@ fn every_shape<F: Real>() {
             let gain = Db::new(12.0);
             check(
                 "second order",
-                &SecondOrder::<F>::lowpass(fc, q, rate).unwrap(),
-                level::<F>(),
+                &SecondOrder::lowpass(fc, q, rate).unwrap(),
+                // Its state is `f64` whatever `F` is.
+                level::<f64>(),
             );
             let designs = [
                 Svf::<F>::lowpass(fc, q, rate).unwrap(),

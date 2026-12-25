@@ -1,5 +1,6 @@
 use alloc::boxed::Box;
 use alloc::vec;
+use core::marker::PhantomData;
 
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
 use tutti_dsp_interpolation::Modulation;
@@ -92,10 +93,7 @@ impl Carrier {
 }
 
 /// One channel's states of the two chains.
-type Pair<F> = (
-    <InPhase<F> as Section>::State,
-    <Quadrature<F> as Section>::State,
-);
+type Pair = (<InPhase as Section>::State, <Quadrature as Section>::State);
 
 /// A frequency shifter of any width: every frequency of the input moved by a shift in hertz, up or
 /// down, by single-sideband modulation of the quadrature pair of a phase splitter (as in the
@@ -167,11 +165,12 @@ type Pair<F> = (
 pub struct FrequencyShifter<F: Float> {
     width: ChannelCount,
     sample_rate: SampleRate,
-    in_phase: InPhase<F>,
-    quadrature: Quadrature<F>,
-    states: Box<[Pair<F>]>,
+    in_phase: InPhase,
+    quadrature: Quadrature,
+    states: Box<[Pair]>,
     carrier: Carrier,
     shift: Hz,
+    float: PhantomData<F>,
 }
 
 impl<F: Float> FrequencyShifter<F> {
@@ -183,16 +182,17 @@ impl<F: Float> FrequencyShifter<F> {
         sample_rate: SampleRate,
         controls: &FrequencyShifterControls,
     ) -> Self {
-        let splitter = PhaseSplitter::<F>::new();
+        let splitter = PhaseSplitter::new();
         let shift = domain(controls.shift, sample_rate);
         Self {
             width,
             sample_rate,
             in_phase: splitter.in_phase(),
             quadrature: splitter.quadrature(),
-            states: vec![Pair::<F>::default(); width.count()].into_boxed_slice(),
+            states: vec![Pair::default(); width.count()].into_boxed_slice(),
             carrier: Carrier::new(shift, sample_rate),
             shift,
+            float: PhantomData,
         }
     }
 
@@ -211,7 +211,7 @@ impl<F: Float> FrequencyShifter<F> {
     /// Silences the two networks. The signal state alone is cleared: the carrier keeps its phase,
     /// as running silence would leave it ([`restart`](Self::restart) goes back to its start).
     pub fn reset(&mut self) {
-        self.states.fill(Pair::<F>::default());
+        self.states.fill(Pair::default());
     }
 
     /// Puts the carrier back at phase 0. The shift keeps its target, and the networks their state:
@@ -237,7 +237,7 @@ impl<F: Float> FrequencyShifter<F> {
             return;
         }
         self.carrier.advance(frames);
-        self.states.fill(Pair::<F>::default());
+        self.states.fill(Pair::default());
     }
 
     /// The processing latency: none, the network is a phase network and not a delay.
@@ -257,7 +257,7 @@ impl<F: Float> FrequencyShifter<F> {
     pub fn tail(&self, floor: Db) -> Tail {
         // Half an amplitude is 20 log10(2) dB.
         let each = Db::new(floor.get() - 6.020_599_913_279_624);
-        PhaseSplitter::<F>::new().tail(each)
+        PhaseSplitter::new().tail(each)
     }
 
     /// Shifts channel `c` of the block's input into channel `c` of its output, every channel on the
@@ -299,14 +299,14 @@ impl<F: Float> FrequencyShifter<F> {
                 let y = &mut output.plane_mut(c)[start..end];
                 let x = &input.plane(c)[start..end];
                 for ((y, &x), &(cos, sin)) in y.iter_mut().zip(x).zip(&*wave) {
-                    let i = self.in_phase.tick(i_state, x);
-                    let q = self.quadrature.tick(q_state, x);
-                    *y = i * cos + q * sin;
+                    let i = self.in_phase.tick_for::<F>(i_state, x.into());
+                    let q = self.quadrature.tick_for::<F>(q_state, x.into());
+                    *y = F::from_f64(i) * cos + F::from_f64(q) * sin;
                 }
             }
         }
         for (i_state, q_state) in &mut self.states {
-            clear_if_not_finite::<F>(i_state, q_state);
+            clear_if_not_finite(i_state, q_state);
         }
         // Back to the control's step: `advance` runs at it.
         carrier.retarget(self.shift, self.sample_rate);
@@ -316,11 +316,11 @@ impl<F: Float> FrequencyShifter<F> {
 }
 
 /// Clears a channel's states when a NaN or an infinity has entered either.
-fn clear_if_not_finite<F: Float>(
-    i_state: &mut <InPhase<F> as Section>::State,
-    q_state: &mut <Quadrature<F> as Section>::State,
+fn clear_if_not_finite(
+    i_state: &mut <InPhase as Section>::State,
+    q_state: &mut <Quadrature as Section>::State,
 ) {
-    if !InPhase::<F>::is_finite(i_state) || !Quadrature::<F>::is_finite(q_state) {
+    if !InPhase::is_finite(i_state) || !Quadrature::is_finite(q_state) {
         *i_state = Default::default();
         *q_state = Default::default();
     }

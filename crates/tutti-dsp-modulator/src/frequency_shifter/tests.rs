@@ -352,7 +352,7 @@ fn the_tail_covers_the_ring_out() {
 /// half the amplitude (6.02 dB more) and the tail is longer than the chains' own tail to the floor.
 #[test]
 fn the_tail_leaves_room_for_the_two_chains_to_add() {
-    let splitter = PhaseSplitter::<f64>::new();
+    let splitter = PhaseSplitter::new();
     for floor in [TAIL_FLOOR, Db::new(-120.0)] {
         let own = splitter.tail(floor);
         let halved = Db::new(floor.get() - 20.0 * 2.0f64.log10());
@@ -367,7 +367,7 @@ fn the_tail_leaves_room_for_the_two_chains_to_add() {
 
 /// The impulse responses of the two chains, in `f64`, over `frames` frames.
 fn chain_responses(frames: usize) -> (Vec<f64>, Vec<f64>) {
-    let splitter = PhaseSplitter::<f64>::new();
+    let splitter = PhaseSplitter::new();
     let (in_phase, quadrature) = (splitter.in_phase(), splitter.quadrature());
     let (mut i_state, mut q_state) = Default::default();
     let (mut h_i, mut h_q) = (Vec::with_capacity(frames), Vec::with_capacity(frames));
@@ -579,7 +579,7 @@ fn driven(s: &mut FrequencyShifter<f64>, x: &[f64], law: Offset, shift: &[f64]) 
 /// `I cos(theta) + Q sin(theta)` over the splitter's own chains, `theta` at each frame the sum of
 /// the steps of the frames before it, for the shift in hertz of each frame.
 fn single_sideband(x: &[f64], hertz: impl IntoIterator<Item = f64>) -> Vec<f64> {
-    let splitter = PhaseSplitter::<f64>::new();
+    let splitter = PhaseSplitter::new();
     let (in_phase, quadrature) = (splitter.in_phase(), splitter.quadrature());
     let (mut i_state, mut q_state) = Default::default();
     let mut phase = 0.0f64;

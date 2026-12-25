@@ -220,7 +220,7 @@ impl MatchedBell {
 /// The inverse of the minimum-phase section `b`: numerator and denominator swapped. The analog cut
 /// is the reciprocal of the analog boost of the same gain, so the matched cut is the matched boost
 /// inverted; a cut and a boost of the same magnitude cancel exactly.
-fn inverse(b: SecondOrder<f64>) -> SecondOrder<f64> {
+fn inverse(b: SecondOrder) -> SecondOrder {
     SecondOrder {
         b0: 1.0 / b.b0,
         b1: b.a1 / b.b0,
@@ -242,7 +242,7 @@ fn inverse(b: SecondOrder<f64>) -> SecondOrder<f64> {
 /// response at `w0` the squared centre gain `A^4`. Then `c0 + c2` is half the sum of `sqrt(C0)` and
 /// `sqrt(C1)`, `c1` is half their difference and `c0 c2 = -C2 / 4`; `c0` is the larger root, which
 /// puts the zeros inside the circle.
-fn matched(fc: Hz, q: Q, db: Db, rate: SampleRate) -> SecondOrder<f64> {
+fn matched(fc: Hz, q: Q, db: Db, rate: SampleRate) -> SecondOrder {
     let w0 = fc.to_radians_per_frame(rate).get();
     let (fc, q, fs) = (fc.get(), q.get(), rate.get());
     let a = Db::new(db.get() / 2.0).to_amplitude().get();

@@ -104,8 +104,7 @@ fn the_bilinear_bell_leaves_every_bound_the_matched_bell_holds() {
             .iter()
             .flat_map(|q| GAINS.iter().map(move |db| (*q, *db)))
             .map(|(qv, db)| {
-                let section =
-                    SecondOrder::<f64>::peaking(Hz::new(fc), q(qv), Db::new(db), RATE).unwrap();
+                let section = SecondOrder::peaking(Hz::new(fc), q(qv), Db::new(db), RATE).unwrap();
                 (1..)
                     .map(|i| f64::from(i) * 100.0)
                     .take_while(|f| *f <= 0.9 * RATE.get() / 2.0)

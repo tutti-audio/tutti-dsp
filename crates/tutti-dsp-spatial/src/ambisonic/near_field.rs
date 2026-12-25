@@ -126,7 +126,7 @@ struct Section {
 
 impl Section {
     /// The section as a direct-form second-order section: the numerator is `1 + e / a` over `a`.
-    fn second_order(&self) -> SecondOrder<f64> {
+    fn second_order(&self) -> SecondOrder {
         SecondOrder {
             b0: 1.0 + self.e[0],
             b1: self.a[0] + self.e[1],
@@ -327,7 +327,7 @@ impl NearFieldFilter {
     /// a section in a release build.
     #[must_use]
     pub fn tail(&self) -> Tail {
-        let mut sections = [SecondOrder::<f64>::IDENTITY; MAX_SECTIONS];
+        let mut sections = [SecondOrder::IDENTITY; MAX_SECTIONS];
         for (place, section) in sections.iter_mut().zip(&self.sections[..self.len]) {
             *place = section.second_order();
         }
@@ -378,8 +378,8 @@ impl State {
 ///
 /// # Denormals
 ///
-/// The state, which is `f64`, can stay in the subnormal range long after the input stops: run the render under
-/// `flush_denormals::with_no_denormals`, as the filters of `tutti-dsp-section` ask.
+/// The state, which is `f64`, can stay in the subnormal range long after the input stops: run the
+/// render under `flush_denormals::with_no_denormals`, as the filters of `tutti-dsp-section` ask.
 ///
 /// # Examples
 ///
@@ -498,7 +498,7 @@ impl<F: Float> NearFieldCompensator<F> {
                     .iter()
                     .zip(states.iter_mut())
                     .fold(x.into(), |v, (section, state)| section.step(state, v));
-                *y = F::from_design(v);
+                *y = F::from_f64(v);
             }
             if !states.iter().all(State::is_finite) {
                 *states = [State::ZERO; MAX_SECTIONS];

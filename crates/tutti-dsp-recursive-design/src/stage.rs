@@ -26,7 +26,7 @@ impl Parts {
     /// at a low cutoff, so the parts of a section at a cutoff far below the rate carry the
     /// rounding of the direct form: a design that has its analog prototype makes the parts from
     /// that.
-    pub(crate) fn from_section(b: &SecondOrder<f64>) -> Self {
+    pub(crate) fn from_section(b: &SecondOrder) -> Self {
         if b.a2 == 0.0 && b.b2 == 0.0 {
             let g = (1.0 + b.a1) / (1.0 - b.a1);
             let c0 = (g + 1.0) * (b.b0 + b.b1) / (2.0 * g);
@@ -69,7 +69,7 @@ impl Parts {
 /// A stage: a section in direct form and in state-variable form, one transfer function.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Stage {
-    pub(crate) direct: SecondOrder<f64>,
+    pub(crate) direct: SecondOrder,
     pub(crate) parts: Parts,
     pub(crate) state_variable: SvfCoefficients<f64>,
 }
@@ -88,7 +88,7 @@ impl Stage {
 
     /// The stage of `direct` and `parts`, `None` unless both are finite and `parts` are a stable
     /// state-variable section.
-    pub(crate) fn new(direct: SecondOrder<f64>, parts: Parts) -> Option<Self> {
+    pub(crate) fn new(direct: SecondOrder, parts: Parts) -> Option<Self> {
         let finite = [direct.b0, direct.b1, direct.b2, direct.a1, direct.a2]
             .iter()
             .all(|c| c.is_finite());
@@ -102,7 +102,7 @@ impl Stage {
 
     /// A stage from a direct-form section alone: its parts are [`Parts::from_section`] it. `None` unless the
     /// section is finite and stable.
-    pub(crate) fn from_direct(direct: SecondOrder<f64>) -> Option<Self> {
+    pub(crate) fn from_direct(direct: SecondOrder) -> Option<Self> {
         Self::new(direct, Parts::from_section(&direct))
     }
 

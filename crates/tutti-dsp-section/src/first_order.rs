@@ -20,6 +20,14 @@ use crate::design::{DesignError, clamp_cutoff, half_gain, prewarp, unit_delay};
 /// frames is not guaranteed stable in the direct form: a modulated filter uses
 /// [`TptFirstOrder`](crate::TptFirstOrder), or [`SvfCoefficients`](crate::SvfCoefficients).
 ///
+/// # Accuracy in `f32`
+///
+/// The one pole of a low cutoff is near `z = 1` and divides the rounding of the recurrence by its
+/// distance from it, so the error of an `f32` section grows as `rate / frequency`. From 5 Hz up, the
+/// gain of a design at DC is within 5e-4 of its own (0.005 dB) at 48 kHz and within 2.5e-3 (0.022
+/// dB) at 192 kHz, and what a highpass or a DC blocker lets through at DC is under 5e-5 and 2e-4.
+/// A `FirstOrder<f64>` over `f64` audio is for an application that needs less.
+///
 /// # Examples
 ///
 /// A lowpass at 1 kHz passes a constant and is 3 dB down at its cutoff:

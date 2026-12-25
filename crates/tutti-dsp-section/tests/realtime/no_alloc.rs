@@ -32,8 +32,8 @@ mod filter {
     #[test]
     fn a_runner_processes_and_retargets_without_allocating() {
         let q = Q::BUTTERWORTH;
-        let low = SecondOrder::<f32>::lowpass(Hz::new(300.0), q, RATE).unwrap();
-        let high = SecondOrder::<f32>::highpass(Hz::new(6_000.0), q, RATE).unwrap();
+        let low = SecondOrder::lowpass(Hz::new(300.0), q, RATE).unwrap();
+        let high = SecondOrder::highpass(Hz::new(6_000.0), q, RATE).unwrap();
         let mut filter = Filter::new(ChannelCount::STEREO, low, Samples::new(16));
         let mut input = [0.25f32; 2 * FRAMES];
         input[FRAMES + 3] = f32::NAN;
@@ -57,8 +57,8 @@ mod filter {
     /// without allocating.
     #[test]
     fn a_runner_processes_in_place_without_allocating() {
-        let low = SecondOrder::<f32>::lowpass(Hz::new(300.0), Q::BUTTERWORTH, RATE).unwrap();
-        let high = SecondOrder::<f32>::highpass(Hz::new(6_000.0), Q::BUTTERWORTH, RATE).unwrap();
+        let low = SecondOrder::lowpass(Hz::new(300.0), Q::BUTTERWORTH, RATE).unwrap();
+        let high = SecondOrder::highpass(Hz::new(6_000.0), Q::BUTTERWORTH, RATE).unwrap();
         let mut filter = Filter::new(ChannelCount::STEREO, low, Samples::new(16));
         let mut buffer = [0.25f32; 2 * FRAMES];
         buffer[FRAMES + 3] = f32::NAN;
@@ -86,7 +86,7 @@ mod filter {
         series
             .push(FirstOrder::low_shelf(Hz::new(500.0), Db::new(4.0), rate).unwrap())
             .unwrap();
-        let mut modes = Parallel::<SecondOrder<f32>, 2>::new();
+        let mut modes = Parallel::<SecondOrder, 2>::new();
         modes
             .push(SecondOrder::resonator(Hz::new(300.0), 0.99, rate).unwrap())
             .unwrap();
@@ -147,7 +147,7 @@ mod filter {
         series
             .push(FirstOrder::highpass(Hz::new(80.0), rate).unwrap())
             .unwrap();
-        let mut modes = Parallel::<SecondOrder<f32>, 2>::new();
+        let mut modes = Parallel::<SecondOrder, 2>::new();
         modes
             .push(SecondOrder::resonator(Hz::new(300.0), 0.99, rate).unwrap())
             .unwrap();
@@ -168,11 +168,8 @@ mod filter {
                     .response(f, rate)
                     .re;
                 checksum += f64::from(FirstOrder::<f32>::dc_blocker(f, rate).unwrap().pole());
-                checksum += SecondOrder::<f32>::notch(f, Q::BUTTERWORTH, rate)
-                    .unwrap()
-                    .poles()[0]
-                    .re;
-                checksum += SecondOrder::<f32>::low_shelf(f, Q::BUTTERWORTH, Db::new(3.0), rate)
+                checksum += SecondOrder::notch(f, Q::BUTTERWORTH, rate).unwrap().poles()[0].re;
+                checksum += SecondOrder::low_shelf(f, Q::BUTTERWORTH, Db::new(3.0), rate)
                     .unwrap()
                     .spectral_radius();
                 let design = Svf::<f32>::bandpass(f, Q::BUTTERWORTH, rate).unwrap();

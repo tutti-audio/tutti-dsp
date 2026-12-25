@@ -171,13 +171,12 @@ fn a_bandwidth_lands_on_the_band_edges() {
     let centre = 200.0;
     for octaves in [0.5, 1.0, 2.0] {
         let q = q_from_bandwidth(Octaves::new(octaves), Hz::new(centre), rate).unwrap();
-        let band = SecondOrder::<f64>::bandpass(Hz::new(centre), q, rate).unwrap();
-        let bell = SecondOrder::<f64>::peaking(Hz::new(centre), q, Db::new(12.0), rate).unwrap();
+        let band = SecondOrder::bandpass(Hz::new(centre), q, rate).unwrap();
+        let bell = SecondOrder::peaking(Hz::new(centre), q, Db::new(12.0), rate).unwrap();
         for side in [-0.5, 0.5] {
             let edge = Hz::new(centre * <f64 as Real>::exp2(side * octaves));
-            let db = |s: &SecondOrder<f64>| {
-                20.0 * <f64 as Real>::log10(s.response(edge, rate).modulus())
-            };
+            let db =
+                |s: &SecondOrder| 20.0 * <f64 as Real>::log10(s.response(edge, rate).modulus());
             assert!(
                 (db(&band) + 3.0103).abs() < 0.02,
                 "{octaves}: {}",
@@ -194,7 +193,7 @@ fn a_resonance_in_decibels_is_the_gain_at_the_cutoff() {
     for db in [-6.0, 0.0, 6.0, 24.0, 40.0] {
         let q = q_from_cutoff_gain(Db::new(db)).unwrap();
         for fc in [50.0, 1_000.0, 15_000.0] {
-            let lowpass = SecondOrder::<f64>::lowpass(Hz::new(fc), q, rate).unwrap();
+            let lowpass = SecondOrder::lowpass(Hz::new(fc), q, rate).unwrap();
             let got = 20.0 * <f64 as Real>::log10(lowpass.response(Hz::new(fc), rate).modulus());
             assert!((got - db).abs() < 1e-7, "{db} dB at {fc}: {got}");
         }

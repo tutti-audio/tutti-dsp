@@ -2,7 +2,7 @@ use alloc::boxed::Box;
 use alloc::vec;
 use core::cell::Cell;
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float, PlanesMut};
-use tutti_units::{Db, Latency, Samples, Tail};
+use tutti_units::{Db, Latency, Real, Samples, Tail};
 
 use crate::carried::Carried;
 use crate::cascade::cascade_state_tail;
@@ -285,7 +285,7 @@ struct Channel<'a, S: Section> {
 impl<S: Section> Channel<'_, S> {
     /// Frame `frame` of the blending part.
     #[inline]
-    fn blend(&mut self, frame: usize, x: S::Sample) -> S::Sample {
+    fn blend<A: Real>(&mut self, frame: usize, x: S::Sample) -> S::Sample {
         let step = self.k.saturating_add(1).saturating_add(frame as u32);
         let len = self.from.len().max(self.target.len());
         let mut y = x;
@@ -294,7 +294,7 @@ impl<S: Section> Channel<'_, S> {
                 .from
                 .place(place)
                 .lerp(&self.target.place(place), step, self.n);
-            y = section.tick(state, y);
+            y = section.tick_for::<A>(state, y);
         }
         y
     }
@@ -308,8 +308,8 @@ impl<S: Section> Channel<'_, S> {
     }
 
     #[inline]
-    fn arrived(&mut self, x: S::Sample) -> S::Sample {
-        tick_through(self.target.as_slice(), self.states, x)
+    fn arrived<A: Real>(&mut self, x: S::Sample) -> S::Sample {
+        tick_through::<S, A>(self.target.as_slice(), self.states, x)
     }
 
     /// The zero state in place of one a NaN or an infinity has reached.
@@ -320,10 +320,7 @@ impl<S: Section> Channel<'_, S> {
     }
 }
 
-impl<S: Section> SeriesFilter<S>
-where
-    S::Sample: Float,
-{
+impl<S: Section> SeriesFilter<S> {
     /// Filters one block: channel `c` of the input goes through the series into channel `c` of the
     /// output. The output does not depend on how the stream is cut into blocks. Allocates nothing.
     ///
@@ -331,7 +328,10 @@ where
     ///
     /// [`BlockMismatch`] when the block's input or output is not the filter's width. Nothing is
     /// processed then.
-    pub fn process(&mut self, block: &mut Block<'_, S::Sample>) -> Result<(), BlockMismatch> {
+    pub fn process<A: Float>(&mut self, block: &mut Block<'_, A>) -> Result<(), BlockMismatch>
+    where
+        S::Sample: From<A>,
+    {
         let width = self.width();
         block.check_channels(width, width)?;
         let frames = block.frames();
@@ -356,13 +356,13 @@ where
                 channel.clear_from(from.len().max(target.len()));
             }
             for (i, (y, &x)) in y_blended.iter_mut().zip(x_blended).enumerate() {
-                *y = channel.blend(i, x);
+                *y = A::from_f64(channel.blend::<A>(i, S::Sample::from(x)).into());
             }
             if !x_rest.is_empty() {
                 channel.clear_from(target.len());
             }
             for (y, &x) in y_rest.iter_mut().zip(x_rest) {
-                *y = channel.arrived(x);
+                *y = A::from_f64(channel.arrived::<A>(S::Sample::from(x)).into());
             }
             channel.reset_non_finite();
         }
@@ -376,10 +376,13 @@ where
     ///
     /// [`BlockMismatch::Output`] when the buffer is not the filter's width. Nothing is processed
     /// then.
-    pub fn process_in_place(
+    pub fn process_in_place<A: Float>(
         &mut self,
-        signal: &mut PlanesMut<'_, S::Sample>,
-    ) -> Result<(), BlockMismatch> {
+        signal: &mut PlanesMut<'_, A>,
+    ) -> Result<(), BlockMismatch>
+    where
+        S::Sample: From<A>,
+    {
         let width = self.width();
         if signal.channels() != width {
             return Err(BlockMismatch::Output {
@@ -407,13 +410,13 @@ where
                 channel.clear_from(from.len().max(target.len()));
             }
             for (i, y) in y_blended.iter_mut().enumerate() {
-                *y = channel.blend(i, *y);
+                *y = A::from_f64(channel.blend::<A>(i, S::Sample::from(*y)).into());
             }
             if !y_rest.is_empty() {
                 channel.clear_from(target.len());
             }
             for y in y_rest {
-                *y = channel.arrived(*y);
+                *y = A::from_f64(channel.arrived::<A>(S::Sample::from(*y)).into());
             }
             channel.reset_non_finite();
         }

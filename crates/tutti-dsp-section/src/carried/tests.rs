@@ -87,7 +87,7 @@ fn assert_covers<S: Section<Sample = f64>>(
 fn the_tail_counts_what_a_resonant_design_left_in_the_states() {
     let svf =
         |f, q| SvfCoefficients::<f64>::from(Svf::lowpass(hz(f), Q::new(q).unwrap(), RATE).unwrap());
-    let biquad = |f, q| SecondOrder::<f64>::lowpass(hz(f), Q::new(q).unwrap(), RATE).unwrap();
+    let biquad = |f, q| SecondOrder::lowpass(hz(f), Q::new(q).unwrap(), RATE).unwrap();
     for (from, to, f) in [
         ((100.0, 30.0), (100.0, 0.707), 100.0),
         ((100.0, 30.0), (1_000.0, 0.707), 100.0),
