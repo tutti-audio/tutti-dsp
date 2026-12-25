@@ -220,3 +220,43 @@ fn advance_matches_rendering_silence_along_the_ramp() {
         assert_eq!(run(&mut skip, &x), run(&mut ran, &x), "{skipped}");
     }
 }
+
+/// At a width of exactly 1 each frame is the input bit for bit, from the start and from the frame
+/// a ramp arrives there; the frames of the ramp before it are not. The pair is one whose mid and
+/// side cannot rebuild it: `1.0` and `1e-9` in `f32`, and a zero's sign.
+#[test]
+fn a_width_of_one_passes_the_pair_bit_for_bit() {
+    let frames = 16;
+    let input: Vec<f32> = [1.0f32, -0.0]
+        .into_iter()
+        .flat_map(|first| (0..frames).map(move |i| if i % 2 == 0 { first } else { 1e-9 }))
+        .collect();
+    let run = |widening: &mut StereoWidening<f32>| {
+        let mut output = vec![0.0f32; input.len()];
+        let mut block = tutti_buffers::Block::new(
+            Planes::new(&input, STEREO).unwrap(),
+            PlanesMut::new(&mut output, STEREO).unwrap(),
+        )
+        .unwrap();
+        widening.process(&mut block).unwrap();
+        output
+    };
+    let bits = |samples: &[f32]| samples.iter().map(|s| s.to_bits()).collect::<Vec<_>>();
+
+    let mut fresh = StereoWidening::<f32>::new(Samples::new(4));
+    assert_eq!(bits(&run(&mut fresh)), bits(&input));
+
+    let mut arriving = StereoWidening::<f32>::new(Samples::new(4));
+    arriving.retarget(StereoWidth::MONO);
+    arriving.jump_to_target();
+    arriving.retarget(StereoWidth::NEUTRAL);
+    let out = run(&mut arriving);
+    // The fourth step, frame 3, is the target.
+    assert_ne!(out[2], input[2]);
+    for channel in [0, frames] {
+        assert_eq!(
+            bits(&out[channel + 3..channel + frames]),
+            bits(&input[channel + 3..channel + frames])
+        );
+    }
+}

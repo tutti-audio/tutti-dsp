@@ -87,6 +87,10 @@ impl MidSide {
 /// ([`retarget`](Self::retarget)): each frame reads the ramp at its own step, so any cut of the
 /// stream into blocks renders the same bits.
 ///
+/// A frame read at a width of exactly 1 is the input bit for bit: it is passed on and not rebuilt
+/// from a mid and a side, whose sum and difference round. So a widening at the natural width, or one
+/// whose ramp has arrived there, changes nothing.
+///
 /// # Examples
 ///
 /// ```
@@ -182,6 +186,10 @@ impl<F: Float> StereoWidening<F> {
         let (o_l, o_r) = (first.plane_mut(0), second.plane_mut(0));
         for (i, (((&l, &r), o_l), o_r)) in l.iter().zip(r).zip(o_l).zip(o_r).enumerate() {
             let w = width.value_at(i);
+            if w == F::ONE {
+                (*o_l, *o_r) = (l, r);
+                continue;
+            }
             let (mid, side) = ((l + r) * half, (l - r) * half);
             *o_l = mid + w * side;
             *o_r = mid - w * side;
