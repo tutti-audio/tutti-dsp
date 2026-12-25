@@ -1537,3 +1537,42 @@ fn a_non_finite_drive_is_refused_and_the_ramp_runs_on() {
         assert!((y - (0.5 * drive).tanh()).abs() < 1e-12, "frame {i}: {y}");
     }
 }
+
+/// Second order in `f32` is within 1e-4 of the `f64` one up to a drive of 100, over noise and over
+/// slow and resting signals, where the inputs of a quotient are close.
+#[test]
+fn second_order_in_f32_is_within_1e_4_of_f64() {
+    let sine = |amplitude: f64, period: f64, offset: f64| -> Vec<f32> {
+        (0..8_000)
+            .map(|i| {
+                let phase = core::f64::consts::TAU * f64::from(i) / period;
+                (offset + amplitude * phase.sin()) as f32
+            })
+            .collect()
+    };
+    let inputs = [
+        scaled_noise(8_000, 5, 1.0),
+        scaled_noise(8_000, 6, 0.01),
+        sine(1.0, 48_000.0, 0.0),
+        sine(1.0, 1_000.0, 0.0),
+        sine(0.01, 4_000.0, 0.9),
+        sine(1e-3, 100.0, 0.5),
+    ];
+    for curve in [Curve::HardClip, Curve::Softsign] {
+        for drive in [0.1, 1.0, 2.5, 10.0, 100.0] {
+            for x in &inputs {
+                let mut shaper = antialiased(curve, drive, Antialiasing::SecondOrder);
+                let y = run(&mut shaper, None, std::slice::from_ref(x)).remove(0);
+                let wide: Vec<f64> = x.iter().map(|&v| f64::from(v)).collect();
+                let want = through_f64(curve, drive, Antialiasing::SecondOrder, &wide);
+                for (i, (&y, want)) in y.iter().zip(want).enumerate() {
+                    let error = (f64::from(y) - want).abs();
+                    assert!(
+                        error <= 1e-4,
+                        "{curve:?} drive {drive} frame {i}: off by {error:e}"
+                    );
+                }
+            }
+        }
+    }
+}

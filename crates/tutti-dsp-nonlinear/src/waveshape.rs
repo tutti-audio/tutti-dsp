@@ -35,7 +35,8 @@ pub enum Antialiasing {
     /// frame of ring-out.
     FirstOrder,
     /// The second-order form over three inputs, of the curves of [`SecondOrderCurve`]: a whole
-    /// frame of delay and two of ring-out, and the least aliasing.
+    /// frame of delay and two of ring-out, and the least aliasing. The quotient of differences
+    /// loses digits: up to a drive of 100, the `f32` output is within 1e-4 of the `f64` one.
     SecondOrder,
 }
 
