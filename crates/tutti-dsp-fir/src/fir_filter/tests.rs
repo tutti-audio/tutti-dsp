@@ -1,8 +1,11 @@
 use alloc::vec::Vec;
 
+use num_complex::Complex64;
+use tutti_buffers::ChannelIndex;
 use tutti_buffers::{Planes, PlanesMut};
 use tutti_dsp_fixtures::{noise, sine};
-use tutti_units::{Hz, Real, SampleRate};
+use tutti_dsp_lti::ResponseError;
+use tutti_units::{Db, Hz, Latency, Real, SampleRate, Tail};
 
 use super::*;
 use crate::Fir;
@@ -259,4 +262,50 @@ fn direct_form_equals_the_convolver_on_the_same_taps() {
     for (n, (g, w)) in got.iter().zip(&want).enumerate() {
         assert!((g - w).abs() <= 1e-12, "frame {n}: {g} vs {w}");
     }
+}
+
+/// An `Lti` of no taps: its output is the empty sum.
+struct NoTaps;
+
+impl AsRef<[f64]> for NoTaps {
+    fn as_ref(&self) -> &[f64] {
+        &[]
+    }
+}
+
+impl Lti for NoTaps {
+    fn latency(&self) -> Latency {
+        Latency::ZERO
+    }
+
+    fn tail(&self, _floor: Db) -> Tail {
+        Tail::None
+    }
+
+    fn frequency_response(
+        &self,
+        output: ChannelIndex,
+        frequencies: &[Hz],
+        gain: &mut [Complex64],
+    ) -> Result<(), ResponseError> {
+        self.check_response(output, frequencies, gain)?;
+        gain.fill(Complex64::new(0.0, 0.0));
+        Ok(())
+    }
+
+    fn spectral_radius(&self) -> Option<f64> {
+        Some(0.0)
+    }
+
+    fn l1_norm(&self) -> Option<f64> {
+        Some(0.0)
+    }
+}
+
+/// A filter of no taps runs and writes silence.
+#[test]
+fn a_filter_of_no_taps_is_silent() {
+    let mut filter = FirFilter::<f32>::new(ChannelCount::MONO, &NoTaps);
+    let y = run(&mut filter, &[1.0; 100], &[7]);
+    assert_eq!(y, [0.0; 100]);
 }

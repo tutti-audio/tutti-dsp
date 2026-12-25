@@ -59,11 +59,13 @@ impl<F: Float> FirFilter<F> {
     /// A silent filter of the taps of `fir`, a [`Fir`](crate::Fir) or, with the `fft` feature, a
     /// `MinimumPhaseFir`, over `width` channels. This allocates the taps and the
     /// history; build it while setting up, not in the audio callback.
+    ///
+    /// No taps is the empty sum: the filter writes silence.
     #[must_use]
     pub fn new<T: Lti + AsRef<[f64]>>(width: ChannelCount, fir: &T) -> Self {
         let taps: Box<[F]> = fir.as_ref().iter().map(|&h| F::from_design(h)).collect();
         let lines = (0..width.count())
-            .map(|_| Line::new(taps.len() - 1, PIECE))
+            .map(|_| Line::new(taps.len().saturating_sub(1), PIECE))
             .collect();
         Self {
             width,
