@@ -762,6 +762,7 @@ version = "0.1.0"
 dependencies = [
  "assert_no_alloc",
  "criterion",
+ "flush-denormals",
  "num-complex",
  "realfft",
  "serde",
@@ -793,6 +794,7 @@ version = "0.1.0"
 dependencies = [
  "assert_no_alloc",
  "criterion",
+ "flush-denormals",
  "serde",
  "serde_json",
  "thiserror",
@@ -819,6 +821,7 @@ version = "0.1.0"
 dependencies = [
  "assert_no_alloc",
  "criterion",
+ "flush-denormals",
  "serde",
  "serde_json",
  "tutti-buffers",
@@ -838,6 +841,7 @@ version = "0.1.0"
 dependencies = [
  "assert_no_alloc",
  "criterion",
+ "flush-denormals",
  "rand_core",
  "rand_xoshiro",
  "serde",
@@ -873,6 +877,7 @@ version = "0.1.0"
 dependencies = [
  "assert_no_alloc",
  "criterion",
+ "flush-denormals",
  "libm",
  "serde",
  "serde_json",
@@ -913,6 +918,7 @@ version = "0.1.0"
 dependencies = [
  "assert_no_alloc",
  "criterion",
+ "flush-denormals",
  "rand_core",
  "rand_xoshiro",
  "serde",
@@ -976,6 +982,7 @@ version = "0.1.0"
 dependencies = [
  "assert_no_alloc",
  "criterion",
+ "flush-denormals",
  "thiserror",
  "tutti-buffers",
  "tutti-dsp-interpolation",
@@ -1009,6 +1016,7 @@ version = "0.1.0"
 dependencies = [
  "assert_no_alloc",
  "criterion",
+ "flush-denormals",
  "num-complex",
  "realfft",
  "serde",
@@ -1086,6 +1094,7 @@ version = "0.1.0"
 dependencies = [
  "assert_no_alloc",
  "criterion",
+ "flush-denormals",
  "libm",
  "num-complex",
  "realfft",

@@ -26,6 +26,8 @@ tutti-dsp-interpolation.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+# The flush-to-zero the benches run under, as a graph does.
+flush-denormals.workspace = true
 # `CosineWindow`, the taper of a `WindowedSinc` the tests and examples build.
 tutti-dsp-window.workspace = true
 # The allocation gate of a read: the test binary installs `AllocDisabler`.

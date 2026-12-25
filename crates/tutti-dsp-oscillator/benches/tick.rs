@@ -3,7 +3,7 @@
 
 use std::hint::black_box;
 
-use criterion::{Criterion, criterion_group, criterion_main};
+use criterion::{Criterion, criterion_group};
 use tutti_dsp_oscillator::{
     Lfo, LfoWave, Oscillator, OscillatorStep, OscillatorWave, PulseOscillator, SyncedOscillator,
 };
@@ -73,4 +73,12 @@ fn ticks(c: &mut Criterion) {
 }
 
 criterion_group!(benches, ticks);
-criterion_main!(benches);
+
+/// The benches run as a graph runs its nodes, with denormals flushed to zero: a filter fed a
+/// constant otherwise ends in subnormal states, and the figure is the processor's cost of those.
+fn main() {
+    flush_denormals::with_no_denormals(|| {
+        benches();
+        Criterion::default().configure_from_args().final_summary();
+    });
+}

@@ -57,6 +57,8 @@ thiserror.workspace = true
 serde = { workspace = true, optional = true }
 
 [dev-dependencies]
+# The flush-to-zero the benches run under, as a graph does.
+flush-denormals.workspace = true
 # `sincos` of the wavetable oracle, which `Real` lacks.
 libm.workspace = true
 # The `serde` feature's round trip.

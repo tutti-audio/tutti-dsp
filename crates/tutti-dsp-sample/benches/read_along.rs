@@ -5,7 +5,7 @@
 
 use std::hint::black_box;
 
-use criterion::{Criterion, criterion_group, criterion_main};
+use criterion::{Criterion, criterion_group};
 use tutti_buffers::{ChannelCount, Float, Planes, PlanesMut, Sample};
 use tutti_dsp_interpolation::{Modulation, Offset, WindowedSinc};
 use tutti_dsp_sample::{
@@ -242,4 +242,12 @@ fn by_speed(c: &mut Criterion) {
 }
 
 criterion_group!(benches, read, by_speed);
-criterion_main!(benches);
+
+/// The benches run as a graph runs its nodes, with denormals flushed to zero: a filter fed a
+/// constant otherwise ends in subnormal states, and the figure is the processor's cost of those.
+fn main() {
+    flush_denormals::with_no_denormals(|| {
+        benches();
+        Criterion::default().configure_from_args().final_summary();
+    });
+}

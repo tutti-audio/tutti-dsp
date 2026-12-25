@@ -1,7 +1,7 @@
 //! The cost of a block of 512 frames of stereo: the quantizer to `i16` with and without dither and
 //! noise shaping, the dither, and the bit crusher.
 
-use criterion::{Criterion, criterion_group, criterion_main};
+use criterion::{Criterion, criterion_group};
 use tutti_buffers::{Block, ChannelCount, Interleaved, InterleavedMut, Planes, PlanesMut};
 use tutti_dsp_quantization::{
     BitCrusher, BitCrusherControls, DitherNoise, DitherShape, NoiseShaping, Quantizer,
@@ -69,4 +69,12 @@ fn blocks(c: &mut Criterion) {
 }
 
 criterion_group!(benches, blocks);
-criterion_main!(benches);
+
+/// The benches run as a graph runs its nodes, with denormals flushed to zero: a filter fed a
+/// constant otherwise ends in subnormal states, and the figure is the processor's cost of those.
+fn main() {
+    flush_denormals::with_no_denormals(|| {
+        benches();
+        Criterion::default().configure_from_args().final_summary();
+    });
+}

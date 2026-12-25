@@ -31,6 +31,8 @@ tutti-units.workspace = true
 serde = { workspace = true, optional = true }
 
 [dev-dependencies]
+# The flush-to-zero the benches run under, as a graph does.
+flush-denormals.workspace = true
 # The `serde` feature's round trip.
 serde_json.workspace = true
 # `min_blep_step`, the designed step the minBLEP tests and doctest build their table from.

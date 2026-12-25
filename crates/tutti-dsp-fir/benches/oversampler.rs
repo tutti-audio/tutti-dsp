@@ -3,7 +3,7 @@
 
 use std::hint::black_box;
 
-use criterion::{Criterion, criterion_group, criterion_main};
+use criterion::{Criterion, criterion_group};
 use tutti_buffers::{ChannelCount, Float, MaxBlock, Planes, PlanesMut};
 use tutti_dsp_fir::{Oversampling, OversamplingFactor};
 use tutti_units::{SampleRate, Samples};
@@ -51,4 +51,12 @@ fn benches(c: &mut Criterion) {
 }
 
 criterion_group!(oversampler, benches);
-criterion_main!(oversampler);
+
+/// The benches run as a graph runs its nodes, with denormals flushed to zero: a filter fed a
+/// constant otherwise ends in subnormal states, and the figure is the processor's cost of those.
+fn main() {
+    flush_denormals::with_no_denormals(|| {
+        oversampler();
+        Criterion::default().configure_from_args().final_summary();
+    });
+}

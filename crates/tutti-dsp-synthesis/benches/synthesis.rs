@@ -7,7 +7,7 @@
 use std::hint::black_box;
 use std::sync::Arc;
 
-use criterion::{Criterion, criterion_group, criterion_main};
+use criterion::{Criterion, criterion_group};
 use tutti_buffers::{Block, ChannelCount, MaxBlock, Planes, PlanesBuf, PlanesMut};
 use tutti_dsp_fir::{Oversampling, OversamplingFactor};
 use tutti_dsp_interpolation::{Curvature, Exponent, Law};
@@ -253,4 +253,12 @@ criterion_group!(
     envelope,
     envelope_step
 );
-criterion_main!(benches);
+
+/// The benches run as a graph runs its nodes, with denormals flushed to zero: a filter fed a
+/// constant otherwise ends in subnormal states, and the figure is the processor's cost of those.
+fn main() {
+    flush_denormals::with_no_denormals(|| {
+        benches();
+        Criterion::default().configure_from_args().final_summary();
+    });
+}

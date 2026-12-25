@@ -8,10 +8,10 @@ use std::hint::black_box;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use criterion::{Criterion, criterion_group, criterion_main};
+use criterion::{Criterion, criterion_group};
 use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
-use tutti_dsp_fir::{Convolver, PartitionedResponse};
-use tutti_units::{Real, SampleRate, Samples};
+use tutti_dsp_fir::{Convolver, FirDesign, FirFilter, FirResponse, PartitionedResponse};
+use tutti_units::{Hz, Real, SampleRate, Samples};
 
 const FRAMES: usize = 512;
 
@@ -97,5 +97,46 @@ fn bench_longest_call(c: &mut Criterion) {
     group.finish();
 }
 
-criterion_group!(convolver, bench_block, bench_longest_call);
-criterion_main!(convolver);
+/// The direct-form filter: 512 frames through a design's few hundred taps.
+fn bench_direct_form(c: &mut Criterion) {
+    let fir = FirDesign::new(
+        FirResponse::LowPass {
+            cutoff: Hz::new(4_000.0),
+        },
+        Hz::new(1_000.0),
+    )
+    .design(SampleRate::HZ_48000)
+    .unwrap();
+    let mut filter = FirFilter::<f32>::new(ChannelCount::MONO, &fir);
+    let input = vec![0.25f32; FRAMES];
+    let mut output = vec![0.0f32; FRAMES];
+    let mut group = c.benchmark_group("fir_filter_512_frames");
+    group.bench_function(format!("{}_taps", fir.taps().len()), |b| {
+        b.iter(|| {
+            let mut block = Block::new(
+                Planes::mono(black_box(&input)),
+                PlanesMut::mono(&mut output),
+            )
+            .unwrap();
+            filter.process(&mut block).unwrap();
+            black_box(output[FRAMES - 1])
+        });
+    });
+    group.finish();
+}
+
+criterion_group!(
+    convolver,
+    bench_block,
+    bench_longest_call,
+    bench_direct_form
+);
+
+/// The benches run as a graph runs its nodes, with denormals flushed to zero: a filter fed a
+/// constant otherwise ends in subnormal states, and the figure is the processor's cost of those.
+fn main() {
+    flush_denormals::with_no_denormals(|| {
+        convolver();
+        Criterion::default().configure_from_args().final_summary();
+    });
+}
