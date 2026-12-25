@@ -7,7 +7,7 @@ use serde::Deserialize;
 use serde::de::value::{Error as ValueError, MapDeserializer, SeqDeserializer};
 use serde::de::{Deserializer, IntoDeserializer, Visitor};
 
-use crate::{BlitWave, LfoWave, MinBlepTable, MinBlepWave, OscillatorWave, PulseWidth, SubWave};
+use crate::{LfoWave, MinBlepTable, MinBlepWave, OscillatorWave, PulseWidth, SubWave};
 
 fn round_trip<T>(value: &T) -> T
 where
@@ -24,9 +24,6 @@ fn the_waves_round_trip() {
         OscillatorWave::Square,
         OscillatorWave::Triangle,
     ] {
-        assert_eq!(round_trip(&wave), wave);
-    }
-    for wave in [BlitWave::Saw, BlitWave::Square, BlitWave::Triangle] {
         assert_eq!(round_trip(&wave), wave);
     }
     for wave in [MinBlepWave::Saw, MinBlepWave::Square] {
@@ -62,7 +59,6 @@ fn a_sub_wave_round_trips() {
 #[test]
 fn an_unknown_wave_is_refused() {
     assert!(serde_json::from_str::<OscillatorWave>("\"Pulse\"").is_err());
-    assert!(serde_json::from_str::<BlitWave>("\"Sine\"").is_err());
     assert!(serde_json::from_str::<MinBlepWave>("\"Triangle\"").is_err());
     assert!(serde_json::from_str::<LfoWave>("\"SampleAndHold\"").is_err());
 }

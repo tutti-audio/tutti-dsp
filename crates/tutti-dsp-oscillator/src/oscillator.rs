@@ -144,8 +144,8 @@ impl<F: Real> OscillatorStep<F> {
     /// [`new`](Self::new).
     ///
     /// [`Oscillator`] and [`PulseOscillator`](crate::PulseOscillator) run either way. The
-    /// oscillators whose state is a history of the way there (hard sync, BLIT and minBLEP) run
-    /// forwards only, and a step backwards stops them.
+    /// impulse train and the oscillators whose state is a history of the way there (hard sync and
+    /// minBLEP) run forwards only, and a step backwards stops them.
     ///
     /// ```
     /// use tutti_dsp_oscillator::{Oscillator, OscillatorStep, OscillatorWave};

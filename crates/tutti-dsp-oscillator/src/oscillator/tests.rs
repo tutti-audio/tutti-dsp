@@ -1,8 +1,5 @@
 use super::*;
-use crate::{
-    Blit, BlitOscillator, BlitWave, MinBlepOscillator, MinBlepSynced, MinBlepTable, MinBlepWave,
-    SyncedOscillator,
-};
+use crate::{Blit, MinBlepOscillator, MinBlepSynced, MinBlepTable, MinBlepWave, SyncedOscillator};
 use core::f64::consts::{PI, TAU};
 use core::num::NonZeroUsize;
 use std::sync::Arc;
@@ -459,7 +456,6 @@ fn a_step_backwards_stops_the_forward_only_oscillators() {
     let render = |hz: f64| {
         let mut sync = SyncedOscillator::new(OscillatorWave::Saw);
         let mut train = Blit::new();
-        let mut blit = BlitOscillator::new(BlitWave::Saw);
         let mut blep = MinBlepOscillator::new(MinBlepWave::Saw, Arc::clone(&table));
         let mut synced = MinBlepSynced::new(MinBlepWave::Saw, Arc::clone(&table));
         let mut out = Vec::new();
@@ -470,7 +466,6 @@ fn a_step_backwards_stops_the_forward_only_oscillators() {
             out.push([
                 sync.tick(step, step),
                 train.tick(step),
-                blit.tick(step),
                 blep.tick(step),
                 synced.tick(step, step),
             ]);

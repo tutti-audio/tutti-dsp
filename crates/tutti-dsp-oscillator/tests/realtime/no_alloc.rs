@@ -6,9 +6,8 @@ use std::sync::Arc;
 
 use assert_no_alloc::assert_no_alloc;
 use tutti_dsp_oscillator::{
-    Blit, BlitOscillator, BlitWave, Lfo, LfoWave, MinBlepOscillator, MinBlepSynced, MinBlepTable,
-    MinBlepWave, Oscillator, OscillatorStep, OscillatorWave, PulseOscillator, PulseWidth, SubWave,
-    SyncedOscillator,
+    Blit, Lfo, LfoWave, MinBlepOscillator, MinBlepSynced, MinBlepTable, MinBlepWave, Oscillator,
+    OscillatorStep, OscillatorWave, PulseOscillator, PulseWidth, SubWave, SyncedOscillator,
 };
 use tutti_units::{Bipolar, Hz, Normalized, Phase, SampleRate, Samples, Seconds};
 
@@ -158,12 +157,11 @@ fn a_pulse_and_a_synced_oscillator_tick_without_allocating() {
     assert!(peak64 > 0.9 && peak64 < 1.5, "{peak64}");
 }
 
-/// The train and the integrated waves, in both widths with a step built for every sample, tick
+/// The train, in both widths with a step built for every sample, tick
 /// without allocating; the 128-bit product and the sines are fixed work.
 #[test]
 fn a_blit_ticks_without_allocating() {
     let mut train = Blit::new();
-    let mut waves = [BlitWave::Saw, BlitWave::Square, BlitWave::Triangle].map(BlitOscillator::new);
     let mut peak = 0.0f64;
     assert_no_alloc(|| {
         for n in 0..4_800u32 {
@@ -172,10 +170,6 @@ fn a_blit_ticks_without_allocating() {
             let step32 = OscillatorStep::<f32>::new(hz, SampleRate::HZ_48000);
             peak = peak.max(train.tick(step).abs());
             peak = peak.max(f64::from(train.tick(step32).abs()));
-            for oscillator in &mut waves {
-                peak = peak.max(oscillator.tick(step).abs());
-                peak = peak.max(f64::from(oscillator.tick(step32).abs()));
-            }
         }
     });
     assert!(peak > 0.9 && peak.is_finite(), "{peak}");

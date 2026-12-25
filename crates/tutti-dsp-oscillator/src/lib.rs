@@ -30,8 +30,7 @@
 //!
 //! A [`Blit`] is a band-limited impulse train, the sum of every harmonic below Nyquist at equal
 //! amplitude, after T. Stilson and J. Smith, "Alias-Free Digital Synthesis of Classic Analog
-//! Waveforms", ICMC 1996; a [`BlitOscillator`] integrates it into a saw, square or triangle
-//! ([`BlitWave`]) with no energy above Nyquist at all, where PolyBLEP only reduces it.
+//! Waveforms", ICMC 1996.
 //!
 //! A [`MinBlepOscillator`] is a saw or square ([`MinBlepWave`]) whose jumps are corrected with a
 //! minBLEP, the minimum-phase band-limited step of E. Brandt, "Hard Sync Without Aliasing", ICMC
@@ -86,7 +85,7 @@ mod oscillator;
 mod pulse;
 mod sync;
 
-pub use blit::{Blit, BlitOscillator, BlitWave};
+pub use blit::Blit;
 pub use lfo::{Lfo, LfoWave, PulseWidth, SubWave};
 pub use minblep::{MinBlep, MinBlepError, MinBlepTable};
 pub use minblep_oscillator::{MinBlepOscillator, MinBlepSynced, MinBlepWave};
