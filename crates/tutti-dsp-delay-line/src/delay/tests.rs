@@ -1632,25 +1632,65 @@ fn the_tail_covers_the_level_a_feedback_signal_drives() {
     assert_eq!(frames_of(rig.delay.tail(TAIL_FLOOR)), quiet);
 }
 
-/// A cubic read that moves where its weights' sum times the gain is 1 or more has no bound: while a
-/// signal drives the delay, and while a time ramp is on its way, the figure is unknown. At rest on
-/// its controls it has one again.
+/// A cubic delay past a gain of 0.75 feeds back through the limit, and its figure is the limit's,
+/// finite at rest, with a time ramp on its way and while a signal drives it: `(1 + n)(trip + 2 +
+/// 1288)` for the least `n` with `1.25 p^n / (1 - p)` at the floor, `p = (3 + g) / 4`.
 #[test]
-fn a_moving_cubic_delay_at_a_high_gain_has_no_figure() {
+fn a_cubic_delay_at_a_high_gain_has_the_figure_of_its_limit() {
     let layout = mono(InterpolationMode::CubicHermite);
     let rate = rate_8_khz();
     let c = controls(0.01, 0.9, 0.0);
     let mut rig = Rig::at_rest(&layout, &c, rate);
-    assert!(matches!(rig.delay.tail(TAIL_FLOOR), Tail::Finite(_)));
+    // p = 0.975: 1.25 * 0.975^428 / 0.025 is the first at 0.001. A delay of 80 frames and the
+    // cubic read's one.
+    let figure = |delay: usize| Tail::Finite(Samples::new(429 * (delay + 1 + 2 + 1_288)));
+    assert_eq!(rig.delay.tail(TAIL_FLOOR), figure(80));
 
     rig.retarget(&controls(0.02, 0.9, 0.0));
-    assert_eq!(rig.delay.tail(TAIL_FLOOR), Tail::Unknown, "a time ramp");
+    assert_eq!(rig.delay.tail(TAIL_FLOOR), figure(160), "a time ramp");
     rig.delay.jump_to_target();
-    assert!(matches!(rig.delay.tail(TAIL_FLOOR), Tail::Finite(_)));
 
+    // A signal drives it: the longest line of 8000 frames at the highest gain, p = 0.9975 and
+    // n = 5243.
     let offset = vec![0.001f32; 64];
     rig.run_in(&[vec![0.0; 64]], [Some(&offset), None], 64);
-    assert_eq!(rig.delay.tail(TAIL_FLOOR), Tail::Unknown, "a time signal");
+    assert_eq!(
+        rig.delay.tail(TAIL_FLOOR),
+        Tail::Finite(Samples::new(5_244 * (8_000 + 1 + 2 + 1_288))),
+        "a time signal"
+    );
+}
+
+/// Two cubic channels feeding each other, their times swapping between two fractions every frame at
+/// a feedback and cross-feedback that sum to 0.99: the plain loop grows through these trajectories,
+/// and the delay's stays within `1.25 / (1 - p)` of the input's peak and rings down.
+#[test]
+fn a_swept_cross_fed_cubic_delay_does_not_grow() {
+    let layout = DelayLayout::new(ChannelCount::STEREO, max_delay(0.02))
+        .with_interpolation(InterpolationMode::CubicHermite)
+        .with_routing(FeedbackRouting::swap())
+        .unwrap();
+    // Around 6 frames of delay at 8 kHz, between 119 / 16 and 70 / 16 of a frame.
+    let seconds = |frames: f64| frames / 8_000.0;
+    let c = controls(seconds(6.0), 0.5, 0.49);
+    let mut rig = Rig::at_rest(&layout, &c, rate_8_khz());
+    let frames = 8_000;
+    let offset: Vec<f32> = (0..frames)
+        .map(|n| seconds(if n % 2 == 0 { 1.4375 } else { -1.625 }) as f32)
+        .collect();
+    let input: Vec<f32> = (0..frames)
+        .map(|n| match n {
+            0..64 => [1.0, -0.7, 0.9, 1.0, -1.0, 0.3, -0.9, 0.8][n % 8],
+            _ => 0.0,
+        })
+        .collect();
+    let out = rig.run_in(&[input.clone(), input], [Some(&offset), None], 512);
+    let peak = |y: &[f32]| y.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+    for y in &out {
+        assert!(peak(y) <= 500.0, "{}", peak(y));
+        let (early, late) = (peak(&y[..500]), peak(&y[frames - 500..]));
+        assert!(late <= early, "{early} then {late}");
+    }
 }
 
 /// A note too long for the line is the longest the line holds, not a wrap past it.

@@ -366,6 +366,10 @@ impl<F: Real> DelayLine<F> {
     /// Runs one frame of a feedback delay: reads the feedback tap, pushes `x` plus the tap scaled by
     /// `feedback`, and returns the output read at `delay`.
     ///
+    /// With a read of negative weights (cubic, or Lagrange of order 2 and up) and a `delay` that
+    /// moves at an audio rate at a high `feedback`, this loop can grow without limit: a loop whose
+    /// delay is swept is a [`FeedbackLine`](crate::FeedbackLine).
+    ///
     /// The tap is read one frame nearer than the output (before the push), so the loop's period is
     /// the output delay: with a whole `delay` of `D` frames the impulse response is `feedback^k` at
     /// `(k + 1) D` (PASP, "Feedback Comb Filters"). A line of capacity `D` holds a loop of `D`: a

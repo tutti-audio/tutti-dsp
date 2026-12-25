@@ -297,9 +297,8 @@ fn the_default_controls_are_no_delay_and_no_feedback() {
 }
 
 /// The layout's ceiling is the loop at the stable gain through the longest line, to the trips after
-/// which an input of one sign adds under the floor. It holds whatever the controls and signals do,
-/// the time moving included: a moving cubic read may keep 5/4 of the peak a pass, 1.24 times it at
-/// a feedback of 0.99, so no length is claimed for a cubic layout.
+/// which an input of one sign adds under the floor, whatever the controls and signals do. A cubic
+/// layout's is its limit's: a pass keeps at most 0.9975 and reads 1288 frames past the line.
 #[test]
 fn the_layout_tail_is_the_ceiling_over_every_control() {
     let rate = SampleRate::new(8_000.0).unwrap();
@@ -312,5 +311,10 @@ fn the_layout_tail_is_the_ceiling_over_every_control() {
     let want = Tail::Finite(Samples::new(1_147 * 8_002));
     assert_eq!(tail(InterpolationMode::Linear), want);
     assert_eq!(tail(InterpolationMode::Nearest), want);
-    assert_eq!(tail(InterpolationMode::CubicHermite), Tail::Unknown);
+    // p = (3 + 0.99) / 4: 1.25 * 0.9975^5243 / 0.0025 is the first at 0.001. The line, the cubic
+    // read's frame, the two of a read and the window.
+    assert_eq!(
+        tail(InterpolationMode::CubicHermite),
+        Tail::Finite(Samples::new(5_244 * (8_000 + 1 + 2 + 1_288)))
+    );
 }

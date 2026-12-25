@@ -1,5 +1,5 @@
 //! The per-sample cost of the effects: one block of 512 frames at `f32`, for a stereo modulated
-//! delay in each read mode and for a stereo phaser of four and of eight stages.
+//! delay in each read mode, the cubic one also where it is limited, and for a stereo phaser of four and of eight stages.
 
 use core::num::NonZeroUsize;
 use std::hint::black_box;
@@ -12,7 +12,7 @@ use tutti_dsp_time_varying_delay::{
     ModulatedDelay, ModulatedDelayLayout, ModulatedDelaySignals, Phaser, PhaserControls,
     PhaserLayout, Sweep, SweepRange,
 };
-use tutti_units::{Phase, SampleRate, Samples, Seconds};
+use tutti_units::{Feedback, Phase, SampleRate, Samples, Seconds};
 
 const FRAMES: usize = 512;
 const RATE: SampleRate = SampleRate::HZ_48000;
@@ -30,9 +30,27 @@ fn effects(c: &mut Criterion) {
     let mut group = c.benchmark_group("process_512_frames_stereo");
     let input: Vec<f32> = (0..2 * FRAMES).map(|i| (i % 64) as f32 * 0.015).collect();
     let mut output = vec![0.0f32; 2 * FRAMES];
-    for (name, mode) in [
-        ("modulated_delay_linear", InterpolationMode::Linear),
-        ("modulated_delay_cubic", InterpolationMode::CubicHermite),
+    // At a feedback of 0.95 a cubic read is past the point where what it feeds back is limited.
+    let high = Sweep {
+        feedback: Feedback::new(0.95).unwrap(),
+        ..Sweep::CHORUS
+    };
+    for (name, mode, sweep) in [
+        (
+            "modulated_delay_linear",
+            InterpolationMode::Linear,
+            Sweep::CHORUS,
+        ),
+        (
+            "modulated_delay_cubic",
+            InterpolationMode::CubicHermite,
+            Sweep::CHORUS,
+        ),
+        (
+            "modulated_delay_cubic_limited",
+            InterpolationMode::CubicHermite,
+            high,
+        ),
     ] {
         let mut delay = ModulatedDelay::<f32>::new(
             &ModulatedDelayLayout::new(
@@ -43,7 +61,7 @@ fn effects(c: &mut Criterion) {
             )
             .with_spread(Phase::new(0.25).unwrap())
             .with_interpolation(mode),
-            &Sweep::CHORUS,
+            &sweep,
         );
         let zeros = vec![0.0f32; FRAMES];
         let none = Modulation {

@@ -224,6 +224,11 @@ impl<F: Real> CombFilter<F> {
     /// the frame pushed last. With the whole delay the comb was built with it is
     /// [`tick`](Self::tick), bit for bit.
     ///
+    /// The loop is not limited: with a read of negative weights (cubic, or Lagrange of order 2 and
+    /// up) a delay moved at an audio rate under a high coefficient can make it grow without limit.
+    /// A [`Nearest`](InterpolationMode::Nearest) or [`Linear`](InterpolationMode::Linear) read
+    /// cannot.
+    ///
     /// # Examples
     ///
     /// A feedback comb built for 9 frames and run at 4 is a comb of 4:

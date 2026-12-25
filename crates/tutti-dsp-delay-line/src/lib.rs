@@ -20,6 +20,9 @@
 //!   fractional delay, as an [`InterpolationMode`] says (nearest, linear, cubic Hermite, or a
 //!   Lagrange polynomial of a [`LagrangeOrder`]). Delay 0 is the frame pushed last, and
 //!   its capacity is fixed when it is built.
+//! - [`FeedbackLine`] is a line in a feedback loop whose delay may move at any rate: what it feeds
+//!   back is limited so that the loop cannot grow, and [`echo_train_to_input_limited`] is how long
+//!   it rings.
 //! - [`ThiranAllPass`] is a fractional delay as an all-pass filter of a [`ThiranOrder`], flat in
 //!   group delay at DC; it is recursive, so it is for a delay that stays put and not a swept one.
 //! - [`CombFilter`] is a comb ([`CombForm`]) and [`AllPassFilter`] a Schroeder all-pass
@@ -110,6 +113,7 @@ mod comb;
 mod comb_filter;
 mod delay;
 mod delay_time;
+mod feedback_line;
 mod feedback_pair;
 mod lagrange_order;
 mod layout;
@@ -132,12 +136,13 @@ pub use comb::Comb;
 pub use comb_filter::{CombFilter, CombForm};
 pub use delay::{Delay, DelaySignals};
 pub use delay_time::DelayTime;
+pub use feedback_line::FeedbackLine;
 pub use feedback_pair::stable_pair;
 pub use lagrange_order::LagrangeOrder;
 pub use layout::{DELAY_SLEW, DelayControls, DelayLayout, DelayLayoutError};
 pub use line::{DelayLine, InterpolationMode, MAX_CAPACITY};
 pub use notes::{NoteTimes, NoteTimesError};
-pub use ring_out::{echo_train_to_input, echo_train_to_input_moving};
+pub use ring_out::{echo_train_to_input, echo_train_to_input_limited, echo_train_to_input_moving};
 pub use routing::{FeedbackRouting, FeedbackRoutingError};
 pub use sync::DelaySync;
 pub use thiran::{ThiranAllPass, ThiranError, ThiranOrder};

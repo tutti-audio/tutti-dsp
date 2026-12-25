@@ -2,7 +2,7 @@ use alloc::boxed::Box;
 
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float, Planes, PlanesMut};
 use tutti_dsp_delay_line::{
-    DELAY_SLEW, DelayLine, InterpolationMode, echo_train_to_input, echo_train_to_input_moving,
+    DELAY_SLEW, FeedbackLine, InterpolationMode, echo_train_to_input_limited,
 };
 use tutti_dsp_interpolation::{Modulation, Position, Ramp, Steps};
 use tutti_dsp_oscillator::{Lfo, LfoWave};
@@ -82,13 +82,14 @@ pub struct ModulatedDelaySignals<'a, F> {
 /// control's ramped value, and the LFOs' phase at a frame is the sum of the steps of the frames
 /// before it.
 ///
-/// **A cubic or higher Lagrange read is stable under every sweep only while the sum of its weights'
-/// magnitudes times the feedback is under 1** (a cubic read: a feedback under 0.8). Past that, a
-/// sweep at an audio rate, or [signals](ModulatedDelaySignals) that move the delay as fast, can make
-/// the loop grow without limit; a [`Linear`](InterpolationMode::Linear) or
-/// [`Nearest`](InterpolationMode::Nearest) read cannot, at any feedback the effect takes.
+/// **The loop cannot grow,** whatever the sweep and the [signals](ModulatedDelaySignals) do, at
+/// every feedback the effect takes: each line is a [`FeedbackLine`], which limits what it feeds
+/// back to the window's peak times `min(w, (3 + g) / (4 g))`, `g` the feedback and `w` the read's
+/// weight sum. A [`Linear`](InterpolationMode::Linear) or [`Nearest`](InterpolationMode::Nearest)
+/// read is never limited, nor a cubic read at a feedback of 0.75 or less; above it a loud high tone
+/// or noise is trimmed a little where a sweep brings a crest up over every stored sample near it.
 ///
-/// **The loop** is [`DelayLine::tick`]: the feedback tap is read one frame nearer than the delay
+/// **The loop** is [`FeedbackLine::tick`]: the feedback tap is read one frame nearer than the delay
 /// before the push and the output at the delay after it, so the loop's period is the delay. A delay
 /// of less than a frame reads between the newest frame and the one before; a delay past the line
 /// (the longest the effect was built with) reads the line's length.
@@ -150,7 +151,7 @@ pub struct ModulatedDelaySignals<'a, F> {
 pub struct ModulatedDelay<F> {
     sample_rate: SampleRate,
     mode: InterpolationMode,
-    lines: Box<[DelayLine<F>]>,
+    lines: Box<[FeedbackLine<F>]>,
     lfos: Box<[Lfo]>,
     /// What is added to each channel's wave after a `locate`: it falls in a line to 0.
     glides: Box<[Ramp<f64>]>,
@@ -185,7 +186,7 @@ impl<F: Float> ModulatedDelay<F> {
     pub fn new(layout: &ModulatedDelayLayout, sweep: &Sweep) -> Self {
         let sample_rate = layout.sample_rate();
         let width = layout.width();
-        let line = DelayLine::new(layout.longest().frames(sample_rate));
+        let line = FeedbackLine::new(layout.longest().frames(sample_rate), layout.interpolation());
         let capacity = ReadPosition::from_samples(line.capacity());
         let rate = in_domain(
             Hz::finite(sweep.rate.get()).unwrap_or(Hz::ZERO),
@@ -284,12 +285,12 @@ impl<F: Float> ModulatedDelay<F> {
         self.last_depth = self.depth.target();
     }
 
-    /// Whether every line is [at rest](DelayLine::is_at_rest): silent input gives exactly 0 out for ever,
+    /// Whether every line is [at rest](FeedbackLine::is_at_rest): silent input gives exactly 0 out for ever,
     /// whatever the sweep and the feedback do (the LFOs' phases are not state: they move by
     /// [`advance`](Self::advance)). One comparison a channel.
     #[must_use]
     pub fn is_at_rest(&self) -> bool {
-        self.lines.iter().all(DelayLine::is_at_rest)
+        self.lines.iter().all(FeedbackLine::is_at_rest)
     }
 
     /// Silences every line. The controls keep their targets and the LFOs their phases, and
@@ -405,39 +406,34 @@ impl<F: Float> ModulatedDelay<F> {
     /// where they are and where they go, clamped to the line) and the frames a read spreads an echo
     /// over. An input of one sign adds every echo, so a trip does not keep `feedback` of the level but
     /// the echoes past it sum to `feedback^n / (1 - feedback)`, which is what the trips count
-    /// ([`echo_train_to_input_moving`]).
+    /// ([`echo_train_to_input_limited`]).
     ///
     /// An output frame `n` reads the input at `n - delay(n)` and no later, so a moving delay never
-    /// stretches an echo past the longest delay, whatever its slope. A delay that moves squeezes and
-    /// stretches the signal, so a read with negative weights (cubic, or Lagrange of order 2 or more) may keep
-    /// more of the peak in a pass than the feedback, up to the sum of its weights' absolute values
-    /// (5/4 for a cubic read). Where that sum times the feedback is 1 or more (a cubic read at 0.8 and
-    /// over) there is no length for the ring-out, and the tail is [`Tail::Unknown`]: under a slow
-    /// sweep it fades, but a sweep at an audio rate can make the loop grow in silence without limit
-    /// (at 48 kHz, half the sample rate at a feedback of 0.85, or 2.4 kHz at 0.99).
-    /// [`is_at_rest`](Self::is_at_rest) says when a ring is over. A sweep that stays on its
-    /// centre (no depth, no centre moving) is a delay at rest, whose reads are bounded through their
-    /// response at every feedback.
+    /// stretches an echo past the longest delay, whatever its slope. A read with negative weights
+    /// (cubic, or Lagrange of order 2 or more) may answer more than the frames it reads, up to the
+    /// sum `w` of its weights' magnitudes (5/4 for a cubic read), so past a feedback `g` of `3 / (4
+    /// w - 1)` (0.75 for a cubic read) the figure is [`echo_train_to_input_limited`]'s: a trip keeps
+    /// at most `(3 + g) / 4` and reads as far back as the limit's window, 1288 frames past the
+    /// delay. Up to it, a sweep that stays on its centre (no depth, no centre moving) is a delay at
+    /// rest, whose reads are bounded through their response, and one that moves is bounded through
+    /// the sum of its weights.
     ///
     /// **With [offsets](ModulatedDelaySignals).** While the last call that ran a frame had an offset
     /// that was not zero, what the next frames are moved by is not known, and the figure is the worst
-    /// any offsets reach: for a [`Nearest`](InterpolationMode::Nearest) or a
-    /// [`Linear`](InterpolationMode::Linear) read (and Lagrange of order 0 or 1),
-    /// [`tail_ceiling`](Self::tail_ceiling) at [`Feedback::MAX_STABLE`], and for a read with
-    /// negative weights [`Tail::Unknown`]. The finite figure holds because a read of non-negative
-    /// weights that sum to 1 never passes on more than the largest frame it reads, whatever the delay
-    /// does; every delay is clamped to the line, so a trip takes at most the line and the frames a
-    /// read spreads an echo over; and every feedback is clamped to `g = 0.99`, so the echoes of
-    /// more than `n` trips sum to at most `g^n / (1 - g)` of the input's peak. It is long: at
-    /// -120 dB, about 1800 times the line.
+    /// any offsets reach, [`tail_ceiling`](Self::tail_ceiling) at [`Feedback::MAX_STABLE`]. It holds
+    /// because a trip keeps at most `p = min(w g, (3 + g) / 4)` of the peak it reads, whatever the
+    /// delay does; every delay is clamped to the line, so a trip takes at most the line and the
+    /// window of the limit; and every feedback is clamped to `g = 0.99`, so the echoes of more than
+    /// `n` trips sum to at most `w p^n / (1 - p)` of the input's peak. It is long: at -120 dB, about
+    /// 1800 times the line for a linear read, and about 8000 times the line and the window for a
+    /// cubic one.
     ///
     /// Once a call's offsets are all zero the figure is for the sweep again, counted from the first
     /// frame of zero offsets and no input. What the lines carry was fed round at up to the greatest
     /// feedback the offsets reached, so until the lines are silent ([`reset`](Self::reset),
     /// [`advance`](Self::advance) or at rest) the trips are counted at that feedback if it is the
     /// larger, and as for a delay that moves. The echoes still to come make `n` trips or more, each
-    /// no longer than the sweep's longest delay, and the whole path's feedback is at most `g^m` for
-    /// its `m >= n` trips, so the bound of the moving read holds at that `g`.
+    /// no longer than the sweep's longest delay, so the bound of the moving read holds at that `g`.
     #[must_use]
     pub fn tail(&self, floor: Db) -> Tail {
         if self.driving {
@@ -499,17 +495,8 @@ impl<F: Float> ModulatedDelay<F> {
         let gain = self.driven_gain.map_or(gain, |driven| larger(gain, driven));
         // What a driven call fed into the lines was not fed by a delay at rest.
         let driven = self.driven_gain.is_some();
-        if driven || depth > 0.0 || self.centre.now().get() != centre_to {
-            echo_train_to_input_moving(reach, SPREAD, self.mode.taps(), gain, floor)
-        } else {
-            Tail::Finite(echo_train_to_input(
-                reach,
-                SPREAD,
-                self.mode.taps(),
-                gain,
-                floor,
-            ))
-        }
+        let moving = driven || depth > 0.0 || self.centre.now().get() != centre_to;
+        echo_train_to_input_limited(reach, SPREAD, self.mode.taps(), gain, moving, floor)
     }
 
     /// Returns the longest [`tail`](Self::tail) at `floor` any sweep of this effect can have with feedback at
@@ -518,9 +505,9 @@ impl<F: Float> ModulatedDelay<F> {
     /// The centre and the depth are at the line (no sweep reaches further, the delay is clamped to it)
     /// and the feedback is `feedback_max`, so the figure is `(1 + trips)(capacity + 3)`, `trips` the feedback's
     /// to `floor` as [`tail`](Self::tail) counts them: with no feedback, the line and three frames. The
-    /// sweep is taken to move, so a read with negative weights at a feedback that its weights' absolute
-    /// sum times is 1 or more (a cubic read from 0.8) is [`Tail::Unknown`]. A caller narrows it per
-    /// block with [`tail`](Self::tail) as the controls move.
+    /// sweep is taken to move, and a read with negative weights past the feedback where its limit can
+    /// act counts 1288 frames more a trip. A caller narrows it per block with [`tail`](Self::tail) as
+    /// the controls move.
     ///
     /// # Examples
     ///
@@ -550,11 +537,12 @@ impl<F: Float> ModulatedDelay<F> {
     /// ```
     #[must_use]
     pub fn tail_ceiling(&self, feedback_max: Feedback, floor: Db) -> Tail {
-        echo_train_to_input_moving(
+        echo_train_to_input_limited(
             self.capacity.span().get(),
             SPREAD,
             self.mode.taps(),
             feedback_max.into(),
+            true,
             floor,
         )
     }
@@ -612,7 +600,6 @@ impl<F: Float> ModulatedDelay<F> {
         let centre = self.centre.block(frames);
         let depth = self.depth.block(frames);
         let feedback = self.feedback.block(frames);
-        let mode = self.mode;
         let channels = self.lines.iter_mut().zip(&mut self.lfos);
         for (c, ((line, lfo), glide)) in channels.zip(&mut self.glides).enumerate() {
             let x = input.plane(c);
@@ -622,7 +609,7 @@ impl<F: Float> ModulatedDelay<F> {
                 let excursion = depth.value_at(i) * glided(lfo.value().get(), glide.value_at(i));
                 lfo.advance(Samples::new(1));
                 let delay = centre.value_at(i).get().saturating_add_frames(excursion);
-                *y = line.tick(x, delay, feedback.value_at(i), mode);
+                *y = line.tick(x, delay, feedback.value_at(i));
             }
         }
         if let Some(last) = frames.get().checked_sub(1) {
@@ -679,7 +666,6 @@ impl<F: Float> ModulatedDelay<F> {
         let centre = self.centre.block(frames);
         let depth = self.depth.block(frames);
         let feedback = self.feedback.block(frames);
-        let mode = self.mode;
         let sample_rate = self.sample_rate;
         let mut greatest = self.driven_gain.unwrap_or(0.0);
         let mut chunk = [FrameControls {
@@ -713,7 +699,7 @@ impl<F: Float> ModulatedDelay<F> {
                     let excursion = frame.depth * glided(lfo.value().get(), glide);
                     lfo.advance(Samples::new(1));
                     let delay = frame.centre.saturating_add_frames(excursion);
-                    *y = line.tick(x, delay, frame.feedback, mode);
+                    *y = line.tick(x, delay, frame.feedback);
                 }
             }
         }

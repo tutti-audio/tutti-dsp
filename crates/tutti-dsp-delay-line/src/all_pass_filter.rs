@@ -116,6 +116,11 @@ impl<F: Real> AllPassFilter<F> {
     /// the longest the line holds, and one under a frame reads the frame pushed last. With the
     /// whole delay it was built with it is [`tick`](Self::tick), bit for bit.
     ///
+    /// The loop is not limited: with a read of negative weights (cubic, or Lagrange of order 2 and
+    /// up) a delay moved at an audio rate under a high coefficient can make it grow without limit.
+    /// A [`Nearest`](InterpolationMode::Nearest) or [`Linear`](InterpolationMode::Linear) read
+    /// cannot.
+    ///
     /// # Examples
     ///
     /// A lattice built for 9 frames and run at 4 is a lattice of 4:

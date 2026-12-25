@@ -7,10 +7,10 @@ use tutti_units::{
     Bpm, Db, Feedback, Latency, ReadPosition, SampleRate, SampleSpan, Samples, Seconds, Tail,
 };
 
-use crate::ring_out::{echo_train_to_input, echo_train_to_input_moving};
+use crate::ring_out::echo_train_to_input_limited;
 use crate::stable_pair;
 use crate::{
-    ChannelTimes, DELAY_SLEW, DelayControls, DelayLayout, DelayLine, DelaySync, FeedbackRouting,
+    ChannelTimes, DELAY_SLEW, DelayControls, DelayLayout, DelaySync, FeedbackLine, FeedbackRouting,
     InterpolationMode, NoteTimes,
 };
 
@@ -31,12 +31,12 @@ pub struct DelaySignals<'a, F> {
     pub feedback: Modulation<'a, F>,
 }
 
-/// A feedback delay of any width: a [`DelayLine`] per channel, the loop that recirculates each
+/// A feedback delay of any width: a [`FeedbackLine`] per channel, the loop that recirculates each
 /// line's tap into itself and, through a [`FeedbackRouting`], into the others, and the ramps that
 /// carry the times and the feedbacks from one control to the next (Julius O. Smith, *Physical Audio
 /// Signal Processing*, "Delay Lines", "Feedback Comb Filters").
 ///
-/// One frame of an uncoupled channel is [`DelayLine::tick`]: the feedback tap is read one frame
+/// One frame of an uncoupled channel is [`FeedbackLine::tick`]: the feedback tap is read one frame
 /// nearer than the output, the line takes `x + feedback * tap`, and the output is read at the delay
 /// `d` after it, so the loop's period is `d` and the impulse response is `feedback^k` at `(k + 1) d`
 /// frames (a whole `d`). A coupled frame reads every channel's tap before any line is written, adds
@@ -54,6 +54,11 @@ pub struct DelaySignals<'a, F> {
 /// delay was built with. A [`DelaySignals`] frame is added to the ramped time or feedback of that
 /// frame and is never ramped itself: a delay time moved at audio rate is a flanger, and a jump of the
 /// control under it still ramps.
+///
+/// **The loop cannot grow,** at any feedback and any movement of the time: each line is a
+/// [`FeedbackLine`], which limits what it feeds back to the window's peak times `min(w, (3 + g) /
+/// (4 g))`, `g` the feedback and the cross-feedback together and `w` the read's weight sum. A
+/// nearest or linear read is never limited, nor a cubic read at `g` of 0.75 or less.
 ///
 /// The delay owns its ramps, and its render does not depend on where the stream is cut into blocks.
 ///
@@ -94,7 +99,7 @@ pub struct DelaySignals<'a, F> {
 /// ```
 #[derive(Clone, Debug)]
 pub struct Delay<F> {
-    lines: Box<[DelayLine<F>]>,
+    lines: Box<[FeedbackLine<F>]>,
     /// Each channel's feedback tap of the frame, read before any line is written (the coupled
     /// loop's).
     taps: Box<[F]>,
@@ -134,7 +139,9 @@ impl<F: Float> Delay<F> {
         let cap = layout.max_delay().frames(rate);
         let routing = *layout.routing();
         Self {
-            lines: (0..width).map(|_| DelayLine::new(cap)).collect(),
+            lines: (0..width)
+                .map(|_| FeedbackLine::new(cap, layout.interpolation()))
+                .collect(),
             taps: vec![F::ZERO; width].into_boxed_slice(),
             interpolation: layout.interpolation(),
             routing,
@@ -168,11 +175,11 @@ impl<F: Float> Delay<F> {
         self.rate
     }
 
-    /// Whether every line is [at rest](DelayLine::is_at_rest): silent input gives exactly 0 out for ever,
+    /// Whether every line is [at rest](FeedbackLine::is_at_rest): silent input gives exactly 0 out for ever,
     /// whatever the ramps do. One comparison a channel.
     #[must_use]
     pub fn is_at_rest(&self) -> bool {
-        self.lines.iter().all(DelayLine::is_at_rest)
+        self.lines.iter().all(FeedbackLine::is_at_rest)
     }
 
     /// Silences every line. The ramps keep their targets, and [`tail`](Self::tail) no longer counts
@@ -346,7 +353,7 @@ impl<F: Float> Delay<F> {
     ///
     /// `floor` is read against the peak of the input, whatever the input: one of a single sign adds
     /// every echo, so the figure is the passes after which the echoes still to come sum to the floor
-    /// (see [`echo_train_to_input`]), a pass keeping `g = feedback + cross_feedback` of what it
+    /// (see [`echo_train_to_input_limited`]), a pass keeping `g = feedback + cross_feedback` of what it
     /// carries (a routing's rows sum to at most 1 in magnitude, and [`stable_pair`] bounds the pair
     /// to [`Feedback::MAX_STABLE`] where it is read).
     ///
@@ -355,20 +362,23 @@ impl<F: Float> Delay<F> {
     /// larger of the gain over the ramps where they are and where they go: a ramp in flight has each
     /// of its two feedbacks between its own ends.
     ///
-    /// **A delay time that moves** (a time ramp on its way, or [`Synced`](DelaySync::Synced), whose
-    /// tempo moves the times between blocks without a control moving) has no frequency response, so
-    /// the figure is [`echo_train_to_input_moving`]'s: the same for a nearest or a linear read, and
-    /// for a read with negative weights longer, or [`Tail::Unknown`] where the sum of its weights'
-    /// magnitudes times `g` is 1 or more. A synced figure is for the longest delay the line holds.
+    /// **A read with negative weights** (cubic, or Lagrange of order 2 or more) may answer more
+    /// than the frames it reads, so past a `g` of `3 / (4 w - 1)`, `w` its weights' sum (0.75 for a
+    /// cubic read), the figure is [`echo_train_to_input_limited`]'s: a pass keeps at most `(3 + g) /
+    /// 4` and reads as far back as the limit's window, 1288 frames past the delay. Up to it a delay
+    /// at rest is bounded through the read's response and a moving one (a time ramp on its way, or
+    /// [`Synced`](DelaySync::Synced), whose tempo moves the times between blocks without a control
+    /// moving) through the sum of its weights. A synced figure is for the longest delay the line
+    /// holds.
     ///
     /// **With [signals](DelaySignals).** While the last call that ran a frame had one that was not
     /// zero, what the next frames are moved by is not known, so the figure is the most any signal
     /// reaches: the longest line, `g` at [`Feedback::MAX_STABLE`] and a moving time, which is
-    /// [`DelayLayout::tail`]'s figure, [`Tail::Unknown`] for a read with negative weights. Every
-    /// delay is clamped into the line and the pair of feedbacks into the stable range whatever the
-    /// signals say, so for a nearest or a linear read the echoes of more than `n` passes add to at
-    /// most `g^n / (1 - g)` of the input's peak: the level is covered as well as the length. Once
-    /// the signals are zero again, what the lines carry was fed round at up to the greatest `g` the
+    /// [`DelayLayout::tail`]'s figure. Every delay is clamped into the line and the pair of
+    /// feedbacks into the stable range whatever the signals say, and a pass keeps at most `p = min(w
+    /// g, (3 + g) / 4)` of the peak it reads, so the echoes of more than `n` passes add to at most
+    /// `w p^n / (1 - p)` of the input's peak: the level is covered as well as the length. Once the
+    /// signals are zero again, what the lines carry was fed round at up to the greatest `g` the
     /// signals reached, and until the lines are silent ([`reset`](Self::reset) or at rest) the passes
     /// are counted at that `g` if it is the larger.
     #[must_use]
@@ -431,11 +441,12 @@ impl<F: Float> Delay<F> {
     /// The tail while signals move the time or the feedback: the longest line at the highest gain,
     /// moving.
     fn driven_ceiling(&self, floor: Db) -> Tail {
-        echo_train_to_input_moving(
+        echo_train_to_input_limited(
             (self.end.frames().get() + self.interpolation.spread()) as f64,
             2,
             self.interpolation.taps(),
             Feedback::MAX_STABLE.get(),
+            true,
             floor,
         )
     }
@@ -479,11 +490,7 @@ impl<F: Float> Delay<F> {
             || (0..self.lines.len()).any(|c| self.time[c].now().get() != time_to(c));
         let trip = (frames + self.interpolation.spread()) as f64;
         let taps = self.interpolation.taps();
-        if moving {
-            echo_train_to_input_moving(trip, 2, taps, gain, floor)
-        } else {
-            Tail::Finite(echo_train_to_input(trip, 2, taps, gain, floor))
-        }
+        echo_train_to_input_limited(trip, 2, taps, gain, moving, floor)
     }
 
     /// Runs the block's input through the delay into its output, frame `i` at the ramps' step
@@ -636,14 +643,13 @@ impl<F: Float> Delay<F> {
         mut gain: impl FnMut(usize) -> (F, F),
         mut delay_at: impl FnMut(usize, usize) -> ReadPosition,
     ) {
-        let interpolation = self.interpolation;
         let width = xs.len();
         if !coupled {
             // Independent channels: channel-outer, one line at a time.
             for (c, line) in self.lines.iter_mut().enumerate() {
                 for (i, (y, &x)) in ys[c].iter_mut().zip(xs[c]).enumerate() {
                     let (fb, _) = gain(i);
-                    *y = line.tick(x, delay_at(c, i), fb, interpolation);
+                    *y = line.tick(x, delay_at(c, i), fb);
                 }
             }
             return;
@@ -653,7 +659,7 @@ impl<F: Float> Delay<F> {
         for i in 0..ys[0].len() {
             let (fb, cf) = gain(i);
             for (c, line) in self.lines.iter().enumerate() {
-                self.taps[c] = line.loop_tap(delay_at(c, i), interpolation);
+                self.taps[c] = line.loop_tap(delay_at(c, i), fb + cf);
             }
             for (c, line) in self.lines.iter_mut().enumerate() {
                 let mut sum = xs[c][i] + self.taps[c] * fb;
@@ -668,7 +674,7 @@ impl<F: Float> Delay<F> {
                 line.push(sum);
             }
             for (c, line) in self.lines.iter().enumerate() {
-                ys[c][i] = line.read(delay_at(c, i), interpolation);
+                ys[c][i] = line.read(delay_at(c, i));
             }
         }
     }

@@ -2,6 +2,7 @@ use tutti_dsp_section::ring_summed;
 use tutti_units::{Db, Real, Samples, Tail};
 
 use crate::LagrangeOrder;
+use crate::feedback_line::{PEAK_REACH, limit_above, pass_gain};
 
 /// The most frames a count of trips is searched over before the figure saturates.
 const MAX_TRIPS: usize = 1 << 20;
@@ -61,6 +62,10 @@ pub fn echo_train_to_input(trip: f64, spread: usize, taps: usize, gain: f64, flo
 /// as `trip + spread`: a pass takes at most that many frames, so the frames past `(1 + n)` of them
 /// hold only paths of more than `n` trips, which is one trip fewer than the sum covers.
 ///
+/// This is the figure of a plain loop of [`DelayLine::tick`](crate::DelayLine::tick); a
+/// [`FeedbackLine`](crate::FeedbackLine) limits what it feeds back and rings as
+/// [`echo_train_to_input_limited`] says.
+///
 /// Where `k gain` is 1 or more the bound does not fall, and none exists for every trajectory of the
 /// delay: moved at an audio rate, each new frame can be read through the weights that add up what the
 /// line holds, and the loop grows in silence without limit (a cubic read swept at half the sample
@@ -105,24 +110,92 @@ pub fn echo_train_to_input_moving(
         // No negative weight: a pass keeps `gain` whatever the delay does.
         return Tail::Finite(echo_train_to_input(trip, spread, taps, gain, floor));
     }
-    let level = floor.to_amplitude().get();
+    let (peak, gain) = (read_weight_sum(taps), gain.abs());
+    if peak * gain >= 1.0 {
+        return Tail::Unknown;
+    }
+    Tail::Finite(echo_train_passes(
+        trip + spread as f64,
+        peak,
+        peak * gain,
+        floor,
+    ))
+}
+
+/// Like [`echo_train_to_input`], for the loop of a [`FeedbackLine`](crate::FeedbackLine) of feedback
+/// `gain` whose longest delay is `trip`: finite for every gain under 1 and every trajectory of the
+/// delay, and [`Tail::Unbounded`] for a gain of 1 or more.
+///
+/// With `w` the weight sum of a read of `taps` frames (1 for fewer than 3 taps) a pass keeps at most
+/// `p = min(w gain, (3 + gain) / 4)` of the peak it reads. While `w gain` is the smaller no value is
+/// limited: a delay that stays is the linear loop of [`echo_train_to_input`], and one that moves
+/// (`moving`) that of [`echo_train_to_input_moving`]. Past it (a cubic read above 0.75) the limit may
+/// act, moving or not. A pass then reads no further back than `T = trip + spread + 1288` frames,
+/// the window of the limit, so an input of peak 1 leaves at most `p^(n + 1) / (1 - p)` in the line
+/// from `n T` frames after it stops, and the figure is `(1 + n) T` for the least `n` where
+/// `w p^n / (1 - p)` is at `floor`.
+///
+/// # Examples
+///
+/// ```
+/// use tutti_dsp_delay_line::{echo_train_to_input, echo_train_to_input_limited};
+/// use tutti_units::{Db, Samples, Tail};
+///
+/// let floor = Db::new(-60.0);
+/// // A cubic loop at 0.5 that stays is never limited.
+/// assert_eq!(
+///     echo_train_to_input_limited(100.0, 3, 4, 0.5, false, floor),
+///     Tail::Finite(echo_train_to_input(100.0, 3, 4, 0.5, floor))
+/// );
+/// // At 0.9 a pass keeps at most 0.975: `1.25 * 0.975^n / 0.025` is at 0.001 from the 427th, and
+/// // each pass is at most 100 + 3 + 1288 frames.
+/// assert_eq!(
+///     echo_train_to_input_limited(100.0, 3, 4, 0.9, true, floor),
+///     Tail::Finite(Samples::new(429 * 1391))
+/// );
+/// ```
+#[must_use]
+pub fn echo_train_to_input_limited(
+    trip: f64,
+    spread: usize,
+    taps: usize,
+    gain: f64,
+    moving: bool,
+    floor: Db,
+) -> Tail {
     let gain = gain.abs();
-    let trips = if gain <= 0.0 {
+    if gain >= 1.0 {
+        return Tail::Unbounded;
+    }
+    let weights = read_weight_sum(taps);
+    if gain <= limit_above(weights) {
+        return if moving {
+            echo_train_to_input_moving(trip, spread, taps, gain, floor)
+        } else {
+            Tail::Finite(echo_train_to_input(trip, spread, taps, gain, floor))
+        };
+    }
+    Tail::Finite(echo_train_passes(
+        trip + (spread + PEAK_REACH) as f64,
+        weights,
+        pass_gain(weights, gain),
+        floor,
+    ))
+}
+
+/// The frames of `1 + n` passes of `trip` frames, `n` the least count where `peak kept^n / (1 -
+/// kept)` is at `floor`: `kept` is what a pass keeps of the peak, under 1, and `peak` what the
+/// output's read may add to it.
+fn echo_train_passes(trip: f64, peak: f64, kept: f64, floor: Db) -> Samples {
+    let level = floor.to_amplitude().get();
+    let passes = if kept <= 0.0 {
         0.0
     } else {
-        let peak = read_weight_sum(taps);
-        let kept = peak * gain;
-        if kept >= 1.0 {
-            return Tail::Unknown;
-        }
-        // `k (k gain)^(n + 1) / (1 - k gain)` at `floor`.
         let n = <f64 as Real>::ln(level * (1.0 - kept) / peak) / <f64 as Real>::ln(kept);
         <f64 as Real>::ceil(n).max(0.0)
     };
-    Tail::Finite(Samples::new(
-        // `as` saturates.
-        <f64 as Real>::ceil((1.0 + trips) * (trip + spread as f64)) as usize,
-    ))
+    // `as` saturates.
+    Samples::new(<f64 as Real>::ceil((1.0 + passes) * trip) as usize)
 }
 
 /// The most a pass of a read of `taps` frames keeps of the peak: the sum of its weights' absolute
@@ -130,7 +203,7 @@ pub fn echo_train_to_input_moving(
 /// reads of 3 to 8 taps are the Lagrange orders of [`LagrangeOrder::weight_sum`] (the cubic Hermite
 /// read of 4 taps weighs `1 + t (1 - t)`, the same 5/4 as the order 3 read); a response of magnitude
 /// at most 1 has weights of energy at most 1, so more taps keep at most `sqrt(taps)`.
-fn read_weight_sum(taps: usize) -> f64 {
+pub(crate) fn read_weight_sum(taps: usize) -> f64 {
     match u8::try_from(taps.saturating_sub(1))
         .ok()
         .and_then(LagrangeOrder::new)

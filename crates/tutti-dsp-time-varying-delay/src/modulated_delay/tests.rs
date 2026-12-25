@@ -1,4 +1,6 @@
-use tutti_dsp_delay_line::{DelayTime, LagrangeOrder};
+use tutti_dsp_delay_line::{
+    DelayTime, LagrangeOrder, echo_train_to_input, echo_train_to_input_moving,
+};
 use tutti_units::Phase;
 
 use super::*;
@@ -474,17 +476,22 @@ fn the_tail_covers_the_ring_out() {
                 .with_interpolation(mode),
                 s,
             );
-            if mode == InterpolationMode::CubicHermite && s.feedback.get() >= 0.8 {
-                // A moving cubic read may keep 5/4 of the peak a pass: no figure is proven.
-                assert_eq!(delay.tail(floor), Tail::Unknown, "{floor:?} {s:?}");
-                continue;
-            }
             let Tail::Finite(tail) = delay.tail(floor) else {
                 panic!("a sweep rings for ever")
             };
+            // A limited loop's figure can be millions of frames. Such a ring is asked for more than
+            // the figure says: under the floor from twice the plain loop's figure on, and rendered
+            // that far.
+            let far = if mode == InterpolationMode::CubicHermite && s.feedback.get() > 0.75 {
+                let reach = (s.centre.get() + s.depth.get()) * RATE.get();
+                let plain = echo_train_to_input(reach, 3, 2, s.feedback.get(), floor);
+                Samples::new(tail.get().min(2 * plain.get()))
+            } else {
+                tail
+            };
             for (name, input) in tail_stimuli(2_000) {
                 delay.reset();
-                let frames = input.len() + tail.get() + 4_000;
+                let frames = input.len() + far.get() + 4_000;
                 let planar: Vec<f32> = (0..2)
                     .flat_map(|_| {
                         input
@@ -504,7 +511,7 @@ fn the_tail_covers_the_ring_out() {
                     assert_tail_covers(
                         &format!("{mode:?} {floor:?} {name} {s:?}"),
                         &input,
-                        tail.get(),
+                        far.get(),
                         floor,
                         &[channel(&y, ChannelCount::STEREO, c)],
                     );
@@ -834,8 +841,9 @@ fn the_tail_covers_the_input_signed_to_ring_longest() {
     // reports.
     assert_tail_covers_worst_input(cubic, &sweep(0.002, 0.0003, 40.0, 0.7), TAIL_FLOOR, 600);
     assert_tail_covers_worst_input(cubic, &sweep(0.002, 0.0018, 40.0, 0.3), TAIL_FLOOR, 600);
-    // A cubic delay at rest is bounded through its response at any feedback.
-    assert_tail_covers_worst_input(cubic, &sweep(0.002, 0.0, 0.5, 0.95), TAIL_FLOOR, 600);
+    // A cubic delay at rest is bounded through its response up to the feedback where the limit can
+    // act. Past it the limit's figure is far longer than the ring, so the probe at it is silent.
+    assert_tail_covers_worst_input(cubic, &sweep(0.002, 0.0, 0.5, 0.75), TAIL_FLOOR, 600);
 }
 
 /// The sweeps whose mean delay is the longest they reach (the depth is a tenth of a frame): the loop
@@ -876,12 +884,21 @@ fn the_tail_of_a_signed_read_that_keeps_its_reach_covers_the_input_signed_to_rin
     }
 }
 
-/// A read with negative weights keeps up to 5/4 (cubic) of the peak in a pass that moves, so at a
-/// feedback of 0.8 and over a moving sweep has no proven ring-out and its tail is unknown, with the depth
-/// moving it or a centre on its way, and at the ceiling; the same read at rest on its centre is
-/// bounded through its response at any feedback, and a linear read keeps `g` a pass moving or not.
+/// The figure of a limited loop of `trip` frames and three at feedback `gain`: `(1 + n)(trip + 3 +
+/// 1288)` for the least `n` with `1.25 p^n / (1 - p)` at `floor`, `p = (3 + g) / 4`.
+fn limited(trip: usize, gain: f64, floor: Db) -> Tail {
+    let p = (3.0 + gain) / 4.0;
+    let level = floor.to_amplitude().get();
+    let n = ((level * (1.0 - p) / 1.25).ln() / p.ln()).ceil() as usize;
+    Tail::Finite(Samples::new((n + 1) * (trip + 3 + 1_288)))
+}
+
+/// A cubic read past a feedback of 0.75 feeds back through its limit, and its figure is the
+/// limit's, finite with the depth moving the delay, a centre on its way, at rest and at the
+/// ceiling. At 0.75 and under, and through a linear read at any feedback, the figures are the plain
+/// loop's: a resting read's through its response, a moving one's through its weights.
 #[test]
-fn a_moving_cubic_read_at_high_feedback_has_an_unknown_tail_and_at_rest_or_linear_it_has_not() {
+fn a_cubic_read_at_high_feedback_has_the_figure_of_its_limit() {
     let cubic = |s: &Sweep| {
         fresh_delay_reading(
             ChannelCount::MONO,
@@ -901,32 +918,45 @@ fn a_moving_cubic_read_at_high_feedback_has_an_unknown_tail_and_at_rest_or_linea
         )
     };
     for floor in FLOORS {
-        // The depth moves the delay.
+        // The depth moves the delay: 192 frames of centre and 48 of depth.
         assert_eq!(
             cubic(&sweep(0.004, 0.001, 1.0, 0.8)).tail(floor),
-            Tail::Unknown
+            limited(240, 0.8, floor)
         );
-        assert!(matches!(
-            cubic(&sweep(0.004, 0.001, 1.0, 0.79)).tail(floor),
-            Tail::Finite(_)
-        ));
-        // A centre on its way to another moves it with no depth, until it arrives.
-        let mut going = cubic(&sweep(0.004, 0.0, 1.0, 0.9));
-        assert!(matches!(going.tail(floor), Tail::Finite(_)));
-        going.retarget(&sweep(0.006, 0.0, 1.0, 0.9));
-        assert_eq!(going.tail(floor), Tail::Unknown);
-        going.jump_to_target();
-        assert!(matches!(going.tail(floor), Tail::Finite(_)));
-        // The ceiling moves it too.
         assert_eq!(
-            cubic(&sweep(0.004, 0.0, 1.0, 0.0)).tail_ceiling(Feedback::new(0.9).unwrap(), floor),
-            Tail::Unknown
+            cubic(&sweep(0.004, 0.001, 1.0, 0.75)).tail(floor),
+            echo_train_to_input_moving(240.0, 3, 4, 0.75, floor)
         );
-        // A linear read is bounded at every feedback.
-        assert!(matches!(
-            linear(&sweep(0.004, 0.001, 1.0, 0.99)).tail(floor),
-            Tail::Finite(_)
-        ));
+        // At rest too, and with a centre on its way to another.
+        let mut going = cubic(&sweep(0.004, 0.0, 1.0, 0.9));
+        assert_eq!(going.tail(floor), limited(192, 0.9, floor));
+        let away = sweep(0.008, 0.0, 1.0, 0.9);
+        assert_eq!(going.tail_at(&away, floor), limited(384, 0.9, floor));
+        going.retarget(&away);
+        assert_eq!(going.tail(floor), limited(384, 0.9, floor));
+        // At 0.75 a delay at rest is the plain loop's figure, and a moving one's is longer.
+        let mut low = cubic(&sweep(0.004, 0.0, 1.0, 0.75));
+        let rest = Tail::Finite(echo_train_to_input(192.0, 3, 4, 0.75, floor));
+        assert_eq!(low.tail(floor), rest);
+        low.retarget(&sweep(0.008, 0.0, 1.0, 0.75));
+        assert_eq!(
+            low.tail(floor),
+            echo_train_to_input_moving(384.0, 3, 4, 0.75, floor)
+        );
+        // A linear read is never limited.
+        let line = 960;
+        assert_eq!(
+            linear(&sweep(0.004, 0.001, 1.0, 0.9)).tail(floor),
+            Tail::Finite(echo_train_to_input(240.0, 3, 2, 0.9, floor))
+        );
+        assert_eq!(
+            linear(&Sweep::DEFAULT).tail_ceiling(Feedback::MAX_STABLE, floor),
+            Tail::Finite(echo_train_to_input(line as f64, 3, 2, 0.99, floor))
+        );
+        assert_eq!(
+            cubic(&Sweep::DEFAULT).tail_ceiling(Feedback::MAX_STABLE, floor),
+            limited(line, 0.99, floor)
+        );
     }
 }
 
@@ -1579,10 +1609,9 @@ fn finite(tail: Tail) -> usize {
     }
 }
 
-/// While the offsets drive the delay the tail is the worst any offsets reach, finite for a read of
-/// non-negative weights and unknown for one with negative weights. It covers an input of one sign
-/// with the delay at the longest and the feedback at its highest, the offsets still on after the
-/// input stops.
+/// While the offsets drive the delay the tail is the worst any offsets reach, finite for every
+/// read. It covers an input of one sign with the delay at the longest and the feedback at its
+/// highest, the offsets still on after the input stops.
 #[test]
 fn the_tail_while_driven_covers_every_offset() {
     let s = sweep(0.0005, 0.0, 1.0, 0.0);
@@ -1602,9 +1631,11 @@ fn the_tail_while_driven_covers_every_offset() {
         assert!(heard + tail < frames);
         assert_tail_covers("driven", &input[..heard], tail, floor, &[&y]);
 
+        // A line of 8 frames. The cubic loop has rung down long before its figure.
         let mut cubic = short_line(InterpolationMode::CubicHermite, &s);
-        drive.run(&mut cubic, &input[..512], 512);
-        assert_eq!(cubic.tail(floor), Tail::Unknown);
+        let y = drive.run(&mut cubic, &input, 512);
+        assert_eq!(cubic.tail(floor), limited(8, 0.99, floor));
+        assert_tail_covers("driven cubic", &input[..heard], 20_000, floor, &[&y]);
     }
 }
 
@@ -1648,21 +1679,25 @@ fn the_tail_after_driven_frames_covers_what_they_fed_the_lines() {
     }
 }
 
-/// A read with negative weights at rest is bounded through its response; after driven frames its
-/// lines were not fed at rest, so at a feedback of 0.9 the length is unknown until they are silent:
-/// by `reset`, by `advance`, or by running to exact rest.
+/// A cubic read at rest at a low feedback is bounded through its response; after driven frames that
+/// fed its lines at a high one, the figure is the limit's at that feedback until they are silent: by
+/// `reset`, by `advance`, or by running to exact rest.
 #[test]
 fn what_driven_frames_fed_is_forgotten_when_the_lines_are_silent() {
-    let s = sweep(0.0005, 0.0, 1.0, 0.9);
+    let s = sweep(0.0005, 0.0, 1.0, 0.5);
     let driven = || {
         let mut delay = short_line(InterpolationMode::CubicHermite, &s);
         let own = delay.tail(TAIL_FLOOR);
         let mut drive = Drive::zeros(64);
         drive.centre.1.fill(secs(1.0));
+        drive.feedback.1.fill(1.0);
         drive.run(&mut delay, &[0.5; 64], 64);
         run(&mut delay, &[0.0; 1], 1);
-        assert_eq!(delay.tail(TAIL_FLOOR), Tail::Unknown);
-        assert!(matches!(own, Tail::Finite(_)));
+        assert_eq!(delay.tail(TAIL_FLOOR), limited(4, 0.99, TAIL_FLOOR));
+        assert_eq!(
+            own,
+            Tail::Finite(echo_train_to_input(4.0, 3, 4, 0.5, TAIL_FLOOR))
+        );
         (delay, own)
     };
     let (mut delay, own) = driven();
@@ -1670,7 +1705,7 @@ fn what_driven_frames_fed_is_forgotten_when_the_lines_are_silent() {
     assert_eq!(delay.tail(TAIL_FLOOR), own);
     let (mut delay, own) = driven();
     delay.advance(Samples::ZERO);
-    assert_eq!(delay.tail(TAIL_FLOOR), Tail::Unknown);
+    assert_eq!(delay.tail(TAIL_FLOOR), limited(4, 0.99, TAIL_FLOOR));
     delay.advance(Samples::new(1));
     assert_eq!(delay.tail(TAIL_FLOOR), own);
     let (mut delay, own) = driven();
@@ -1952,38 +1987,52 @@ fn burst_and_ring(mode: InterpolationMode, s: &Sweep, frames: usize) -> (f64, f6
     (peak(&out[..64]), peak(&out[out.len() - 500..]))
 }
 
-/// No bound exists for a moving cubic read where the sum of its weights' magnitudes times the
-/// feedback is over 1: swept at an audio rate, at half the sample rate with a feedback of 0.85 and
-/// at a twentieth of it with 0.99, the loop does not ring down at all but grows without limit after
-/// its input has stopped. Its figure is unknown, not finite. The same sweeps through a linear read,
-/// whose weights keep no more than the feedback, fall under the floor.
+/// A cubic read swept at half the sample rate with a feedback of 0.85 and at a twentieth of it
+/// with 0.99, sweeps a plain cubic loop grows without limit through: the limited loop falls. At 0.85
+/// it is under the floor past its figure. At 0.99 its figure is millions of frames and it falls
+/// slowly, a pass of the limit's window losing as little as a quarter of a percent: ten seconds on
+/// it is under half of what it was.
 #[test]
-fn a_cubic_read_swept_fast_at_a_high_feedback_grows_in_silence() {
+fn a_cubic_read_swept_fast_at_a_high_feedback_does_not_grow() {
     let frames = 1.0 / RATE.get();
-    for (centre, depth, rate, feedback) in [(6.0, 1.5, 24_000.0, 0.85), (9.0, 5.0, 2_400.0, 0.99)] {
-        let s = sweep(centre * frames, depth * frames, rate, feedback);
-        let (input, late) = burst_and_ring(InterpolationMode::CubicHermite, &s, 4_000);
-        assert!(late > 100.0 * input, "{rate} Hz: {input} then {late}");
-        let delay = fresh_delay_reading(
-            ChannelCount::MONO,
-            0.001,
-            Phase::START,
-            InterpolationMode::CubicHermite,
-            &s,
-        );
-        assert_eq!(delay.tail(TAIL_FLOOR), Tail::Unknown);
-        let (input, late) = burst_and_ring(InterpolationMode::Linear, &s, 40_000);
-        assert!(late < 1e-3 * input, "{rate} Hz linear: {late}");
-    }
+    let (input, late) = burst_and_ring(
+        InterpolationMode::CubicHermite,
+        &sweep(9.0 * frames, 5.0 * frames, 2_400.0, 0.99),
+        480_000,
+    );
+    assert!(late < 0.6 * input, "{input} then {late}");
+
+    let s = sweep(6.0 * frames, 1.5 * frames, 24_000.0, 0.85);
+    let mut delay = fresh_delay_reading(
+        ChannelCount::MONO,
+        0.001,
+        Phase::START,
+        InterpolationMode::CubicHermite,
+        &s,
+    );
+    delay.locate(0.25);
+    delay.jump_to_target();
+    let Tail::Finite(tail) = delay.tail(TAIL_FLOOR) else {
+        panic!("finite")
+    };
+    let mut x = noise(64, 3);
+    x.resize(64 + tail.get() + 500, 0.0);
+    let out = run(&mut delay, &x, 64);
+    assert_tail_covers("24 kHz", &x[..64], tail.get(), TAIL_FLOOR, &[&out]);
 }
 
-/// Just under that line (a feedback of 0.79 keeps at most 0.9875 of the peak a pass) the figure is
-/// finite and covers the same audio-rate sweeps.
+/// The figure covers the audio-rate sweeps either side of the feedback where the limit can act: at
+/// 0.75, where it is the plain moving read's, and at 0.79, where it is the limit's.
 #[test]
-fn a_cubic_read_swept_fast_under_the_line_is_covered() {
+fn a_cubic_read_swept_fast_is_covered() {
     let frames = 1.0 / RATE.get();
-    for rate in [24_000.0, 2_400.0] {
-        let s = sweep(6.0 * frames, 1.5 * frames, rate, 0.79);
+    for (rate, feedback) in [
+        (24_000.0, 0.75),
+        (2_400.0, 0.75),
+        (24_000.0, 0.79),
+        (2_400.0, 0.79),
+    ] {
+        let s = sweep(6.0 * frames, 1.5 * frames, rate, feedback);
         let mut delay = fresh_delay_reading(
             ChannelCount::MONO,
             0.001,

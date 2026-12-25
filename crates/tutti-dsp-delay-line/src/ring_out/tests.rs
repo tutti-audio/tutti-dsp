@@ -254,3 +254,44 @@ fn the_damped_figure_is_the_chernoff_bound_of_the_smeared_echoes() {
         assert!(third > 1e-4, "{delay} {gain} {pole}: {third}");
     }
 }
+
+/// The limited loop's figure is finite at every gain under 1 for every read. Up to the gain where
+/// the limit can act (`3 / (4 w - 1)`, 0.75 for a cubic read) it is the plain loop's: the resting
+/// figure for a delay that stays, the moving one for a delay that moves. Past it a pass keeps at most
+/// `(3 + g) / 4` and takes the trip, its spread and 1288 frames, whether the delay moves or not.
+#[test]
+fn a_limited_loop_has_a_figure_at_every_gain_under_one() {
+    let at = |taps, gain, moving, floor| {
+        echo_train_to_input_limited(100.0, 3, taps, gain, moving, floor)
+    };
+    for floor in [TAIL_FLOOR, Db::new(-120.0)] {
+        assert_eq!(
+            at(4, 0.75, false, floor),
+            Tail::Finite(echo_train_to_input(100.0, 3, 4, 0.75, floor))
+        );
+        assert_eq!(
+            at(4, 0.75, true, floor),
+            echo_train_to_input_moving(100.0, 3, 4, 0.75, floor)
+        );
+        for moving in [false, true] {
+            assert_eq!(
+                at(2, 0.99, moving, floor),
+                Tail::Finite(echo_train_to_input(100.0, 3, 2, 0.99, floor))
+            );
+            for (taps, w) in [(3, 1.25), (4, 1.25), (8, 1.488_281_25)] {
+                for gain in [0.76, 0.9, 0.99] {
+                    // The least `n` with `w p^n / (1 - p)` at the floor.
+                    let p: f64 = (3.0 + gain) / 4.0;
+                    let level = floor.to_amplitude().get();
+                    let n = (0..).find(|&n| w * p.powi(n) / (1.0 - p) <= level).unwrap() as usize;
+                    assert_eq!(
+                        at(taps, gain, moving, floor),
+                        Tail::Finite(Samples::new((n + 1) * (100 + 3 + 1_288))),
+                        "{taps} {gain}"
+                    );
+                }
+                assert_eq!(at(taps, 1.0, moving, floor), Tail::Unbounded);
+            }
+        }
+    }
+}
