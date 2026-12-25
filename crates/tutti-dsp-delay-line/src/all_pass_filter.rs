@@ -25,6 +25,13 @@ pub enum AllPassForm {
 /// the forms of [`AllPassForm`] read their output from (Julius O. Smith, *Physical Audio Signal
 /// Processing*, "Allpass Filters").
 ///
+/// **The lattice is passive while its coefficient moves.** It runs in the normalized form, the line
+/// holding `s = c v` with `c = sqrt(1 - g^2)`, and each frame rotates the input and the line's
+/// output `d`: `y = c d - g x`, `s[n] = c x + g d`. At a constant `g` that is the transfer function
+/// above. The matrix `[[-g, c], [c, g]]` is orthogonal, so `y^2 + s^2 = x^2 + d^2` at every frame
+/// whatever `g` does: the energy of the output and of the line never passes that of the input, to
+/// the rounding of `F`. The loop form, with `v` in the line, gains energy when `g` moves.
+///
 /// The loop recirculates, so a NaN or an infinity stays round it until the filter is reset.
 /// [`process`](Self::process) resets after a slice that wrote one; a caller of
 /// [`tick`](Self::tick) asks [`is_finite`](Self::is_finite) at the end of its block.
@@ -55,6 +62,14 @@ pub enum AllPassForm {
 pub struct AllPassFilter<F> {
     form: AllPassForm,
     core: LoopLine<F>,
+    /// `c = sqrt(1 - g^2)` and `1 / c` of the lattice, whose coefficient `g` is the loop's.
+    complement: F,
+    inverse: F,
+}
+
+/// `sqrt(1 - g^2)`, formed so that it keeps its precision near `|g| = 1`.
+fn complement_of(g: f64) -> f64 {
+    <f64 as Real>::sqrt((1.0 - g) * (1.0 + g))
 }
 
 impl<F: Real> AllPassFilter<F> {
@@ -63,9 +78,12 @@ impl<F: Real> AllPassFilter<F> {
     /// from a real-time audio callback.
     #[must_use]
     pub fn new(form: AllPassForm, delay: NonZeroUsize, gain: AllPassCoefficient) -> Self {
+        let complement = complement_of(gain.get());
         Self {
             form,
             core: LoopLine::new(delay, gain.get()),
+            complement: F::from_design(complement),
+            inverse: F::from_design(1.0 / complement),
         }
     }
 
@@ -80,6 +98,9 @@ impl<F: Real> AllPassFilter<F> {
     pub fn retarget(&mut self, gain: AllPassCoefficient) {
         let ringing = !self.is_at_rest();
         self.core.retarget(gain.get(), ringing);
+        let complement = complement_of(gain.get());
+        self.complement = F::from_design(complement);
+        self.inverse = F::from_design(1.0 / complement);
     }
 
     /// Silences the all-pass: the line. The coefficient is kept.
@@ -117,7 +138,7 @@ impl<F: Real> AllPassFilter<F> {
     /// the longest the line holds, and one under a frame reads the frame pushed last. With the
     /// whole delay it was built with it is [`tick`](Self::tick), bit for bit.
     ///
-    /// **A swept delay cannot make the loop grow.** The read is linear, so it answers a value
+    /// **A swept delay cannot make the loop grow.** At a constant coefficient: the read is linear, so it answers a value
     /// between two stored frames, whatever `delay` does from frame to frame: with an input of peak
     /// 1, `v[n] = x[n] + g r` with `|r|` at most the largest `|v|` of the last `D` frames, so `|v|`
     /// never passes `1 / (1 - |g|)`; the lattice's output, `(1 - g^2) r - g x`, never passes
@@ -155,18 +176,26 @@ impl<F: Real> AllPassFilter<F> {
     #[inline]
     fn step(&mut self, x: F, old: F) -> F {
         let gain = self.core.gain;
-        let v = x + gain * old;
-        self.core.push(v);
         match self.form {
-            AllPassForm::Lattice => old - gain * v,
-            AllPassForm::Freeverb => old - x,
+            // The rotation of the input and the line's output by `g`, `c`.
+            AllPassForm::Lattice => {
+                let c = self.complement;
+                self.core.push(c * x + gain * old);
+                c * old - gain * x
+            }
+            AllPassForm::Freeverb => {
+                self.core.push(x + gain * old);
+                old - x
+            }
         }
     }
 
     /// A read tap inside the line: the loop signal `v` (`v[n] = x[n] + g v[n - D]`, which every
     /// form reads its output from) `delay` frames back from the last [`tick`](Self::tick),
     /// filling a fraction of a frame as `mode` says. The tank of a reverb reads its output taps
-    /// from inside its lattices this way (Dattorro's table 2). A `delay` past the line's
+    /// from inside its lattices this way (Dattorro's table 2). The lattice keeps `c v` in its line
+    /// and reads it over `c` of the coefficient in force, so the tap is `v` to the rounding of `F`
+    /// at a constant coefficient. A `delay` past the line's
     /// capacity, one frame under [`delay`](Self::delay), reads the capacity.
     ///
     /// # Examples
@@ -195,7 +224,11 @@ impl<F: Real> AllPassFilter<F> {
     #[inline]
     #[must_use]
     pub fn read(&self, delay: ReadPosition, mode: InterpolationMode) -> F {
-        self.core.read(delay, mode)
+        let stored = self.core.read(delay, mode);
+        match self.form {
+            AllPassForm::Lattice => self.inverse * stored,
+            AllPassForm::Freeverb => stored,
+        }
     }
 
     /// Runs `block` through the all-pass in place, and resets it if a NaN or an infinity reached
@@ -228,9 +261,10 @@ impl<F: Real> AllPassFilter<F> {
     ///
     /// What the loop holds was fed round at the coefficients it has had. After a coefficient of a
     /// greater magnitude `b`, until the loop is [at rest](Self::is_at_rest) or reset, the figure is
-    /// at least that of `n` trips with `b^n / (1 - b)` at the floor: the loop holds at most
-    /// `1 / (1 - b)` of the input's peak, no trip after the input keeps more than `b` of it, and the
-    /// output of either form is then no more than what it reads.
+    /// at least that of `n` trips with `b^n / (1 - b)` at the floor: the line holds at most
+    /// `1 / (1 - b)` of the input's peak (the lattice's `s` at most `sqrt((1 + b) / (1 - b))`,
+    /// which is less), no trip after the input keeps more than `b` of it, and the output of either
+    /// form is then no more than what it reads.
     #[must_use]
     pub fn tail(&self, floor: Db) -> Tail {
         let (trip, gain) = (self.delay().get() as f64, self.core.gain.into());

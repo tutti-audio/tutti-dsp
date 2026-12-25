@@ -1534,3 +1534,53 @@ fn the_tail_counts_what_an_earlier_longer_decay_left_in_the_tank() {
         assert_eq!(plate.tail(TAIL_FLOOR), fresh.tail(TAIL_FLOOR));
     }
 }
+
+/// The rms of the left output in the first and the last five seconds of thirty of silence, after a
+/// second of a full-scale 440 Hz sine, with the diffusion switched between 0 and 1 every `every`
+/// blocks of 256 frames.
+fn rms_with_the_diffusion_switching(every: usize, frozen: bool) -> (f64, f64) {
+    const BLOCK: usize = 256;
+    let base = PlateControls {
+        depth: Mix::DRY,
+        ..controls(60.0, 0.0, 20_000.0)
+    };
+    let layout = PlateLayout::new(MaxDecay::new(Seconds::new(60.0)).unwrap());
+    let mut plate = PlateReverb::<f32>::new(&layout, RATE);
+    plate.retarget(&base).unwrap();
+    plate.jump_to_target();
+    let feed: Vec<f32> = (0..48_000)
+        .map(|n| (std::f64::consts::TAU * 440.0 * f64::from(n) / 48_000.0).sin() as f32)
+        .collect();
+    run(&mut plate, &feed, BLOCK);
+    plate.set_frozen(frozen);
+    let window = 5 * 48_000 / BLOCK;
+    let silence = vec![0.0f32; BLOCK];
+    let mut sums = [0.0f64; 6];
+    for block in 0..6 * window {
+        let diffusion = if (block / every).is_multiple_of(2) {
+            Mix::DRY
+        } else {
+            Mix::WET
+        };
+        plate
+            .retarget(&PlateControls { diffusion, ..base })
+            .unwrap();
+        let (left, _) = run(&mut plate, &silence, BLOCK);
+        sums[block / window] += left.iter().map(|&v| f64::from(v).powi(2)).sum::<f64>();
+    }
+    let rms = |sum: f64| (sum / (window * BLOCK) as f64).sqrt();
+    (rms(sums[0]), rms(sums[5]))
+}
+
+/// Moving the diffusion moves the coefficient of every lattice, and passive lattices make no energy
+/// of it: the tank of a long decay still falls, and a frozen tank stays at its level.
+#[test]
+fn switching_the_diffusion_does_not_make_the_tank_grow() {
+    let (first, last) = rms_with_the_diffusion_switching(8, false);
+    assert!(last < first, "decaying: {first} then {last}");
+    let (first, last) = rms_with_the_diffusion_switching(40, true);
+    assert!(
+        last < 1.5 * first && last > 0.5 * first,
+        "frozen: {first} then {last}"
+    );
+}

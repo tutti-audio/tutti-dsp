@@ -11,13 +11,15 @@ use crate::AllPass;
 /// all-pass is taken not to fall to the floor and its tail is [`Tail::Unbounded`].
 const MEASURED_FRAMES: usize = 1 << 22;
 
-/// One level of the nest: the line that holds the level's `v[n]` and the coefficient.
+/// One level of the nest: the line that holds the level's `s = c v`, the coefficient `g` and
+/// `c = sqrt(1 - g^2)`: the normalized lattice of `AllPassFilter`.
 #[derive(Clone, Debug)]
 struct Level<F> {
     line: DelayLine<F>,
     /// The loop's delay, as the line holds it.
     read: ReadPosition,
     gain: F,
+    complement: F,
 }
 
 impl<F: Real> Level<F> {
@@ -27,10 +29,13 @@ impl<F: Real> Level<F> {
             read: ReadPosition::from_samples(line.capacity()),
             line,
             gain: F::from_design(level.gain.get()),
+            complement: F::from_design(<f64 as Real>::sqrt(
+                (1.0 - level.gain.get()) * (1.0 + level.gain.get()),
+            )),
         }
     }
 
-    /// The level's `v[n - D]`, read before the frame is pushed.
+    /// The level's `s[n - D]`, read before the frame is pushed.
     #[inline]
     fn tap(&self) -> F {
         self.line.loop_tap(self.read, InterpolationMode::Nearest)
@@ -49,7 +54,7 @@ impl<F: Real> Level<F> {
 /// frames of that level, is `(1 - g^2)` times the delayed impulse response of the inner nest.
 ///
 /// A nest of one level is [`AllPassFilter`](tutti_dsp_delay_line::AllPassFilter) in its lattice
-/// form. The loop recirculates, so a NaN or an infinity stays in it until
+/// form, and every level is computed as it is, in the normalized form. The loop recirculates, so a NaN or an infinity stays in it until
 /// [`reset`](Self::reset); [`process`](Self::process) resets after a block that wrote one.
 ///
 /// Only [`new`](Self::new) allocates; every other method is allocation-free.
@@ -72,7 +77,7 @@ impl<F: Real> Level<F> {
 ///     .collect();
 /// // `-g` at once; the next echo is the outer delay then the inner all-pass's direct term, `(1 - g^2)(-g_inner)`.
 /// assert_eq!(impulse_response[0], -0.5);
-/// assert_eq!(impulse_response[7], 0.75 * -0.25);
+/// assert!((impulse_response[7] - 0.75 * -0.25).abs() < 1e-15);
 /// ```
 #[derive(Clone, Debug)]
 pub struct NestedAllPass<F> {
@@ -103,8 +108,8 @@ impl<F: Real> NestedAllPass<F> {
     /// One frame in, one out.
     #[inline]
     pub fn tick(&mut self, x: F) -> F {
-        // The innermost level's `P` is its delay alone, `v[n - D]`; every level outside it takes the
-        // output of the level inside as its `P`, and that level's input is the outer one's `v[n - D]`.
+        // The innermost level's `P` is its delay alone, `s[n - D]`; every level outside it takes the
+        // output of the level inside as its `P`, and that level's input is the outer one's `s[n - D]`.
         let Some(last) = self.levels.last() else {
             return x;
         };
@@ -112,9 +117,9 @@ impl<F: Real> NestedAllPass<F> {
         for k in (0..self.levels.len()).rev() {
             let input = if k == 0 { x } else { self.levels[k - 1].tap() };
             let level = &mut self.levels[k];
-            let v = input + level.gain * p;
-            level.line.push(v);
-            p -= level.gain * v;
+            let (g, c) = (level.gain, level.complement);
+            level.line.push(c * input + g * p);
+            p = c * p - g * input;
         }
         p
     }

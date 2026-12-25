@@ -151,7 +151,16 @@ fn the_read_tap_is_the_loop_signal_k_frames_back() {
             for k in 0..d.min(n + 1) {
                 let at = ReadPosition::from_samples(Samples::new(k));
                 let got = filter.read(at, InterpolationMode::Nearest);
-                assert_eq!(got, v[n - k], "frame {n}, tap {k}");
+                // The lattice keeps `c v` and divides by `c` again: two roundings.
+                let rounding = match form {
+                    AllPassForm::Lattice => 4.0 * f64::EPSILON * v[n - k].abs(),
+                    _ => 0.0,
+                };
+                assert!(
+                    (got - v[n - k]).abs() <= rounding,
+                    "frame {n}, tap {k}: {got} against {}",
+                    v[n - k]
+                );
             }
             if n >= d {
                 let half = ReadPosition::from_samples(Samples::new(2)).saturating_add_frames(0.25);
@@ -438,5 +447,37 @@ fn the_tail_counts_what_an_earlier_higher_coefficient_left_in_the_loop() {
             filter.tick(1.0);
             assert_eq!(filter.tail(TAIL_FLOOR), fresh.tail(TAIL_FLOOR));
         }
+    }
+}
+
+/// A lattice whose coefficient jumps every `every` frames, anywhere in `-0.99..=0.99`, on noise
+/// and then silence: at no frame has it put out more energy than it has taken in.
+fn assert_passive_while_the_coefficient_moves<F: Real>(every: usize, rounding: f64) {
+    let coefficients = tutti_dsp_fixtures::noise(20_000, 7);
+    let mut x = tutti_dsp_fixtures::noise(10_000, 11);
+    x.resize(coefficients.len(), 0.0);
+    let mut lattice = AllPassFilter::<F>::new(AllPassForm::Lattice, non_zero(13), coefficient(0.0));
+    let (mut taken, mut given) = (0.0f64, 0.0f64);
+    for (n, (&x, &g)) in x.iter().zip(&coefficients).enumerate() {
+        if n % every == 0 {
+            lattice.retarget(coefficient(0.99 * g.clamp(-1.0, 1.0)));
+        }
+        let x = F::from_design(x);
+        let y: f64 = lattice.tick(x).into();
+        let x: f64 = x.into();
+        taken += x * x;
+        given += y * y;
+        assert!(
+            given <= taken * (1.0 + rounding),
+            "frame {n}, a jump every {every}: {given} out of {taken} in"
+        );
+    }
+}
+
+#[test]
+fn the_lattice_is_passive_while_its_coefficient_moves() {
+    for every in [1, 13, 64] {
+        assert_passive_while_the_coefficient_moves::<f32>(every, 1e-5);
+        assert_passive_while_the_coefficient_moves::<f64>(every, 1e-12);
     }
 }
