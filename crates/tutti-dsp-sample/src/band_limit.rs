@@ -119,12 +119,12 @@ impl<F: Real> BandLimit<F> {
         1.0 / rate.min(self.max_rate.get()).max(1.0)
     }
 
-    /// The unstretched kernel `offset` frames from its centre, for an `offset` of 0 or more.
     /// Whether a read at a whole frame and at `rate` is that frame.
     pub(crate) fn gives_frames(&self, rate: f64) -> bool {
         self.impulse && rate <= 1.0
     }
 
+    /// The unstretched kernel `offset` frames from its centre, for an `offset` of 0 or more.
     #[inline]
     pub(crate) fn weight(&self, offset: f64) -> F {
         if offset > self.half {
