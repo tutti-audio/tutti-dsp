@@ -405,3 +405,68 @@ fn a_mask_kind_and_its_numbers_make_the_rule_of_that_kind() {
     }
     assert_eq!(MaskKind::default(), MaskRule::default().kind());
 }
+
+#[cfg(feature = "stft")]
+/// The network sorts: every input of zeros and ones of up to 16 rows comes out in order, which by
+/// the 0-1 principle (Knuth, vol. 3, 5.3.4) is every input, and so do longer ones of noise.
+#[test]
+fn the_network_sorts_each_column() {
+    for rows in 1..=16u32 {
+        for first in (0..1u32 << rows).step_by(COLUMNS) {
+            let mut block: Vec<[f32; COLUMNS]> = (0..rows)
+                .map(|row| core::array::from_fn(|at| ((first + at as u32) >> row & 1) as f32))
+                .collect();
+            sort_columns(&mut block);
+            assert!(
+                block
+                    .windows(2)
+                    .all(|w| (0..COLUMNS).all(|i| w[0][i] <= w[1][i])),
+                "{rows} rows from {first}"
+            );
+        }
+    }
+    let values = tutti_dsp_fixtures::noise(SORTED_ROWS * COLUMNS, 3);
+    for rows in 17..=SORTED_ROWS {
+        let mut block: Vec<[f64; COLUMNS]> = (0..rows)
+            .map(|row| core::array::from_fn(|at| values[row * COLUMNS + at]))
+            .collect();
+        let mut want = block.clone();
+        sort_columns(&mut block);
+        for at in 0..COLUMNS {
+            let mut column: Vec<f64> = want.iter().map(|r| r[at]).collect();
+            column.sort_by(f64::total_cmp);
+            want.iter_mut().zip(column).for_each(|(r, v)| r[at] = v);
+        }
+        assert_eq!(block, want, "{rows} rows");
+    }
+}
+
+#[cfg(feature = "stft")]
+/// The processor's medians are those of the offline filters, bit for bit: along frequency for
+/// every window up to past the longest one sorted, over frames shorter and longer than it, and
+/// across rows for every sorted length. Ties come from magnitudes in few steps.
+#[test]
+fn the_medians_taken_together_are_those_taken_one_by_one() {
+    let values: Vec<f32> = tutti_dsp_fixtures::noise(SORTED_ROWS * 200, 5)
+        .iter()
+        .map(|x| (x.abs() * 8.0).floor() as f32 / 8.0)
+        .collect();
+    let mut scratch = vec![0.0f32; 512];
+    for bins in [1, 2, 7, 33, 65, 200] {
+        for length in (1..=SORTED_ROWS + 4).step_by(2) {
+            let frame = &values[..bins];
+            let (mut got, mut want) = (vec![0.0; bins], vec![0.0; bins]);
+            median_across_frame(frame, kernel(length), &mut scratch, &mut got);
+            median_across_bins(frame, kernel(length), &mut scratch, &mut want);
+            assert_eq!(got, want, "{length} across {bins} bins");
+        }
+    }
+    for rows in (1..=SORTED_ROWS).step_by(2) {
+        let mut got = vec![0.0; 200];
+        median_of_rows(rows, |i| &values[i * 200..][..200], &mut got);
+        for (bin, got) in got.iter().enumerate() {
+            let mut column: Vec<f32> = (0..rows).map(|i| values[i * 200 + bin]).collect();
+            assert_eq!(*got, median_of(&mut column), "{rows} rows, bin {bin}");
+        }
+    }
+}

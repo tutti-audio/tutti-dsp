@@ -8,7 +8,8 @@ use tutti_spectrum::{Bin, Complex, GridViewMut};
 use tutti_units::{Latency, Samples, Tail};
 
 use super::{
-    HpssConfig, KernelLength, MaskRule, mask_pair, median_across_bins, median_of, residual_share,
+    HpssConfig, KernelLength, MaskRule, SORTED_ROWS, mask_pair, median_across_frame, median_of,
+    median_of_rows, residual_share,
 };
 
 /// Which part of the signal the processor writes: one part, on the channels of the input, or the
@@ -387,6 +388,8 @@ struct State<F> {
     head: usize,
     /// The percussive-enhanced magnitudes of the centre frame.
     percussive: Vec<F>,
+    /// The harmonic-enhanced magnitudes of the centre frame.
+    harmonic: Vec<F>,
     /// The window of a median.
     scratch: Vec<F>,
 }
@@ -411,6 +414,7 @@ impl<F: Float + FftFloat> State<F> {
             spectra: vec![zero; frames * channels * bins],
             head: 0,
             percussive: vec![F::ZERO; bins],
+            harmonic: vec![F::ZERO; bins],
             // A median reads at most every frame of the ring, or every bin of a frame, whatever
             // the window along frequency is changed to.
             scratch: vec![F::ZERO; frames.max(bins)],
@@ -472,19 +476,28 @@ impl<F: Float + FftFloat> State<F> {
         // The first slot of the window along time, the centre in its middle.
         let time = self.config.time;
         let first = (centre + frames - time.half()) % frames;
-        median_across_bins(
+        median_across_frame(
             &self.magnitudes[centre * bins..][..bins],
             self.config.frequency,
             &mut self.scratch,
             &mut self.percussive,
         );
-        let window = &mut self.scratch[..time.get()];
+        let magnitudes = &self.magnitudes;
+        if time.get() <= SORTED_ROWS {
+            let frame = |i: usize| &magnitudes[(first + i) % frames * bins..][..bins];
+            median_of_rows(time.get(), frame, &mut self.harmonic);
+        } else {
+            let window = &mut self.scratch[..time.get()];
+            for (bin, harmonic) in self.harmonic.iter_mut().enumerate() {
+                for (i, slot) in window.iter_mut().enumerate() {
+                    *slot = magnitudes[(first + i) % frames * bins + bin];
+                }
+                *harmonic = median_of(window);
+            }
+        }
         let centre_spectra = &self.spectra[centre * channels * bins..][..channels * bins];
         for bin in 0..bins {
-            for (i, slot) in window.iter_mut().enumerate() {
-                *slot = self.magnitudes[(first + i) % frames * bins + bin];
-            }
-            let harmonic: f64 = median_of(window).into();
+            let harmonic: f64 = self.harmonic[bin].into();
             let (h, p) = mask_pair(harmonic, self.percussive[bin].into(), self.config.rule);
             // The gain of the first `channels` rows, and of the rows after them when both
             // parts are written.

@@ -383,6 +383,88 @@ pub(crate) fn median_of<F: Real>(window: &mut [F]) -> F {
     F::from_design(median(window).unwrap_or(0.0))
 }
 
+#[cfg(feature = "stft")]
+/// The bins the processor takes a median over at once.
+pub(crate) const COLUMNS: usize = 32;
+
+#[cfg(feature = "stft")]
+/// The longest window the processor takes a median of by [`sort_columns`]; a longer one is taken
+/// bin by bin.
+pub(crate) const SORTED_ROWS: usize = 31;
+
+#[cfg(feature = "stft")]
+/// Sorts each column of `rows` into ascending order, by the merge exchange network (Knuth, *The
+/// Art of Computer Programming*, vol. 3, 5.2.2, Algorithm M). The comparisons do not depend on the
+/// values, so the columns go through them together. The values are not NaN.
+pub(crate) fn sort_columns<F: Real>(rows: &mut [[F; COLUMNS]]) {
+    let n = rows.len();
+    if n < 2 {
+        return;
+    }
+    let top = n.next_power_of_two() / 2;
+    let mut p = top;
+    while p > 0 {
+        let (mut q, mut r, mut d) = (top, 0, p);
+        loop {
+            for i in (0..n - d).filter(|i| i & p == r) {
+                let (low, high) = rows.split_at_mut(i + d);
+                for (a, b) in low[i].iter_mut().zip(&mut high[0]) {
+                    let (x, y) = (*a, *b);
+                    *a = if y < x { y } else { x };
+                    *b = if y < x { x } else { y };
+                }
+            }
+            if q == p {
+                break;
+            }
+            (d, q, r) = (q - p, q / 2, p);
+        }
+        p /= 2;
+    }
+}
+
+#[cfg(feature = "stft")]
+/// The median of each column of `rows` rows of `out.len()` values, into `out`: `row(i)` is the
+/// `i`th row. `rows` is odd and at most [`SORTED_ROWS`].
+pub(crate) fn median_of_rows<'a, F: Real>(
+    rows: usize,
+    row: impl Fn(usize) -> &'a [F],
+    out: &mut [F],
+) {
+    let mut block = [[F::ZERO; COLUMNS]; SORTED_ROWS];
+    let block = &mut block[..rows];
+    for (chunk, out) in out.chunks_mut(COLUMNS).enumerate() {
+        let at = chunk * COLUMNS..chunk * COLUMNS + out.len();
+        for (i, values) in block.iter_mut().enumerate() {
+            values[..out.len()].copy_from_slice(&row(i)[at.clone()]);
+        }
+        sort_columns(block);
+        out.copy_from_slice(&block[rows / 2][..out.len()]);
+    }
+}
+
+#[cfg(feature = "stft")]
+/// [`median_across_bins`] for the processor's frames, which hold no `-0`: the whole windows are
+/// sorted many bins at a time, the cut ones at the edges bin by bin.
+pub(crate) fn median_across_frame<F: Real>(
+    magnitudes: &[F],
+    length: KernelLength,
+    scratch: &mut [F],
+    out: &mut [F],
+) {
+    let (bins, width, half) = (magnitudes.len(), length.get(), length.half());
+    if width > SORTED_ROWS || bins < width {
+        median_across_bins(magnitudes, length, scratch, out);
+        return;
+    }
+    median_of_rows(width, |i| &magnitudes[i..], &mut out[half..bins - half]);
+    for bin in (0..half).chain(bins - half..bins) {
+        let window = &mut scratch[..=(bin + half).min(bins - 1) - bin.saturating_sub(half)];
+        window.copy_from_slice(&magnitudes[bin.saturating_sub(half)..][..window.len()]);
+        out[bin] = median_of(window);
+    }
+}
+
 /// The median of each bin over the frames within `length.half()` of its frame, written to `out`:
 /// the harmonic-enhanced magnitudes (FitzGerald, 2010). Near the first and last frame the window
 /// is the frames there are.
