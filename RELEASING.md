@@ -38,7 +38,7 @@ Make these changes in one pull request, before the first release:
    without a `version`, so cargo strips it from a published manifest.
 2. In `deny.toml`, remove the `allow-git` list.
 3. In `.github/workflows/ci.yml`, remove `continue-on-error` from the `cargo package --workspace`
-   step, and the step that checks the revisions agree.
+   step, and the steps that run `ci/check-revisions.sh` and its test.
 
 Until then the `package` job checks the manifests (the files of each package, at most five
 keywords of at most 20 characters, one revision per upstream repository) and `cargo package` itself
