@@ -1644,3 +1644,30 @@ fn advance_is_frames_of_offsets_of_zero() {
     assert_eq!(d.tail(TAIL_FLOOR), Tail::Unknown);
     assert_advanced(d.clone(), d, 64, usize::MAX);
 }
+
+/// Silence through the largest lift and makeup is silence: a gain of 800 dB is over `f32`, and is
+/// limited to what the float can express before it multiplies the zero. The driven path is the same.
+#[test]
+fn silence_under_the_largest_lift_and_makeup_is_silent() {
+    fn check<F: Float>() {
+        let curve =
+            UpwardCompressorCurve::new(Db::new(400.0), None, Db::new(0.0), Db::new(400.0)).unwrap();
+        let controls = DynamicsControls {
+            makeup: Db::new(400.0),
+            ..DynamicsControls::new(curve)
+        };
+        let mut c = Dynamics::<F, _>::new(ChannelCount::MONO, RATE, STEPS, curve);
+        c.retarget(&controls).unwrap();
+        c.jump_to_target();
+        let silence = vec![F::ZERO; 512];
+        let mut drive = Drive::zeros(512);
+        for moved in [F::ZERO, F::lit(-1.0)] {
+            drive.threshold.fill(moved);
+            for y in drive.render(&mut c, &silence, 64) {
+                assert!(y == F::ZERO, "{}", y.into());
+            }
+        }
+    }
+    check::<f32>();
+    check::<f64>();
+}

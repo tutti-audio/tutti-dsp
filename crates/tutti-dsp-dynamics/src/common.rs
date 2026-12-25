@@ -149,6 +149,14 @@ pub(crate) fn db_gain<F: Float>(db: F) -> F {
     F::lit(10.0).powf(db / F::lit(20.0))
 }
 
+/// As [`db_gain`], limited to the largest finite `F`, so that a silent input times it is 0 and
+/// never `0 * inf`. A NaN stays one.
+#[inline]
+pub(crate) fn finite_db_gain<F: Float>(db: F) -> F {
+    let gain = db_gain(db);
+    if gain > F::MAX { F::MAX } else { gain }
+}
+
 /// `frames` of every channel of `input` scaled by `gains`, one gain a frame, into `output`.
 #[inline]
 pub(crate) fn scale_by_gains<F: Float>(

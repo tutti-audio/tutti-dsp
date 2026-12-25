@@ -7,7 +7,7 @@ use tutti_units::{Ballistics, Db, Latency, SampleRate, Samples, Seconds, Tail};
 
 use crate::Follower;
 use crate::common::{
-    MAX_MAKEUP, MAX_THRESHOLD, UNDER_FLOOR, clamp_db, db_gain, for_chunks, level_db, moved,
+    MAX_MAKEUP, MAX_THRESHOLD, UNDER_FLOOR, clamp_db, finite_db_gain, for_chunks, level_db, moved,
     ramp_tail, scale_by_gains,
 };
 use crate::curve::GainCurve;
@@ -644,7 +644,7 @@ impl<F: Float, C: GainCurve> Dynamics<F, C> {
                 let target = d.curve.gain_change(level_db(*g), d.threshold);
                 let change = d.follower.step_by_depth(&mut self.change, target);
                 self.deepest = self.deepest.max(change.abs());
-                *g = db_gain(makeup.value_at(i) + change);
+                *g = finite_db_gain(makeup.value_at(i) + change);
             }
             scale_by_gains(&input, &mut output, chunk, gains);
         });
@@ -692,7 +692,7 @@ impl<F: Float, C: GainCurve> Dynamics<F, C> {
                 let base = makeup.value_at(i);
                 let made_up = moved(&signals.makeup, base.into(), i, -most, most)
                     .map_or(base, F::from_design);
-                *g = db_gain(made_up + change);
+                *g = finite_db_gain(made_up + change);
             }
             scale_by_gains(input, output, chunk, gains);
         });
