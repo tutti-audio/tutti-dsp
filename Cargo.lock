@@ -1150,30 +1150,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "tutti-dsp-waveguide"
-version = "0.1.0"
-dependencies = [
- "assert_no_alloc",
- "criterion",
- "flush-denormals",
- "num-complex",
- "serde",
- "serde_json",
- "tutti-buffers",
- "tutti-dsp-acoustics",
- "tutti-dsp-delay-line",
- "tutti-dsp-fir",
- "tutti-dsp-fixtures",
- "tutti-dsp-interpolation",
- "tutti-dsp-lti",
- "tutti-dsp-noise",
- "tutti-dsp-section",
- "tutti-param",
- "tutti-test-support",
- "tutti-units",
-]
-
-[[package]]
 name = "tutti-dsp-window"
 version = "0.1.0"
 dependencies = [

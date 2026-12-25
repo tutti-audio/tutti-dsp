@@ -1,6 +1,6 @@
 //! Acoustic measurements of a recorded or rendered note, and published figures of real
-//! instruments to set them against. The physical models of this repository are tested with it; it
-//! is never published.
+//! instruments to set them against. The physical models on the branch `instruments` are tested with
+//! it; it is never published.
 //!
 //! - [`partials()`](fn@partials) tracks a note's partials through a short-time Fourier transform (Julius O.
 //!   Smith, *Spectral Audio Signal Processing*, "Sinusoidal Peak Interpolation") and fits each
