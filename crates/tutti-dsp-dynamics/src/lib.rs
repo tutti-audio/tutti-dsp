@@ -115,6 +115,7 @@ mod dynamics;
 mod envelope_filter;
 mod error;
 mod follower;
+mod gain_ramp;
 mod gate;
 mod k_weighting;
 mod key;

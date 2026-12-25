@@ -7,20 +7,22 @@ use tutti_dsp_delay_line::DelayLine;
 use tutti_dsp_fir::{FirError, Oversampler, Oversampling, OversamplingFactor};
 use tutti_dsp_interpolation::Modulation;
 use tutti_dsp_section::{OnePole, OnePoleState};
-use tutti_units::{Db, Latency, SampleRate, Samples, Seconds, Tail, Unit};
+use tutti_units::{Db, Latency, Real, SampleRate, Samples, Seconds, Tail, Unit};
 
 use crate::common::{CHUNK, db_gain, level_db, moved, ramp_tail};
 use crate::curve::{FloatCurve, LimiterCurve};
 use crate::error::{ControlsError, within};
 use crate::follower::{DrivenPole, pole_tail};
+use crate::gain_ramp::GainRamp;
 use crate::key::{largest_level, level};
 use crate::sliding_min::SlidingMinimum;
 
 /// How far a [`Limiter`] looks ahead: above 0 and at most one second.
 ///
 /// The limiter delays its signal by the lookahead and starts turning the gain down that far ahead
-/// of a peak, so the attack is a ramp over the lookahead and not a click. [`new`](Self::new) refuses
-/// anything else and never clamps.
+/// of a peak, so the attack is a linear ramp over the lookahead and not a click (a
+/// [`true_peak`](Limiter::true_peak) limiter's ramp is shorter by its detector's delay).
+/// [`new`](Self::new) refuses anything else and never clamps.
 ///
 /// # Examples
 ///
@@ -61,8 +63,8 @@ pub struct LimiterControls {
     /// The level a peak is limited to: the output never exceeds it.
     pub ceiling: Db,
     /// The time constant of the gain's recovery after a peak, at least
-    /// [`MIN_RELEASE`](Self::MIN_RELEASE). The attack is instant, and the lookahead makes it a
-    /// ramp.
+    /// [`MIN_RELEASE`](Self::MIN_RELEASE). There is no attack time: the gain falls along a linear
+    /// ramp over the lookahead, and the same ramp smooths the start of the recovery.
     pub release: Seconds,
 }
 
@@ -93,7 +95,9 @@ impl Default for LimiterControls {
 /// control's domain. An offset is never smoothed. A frame that is not finite, or whose result is not
 /// finite, is an offset of 0.
 ///
-/// The offsets are of the frame that enters the detector, `latency` frames before it plays.
+/// The offsets are of the frame that enters the detector, `latency` frames before it plays. A
+/// ceiling or threshold that falls is reached along the limiter's ramp by the time that frame plays,
+/// as the gain of a peak is.
 #[derive(Clone, Copy, Debug)]
 pub struct LimiterSignals<'a, F> {
     /// The offset of the threshold, in dB ([`Linear`](tutti_dsp_interpolation::Offset::Linear) adds
@@ -156,27 +160,43 @@ struct TruePeak<F: Float> {
 /// A lookahead peak limiter of any width: one gain from the loudest channel's peak, applied to every
 /// channel, that holds the output under the ceiling.
 ///
-/// The signal is delayed by the lookahead. The peak of each frame becomes a target gain by the
-/// limiter's curve ([`LimiterCurve`]); the gain follows it with an instant attack and a one-pole
-/// release; and the gain applied to a delayed frame is the **minimum** over the frames the delay
-/// spans (a sliding minimum, constant time per frame), so the gain is already down when the peak
-/// arrives. The gain is linked, so the stereo image does not move.
+/// The signal is delayed by the lookahead, `D` frames. The peak of each frame becomes a target gain
+/// by the limiter's curve ([`LimiterCurve`]), and three stages turn the targets into the gain:
+///
+/// 1. an envelope that falls to a lower target at once and recovers by a one-pole release;
+/// 2. the **minimum** of the envelope over the last `D + 1` frames (a sliding minimum);
+/// 3. the **mean** of those minima over the last `D + 1` frames (a moving average), never above the
+///    envelope of the frame that is playing.
+///
+/// Every minimum the mean reads when a peak plays still has the peak in its window, so the gain is at
+/// or under the peak's target there. It starts down `D` frames before and falls by the same step each
+/// frame, a `D + 1`th of the fall, then recovers from the peak on, the release smoothed over the same
+/// frames. This is a peak hold smoothed by an FIR filter whose weights are not negative and sum to 1
+/// (P. Hämäläinen, "Smoothing of the Control Signal without Clipped Output in Digital Peak
+/// Limiters", DAFx-02; G. Luff, "Designing a straightforward limiter", 2022). The stages cost a
+/// constant time a frame on average; a frame in `D + 1` costs `D + 1` additions more. The gain is
+/// linked, so the stereo image does not move.
 ///
 /// The ceiling is a guarantee about *samples*: after the lookahead, no output sample is over the
 /// ceiling to `f32` rounding. [`Limiter::true_peak`] also holds the ceiling between samples. It
 /// measures the level on a copy of the signal oversampled four times
 /// ([`Oversampler`]). The oversampler delays its output, so the
 /// lookahead is made at least that delay plus one frame, which can make the latency of a true-peak
-/// limiter longer than the `lookahead` you pass. The true peak of the output is then at most
+/// limiter longer than the `lookahead` you pass. A peak is read that late, so the moving average is
+/// shorter by the same frames: the ramp is `D` less the oversampler's delay plus one, and a
+/// lookahead no longer than that delay leaves no ramp, only the step. The true peak of the output is then at most
 /// [`TRUE_PEAK_MARGIN`](Self::TRUE_PEAK_MARGIN) (1 dB) above the ceiling.
+///
+/// A new ceiling or threshold ([`retarget`](Self::retarget)) applies to the frames that enter the
+/// detector after the call; the frames already in the delay keep their targets while the gain ramps.
 ///
 /// The latency is the lookahead. The output is silent that long after the signal is, but the gain
 /// keeps recovering after a peak, and [`tail`](Self::tail) says for how long.
 ///
 /// A NaN input sample reads as quiet and comes out as NaN. An infinite one is limited to `f32::MAX`
 /// and comes out finite, and the gain it asks for (about `1e-38`) recovers as any limiter gain
-/// does, with the release's time constant: within 1 % in five of them once the sliding window has
-/// let it go. Nothing latches. Nothing allocates after construction.
+/// does, with the release's time constant: within 1 % in five of them once the sliding window and
+/// the moving average have let it go. Nothing latches. Nothing allocates after construction.
 ///
 /// # Examples
 ///
@@ -212,6 +232,9 @@ pub struct Limiter<F: Float> {
     envelope: OnePoleState<F>,
     lines: Vec<DelayLine<F>>,
     window: SlidingMinimum<F>,
+    ramp: GainRamp<F>,
+    /// The frames between the first and the last reading of a peak by the detector.
+    spread: usize,
     detector: Option<TruePeak<F>>,
     /// Whether an offset of the last call moved a control.
     modulated: bool,
@@ -233,7 +256,7 @@ impl<F: Float> Limiter<F> {
     #[must_use]
     pub fn new(width: ChannelCount, rate: SampleRate, lookahead: Lookahead) -> Self {
         let frames = lookahead_frames(lookahead, rate);
-        Self::from_parts(width, frames, frames + 1, rate, None)
+        Self::from_parts(width, frames, (0, 0), rate, None)
     }
 
     /// A true-peak limiter: the detector oversamples four times, so the ceiling holds between the
@@ -265,9 +288,8 @@ impl<F: Float> Limiter<F> {
     ) -> Result<Self, FirError> {
         let plan = Oversampling::new(OversamplingFactor::X4).plan(rate)?;
         // The oversampler's blocks trail the input by `up_delay` base frames, so the peaks of a
-        // frame's neighbourhood (one frame either side) have all arrived `ceil(up_delay) + 1`
-        // frames after it; the gains older than `floor(up_delay) - 1` frames belong to earlier
-        // frames and stay out of the window.
+        // frame's neighbourhood (one frame either side) are read from `floor(up_delay) - 1` to
+        // `ceil(up_delay) + 1` frames after it.
         let up_delay = plan.up_delay();
         let need = up_delay.to_samples_ceil().get() + 1;
         let first = up_delay.to_samples_floor().get().saturating_sub(1);
@@ -279,16 +301,24 @@ impl<F: Float> Limiter<F> {
         Ok(Self::from_parts(
             width,
             frames,
-            frames + 1 - first,
+            (first, need),
             rate,
             Some(detector),
         ))
     }
 
+    /// A limiter of a delay of `frames` whose detector reads the peaks at a frame from `early` to
+    /// `late` frames after it, `early <= late <= frames`.
+    ///
+    /// The gain of the frame that entered at `n` is the mean, over `r` frames up to `n + frames`, of
+    /// the minima of `w` envelope values each. Every minimum holds every reading of `n`'s peaks
+    /// when the last of them starts early enough, `n + frames - w + 1 <= n + early`, and the first of
+    /// them ends late enough, `n + frames - r + 1 >= n + late`. The longest ramp and the shortest
+    /// hold are `r = frames + 1 - late` and `w = frames + 1 - early`.
     fn from_parts(
         width: ChannelCount,
         frames: usize,
-        window: usize,
+        (early, late): (usize, usize),
         rate: SampleRate,
         detector: Option<TruePeak<F>>,
     ) -> Self {
@@ -311,7 +341,9 @@ impl<F: Float> Limiter<F> {
             lines: (0..width.count())
                 .map(|_| DelayLine::new(Samples::new(frames)))
                 .collect(),
-            window: SlidingMinimum::new(window),
+            window: SlidingMinimum::new(frames + 1 - early),
+            ramp: GainRamp::new(frames + 1 - late),
+            spread: late - early,
             detector,
             modulated: false,
         };
@@ -339,19 +371,21 @@ impl<F: Float> Limiter<F> {
     }
 
     /// How long after the signal's last peak the gain takes to come within `floor` of where it
-    /// rests: the frames the sliding minimum keeps the gain down for, which are the lookahead (the
-    /// delay line's length) and one frame, then the frames the release takes to cover all but
-    /// `floor` of its distance to the gain a quiet signal gets, `ceil(ln(floor) / ln(decay))` and
-    /// one more (see [`Dynamics::tail`](crate::Dynamics::tail)). [`TAIL_FLOOR`] is the usual
-    /// `floor`. A true-peak limiter's window is shorter by the oversampler's delay and its detector
-    /// reads a peak that much later, so its figure is the same.
+    /// rests, counted as the lookahead (the delay line's length) and one frame, then the frames the
+    /// release takes under the moving average. The average of an envelope that recovers by `decay` a
+    /// frame, over `r` frames, is `M = (1 / r) sum decay^-j, j < r` times as far from rest as the
+    /// envelope under its newest frame, so it takes `ceil(ln(floor / M) / ln(decay))` frames and one
+    /// more, and never more than `r - 1` frames past what the envelope alone takes (see
+    /// [`Dynamics::tail`](crate::Dynamics::tail)). [`TAIL_FLOOR`] is the usual `floor`. A true-peak
+    /// limiter reads a peak over a few frames, which the figure adds.
     ///
-    /// The attack is instant, so a gain that has to fall takes no time. The distance is the
-    /// gain's, at the moment of the peak, from its rest; a smaller peak takes less. The figure is
-    /// for offsets of zero: after a call in which an offset moved a control ([`LimiterSignals`]) it
-    /// is [`Tail::Unknown`], until a call whose offsets are all zero or a [`reset`](Self::reset),
-    /// since the offsets set the release frame by frame. The tail is of the gain and not of the output, which is silent
-    /// [`latency`](Self::latency) frames after the signal is.
+    /// A gain that has to fall takes no time beyond the ramp ahead of the peak, which is within the
+    /// latency. The distance is the gain's, at the moment of the peak, from its rest; a smaller peak
+    /// takes less. The figure is for offsets of zero: after a call in which an offset moved a control
+    /// ([`LimiterSignals`]) it is [`Tail::Unknown`], until a call whose offsets are all zero or a
+    /// [`reset`](Self::reset), since the offsets set the release frame by frame. The tail is of the
+    /// gain and not of the output, which is silent [`latency`](Self::latency) frames after the signal
+    /// is.
     ///
     /// [`TAIL_FLOOR`]: tutti_dsp_lti::TAIL_FLOOR
     #[must_use]
@@ -359,13 +393,35 @@ impl<F: Float> Limiter<F> {
         if self.modulated {
             return Tail::Unknown;
         }
-        ramp_tail(Samples::new(self.lookahead + 1)).then(pole_tail(self.design.release, floor))
+        let delay = self.lookahead + 1;
+        let alone = pole_tail(self.design.release, floor);
+        let decay: f64 = self.design.release.decay().into();
+        let length = self.ramp.length();
+        // `M` in dB, from its closed form `decay^-(r - 1) (1 - decay^r) / (r (1 - decay))`, whose
+        // powers are taken as logarithms so a short release over a long ramp stays finite.
+        let spread_db = if decay > 0.0 && decay < 1.0 {
+            let r = length as f64;
+            let sum = (1.0 - Real::powf(decay, r)) / (r * (1.0 - decay));
+            20.0 * (Real::log10(sum) - (r - 1.0) * Real::log10(decay))
+        } else {
+            0.0
+        };
+        let averaged = pole_tail(self.design.release, Db::new(floor.get() - spread_db));
+        match (alone.samples(), averaged.samples()) {
+            (Some(alone), Some(averaged)) => {
+                let release = (averaged.get() + self.spread).min(alone.get() + length - 1);
+                ramp_tail(Samples::new(delay + release))
+            }
+            _ => ramp_tail(Samples::new(delay)).then(alone),
+        }
     }
 
-    /// Back to silence: the gain unset, the delay lines and the window empty. Allocates nothing.
+    /// Back to silence: the gain unset, the delay lines, the window and the moving average empty.
+    /// Allocates nothing.
     pub fn reset(&mut self) {
         self.envelope = OnePoleState::new(F::INFINITY);
         self.window.clear();
+        self.ramp.clear();
         for line in &mut self.lines {
             line.reset();
         }
@@ -463,17 +519,18 @@ impl<F: Float> Limiter<F> {
         }
     }
 
-    /// One frame of the gain toward `target` with the release `pole`, and the least gain of the
-    /// window that ends on it.
+    /// One frame of the envelope toward `target` with the release `pole`, and the gain of the frame
+    /// that leaves the delay now.
     #[inline]
     fn gain_frame(&mut self, target: F, pole: OnePole<F>) -> F {
-        // The instant attack: an unset gain (`+inf`) takes its first target here.
+        // The instant attack: an unset envelope (`+inf`) takes its first target here.
         if target < self.envelope.get() {
             self.envelope = OnePoleState::new(target);
         } else {
             pole.step(&mut self.envelope, target);
         }
-        self.window.push(self.envelope.get())
+        let envelope = self.envelope.get();
+        self.ramp.push(self.window.push(envelope), envelope)
     }
 
     /// Runs the block's input into its output, delayed by the lookahead and scaled by one gain.
@@ -521,7 +578,8 @@ impl<F: Float> Limiter<F> {
                 Some(detector) => group_peaks(detector, &input.slice(start..end), peaks),
             }
 
-            // The recursive half: the gain and the sliding minimum, one frame at a time.
+            // The recursive half: the envelope, the sliding minimum and the ramp, one frame at a
+            // time.
             if self.modulated {
                 for (k, g) in peaks.iter_mut().enumerate() {
                     let i = start + k;

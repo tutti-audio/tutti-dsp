@@ -176,9 +176,130 @@ fn the_signal_is_delayed_by_the_lookahead() {
     }
 }
 
-/// The attack is instant and the release is a one-pole time constant: after a spike the gain
-/// recovers as `1 - (1 - g0) e^(-t / tau)`, so one time constant later it has covered `1 - 1/e` of
-/// the way back to unity. The gain is read off a constant quiet signal after the spike's window.
+/// The attack is a linear ramp over the lookahead: on a steady 0.5, a sample of 4 pulls the gain
+/// from 1 to 1/4 by the same step, a `D + 1`th of the fall, over the `D` frames before it and its
+/// own, and not before. A lookahead of one frame is a ramp of two steps.
+#[test]
+fn the_gain_ramps_down_over_the_lookahead_and_reaches_the_target_at_the_peak() {
+    for frames in [1usize, 96, 240] {
+        let seconds = frames as f64 / 48_000.0;
+        let mut l = Limiter::<f64>::new(ChannelCount::MONO, RATE, lookahead(seconds - 1e-9));
+        l.retarget(&controls(0.0, 0.0, 0.1)).unwrap();
+        assert_eq!(l.latency().get().get(), frames);
+        let peak = 1_000;
+        let mut input = vec![0.5; 2_000];
+        input[peak] = 4.0;
+        let out = run(&mut l, ChannelCount::MONO, &input);
+        let gain = |n: usize| out[n + frames] / input[n];
+        for n in 0..peak - frames {
+            assert!(
+                (gain(n) - 1.0).abs() < 1e-12,
+                "D {frames}, frame {n}: {}",
+                gain(n)
+            );
+        }
+        for k in 0..=frames {
+            let want = 1.0 - 0.75 * (frames - k + 1) as f64 / (frames + 1) as f64;
+            let got = gain(peak - k);
+            assert!(
+                (got - want).abs() < 1e-12,
+                "D {frames}, {k} before: {got} against {want}"
+            );
+        }
+    }
+}
+
+/// The signals a gain is measured on: a step, the lone spike on a steady level, two peaks closer
+/// than the lookahead, a peak on another's release, and loud seeded noise.
+fn transients() -> [(&'static str, Vec<f64>); 5] {
+    let steady = |spikes: &[(usize, f64)]| {
+        let mut x = vec![0.5; 6_000];
+        for &(at, v) in spikes {
+            x[at] = v;
+        }
+        x
+    };
+    let mut step = vec![0.1; 6_000];
+    step[2_400..].fill(4.0);
+    [
+        ("step", step),
+        ("spike", steady(&[(2_400, 4.0)])),
+        (
+            "two peaks",
+            steady(&[(2_400, 4.0), (2_431, -9.0), (3_000, 9.0), (3_001, 2.0)]),
+        ),
+        ("peak on a release", steady(&[(2_400, 8.0), (2_900, 3.0)])),
+        ("noise", noise(6_000, 9).iter().map(|&v| 6.0 * v).collect()),
+    ]
+}
+
+/// The gain never moves by more than the deepest fall over the ramp's length in one frame: `D + 1`
+/// for a sample-peak limiter of a delay of `D` frames, and `D - ceil(up_delay)` for a true-peak one,
+/// whose detector is that much late. A sliding minimum alone takes the fall in one step.
+#[test]
+fn the_gain_falls_along_a_ramp() {
+    let up_delay = Oversampling::new(OversamplingFactor::X4)
+        .plan(RATE)
+        .unwrap()
+        .up_delay()
+        .get()
+        .ceil() as usize;
+    for true_peak in [false, true] {
+        for (name, input) in transients() {
+            let mut l = if true_peak {
+                Limiter::<f64>::true_peak(ChannelCount::MONO, RATE, lookahead(0.005)).unwrap()
+            } else {
+                Limiter::<f64>::new(ChannelCount::MONO, RATE, lookahead(0.005))
+            };
+            l.retarget(&controls(0.0, 0.0, 0.002)).unwrap();
+            let delay = l.latency().get().get();
+            let length = if true_peak {
+                delay - up_delay
+            } else {
+                delay + 1
+            };
+            let out = run(&mut l, ChannelCount::MONO, &input);
+            let gains: Vec<f64> = (0..input.len() - delay)
+                .map(|n| out[n + delay] / input[n])
+                .collect();
+            let least = gains.iter().fold(1.0f64, |m, &g| m.min(g));
+            assert!(least < 0.3, "{name}: the signal is limited: {least}");
+            let bound = (1.0 - least) / length as f64 + 1e-12;
+            for (n, pair) in gains.windows(2).enumerate() {
+                let step = (pair[1] - pair[0]).abs();
+                assert!(
+                    step <= bound,
+                    "{name}, true peak {true_peak}, frame {n}: {step} over {bound}"
+                );
+            }
+        }
+    }
+}
+
+/// The ramp keeps the ceiling: no sample of the step, the spikes, the close peaks or the noise is
+/// over it, at lookaheads from one frame to 5 ms.
+#[test]
+fn the_ramp_keeps_the_ceiling() {
+    let ceiling = amplitude(-1.0);
+    for seconds in [0.00002, 0.0005, 0.005] {
+        for (name, input) in transients() {
+            let mut l = Limiter::<f32>::new(ChannelCount::MONO, RATE, lookahead(seconds));
+            l.retarget(&controls(-6.0, -1.0, 0.002)).unwrap();
+            let narrow: Vec<f32> = input.iter().map(|&v| v as f32).collect();
+            let out = run(&mut l, ChannelCount::MONO, &narrow);
+            let top = out.iter().fold(0.0f32, |p, &y| p.max(y.abs()));
+            assert!(
+                f64::from(top) <= ceiling * (1.0 + 2.0 * f64::from(f32::EPSILON)),
+                "{name}, {seconds} s: {top}"
+            );
+        }
+    }
+}
+
+/// The recovery is a one-pole time constant, smoothed by the ramp's `D + 1` frames: `k` frames
+/// after a spike the gain is the mean of the envelope `g(t) = 1 - (1 - g0) e^(-t / tau)` over
+/// `t = k - D ..= k` (`t` under 0 is the peak's own `g0`), so from `k = D` on it approaches unity
+/// with the same time constant. The gain is read off a constant quiet signal.
 #[test]
 fn the_gain_recovers_with_the_release_time_constant() {
     let tau = 0.010; // 480 frames
@@ -188,8 +309,11 @@ fn the_gain_recovers_with_the_release_time_constant() {
     let out = run(&mut l, ChannelCount::MONO, &input);
     let latency = l.latency().get().get();
     let g0 = 1.0 / 4.0;
-    for k in [1usize, 100, 480, 1_000] {
-        let want = 1.0 - (1.0 - g0) * (-(k as f64) / 480.0).exp();
+    for k in [1usize, latency, 480, 1_000] {
+        let want = (0..=latency)
+            .map(|j| 1.0 - (1.0 - g0) * (-(k.saturating_sub(j) as f64) / 480.0).exp())
+            .sum::<f64>()
+            / (latency + 1) as f64;
         let got = out[latency + k] / 0.1;
         assert!((got - want).abs() < 1e-9, "k {k}: {got} against {want}");
     }
@@ -574,7 +698,20 @@ fn a_longer_release_or_lookahead_gives_a_longer_tail() {
     let base = tail(0.002, 0.01);
     assert!(tail(0.002, 0.02) > base);
     assert!(tail(0.004, 0.01) > base);
-    assert_eq!(tail(0.004, 0.01) - base, 96);
+    // The delay and one frame, the release under the average of `D + 1` frames (summed here term by
+    // term), and one frame for the step that crosses the floor.
+    for delay in [96usize, 192] {
+        let tau = 480.0;
+        let spread = (0..=delay).map(|j| (j as f64 / tau).exp()).sum::<f64>() / (delay + 1) as f64;
+        let floor = TAIL_FLOOR.to_amplitude().get();
+        let release = ((spread / floor).ln() * tau).ceil() as usize + 1;
+        let want = delay + 1 + release;
+        assert_eq!(
+            tail(delay as f64 / 48_000.0 - 1e-9, 0.01),
+            want,
+            "D {delay}"
+        );
+    }
 }
 
 /// A threshold and a ceiling offset are of the frame that enters the detector: a constant quiet
@@ -633,15 +770,21 @@ fn a_release_offset_changes_the_recovery_at_its_frame() {
         *offset = [0.0, 1.0, -2.0][i / 200 % 3];
     }
     let out = drive.render(&mut l, &input, usize::MAX);
-    let mut gain = 0.25f64;
+    let mut envelope = vec![0.25f64];
     for i in 1..2_000 - latency {
         let tau = release * 2f64.powf(drive.release[i]);
-        gain += (1.0 - gain) * (1.0 - (-1.0 / (tau * 48_000.0)).exp());
-        // The window that ends on a frame's exit has its least, the oldest, gain: the frame's own.
+        let last = envelope[i - 1];
+        envelope.push(last + (1.0 - last) * (1.0 - (-1.0 / (tau * 48_000.0)).exp()));
+        // The window that ends on a frame has its least, the oldest, envelope, and the ramp takes
+        // the mean of the last `D + 1` of those: the envelope of the `D + 1` frames up to this one.
+        let gain = (0..=latency)
+            .map(|j| envelope[i.saturating_sub(j)])
+            .sum::<f64>()
+            / (latency + 1) as f64;
         let played = out[i + latency] / 0.1;
         assert!((played - gain).abs() < 1e-9, "frame {i}: {played} {gain}");
     }
-    assert!(gain > 0.9);
+    assert!(envelope[envelope.len() - 1] > 0.9);
 }
 
 /// A sum is clamped into its domain: the levels into 300 dB either way, the release to 1 ms or more.
