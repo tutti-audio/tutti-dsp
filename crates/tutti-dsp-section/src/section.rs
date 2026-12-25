@@ -1,4 +1,3 @@
-use crate::decay::{chernoff, frames_to_tail};
 use tutti_dsp_interpolation::Lerp;
 use tutti_units::{Db, Real, Tail};
 
@@ -91,13 +90,6 @@ pub trait Section: Copy + Lerp {
     /// [`radius`](Self::radius). A section of one response states a shorter figure with
     /// [`Decay::zero_input`](crate::Decay::zero_input).
     fn state_tail(&self, state: &Self::State, level: f64) -> Tail {
-        let radius = self.radius();
-        if level.is_nan() || level <= 0.0 || radius.is_nan() || radius >= 1.0 {
-            return Tail::Unbounded;
-        }
-        if self.state_weight(state, 1.0) <= level {
-            return Tail::None;
-        }
-        frames_to_tail(chernoff(radius, level, |s| self.state_weight(state, s)) + 1.0)
+        crate::bound_tail(self.radius(), level, |s| self.state_weight(state, s))
     }
 }

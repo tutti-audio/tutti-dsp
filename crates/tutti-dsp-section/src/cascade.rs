@@ -1,7 +1,7 @@
 use tutti_dsp_interpolation::Lerp;
 use tutti_units::{Db, Real, Tail};
 
-use crate::decay::{chernoff, frames_to_tail};
+use crate::decay::{bound_tail, chernoff, frames_to_tail};
 use crate::{Section, SectionStates};
 
 /// The largest radius of `sections`, not a number if one is.
@@ -156,14 +156,9 @@ pub(crate) fn cascade_state_tail<S: Section>(
     states: &[S::State],
     level: f64,
 ) -> Tail {
-    let radius = largest_radius(sections);
-    if level.is_nan() || level <= 0.0 || radius.is_nan() || radius >= 1.0 {
-        return Tail::Unbounded;
-    }
-    if cascade_state_weight(sections, states, 1.0) <= level {
-        return Tail::None;
-    }
-    frames_to_tail(chernoff(radius, level, |s| cascade_state_weight(sections, states, s)) + 1.0)
+    bound_tail(largest_radius(sections), level, |s| {
+        cascade_state_weight(sections, states, s)
+    })
 }
 
 /// [`Section::state_weight`] of the sections of a cascade from the states of each: what a section's

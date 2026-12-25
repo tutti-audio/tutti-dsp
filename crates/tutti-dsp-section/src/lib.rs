@@ -150,8 +150,9 @@ mod svf;
 mod testing;
 mod tpt_first_order;
 
+pub use carried::Carried;
 pub use cascade::{Cascade, cascade_tail};
-pub use decay::Decay;
+pub use decay::{Decay, bound_tail};
 pub use design::{
     DesignError, MAX_CUTOFF_OF_RATE, MAX_GAIN, MAX_Q, MIN_CUTOFF, MIN_Q, clamp_cutoff, clamp_gain,
     cutoff_range, prewarp, prewarp_clamped, q_from_bandwidth, q_from_cutoff_gain,

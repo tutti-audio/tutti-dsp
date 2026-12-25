@@ -1048,8 +1048,8 @@ fn the_tail_is_the_longest_of_the_bands_tails() {
     }
 }
 
-/// While the splits move the tail is not known, at any floor; the frame that ends the ramp gives
-/// the target's figure. The kept answer is the design's own, for each floor in turn, and a new
+/// While the splits move the tail is not known, at any floor; the frame that ends the ramp gives a
+/// figure, the target's from silence. The kept answer is the design's own, for each floor in turn, and a new
 /// target drops it.
 #[test]
 fn a_moving_split_has_no_tail_until_it_arrives() {
@@ -1075,6 +1075,12 @@ fn a_moving_split_has_no_tail_until_it_arrives() {
         run(&mut crossover, &noise(31, 4), usize::MAX);
         assert_eq!(crossover.tail(TAIL_FLOOR), Tail::Unknown, "one frame short");
         run(&mut crossover, &noise(1, 4), usize::MAX);
+        // What the splits left in the states can only lengthen the figure, until silence.
+        for floor in floors {
+            let arrived = crossover.tail(floor).samples().expect("a finite tail");
+            assert!(arrived >= to.tail(floor).samples().expect("a finite tail"));
+        }
+        crossover.reset();
         for floor in floors {
             assert_eq!(crossover.tail(floor), to.tail(floor));
         }
@@ -1515,4 +1521,54 @@ fn is_ramping_while_the_splits_are_on_their_way() {
     c.retarget(from).unwrap();
     c.jump_to_target();
     assert!(!c.is_ramping(), "jumped");
+}
+
+/// The figure from the states covers what they give with no input through the whole tree, and is no
+/// more than 3 times it.
+#[test]
+fn the_figure_from_the_states_covers_what_they_ring() {
+    let design = |f: &[f64]| {
+        let f: Vec<Hz> = f.iter().map(|&f| Hz::new(f)).collect();
+        CrossoverDesign::new(&f, SampleRate::HZ_48000).unwrap()
+    };
+    for (from, to) in [
+        (vec![100.0], vec![5_000.0]),
+        (vec![200.0, 2_000.0], vec![2_000.0, 8_000.0]),
+        (vec![60.0, 600.0, 6_000.0], vec![100.0, 1_000.0, 10_000.0]),
+    ] {
+        let mut crossover = Crossover::<f64>::new(
+            ChannelCount::MONO,
+            design(&from),
+            Samples::new(16),
+            Samples::new(16),
+        )
+        .unwrap();
+        let bands = design(&from).bands();
+        let mut state = ChannelState::<f64>::default();
+        let splits = Crossover::<f64>::sections(&design(&from), bands - 1);
+        for n in 0..20_000 {
+            let x = if n % 400 < 200 { 1.0 } else { -1.0 };
+            state.tick(&splits[..bands - 1], x);
+        }
+        crossover.states[0] = state;
+        for level in [1e-3, 1e-6] {
+            let stated = crossover
+                .state_tail(&design(&to), level)
+                .samples()
+                .expect("a finite tail")
+                .get();
+            let sections = Crossover::<f64>::sections(&design(&to), bands - 1);
+            let mut left = state;
+            let rung = (0..100_000).fold(0, |rung, n| {
+                let out = left.tick(&sections[..bands - 1], 0.0);
+                if out.iter().any(|y| y.abs() > level) {
+                    n + 1
+                } else {
+                    rung
+                }
+            });
+            assert!(rung <= stated, "{from:?} {level}: {rung} against {stated}");
+            assert!(stated <= 3 * rung, "{from:?} {level}: {stated} for {rung}");
+        }
+    }
 }

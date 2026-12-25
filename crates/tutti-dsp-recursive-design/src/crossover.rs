@@ -8,7 +8,8 @@ use tutti_buffers::{Block, BlockMismatch, ChannelCount, ChannelIndex, Float};
 use tutti_dsp_interpolation::{Lerp, Modulation, Offset, Ramp};
 use tutti_dsp_lti::{Lti, OutputOutOfRange, ResponseError};
 use tutti_dsp_section::{
-    DesignError, ModulatedSvf, SecondOrder, Svf, SvfCoefficients, SvfParts, SvfState,
+    Carried, DesignError, ModulatedSvf, SecondOrder, Section, Svf, SvfCoefficients, SvfParts,
+    SvfState, bound_tail,
 };
 use tutti_units::{Db, Hz, Latency, Real, SampleRate, Samples, Tail};
 
@@ -585,6 +586,38 @@ impl<F: Real> ChannelState<F> {
     }
 }
 
+impl<F: Real> ChannelState<F> {
+    /// The largest over the bands of a bound `W(s)` of `sum_n |y[n]| s^n`, `y` what the states
+    /// give with no input under the `splits` sections: along each band's path a bound `w` becomes
+    /// `w * weight(s) + state_weight(state, s)` at each section.
+    fn weight(&self, splits: &[SplitSections<F>], s: f64) -> f64 {
+        let after = |w: f64, section: &SvfCoefficients<F>, state: &SvfState<F>| {
+            w * section.weight(s) + section.state_weight(state, s)
+        };
+        let mut most = 0.0f64;
+        let mut rest = 0.0f64;
+        for (j, c) in splits.iter().enumerate() {
+            let low = after(
+                after(rest, &c.low, &self.low[j][0]),
+                &c.low,
+                &self.low[j][1],
+            );
+            let band = splits
+                .iter()
+                .enumerate()
+                .skip(j + 1)
+                .fold(low, |w, (k, later)| after(w, &later.all, &self.all[j][k]));
+            most = most.max(band);
+            rest = after(
+                after(rest, &c.high, &self.high[j][0]),
+                &c.high,
+                &self.high[j][1],
+            );
+        }
+        most.max(rest)
+    }
+}
+
 /// A crossover applied to the channels of a block: one band tree for each channel, every channel
 /// at one [`Ramp`] of [`CrossoverDesign`]. A block of `width` channels in makes `bands * width`
 /// channels out, band-major: plane `band * width + channel` is the channel's band.
@@ -667,6 +700,8 @@ pub struct Crossover<F: Real> {
     interval: usize,
     /// The floor and the figure of the target's tail last worked out, while the target stays.
     tail: Cell<Option<(Db, Tail)>>,
+    /// The input since the states were last 0, and whether other coefficients have run since.
+    carried: Carried,
     /// The frames rendered and skipped since `new`, which the stride counts in.
     frame: u64,
     /// The offsets of the stride in progress, where one of them is not 0.
@@ -720,6 +755,7 @@ impl<F: Real> Crossover<F> {
             interval_left: 0,
             interval: interval.get(),
             tail: Cell::new(None),
+            carried: Carried::default(),
             frame: 0,
             offsets: None,
             stale: false,
@@ -767,6 +803,7 @@ impl<F: Real> Crossover<F> {
         self.design.retarget(to);
         if self.design.target() != before {
             self.tail.set(None);
+            self.carried.change();
             self.interval_left = 0;
             self.stale = true;
         }
@@ -793,6 +830,7 @@ impl<F: Real> Crossover<F> {
     /// keeps its target and the count of frames its value.
     pub fn reset(&mut self) {
         self.states.fill(ChannelState::default());
+        self.carried.forget();
         self.modulated = false;
     }
 
@@ -903,6 +941,12 @@ impl<F: Real> Crossover<F> {
     /// offset was not 0 ([`is_modulated`](Self::is_modulated)), until a call of offsets of zero or
     /// a [`reset`](Self::reset).
     ///
+    /// After the coefficients have changed, and until every state is 0 or the crossover is reset,
+    /// the figure is the longer of the design's and of the one the states give, both at half the
+    /// floor, as [`Filter::tail`](tutti_dsp_section::Filter::tail) says: it is worked out at the
+    /// first ask after a change, some 100 microseconds a channel for the widest design, and counted
+    /// down as frames run.
+    ///
     /// # Real-time
     ///
     /// Does not allocate and runs no filter. A design's tail costs about 1.3 microseconds a
@@ -933,7 +977,12 @@ impl<F: Real> Crossover<F> {
         if self.modulated || self.design.is_moving() {
             return Tail::Unknown;
         }
-        self.target_tail(floor)
+        let design = self.design.target();
+        self.carried.tail(
+            floor,
+            |floor| self.target_tail(floor),
+            |level| self.state_tail(&design, level),
+        )
     }
 
     /// Returns the tail [`tail`](Self::tail) reports once the crossover has taken `design` and its
@@ -948,11 +997,18 @@ impl<F: Real> Crossover<F> {
     #[must_use]
     pub fn tail_at(&self, design: &CrossoverDesign, floor: Db) -> Tail {
         if self.modulated {
-            Tail::Unknown
-        } else if *design == self.design.target() {
-            self.target_tail(floor)
+            return Tail::Unknown;
+        }
+        let states = |level| self.state_tail(design, level);
+        if *design == self.design.target() {
+            self.carried
+                .tail(floor, |floor| self.target_tail(floor), states)
         } else {
-            design.tail(floor)
+            let mut carried = self.carried.clone();
+            if !self.states.iter().all(ChannelState::is_zero) {
+                carried.change();
+            }
+            carried.tail(floor, |floor| design.tail(floor), states)
         }
     }
 
@@ -966,6 +1022,26 @@ impl<F: Real> Crossover<F> {
                 tail
             }
         }
+    }
+
+    /// The frames the states as they are take to come under `level` with no further input,
+    /// through the sections of `design`.
+    fn state_tail(&self, design: &CrossoverDesign, level: f64) -> Tail {
+        let splits = design.bands() - 1;
+        if splits != self.design.target().bands() - 1 {
+            // A crossover of another band count is built anew, from zero states.
+            return Tail::None;
+        }
+        let sections = Self::sections(design, splits);
+        let sections = &sections[..splits];
+        let radius = sections
+            .iter()
+            .fold(0.0, |r, c| <f64 as Real>::max(r, c.low.radius()));
+        bound_tail(radius, level, |s| {
+            self.states.iter().fold(0.0, |w, state| {
+                <f64 as Real>::max(w, state.weight(sections, s))
+            })
+        })
     }
 
     /// The sections of the first `splits` splits of `design`; the rest are not solved.
@@ -1015,6 +1091,11 @@ impl<F: Float> Crossover<F> {
                 .all(|signal| signal.is_zero(frames));
         let first = self.frame;
         let (input, mut output) = block.split();
+        self.carried
+            .block(self.states.iter().all(ChannelState::is_zero), frames);
+        for c in 0..width {
+            self.carried.input(input.plane(c));
+        }
         let ramp = self.design.block(frames);
         let blended = ramp.blended().get();
         let target_splits = Self::sections(&ramp.target(), splits);
@@ -1077,6 +1158,10 @@ impl<F: Float> Crossover<F> {
             self.offsets = None;
         }
         self.modulated = !still;
+        // Offsets moved the coefficients, so the states are no longer those of the design.
+        if !still {
+            self.carried.change();
+        }
         Ok(())
     }
 }

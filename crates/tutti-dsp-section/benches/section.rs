@@ -142,6 +142,26 @@ fn per_sample_retarget(c: &mut Criterion) {
             }
         });
     });
+    group.bench_function("svf_filter_retarget_16_frame_blocks", |b| {
+        let mut filter = Filter::new(
+            ChannelCount::MONO,
+            SvfCoefficients::from(svf),
+            Samples::new(16),
+        );
+        let input = [0.25f32; 16];
+        let mut output = [0.0f32; 16];
+        b.iter(|| {
+            for i in 0..FRAMES / 16 {
+                let design =
+                    Svf::<f32>::lowpass(Hz::new(cutoff(black_box(i))), Q::BUTTERWORTH, RATE)
+                        .unwrap();
+                filter.retarget(SvfCoefficients::from(design));
+                let mut block =
+                    Block::new(Planes::mono(&input), PlanesMut::mono(&mut output)).unwrap();
+                filter.process(&mut block).unwrap();
+            }
+        });
+    });
     group.bench_function("second_order_designed_from_cutoff", |b| {
         let mut state = SecondOrderState::default();
         b.iter(|| {

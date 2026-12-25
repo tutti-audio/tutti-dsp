@@ -1227,6 +1227,11 @@ fn a_split_signal_is_checked_and_marks_the_tail() {
     splits[0] = octaves(&zeros[..]);
     m.process(MultibandSignals { splits, bands }, &mut block)
         .unwrap();
+    // The crossover still rings what it took on other splits, so the figure is no shorter than
+    // the design's, and is the design's from silence.
+    let after = m.tail(TAIL_FLOOR).samples().expect("a finite tail");
+    assert!(after >= figure.samples().expect("a finite tail"));
+    m.reset();
     assert_eq!(m.tail(TAIL_FLOOR), figure);
 }
 
