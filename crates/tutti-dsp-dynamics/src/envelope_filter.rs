@@ -519,6 +519,11 @@ impl<F: Float> EnvelopeFilter<F> {
     /// bit for bit, they stay and the figure is given. That takes up to about 40 release time
     /// constants in `f64` and fewer in `f32`; a depth of 0 takes none.
     ///
+    /// States made by earlier designs, a resonance left in them when `Q` is lowered or the cutoff
+    /// moved, can ring past the figure of the design in force, so it is at least the filter's own,
+    /// as [`Filter::tail`](tutti_dsp_section::Filter::tail) says. Asking once a block costs under
+    /// a microsecond in release, mostly the designs; the states are read once after they changed.
+    ///
     /// The figure is for offsets of zero. After a call in which an offset moved a control
     /// ([`EnvelopeFilterSignals`]), or ran the design of one up to the end of its stride, it is
     /// [`Tail::Unknown`], until a call whose offsets are all zero or a [`reset`](Self::reset).
@@ -529,7 +534,9 @@ impl<F: Float> EnvelopeFilter<F> {
         if self.modulated || !self.is_cutoff_still(floor) {
             return Tail::Unknown;
         }
+        // The filter's own figure counts what its states carry from earlier designs.
         self.tail_for(&self.controls, floor)
+            .max(self.filter.tail(floor))
     }
 
     /// Whether silence leaves the coefficients as they are: no ramp is in flight, and both the
@@ -546,7 +553,9 @@ impl<F: Float> EnvelopeFilter<F> {
 
     /// The tail [`tail`](Self::tail) reports once `controls` are taken and the cutoff has come to
     /// rest, without changing the filter: the longer of the longest ring-out over the cutoffs `controls` can reach and the
-    /// cutoff coming to rest at their release. [`Tail::Unknown`] for controls that
+    /// cutoff coming to rest at their release, and of what the states as they are give
+    /// through the design at silence ([`Filter::tail_at`](tutti_dsp_section::Filter::tail_at)).
+    /// [`Tail::Unknown`] for controls that
     /// [`retarget`](Self::retarget) would refuse.
     ///
     /// # Examples
@@ -572,7 +581,9 @@ impl<F: Float> EnvelopeFilter<F> {
     /// ```
     #[must_use]
     pub fn tail_at(&self, controls: &EnvelopeFilterControls, floor: Db) -> Tail {
-        self.tail_for(controls, floor)
+        let tail = self.tail_for(controls, floor);
+        self.design_for(controls, F::ZERO)
+            .map_or(tail, |silent| tail.max(self.filter.tail_at(&silent, floor)))
     }
 
     fn tail_for(&self, controls: &EnvelopeFilterControls, floor: Db) -> Tail {

@@ -254,6 +254,52 @@ impl<S: Section> Filter<S> {
         if self.coefficients.is_moving() {
             return Tail::Unknown;
         }
+        self.tail_at_target(floor)
+    }
+
+    /// Returns the tail [`tail`](Self::tail) reports once the filter has taken `design` and the
+    /// coefficients have arrived, without changing the filter: `design`'s own figure, or, over
+    /// states that are not 0 and were made by other coefficients, the longer of that and of what
+    /// the states give through `design`, as [`tail`](Self::tail) counts them.
+    ///
+    /// Allocates nothing. For the design the filter is aimed at it costs what [`tail`](Self::tail)
+    /// does; any other design is worked out on every call, the states and all.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_buffers::ChannelCount;
+    /// use tutti_dsp_section::{Filter, FirstOrder};
+    /// use tutti_units::{Db, Hz, SampleRate, Samples};
+    ///
+    /// let rate = SampleRate::HZ_48000;
+    /// let low = FirstOrder::<f64>::lowpass(Hz::new(50.0), rate).unwrap();
+    /// let high = FirstOrder::<f64>::lowpass(Hz::new(5_000.0), rate).unwrap();
+    /// let mut filter = Filter::new(ChannelCount::MONO, high, Samples::new(16));
+    /// let floor = Db::new(-60.0);
+    /// let asked = filter.tail_at(&low, floor);
+    /// filter.retarget(low);
+    /// filter.jump_to_target();
+    /// assert_eq!(filter.tail(floor), asked);
+    /// ```
+    #[must_use]
+    pub fn tail_at(&self, design: &S, floor: Db) -> Tail {
+        if *design == self.target() {
+            return self.tail_at_target(floor);
+        }
+        let mut carried = self.carried.clone();
+        if !all_at_rest::<S>(&self.states) {
+            carried.change();
+        }
+        carried.tail(
+            floor,
+            |floor| design.tail(floor),
+            |level| self.states_tail(design, level),
+        )
+    }
+
+    /// The figure for the design aimed at, as if it had arrived.
+    fn tail_at_target(&self, floor: Db) -> Tail {
         let design = |floor| match self.tail.get() {
             Some((asked, tail)) if asked == floor => tail,
             _ => {
@@ -263,10 +309,15 @@ impl<S: Section> Filter<S> {
             }
         };
         self.carried.tail(floor, design, |level| {
-            let target = self.target();
-            self.states.iter().fold(Tail::None, |tail, state| {
-                tail.max(target.state_tail(state, level))
-            })
+            self.states_tail(&self.target(), level)
+        })
+    }
+
+    /// The frames the states as they are take to come under `level` through `design` with no
+    /// further input.
+    fn states_tail(&self, design: &S, level: f64) -> Tail {
+        self.states.iter().fold(Tail::None, |tail, state| {
+            tail.max(design.state_tail(state, level))
         })
     }
 }

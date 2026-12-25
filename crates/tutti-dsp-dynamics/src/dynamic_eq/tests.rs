@@ -1525,3 +1525,50 @@ fn a_tone_resumed_after_the_tail_is_within_the_floor_of_one_that_rested() {
     let bound = floor.to_amplitude().get();
     assert!(worst <= bound, "{worst:e} over {bound:e}");
 }
+
+/// A band whose range drops from 40 dB to 1 dB keeps the states the loud boost built, which ring
+/// past the figure of the mild band.
+#[test]
+fn a_band_made_milder_counts_what_it_was_ringing() {
+    let floor = Db::new(-60.0);
+    let strong = DynamicEqControls {
+        centre: Hz::new(100.0),
+        q: Q::new(30.0).unwrap(),
+        range: Db::new(40.0),
+        times: Ballistics::new(Seconds::new(0.001), Seconds::new(0.001)).unwrap(),
+        ..controls(DynamicMode::Upward, -20.0, 100.0)
+    };
+    let mild = DynamicEqControls {
+        range: Db::new(1.0),
+        ..strong
+    };
+    let level = 0.001;
+    let tone: Vec<f64> = sine(96_000, Hz::new(100.0), RATE)
+        .iter()
+        .map(|x| level * x)
+        .collect();
+    let mut e = eq::<f64>(&strong);
+    run(&mut e, &tone);
+    let asked = e.tail_at(&mild, floor);
+    e.retarget(&mild).unwrap();
+    let tail = loop {
+        match e.tail(floor) {
+            Tail::Unknown => drop(run(&mut e, &[0.0; 64])),
+            tail => break tail,
+        }
+    };
+    // What `tail_at` said before the change counts the states too.
+    assert!(
+        asked.samples().expect("a finite tail") >= tail.samples().expect("a finite tail"),
+        "{asked:?} against {tail:?}"
+    );
+    run(
+        &mut e,
+        &vec![0.0; tail.samples().expect("a finite tail").get()],
+    );
+    let past = run(&mut e, &vec![0.0; 24_000])
+        .iter()
+        .fold(0.0, |most: f64, y| most.max(y.abs()));
+    let bound = level * floor.to_amplitude().get();
+    assert!(past <= bound, "{past:e} over {bound:e}");
+}

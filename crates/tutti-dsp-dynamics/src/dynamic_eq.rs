@@ -110,6 +110,18 @@ struct Design<F> {
     mean: OnePole<F>,
 }
 
+impl<F: Float> Design<F> {
+    /// The movement, in dB and before the range, the curve asks for at the level `db`, with
+    /// `threshold` in place of the design's.
+    #[inline]
+    fn asked_over(&self, db: F, threshold: F) -> F {
+        match self.mode {
+            DynamicMode::Downward => gain_reduction(db, threshold, self.ratio, self.knee),
+            DynamicMode::Upward => upward_gain_lift(db, threshold, self.ratio, self.knee),
+        }
+    }
+}
+
 /// The per-frame offsets a [`DynamicEq`] adds to its controls, in the audio's float. All six are
 /// required: a control that nothing drives takes a signal of zeros, which leaves the control's value
 /// as it is, bit for bit. A signal is at least as long as the frames a call renders:
@@ -506,11 +518,7 @@ impl<F: Float> DynamicEq<F> {
     /// As [`asked`](Self::asked) with `threshold` in place of the band's.
     #[inline]
     fn asked_over(&self, db: F, threshold: F) -> F {
-        let d = &self.design;
-        match d.mode {
-            DynamicMode::Downward => gain_reduction(db, threshold, d.ratio, d.knee),
-            DynamicMode::Upward => upward_gain_lift(db, threshold, d.ratio, d.knee),
-        }
+        self.design.asked_over(db, threshold)
     }
 
     /// Rests the bell on the design of the current movement now.
@@ -717,6 +725,12 @@ impl<F: Float> DynamicEq<F> {
     /// design bounds its ring-out. A movement falling to 0 dB designs the coefficients of 0 dB, bit
     /// for bit, after up to about 45 release time constants.
     ///
+    /// States the bell made under earlier coefficients, a boost built up under a wider range or a
+    /// resonance under a higher `Q`, can ring past the figure of the controls in force, so it is at
+    /// least the bell's own, as [`Filter::tail`](tutti_dsp_section::Filter::tail) says. Asking once
+    /// a block costs under a microsecond in release for two channels, mostly the designs; the
+    /// states are read once after they changed.
+    ///
     /// The figure is for offsets of zero. After a call in which an offset moved a control
     /// ([`DynamicEqSignals`]), or ran the designs of one up to the end of its stride, it is
     /// [`Tail::Unknown`], until a call whose offsets are all zero or a [`reset`](Self::reset).
@@ -727,11 +741,13 @@ impl<F: Float> DynamicEq<F> {
         if self.modulated || !self.is_bell_still() {
             return Tail::Unknown;
         }
-        self.tail_of(&self.design, floor)
+        // The bell's own figure counts what its states carry from earlier designs.
+        self.tail_of(&self.design, floor).max(self.bell.tail(floor))
     }
 
     /// The tail [`tail`](Self::tail) reports once `controls` are taken and the bell has come to
-    /// rest, without changing the band. [`Tail::Unknown`] for a centre, `Q` or range that [`retarget`](Self::retarget) would
+    /// rest, without changing the band, what the bell's states as they are give through it included.
+    /// [`Tail::Unknown`] for a centre, `Q` or range that [`retarget`](Self::retarget) would
     /// refuse.
     ///
     /// # Examples
@@ -760,10 +776,18 @@ impl<F: Float> DynamicEq<F> {
         if Svf::<f64>::peaking(controls.centre, controls.q, controls.range, self.rate).is_err() {
             return Tail::Unknown;
         }
-        self.tail_of(
-            &self.design_of(controls, controls.centre, controls.q, range),
-            floor,
-        )
+        let design = self.design_of(controls, controls.centre, controls.q, range);
+        let moved = design
+            .asked_over(F::from_unit(Db::FLOOR), design.threshold)
+            .min(design.range);
+        let gain = match design.mode {
+            DynamicMode::Downward => -moved,
+            DynamicMode::Upward => moved,
+        };
+        let rest =
+            Svf::<F>::peaking_clamped(design.centre, design.q, Db::new(gain.into()), self.rate);
+        self.tail_of(&design, floor)
+            .max(self.bell.tail_at(&rest.into(), floor))
     }
 
     fn tail_of(&self, design: &Design<F>, floor: Db) -> Tail {

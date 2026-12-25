@@ -1,5 +1,5 @@
 use tutti_buffers::{Planes, PlanesMut};
-use tutti_dsp_fixtures::{assert_tail_covers, noise, tail_stimuli};
+use tutti_dsp_fixtures::{assert_tail_covers, noise, sine, tail_stimuli};
 use tutti_dsp_interpolation::Ramp;
 use tutti_dsp_lti::TAIL_FLOOR;
 use tutti_dsp_section::SvfState;
@@ -1017,4 +1017,42 @@ fn advance_replays_the_design_of_new_controls() {
             }
         }
     }
+}
+
+/// A filter whose `Q` drops from 30 to 0.5 keeps the states its resonance built, which ring past the
+/// figure of the mild filter.
+#[test]
+fn a_filter_made_milder_counts_what_it_was_ringing() {
+    let floor = Db::new(-60.0);
+    let narrow = EnvelopeFilterControls {
+        base: Hz::new(100.0),
+        q: Q::new(30.0).unwrap(),
+        ..controls(0.0, 0.001, 0.001)
+    };
+    let wide = EnvelopeFilterControls {
+        q: Q::new(0.5).unwrap(),
+        ..narrow
+    };
+    let mut w = wah::<f64>(FilterResponse::LowPass, &narrow);
+    let play = |w: &mut EnvelopeFilter<f64>, input: &[f64]| {
+        render(ChannelCount::MONO, input, usize::MAX, |_, b| run(w, b))
+    };
+    play(&mut w, &sine(96_000, Hz::new(100.0), RATE));
+    let asked = w.tail_at(&wide, floor);
+    w.retarget(&wide).unwrap();
+    let tail = loop {
+        match w.tail(floor) {
+            Tail::Unknown => drop(play(&mut w, &[0.0; 64])),
+            tail => break tail.samples().expect("a finite tail").get(),
+        }
+    };
+    // What `tail_at` said before the change counts the states too.
+    let asked = asked.samples().expect("a finite tail").get();
+    assert!(asked >= tail, "{asked} against {tail}");
+    play(&mut w, &vec![0.0; tail]);
+    let past = play(&mut w, &vec![0.0; 24_000])
+        .iter()
+        .fold(0.0, |most: f64, y| most.max(y.abs()));
+    let bound = floor.to_amplitude().get();
+    assert!(past <= bound, "{past:e} over {bound:e}");
 }
