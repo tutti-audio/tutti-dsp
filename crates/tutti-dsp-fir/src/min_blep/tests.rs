@@ -62,3 +62,13 @@ fn a_design_that_does_not_fit_is_refused() {
         "{refused:?}"
     );
 }
+
+/// The named pair is that of Brandt's figure 4, 64 and 16, and its step has two samples' entries to
+/// the crossing, and the one more of the integration.
+#[test]
+fn the_named_pair_is_that_of_brandts_figure_4() {
+    assert_eq!(MIN_BLEP_OVERSAMPLING.get(), 64);
+    assert_eq!(MIN_BLEP_CROSSINGS.get(), 16);
+    let step = min_blep_step(MIN_BLEP_OVERSAMPLING, MIN_BLEP_CROSSINGS).unwrap();
+    assert_eq!(step.len(), 2 * 16 * 64 + 2);
+}

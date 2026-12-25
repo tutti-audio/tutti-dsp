@@ -9,6 +9,16 @@ use crate::{FirDesign, FirError, FirResponse, Stopband};
 /// The stopband attenuation of the windowed sinc that [`min_blep_step`] integrates: 80 dB.
 pub const MIN_BLEP_ATTENUATION: Stopband = Stopband::new(Db::new(80.0)).unwrap();
 
+/// The entries to the sample that [`min_blep_step`] is designed with where an app has no figure of
+/// its own: 64, the oversampling of figure 4 of E. Brandt, "Hard Sync Without Aliasing", ICMC
+/// 2001, to go with [`MIN_BLEP_CROSSINGS`].
+pub const MIN_BLEP_OVERSAMPLING: NonZeroUsize = NonZeroUsize::new(64).unwrap();
+
+/// The zero crossings each side of the sinc's centre that [`min_blep_step`] is designed with where
+/// an app has no figure of its own: 16, those of figure 4 of E. Brandt, "Hard Sync Without
+/// Aliasing", ICMC 2001, to go with [`MIN_BLEP_OVERSAMPLING`].
+pub const MIN_BLEP_CROSSINGS: NonZeroUsize = NonZeroUsize::new(16).unwrap();
+
 /// Designs the minimum-phase band-limited step (minBLEP) of E. Brandt, "Hard Sync Without
 /// Aliasing", ICMC 2001: a Kaiser-windowed sinc with `crossings` zero crossings each side of its
 /// centre, `oversampling` entries to the sample, its cutoff at Nyquist, made minimum phase
@@ -22,7 +32,8 @@ pub const MIN_BLEP_ATTENUATION: Stopband = Stopband::new(Db::new(80.0)).unwrap()
 /// Kaiser's length formula. The step at index `j` is the sum of the impulse's taps before `j`,
 /// over the sum of all of them, so the step starts at exactly 0 and ends at exactly 1. It spans
 /// `2 * crossings` samples (one more for the integration's last entry). Brandt's figure 4 uses an
-/// oversampling of 64 and 16 crossings with a Blackman window.
+/// oversampling of 64 and 16 crossings with a Blackman window, the pair [`MIN_BLEP_OVERSAMPLING`]
+/// and [`MIN_BLEP_CROSSINGS`] name.
 ///
 /// The integral is a running sum, which Brandt notes is not strictly the integral: the deviation
 /// is at high frequencies and falls to 0.25 dB two octaves below the step's rate (section 6.1),

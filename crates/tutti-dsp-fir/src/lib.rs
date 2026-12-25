@@ -100,7 +100,9 @@ pub use linear_phase::{LinearPhaseDesign, MAX_GRID};
 #[cfg(feature = "fft")]
 pub use matrix_convolver::{MatrixConvolver, MatrixResponse, MatrixResponseError};
 #[cfg(feature = "fft")]
-pub use min_blep::{MIN_BLEP_ATTENUATION, min_blep_step};
+pub use min_blep::{
+    MIN_BLEP_ATTENUATION, MIN_BLEP_CROSSINGS, MIN_BLEP_OVERSAMPLING, min_blep_step,
+};
 #[cfg(feature = "fft")]
 pub use minimum_phase::MinimumPhaseFir;
 pub use oversampling::{
