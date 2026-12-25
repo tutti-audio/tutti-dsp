@@ -144,3 +144,26 @@ fn a_density_and_a_length_keep_the_range_checked_shape() {
         },
     );
 }
+
+/// A length shorter than one pulse period holds its one impulse inside it, down to a length under
+/// a frame.
+#[test]
+fn a_length_under_one_period_holds_its_impulse_inside_it() {
+    for (density, length) in [
+        (1.0, 0.001),
+        (1.0, 1e-6),
+        (2_000.0, 1e-6),
+        (1.0, 0.02),
+        (30.0, 0.03),
+    ] {
+        for seed in 0..64 {
+            let noise = velvet(density, length, SampleRate::HZ_48000, seed);
+            assert_eq!(noise.pulses().len(), 1, "{density} for {length} s");
+            let at = noise.pulses()[0].position;
+            assert!(
+                at < noise.length(),
+                "{density} for {length} s, seed {seed}: {at:?}"
+            );
+        }
+    }
+}

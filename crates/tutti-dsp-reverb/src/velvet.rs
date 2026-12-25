@@ -100,7 +100,9 @@ pub struct VelvetPulse {
 ///
 /// The positions fall in `[round(k Td), round((k + 1) Td) - 1]`, so they are distinct and rise with
 /// `k`. A sequence of `length` seconds holds `floor(length * density)` impulses (at least one), so its
-/// pulse density is the one asked for to within one impulse in the length. The stream is a small
+/// pulse density is the one asked for to within one impulse in the length. A length shorter than
+/// one period holds one impulse, at `round(r_0 (L - 1))` for the length of `L` frames (frame 0 for
+/// a length under a frame), so every impulse is inside the length. The stream is a small
 /// deterministic generator (SplitMix64) seeded by `seed`: one word for the position and one for the sign of each period.
 ///
 /// # Examples
@@ -144,12 +146,17 @@ impl VelvetNoise {
         }
         let period = rate.get() / per_second;
         let count = (<f64 as Real>::floor(length.get().get() * per_second) as usize).max(1);
+        // A length under one period holds its one impulse all the same, placed within it.
+        let span = if length.get().get() * per_second < 1.0 {
+            (length.get().get() * rate.get()).max(1.0)
+        } else {
+            period
+        };
         let mut rng = SplitMix64::seed_from_u64(seed);
         let pulses = (0..count)
             .map(|k| {
                 let r = <f64 as Real>::from_fraction_bits(rng.next_u64());
-                let position =
-                    <f64 as Real>::round(k as f64 * period + r * (period - 1.0)) as usize;
+                let position = <f64 as Real>::round(k as f64 * period + r * (span - 1.0)) as usize;
                 let sign = if rng.next_u64() >> 63 == 0 {
                     Gain::UNITY
                 } else {

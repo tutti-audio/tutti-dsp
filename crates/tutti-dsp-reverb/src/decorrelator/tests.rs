@@ -210,3 +210,30 @@ fn a_density_past_the_rate_is_refused_and_one_at_the_rate_fills_every_frame() {
     // 0.05 s at 8 kHz: 400 frames, an impulse on each.
     assert_eq!(h.iter().filter(|y| **y != 0.0).count(), 400);
 }
+
+/// Every density with a length under one of its periods makes a filter of one impulse inside the
+/// length: unit gain, and no sample that is not finite.
+#[test]
+fn a_filter_shorter_than_one_pulse_period_passes_its_input_at_unit_gain() {
+    for (density, length) in [(1.0, 0.001), (1.0, 1e-6), (2_000.0, 1e-6)] {
+        for seed in 0..8 {
+            let mut d = Decorrelator::<f32>::new(
+                ChannelCount::MONO,
+                SampleRate::HZ_48000,
+                VelvetDensity::new(tutti_units::Hz::new(density)).unwrap(),
+                VelvetLength::new(tutti_units::Seconds::new(length)).unwrap(),
+                seed,
+            )
+            .unwrap();
+            let input = [0.5f32; 128];
+            let mut output = [0.0f32; 128];
+            let mut block = Block::new(Planes::mono(&input), PlanesMut::mono(&mut output)).unwrap();
+            d.process(&mut block).unwrap();
+            assert!(
+                output[48..].iter().all(|y| y.abs() == 0.5),
+                "{density} for {length} s, seed {seed}: {:?}",
+                &output[48..52]
+            );
+        }
+    }
+}
