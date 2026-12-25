@@ -42,7 +42,7 @@ flanger.process(signals, &mut block).unwrap();
 assert_eq!(output[0], 0.0);
 ```
 
-The crate is `no_std` (with `alloc` for the lines), has no `unsafe`, builds for `wasm32-unknown-unknown`, and depends on [`tutti-units`](https://github.com/tutti-audio/tutti-units), [`tutti-buffers`](https://github.com/tutti-audio/tutti-buffers), `tutti-dsp-delay-line` (the line a sweep reads), `tutti-dsp-section` (the phaser's all-pass stages), `tutti-dsp-oscillator` (the LFO), `tutti-dsp-interpolation` (the ramps), `tutti-dsp-lti` (the tail floor) and `thiserror`. The tutti crates outside this repository are git dependencies pinned by revision until they are on crates.io.
+The crate is `no_std` (with `alloc` for the lines), has no `unsafe`, builds for `wasm32-unknown-unknown`, and depends on [`tutti-units`](https://github.com/tutti-audio/tutti-units), [`tutti-buffers`](https://github.com/tutti-audio/tutti-buffers), `tutti-dsp-delay-line` (the line a sweep reads), `tutti-dsp-section` (the phaser's all-pass stages), `tutti-dsp-oscillator` (the LFO), `tutti-dsp-interpolation` (the ramps) and `thiserror`. The tutti crates outside this repository are git dependencies pinned by revision until they are on crates.io.
 
 Requires Rust 1.100 or later. The minimum is raised only in a minor release.
 

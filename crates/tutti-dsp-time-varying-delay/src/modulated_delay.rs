@@ -396,7 +396,7 @@ impl<F: Float> ModulatedDelay<F> {
     }
 
     /// Returns how long the effect rings after its input stops, until it is `floor` below the peak of
-    /// its input, whatever the input ([`TAIL_FLOOR`](tutti_dsp_lti::TAIL_FLOOR), -60 dB, is the usual figure; -120 dB
+    /// its input, whatever the input (`tutti-dsp-lti`'s `TAIL_FLOOR`, -60 dB, is the usual figure; -120 dB
     /// the nodes' idle floor), for the sweep it is aimed at. The result may be longer than the true
     /// ring-out but never shorter.
     ///

@@ -535,7 +535,7 @@ impl<F: Float> Phaser<F> {
     }
 
     /// Returns how long the phaser rings after its input stops, until it is `floor` below the peak
-    /// of its input, whatever the input ([`TAIL_FLOOR`](tutti_dsp_lti::TAIL_FLOOR), -60 dB, is the
+    /// of its input, whatever the input (`tutti-dsp-lti`'s `TAIL_FLOOR`, -60 dB, is the
     /// usual figure), for the depth and the feedback it is at and aimed at, however the break
     /// frequency moves inside the band they sweep. The result may be longer than the true ring-out
     /// but never shorter.
