@@ -137,6 +137,14 @@ fn expander_fraction<F: Float>(slope: F, under: F, range: F) -> F {
     ((db_gain(-(slope * under)) - range) / (F::ONE - range)).max(F::ZERO)
 }
 
+/// How many dB `level` is under `threshold_db`, 0 where it is at or over it. A downward expander
+/// decides from this one figure whether its key is under the threshold and by how much, so its gain
+/// is never above 1: the amplitude of a threshold and the dB of a level round apart by some ulps.
+#[inline]
+fn under_db<F: Float>(level: F, threshold_db: F) -> F {
+    (threshold_db - level_db(level)).max(F::ZERO)
+}
+
 /// One frame of the gate's decision and smoothing: `level` is the key's amplitude, `moved` the
 /// frame's threshold in dB where an offset moves it, `d` the frame's design and `closed` the closed
 /// gain as an amplitude.
@@ -149,24 +157,34 @@ fn gate_frame<F: Float>(
     moved: Option<F>,
     closed: F,
 ) {
-    let (is_open, threshold_db) = match moved {
+    let (at_or_over, threshold_db) = match moved {
         Some(t) => (level_db(level) >= t, t),
         None => (
             level >= d.threshold || (level <= F::ZERO && d.silence_opens),
             d.threshold_db,
         ),
     };
-    if is_open {
-        *hold_left = d.hold;
-        d.follower.step(open, F::ONE);
-    } else if *hold_left > 0 {
-        *hold_left -= 1;
+    // `None` for a level at or over the threshold, else the closed gain the follower aims at.
+    let target = if at_or_over {
+        None
     } else {
-        let target = match d.slope {
-            Some(slope) => expander_fraction(slope, threshold_db - level_db(level), closed),
-            None => F::ZERO,
-        };
-        d.follower.step(open, target);
+        match d.slope {
+            Some(slope) => {
+                let under = under_db(level, threshold_db);
+                (under > F::ZERO).then(|| expander_fraction(slope, under, closed))
+            }
+            None => Some(F::ZERO),
+        }
+    };
+    match target {
+        None => {
+            *hold_left = d.hold;
+            d.follower.step(open, F::ONE);
+        }
+        Some(_) if *hold_left > 0 => *hold_left -= 1,
+        Some(target) => {
+            d.follower.step(open, target);
+        }
     }
 }
 

@@ -1122,3 +1122,47 @@ fn a_signal_resumed_after_the_tail_is_within_the_floor_of_one_that_rested() {
         );
     }
 }
+
+/// A downward expander's gain is never above 1: at the threshold's amplitude and each of the 4
+/// floats either side of it, for thresholds over the whole working span and ratios up to the
+/// largest.
+fn never_above_unity<F: Float>(amplitude_near: impl Fn(f64, i64) -> F) {
+    let thresholds = (0..1_200).map(|i| -100.0 + f64::from(i) * 0.0837);
+    let ratios = [1.0, 1.5, 4.0, 1e3, 1e6, 1e8, 1e15, 1e17, f64::MAX];
+    for threshold in thresholds {
+        for ratio in ratios {
+            let controls = GateControls {
+                ratio: CompressionRatio::new(ratio),
+                ..hard(threshold, -80.0)
+            };
+            let mut g = gate::<F>(&controls);
+            for ulps in -4..=4 {
+                let x = [amplitude_near(threshold, ulps)];
+                let mut y = [F::ZERO];
+                let mut block = Block::new(Planes::mono(&x), PlanesMut::mono(&mut y)).unwrap();
+                still(&mut g, Planes::mono(&x), &mut block).unwrap();
+                let (got, at): (f64, f64) = (y[0].into(), x[0].into());
+                assert!(
+                    got <= at,
+                    "threshold {threshold} ratio {ratio:e} {ulps} ulp: {got:e} from {at:e}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn an_expanders_gain_is_never_above_unity_at_the_threshold_in_f32() {
+    never_above_unity::<f32>(|db, ulps| {
+        let at = Db::new(db).to_amplitude().get() as f32;
+        f32::from_bits((i64::from(at.to_bits()) + ulps) as u32)
+    });
+}
+
+#[test]
+fn an_expanders_gain_is_never_above_unity_at_the_threshold_in_f64() {
+    never_above_unity::<f64>(|db, ulps| {
+        let at = Db::new(db).to_amplitude().get();
+        f64::from_bits(at.to_bits().wrapping_add_signed(ulps))
+    });
+}
