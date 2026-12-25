@@ -5,7 +5,7 @@ use super::glide::{CHUNK, Glide};
 use crate::direction_set::finite_direction;
 
 /// The highest degree: the order cap.
-const MAX_DEGREE: usize = 3;
+const MAX_DEGREE: usize = AmbisonicOrder::MAX.get() as usize;
 
 /// A square matrix over the ambisonic channels, row by column.
 type Matrix = [[f64; MAX_CHANNELS]; MAX_CHANNELS];

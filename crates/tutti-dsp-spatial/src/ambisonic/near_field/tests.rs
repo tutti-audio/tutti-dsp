@@ -168,7 +168,7 @@ fn the_digital_response_is_the_analog_one_at_the_warped_frequency() {
 #[test]
 fn the_digital_poles_are_inside_the_unit_circle() {
     for rate in [SampleRate::HZ_44100, RATE, SampleRate::HZ_96000] {
-        for m in 1..=3u8 {
+        for m in 1..=AmbisonicOrder::MAX.get() {
             for (r, big_r) in [
                 (0.01, 100.0),
                 (0.5, 3.0),
@@ -595,6 +595,36 @@ fn the_tail_of_each_degree_covers_the_worst_input_and_is_near_the_sum_of_the_res
                     "{name}: stated {tail}, measured {measured}"
                 );
             }
+        }
+    }
+}
+
+/// Every order the type has builds and runs, and each channel has the filter of its degree: a
+/// source at twice the loudspeakers' radius has the gain `(1 / 2)^m` at DC on degree `m`.
+#[test]
+fn a_compensator_of_every_order_runs_each_degrees_filter() {
+    for n in 0..=AmbisonicOrder::MAX.get() {
+        let channels = order(n).channels();
+        let mut compensator = NearFieldCompensator::<f64>::new(
+            order(n),
+            radius(2.0),
+            radius(1.0),
+            Speed::SOUND_IN_AIR_20C,
+            RATE,
+        );
+        let frames = 48_000;
+        let input = vec![1.0f64; channels.count() * frames];
+        let out = render(channels, channels, &input, 512, |_, b| {
+            compensator.process(b).unwrap();
+        });
+        for (c, plane) in out.chunks(frames).enumerate() {
+            let degree = i32::from(degree_of(c));
+            let want = 0.5f64.powi(degree);
+            let got = plane[frames - 1];
+            assert!(
+                (got - want).abs() < 1e-6 * want,
+                "order {n}, channel {c}: {got} against {want}"
+            );
         }
     }
 }

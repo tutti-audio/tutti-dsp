@@ -59,10 +59,10 @@ fn the_front_is_carried_to_the_front() {
 }
 
 /// `Harmonics(R d) = M Harmonics(d)` for every direction, rotation and order: the matrix rotates the
-/// encoded direction of a plane wave, in all three orders.
+/// encoded direction of a plane wave, at every order above 0.
 #[test]
 fn the_matrix_rotates_the_encoded_direction() {
-    for n in 1..=3u8 {
+    for n in 1..=AmbisonicOrder::MAX.get() {
         for (front, roll) in rotations() {
             let rotation = Rotation::new(order(n), front, ArcDegrees::new(roll));
             let r = cartesian(
@@ -117,11 +117,11 @@ fn a_turn_along_the_horizon_adds_to_the_bearing() {
 #[test]
 fn the_matrix_is_orthogonal_and_keeps_each_degrees_energy() {
     for (front, roll) in rotations() {
-        let rotation = Rotation::new(order(3), front, ArcDegrees::new(roll));
+        let rotation = Rotation::new(AmbisonicOrder::MAX, front, ArcDegrees::new(roll));
         let inverse = rotation.inverse();
-        for i in 0..16 {
-            for j in 0..16 {
-                let product: f64 = (0..16)
+        for i in 0..MAX_CHANNELS {
+            for j in 0..MAX_CHANNELS {
+                let product: f64 = (0..MAX_CHANNELS)
                     .map(|k| inverse.get(i, k) * rotation.get(k, j))
                     .sum();
                 assert!(

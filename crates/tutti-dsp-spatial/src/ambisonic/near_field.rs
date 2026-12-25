@@ -7,11 +7,14 @@ use tutti_units::{Hz, Latency, Real, SampleRate, Speed, Tail, Unit};
 
 use super::degree_of;
 
-/// The most second-order sections of a filter of degree 3: a pair of roots and a real one.
-const MAX_SECTIONS: usize = 2;
+/// The most poles of a filter: those of the highest degree, the order cap.
+const MAX_POLES: usize = AmbisonicOrder::MAX.get() as usize;
 
-/// The most poles of a filter: those of degree 3.
-const MAX_POLES: usize = 3;
+/// The most second-order sections of a filter: a pair of roots each, and a real one.
+const MAX_SECTIONS: usize = MAX_POLES.div_ceil(2);
+
+/// The filters of a field: one a degree, degree 0 included.
+const DEGREES: usize = MAX_POLES + 1;
 
 /// A radius from 1 cm to 1 km, in metres: the distance of a source or of the loudspeakers from the
 /// centre of the listening area. A source at the origin has no near field to code, and a radius
@@ -425,8 +428,8 @@ impl<F: Float> Narrowed<F> {
 #[derive(Clone, Debug)]
 pub struct NearFieldCompensator<F> {
     order: AmbisonicOrder,
-    filters: [NearFieldFilter; 4],
-    coefficients: [[Narrowed<F>; MAX_SECTIONS]; 4],
+    filters: [NearFieldFilter; DEGREES],
+    coefficients: [[Narrowed<F>; MAX_SECTIONS]; DEGREES],
     state: [[State<F>; MAX_SECTIONS]; MAX_CHANNELS],
 }
 
