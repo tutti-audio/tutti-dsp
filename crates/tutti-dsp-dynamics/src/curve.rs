@@ -46,7 +46,11 @@ pub trait GainCurve: Copy {
 
     /// The gain change in dB the curve asks for at the level `level` dB when its threshold is
     /// `threshold` dB (the curve's own, or the frame's from a signal): at most 0 for a cut, at least
-    /// 0 for a lift. `level` is finite and at least [`Db::FLOOR`].
+    /// 0 for a lift. `level` is finite; a processor's level is at least [`Db::FLOOR`].
+    ///
+    /// Under [`Db::FLOOR`] `gain_change` must be monotone in `level`: a
+    /// [tail](crate::Dynamics::tail) is read from its value there, which tells whether a key filter
+    /// still ringing under the floor can move the gain.
     fn gain_change<F: Float>(&self, level: F, threshold: F) -> F;
 }
 
