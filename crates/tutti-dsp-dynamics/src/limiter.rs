@@ -229,7 +229,7 @@ pub struct Limiter<F: Float> {
     design: Design<F>,
     /// The delay, in frames.
     lookahead: usize,
-    /// The gain: `+inf` until the first frame, so the first target is taken at once.
+    /// The envelope: `+inf` from [`new`](Self::new) to the first frame.
     envelope: OnePoleState<F>,
     lines: Vec<DelayLine<F>>,
     window: SlidingMinimum<F>,
@@ -430,19 +430,24 @@ impl<F: Float> Limiter<F> {
         }
     }
 
-    /// Back to silence: the gain unset, the delay lines, the window and the moving average empty.
-    /// Allocates nothing.
+    /// Back to silence: the delay lines empty and the gain at rest, where silence that never ended
+    /// would leave it under the controls set now: the gain a quiet signal gets. Controls set after
+    /// the call, and offsets, are reached from there as after any silence, so a limiter reset in a
+    /// silence plays as one that ran through it, to within what its [`tail`](Self::tail) leaves. A
+    /// limiter that has processed no frame stays as [`new`](Self::new) made it: it rests at the
+    /// controls set when its first frame comes. Allocates nothing.
     pub fn reset(&mut self) {
-        self.envelope = OnePoleState::new(F::INFINITY);
-        self.window.clear();
-        self.ramp.clear();
-        self.least = F::ONE;
         for line in &mut self.lines {
             line.reset();
         }
+        self.ramp.clear();
         if let Some(detector) = &mut self.detector {
             detector.oversampler.reset();
         }
+        if self.envelope.get() != F::INFINITY {
+            self.rest();
+        }
+        self.least = F::ONE;
         self.modulated = false;
     }
 
@@ -571,11 +576,21 @@ impl<F: Float> Limiter<F> {
         }
     }
 
+    /// Puts the envelope and the window where silence that never ended leaves them under the set
+    /// controls: at the gain a quiet signal gets. The average needs no such start: what it holds
+    /// until `D + 1` new frames have passed scales only the silence in the empty delay.
+    fn rest(&mut self) {
+        let rest = self.design.curve.below();
+        self.envelope = OnePoleState::new(rest);
+        self.window.clear();
+        self.window.push(rest);
+    }
+
     /// One frame of the envelope toward `target` with the release `pole`, under the gain `rest` of
     /// a quiet signal, and the gain of the frame that leaves the delay now.
     #[inline]
     fn gain_frame(&mut self, (target, rest): (F, F), pole: OnePole<F>) -> F {
-        // The instant attack: an unset envelope (`+inf`) takes its first target here.
+        // The instant attack.
         if target < self.envelope.get() {
             self.envelope = OnePoleState::new(target);
         } else {
@@ -603,6 +618,10 @@ impl<F: Float> Limiter<F> {
         block.check_channels(self.width, self.width)?;
         signals.check(block.frames())?;
         self.modulated = !signals.is_zero(block.frames());
+        // A new limiter rests at the controls set by now, its first frame.
+        if self.envelope.get() == F::INFINITY && block.frames() != Samples::ZERO {
+            self.rest();
+        }
         let frames = block.frames().get();
         let (input, mut output) = block.split();
         let mut release = DrivenPole::new(

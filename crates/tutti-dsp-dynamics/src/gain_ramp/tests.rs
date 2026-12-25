@@ -1,3 +1,4 @@
+use alloc::vec::Vec;
 use tutti_dsp_fixtures::noise;
 
 use super::*;
@@ -44,5 +45,30 @@ fn the_ramp_is_never_above_the_delayed_target() {
     for i in 0..12 {
         let got = ramp.push(0.1, 0.1);
         assert!(got <= 0.1, "frame {i}: {got}");
+    }
+}
+
+/// Two ramps that saw different frames before the same window give the same bits from then on,
+/// wherever their blocks fall: a mean of the window and of nothing else.
+#[test]
+fn the_mean_is_of_the_window_alone() {
+    let length = 49;
+    // Gains as a release makes them, none with a short mantissa.
+    let values: Vec<f64> = noise(400, 5)
+        .iter()
+        .map(|&v| 0.2 + 0.77 * v.abs())
+        .collect();
+    for earlier in 1..length {
+        let mut moved = GainRamp::<f64>::new(length);
+        for &v in &noise(earlier, 6) {
+            moved.push(v.abs() + 0.01, f64::MAX);
+        }
+        let mut fresh = GainRamp::<f64>::new(length);
+        for (i, &v) in values.iter().enumerate() {
+            let (a, b) = (moved.push(v, f64::MAX), fresh.push(v, f64::MAX));
+            if i + 1 >= length {
+                assert_eq!(a.to_bits(), b.to_bits(), "{earlier} earlier, frame {i}");
+            }
+        }
     }
 }

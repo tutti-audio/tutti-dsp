@@ -379,6 +379,52 @@ fn a_moved_control_is_read_against_its_own_drive() {
     assert!((got - want).abs() < 1e-9, "{got} against {want}");
 }
 
+/// A limiter reset in a silence plays as one that ran through the silence, to the floor the tail is
+/// counted to: with a drive an offset raises from the first sound, and with one the controls raise
+/// after the reset, each is reached from the old rest by the release and not at once. A new limiter
+/// rests at the controls of its first frame.
+#[test]
+fn a_reset_limiter_plays_as_one_that_ran_the_silence() {
+    for raised_by_controls in [false, true] {
+        let c = controls(-6.0, -1.0, 0.005);
+        let mut ran = limiter::<f64>(ChannelCount::MONO, &c);
+        let mut reset = limiter::<f64>(ChannelCount::MONO, &c);
+        for l in [&mut ran, &mut reset] {
+            run(l, ChannelCount::MONO, &loud(1_000));
+        }
+        run(&mut ran, ChannelCount::MONO, &[0.0; 48_000]);
+        reset.reset();
+        let input = vec![0.1; 600];
+        let mut drive = Drive::zeros(600);
+        if raised_by_controls {
+            for l in [&mut ran, &mut reset] {
+                l.retarget(&controls(-12.0, -1.0, 0.005)).unwrap();
+            }
+        } else {
+            drive.ceiling.fill(6.0);
+        }
+        let a = drive.render(&mut ran, &input, usize::MAX);
+        let b = drive.render(&mut reset, &input, usize::MAX);
+        let latency = ran.latency().get().get();
+        for (n, (x, y)) in a.iter().zip(&b).enumerate() {
+            assert!(
+                (x - y).abs() < 1e-9,
+                "{raised_by_controls}, frame {n}: {x} against {y}"
+            );
+        }
+        // The first sound is still near the old drive, 5 dB, and not at the raised one, 11 dB.
+        let first = decibels(b[latency] / 0.1);
+        assert!(first < 7.0, "{raised_by_controls}: {first} dB at once");
+    }
+
+    let mut late = Limiter::<f64>::new(ChannelCount::MONO, RATE, lookahead(0.002));
+    late.reset();
+    late.retarget(&controls(-12.0, -1.0, 0.005)).unwrap();
+    let out = run(&mut late, ChannelCount::MONO, &[0.1; 600]);
+    let latency = late.latency().get().get();
+    assert!((decibels(out[latency] / 0.1) - 11.0).abs() < 1e-9);
+}
+
 /// Any cut of the stream into blocks renders the same bits, in both detection modes.
 #[test]
 fn the_output_does_not_depend_on_how_the_stream_is_cut() {
