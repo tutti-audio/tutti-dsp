@@ -31,9 +31,9 @@ impl Sum {
     }
 }
 
-/// The moving average that turns the least gain of a limiter's window into a ramp: the mean of the last `length`
-/// values pushed (weights of `1 / length`, none negative, summing to 1), and never above the target
-/// pushed `length - 1` frames ago.
+/// The moving average that turns the least gain of a limiter's window into a ramp: the mean of the
+/// last `length` values pushed (weights of `1 / length`, none negative, summing to 1), and never
+/// above the target pushed `length - 1` frames ago.
 ///
 /// The sum is never taken apart again (van Herk, "A fast algorithm for local minimum and maximum
 /// filters on rectangular and octagonal kernels", 1992, run for the sum): the values are counted in
