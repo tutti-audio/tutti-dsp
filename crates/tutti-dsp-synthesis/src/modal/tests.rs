@@ -74,6 +74,59 @@ fn an_f32_mode_rings_the_same_sinusoid() {
     assert!(worst(&got, &damped_sinusoid(m, 4_800)) < 1e-4);
 }
 
+/// The first `frames` frames of an impulse through the one mode `m` in `f32` audio, a block at a
+/// time, and the last block with the frame it starts at.
+fn last_block_of_a_long_ring(m: Mode, frames: usize) -> (usize, [f32; 512]) {
+    const BLOCK: usize = 512;
+    let mut bank = bank::<f32>(&[m]);
+    let mut input = [0.0f32; BLOCK];
+    let mut output = [0.0f32; BLOCK];
+    input[0] = 1.0;
+    let blocks = frames / BLOCK;
+    for _ in 0..blocks {
+        let mut block = tutti_buffers::Block::new(
+            Planes::new(&input, ChannelCount::MONO).unwrap(),
+            PlanesMut::new(&mut output, ChannelCount::MONO).unwrap(),
+        )
+        .unwrap();
+        bank.process(&mut block).unwrap();
+        input[0] = 0.0;
+    }
+    ((blocks - 1) * BLOCK, output)
+}
+
+/// **A long mode in `f32` audio is 60 dB down at its T60.** Over the 2.9 million frames of a minute
+/// the radius has to be right to a part in a billion: a radius narrowed to `f32` is off by up to
+/// 6e-8, which puts the ring over a tenth off its level.
+#[test]
+fn a_long_mode_in_f32_audio_keeps_its_decay() {
+    for frequency in [100.0, 440.0, 18_395.29] {
+        let m = mode(frequency, 60.0, 1.0);
+        let (start, got) = last_block_of_a_long_ring(m, 2_880_000);
+        let w = std::f64::consts::TAU * frequency / RATE.get();
+        for (n, &y) in (start..).zip(&got) {
+            let envelope = 10f64.powf(-3.0 * n as f64 / (60.0 * RATE.get()));
+            let want = envelope * (w * n as f64).sin();
+            assert!(
+                (f64::from(y) - want).abs() < 1e-3 * envelope,
+                "{frequency} Hz, frame {n}: {y} against {want}"
+            );
+        }
+    }
+}
+
+/// **The longest decay the type takes neither grows nor dies in `f32` audio.** A mode of 1e30 s at
+/// 18 395 Hz, whose pair narrowed to `f32` lies outside the unit circle, still rings at 1 after
+/// four minutes.
+#[test]
+fn the_longest_mode_in_f32_audio_does_not_grow() {
+    for frequency in [100.0, 18_395.29] {
+        let (_, got) = last_block_of_a_long_ring(mode(frequency, 1e30, 1.0), 12_000_000);
+        let peak = got.iter().fold(0.0f32, |most, y| most.max(y.abs()));
+        assert!((0.999..=1.001).contains(&peak), "{frequency} Hz: {peak}");
+    }
+}
+
 /// **The decay is the T60.** The energy of the response falls by 60 dB per T60: Schroeder's
 /// backward integral of a damped sinusoid, read between -5 and -35 dB, gives back the T60 within
 /// 1% for three decays.

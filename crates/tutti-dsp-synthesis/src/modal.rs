@@ -8,7 +8,7 @@ use tutti_units::{
 };
 
 use crate::driven::{Body, Driven};
-use crate::rotor::Rotor;
+use crate::rotor::{Rotor, Rotors};
 
 /// The most modes a bank has.
 pub const MAX_MODES: usize = 64;
@@ -187,7 +187,7 @@ pub struct ModalSignals<'a, F> {
 const RETARGET_SECONDS: Seconds = Seconds::new(0.005);
 
 /// The modes of a bank as the sections of a parallel sum.
-type Sections<F> = Parallel<Rotor<F>, MAX_MODES>;
+type Sections<F> = Rotors<F, MAX_MODES>;
 
 /// Modal synthesis: a bank of damped two-pole resonators, one per mode, on every channel: the modal
 /// expansion of a struck body.
@@ -285,12 +285,12 @@ impl<F: Float> Body for Struck<F> {
         }
         let f_ratio = positive(frequency / first.frequency.get(), 1.0);
         let t_ratio = positive(decay / first.decay.get(), 1.0);
-        let mut sections = Sections::new();
+        let mut sections = Parallel::new();
         for mode in self.modes.as_slice() {
             // There is room: the count is at most `MAX_MODES`.
             let _ = sections.push(section(mode, f_ratio, t_ratio, self.rate));
         }
-        sections
+        Rotors(sections)
     }
 }
 
@@ -321,11 +321,11 @@ fn section<F: Real>(mode: &Mode, f_ratio: f64, t_ratio: f64, rate: SampleRate) -
     let radius = <f64 as Real>::exp(-<f64 as Real>::ln(1_000.0) / (t60 * rate.get()))
         .min(1.0 - f64::EPSILON);
     let w = frequency.to_radians_per_frame(rate).get();
-    Rotor {
-        cos: F::from_design(radius * <f64 as Real>::cos(w)),
-        sin: F::from_design(radius * <f64 as Real>::sin(w)),
-        gain: F::from_design(gain),
-    }
+    Rotor::new(
+        radius * <f64 as Real>::cos(w),
+        radius * <f64 as Real>::sin(w),
+        gain,
+    )
 }
 
 impl<F: Float> ModalBank<F> {
