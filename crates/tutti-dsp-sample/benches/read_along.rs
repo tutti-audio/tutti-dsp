@@ -57,6 +57,13 @@ impl<S: Sample> FrameAccess for Paged<S> {
         let slot = self.table[frame / PAGE]?;
         Some(self.slots[usize::from(slot)][channel * PAGE + frame % PAGE])
     }
+
+    #[inline]
+    fn frames_from(&self, channel: usize, frame: usize) -> Option<&[S]> {
+        let slot = self.table[frame / PAGE]?;
+        let page = &self.slots[usize::from(slot)][channel * PAGE..][..PAGE];
+        Some(&page[frame % PAGE..])
+    }
 }
 
 fn positions(step: f64) -> Vec<PlaybackPosition> {

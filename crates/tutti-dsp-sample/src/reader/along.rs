@@ -3,7 +3,7 @@ use core::cell::Cell;
 use tutti_buffers::{BlockMismatch, Float, PlanesMut, Sample};
 use tutti_units::{ReadPosition, Samples};
 
-use super::{Interpolation, ReadError, SamplePoint, SampleReader, Weights};
+use super::{Channel, Interpolation, ReadError, SamplePoint, SampleReader, Weights};
 use crate::FrameAccess;
 
 /// A signed playback position: frames from the sample's first frame in the direction of play, in
@@ -46,6 +46,36 @@ impl From<ReadPosition> for PlaybackPosition {
 pub struct ReadAlong {
     /// The output frames that reached an absent frame of the sample. They are silent.
     pub missing: Samples,
+}
+
+/// One channel of a [`FrameAccess`], which notes a frame that is not there.
+struct Stored<'a, A: ?Sized> {
+    sample: &'a A,
+    channel: usize,
+    absent: &'a Cell<bool>,
+}
+
+impl<F: Float, A: FrameAccess + ?Sized> Channel<F> for Stored<'_, A>
+where
+    A::Sample: SamplePoint<F>,
+{
+    type Sample = A::Sample;
+
+    #[inline]
+    fn at(&self, index: usize) -> F {
+        match self.sample.get(self.channel, index) {
+            Some(value) => value.convert_to(),
+            None => {
+                self.absent.set(true);
+                F::ZERO
+            }
+        }
+    }
+
+    #[inline]
+    fn frames_from(&self, index: usize) -> Option<&[A::Sample]> {
+        self.sample.frames_from(self.channel, index)
+    }
 }
 
 impl SampleReader {
@@ -147,14 +177,12 @@ impl SampleReader {
             if sounds {
                 let step = next.abs_diff(at) as f64 / ReadPosition::COUNTS_PER_FRAME;
                 for c in 0..channels {
-                    let stored = |i| match sample.get(c, i) {
-                        Some(value) => value.convert_to(),
-                        None => {
-                            absent.set(true);
-                            F::ZERO
-                        }
+                    let channel = Stored {
+                        sample,
+                        channel: c,
+                        absent: &absent,
                     };
-                    out.plane_mut(c)[n] = probe.frame(&stored, interpolation, step, &mut weights);
+                    out.plane_mut(c)[n] = probe.frame(&channel, interpolation, step, &mut weights);
                 }
             }
             if !sounds || absent.get() {

@@ -50,6 +50,18 @@ pub trait FrameAccess {
     /// A read asks only for a channel below [`channels`](Self::channels) and a frame below
     /// [`frames`](Self::frames): outside the sample is silence, and it does not ask.
     fn get(&self, channel: usize, frame: usize) -> Option<Self::Sample>;
+
+    /// The frames of `channel` from stored frame `frame` on that lie in one piece of memory, as
+    /// many as there are, each the value [`get`](Self::get) gives; or `None`, which is what a
+    /// sample that does not say gives.
+    ///
+    /// A read that finds all the frames it needs next in line takes them from here, several at
+    /// once, and asks [`get`](Self::get) for them one by one otherwise: its output is the same
+    /// either way, so this is only a matter of speed. A sample in pages gives the rest of the
+    /// frame's page.
+    fn frames_from(&self, _channel: usize, _frame: usize) -> Option<&[Self::Sample]> {
+        None
+    }
 }
 
 impl<S: Sample> FrameAccess for Planes<'_, S> {
@@ -68,5 +80,10 @@ impl<S: Sample> FrameAccess for Planes<'_, S> {
     #[inline]
     fn get(&self, channel: usize, frame: usize) -> Option<S> {
         Some(self.plane(channel)[frame])
+    }
+
+    #[inline]
+    fn frames_from(&self, channel: usize, frame: usize) -> Option<&[S]> {
+        Some(&self.plane(channel)[frame..])
     }
 }

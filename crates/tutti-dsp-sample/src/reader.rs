@@ -1,3 +1,5 @@
+use core::ops::Range;
+
 use tutti_buffers::{BlockMismatch, Float, I24, Planes, PlanesMut, Sample};
 use tutti_dsp_interpolation::{Modulation, cubic_hermite, lerp};
 use tutti_units::{ReadPosition, Real, SampleSpan, Samples};
@@ -242,6 +244,10 @@ pub struct SampleReader {
 /// read works them out a span at a time.
 const TAPS: usize = 256;
 
+/// The running sums a sinc's taps are added in. A sum of one running total waits for each
+/// addition before the next; these do not wait for each other.
+const SUMS: usize = 8;
+
 /// The weights of a sinc read, kept from one channel of a frame to the next and to every frame
 /// after it that reads the same fraction at the same rate.
 struct Weights<F> {
@@ -283,37 +289,120 @@ impl<F: Float> Weights<F> {
     }
 }
 
+/// One channel of a stored sample.
+trait Channel<F: Float> {
+    type Sample: SamplePoint<F>;
+
+    /// The value of the stored frame `index`.
+    fn at(&self, index: usize) -> F;
+
+    /// The stored frames from `index` on that lie in one piece: [`FrameAccess::frames_from`](crate::FrameAccess::frames_from).
+    fn frames_from(&self, index: usize) -> Option<&[Self::Sample]>;
+}
+
+impl<F: Float, S: SamplePoint<F>> Channel<F> for &[S] {
+    type Sample = S;
+
+    #[inline]
+    fn at(&self, index: usize) -> F {
+        self[index].convert_to()
+    }
+
+    #[inline]
+    fn frames_from(&self, index: usize) -> Option<&[S]> {
+        Some(&self[index..])
+    }
+}
+
+/// The sum of each weight times its frame, both in order, in the same [`SUMS`] running sums as
+/// [`Taps::dot`] adds them one at a time: the two give the same bits.
+#[inline]
+fn dot<F: Float, S: SamplePoint<F>>(weights: &[F], frames: &[S]) -> F {
+    let (groups, rest) = weights.as_chunks::<SUMS>();
+    let (frame_groups, frame_rest) = frames.as_chunks::<SUMS>();
+    let mut sums = [F::ZERO; SUMS];
+    for (weights, frames) in groups.iter().zip(frame_groups) {
+        for i in 0..SUMS {
+            sums[i] += weights[i] * frames[i].convert_to();
+        }
+    }
+    for ((&weight, &frame), sum) in rest.iter().zip(frame_rest).zip(&mut sums) {
+        *sum += weight * frame.convert_to();
+    }
+    sums.into_iter().fold(F::ZERO, |total, sum| total + sum)
+}
+
 /// The frames of one channel as an interpolation reaches them: `map` takes a path frame to the
-/// frame of the path that sounds there, and `stored` reads a frame of the sample.
-struct Taps<'a, G, M> {
-    stored: &'a G,
+/// frame of the path that sounds there, and `channel` reads a frame of the sample.
+struct Taps<'a, C, M> {
+    channel: &'a C,
     frames: usize,
     reverse: bool,
     map: M,
+    /// Path frames of the sample that `map` leaves where they are.
+    plain: Range<i64>,
 }
 
-impl<F: Float, G: Fn(usize) -> F, M: Fn(i64) -> i64> Taps<'_, G, M> {
+impl<C, M: Fn(i64) -> i64> Taps<'_, C, M> {
     #[inline]
-    fn at(&self, frame: i64) -> F {
+    fn at<F: Float>(&self, frame: i64) -> F
+    where
+        C: Channel<F>,
+    {
         let frame = (self.map)(frame);
         let len = self.frames as i64;
         if frame < 0 || frame >= len {
             return F::ZERO;
         }
         let index = if self.reverse { len - 1 - frame } else { frame };
-        (self.stored)(index as usize)
+        self.channel.at(index as usize)
+    }
+
+    /// The sum of each weight times its frame, the first at `first`, added in [`SUMS`] running
+    /// sums.
+    #[inline]
+    fn dot<F: Float>(&self, first: i64, weights: &[F]) -> F
+    where
+        C: Channel<F>,
+    {
+        // Frames that play as they lie, going forward, are taken where they are.
+        let end = first + weights.len() as i64;
+        if !self.reverse
+            && first >= self.plain.start
+            && end <= self.plain.end
+            && let Some(frames) = self.channel.frames_from(first as usize)
+            && let Some(frames) = frames.get(..weights.len())
+        {
+            return dot(weights, frames);
+        }
+        let (groups, rest) = weights.as_chunks::<SUMS>();
+        let mut sums = [F::ZERO; SUMS];
+        let mut frame = first;
+        for weights in groups {
+            for (i, (&weight, sum)) in weights.iter().zip(&mut sums).enumerate() {
+                *sum += weight * self.at(frame + i as i64);
+            }
+            frame += SUMS as i64;
+        }
+        for (i, (&weight, sum)) in rest.iter().zip(&mut sums).enumerate() {
+            *sum += weight * self.at(frame + i as i64);
+        }
+        sums.into_iter().fold(F::ZERO, |total, sum| total + sum)
     }
 
     /// The signal `fraction` counts past `frame`, read at `rate`.
     #[inline]
-    fn interpolate(
+    fn interpolate<F: Float>(
         &self,
         interpolation: Interpolation<'_, F>,
         frame: i64,
         fraction: u64,
         rate: f64,
         weights: &mut Weights<F>,
-    ) -> F {
+    ) -> F
+    where
+        C: Channel<F>,
+    {
         let t = F::from_fraction_bits(fraction << ReadPosition::FRACTION_BITS);
         match interpolation {
             Interpolation::Linear if fraction == 0 => self.at(frame),
@@ -337,9 +426,7 @@ impl<F: Float, G: Fn(usize) -> F, M: Fn(i64) -> i64> Taps<'_, G, M> {
                 while from <= last {
                     let len = ((last - from + 1) as usize).min(TAPS);
                     let span = weights.span(band, fraction, rate, from, len);
-                    for (k, &weight) in (from..).zip(span) {
-                        sum += weight * self.at(frame + k);
-                    }
+                    sum += self.dot(frame + from, span);
                     from += len as i64;
                 }
                 sum * F::from_design(scale)
@@ -546,9 +633,8 @@ impl SampleReader {
             }
             for c in 0..sample.channels().count() {
                 let plane = sample.plane(c);
-                let stored = |i: usize| plane[i].convert_to();
                 out.plane_mut(c)[played] =
-                    self.frame(&stored, interpolation, at.get(), &mut weights);
+                    self.frame(&plane, interpolation, at.get(), &mut weights);
             }
             self.advance(at);
             played += 1;
@@ -578,9 +664,9 @@ impl SampleReader {
 
     /// The frame at the position of the channel `stored` reads.
     #[inline]
-    fn frame<F: Float>(
+    fn frame<F: Float, C: Channel<F>>(
         &self,
-        stored: &impl Fn(usize) -> F,
+        channel: &C,
         interpolation: Interpolation<'_, F>,
         rate: f64,
         weights: &mut Weights<F>,
@@ -590,10 +676,11 @@ impl SampleReader {
         let (frames, reverse) = (self.path.frames, self.path.reverse);
         let (Some(looped), Some(Course { cycle, exit })) = (self.path.looped, self.course()) else {
             let taps = Taps {
-                stored,
+                channel,
                 frames,
                 reverse,
                 map: |n| n,
+                plain: 0..frames as i64,
             };
             return taps.interpolate(interpolation, whole, fraction, rate, weights);
         };
@@ -602,10 +689,37 @@ impl SampleReader {
         let behind = self.wrapped && whole >= cycle.anchor;
         let crossfaded = looped.crossfade.is_some();
         let mirrored = looped.loop_type == LoopType::Backward;
+        // Frames the map below gives back unchanged: not necessarily all of them, since a span
+        // outside these is read through the map.
+        let plain = match exit {
+            Some((_, shift)) if shift != 0 => 0..0,
+            _ => {
+                let len = frames as i64;
+                match looped.loop_type {
+                    LoopType::Forward => {
+                        let low = if behind && !crossfaded {
+                            cycle.start
+                        } else {
+                            0
+                        };
+                        low..if exit.is_some() { len } else { cycle.wrap() }
+                    }
+                    _ if behind => 0..0,
+                    _ => {
+                        0..if exit.is_some() {
+                            len
+                        } else {
+                            cycle.anchor + 1
+                        }
+                    }
+                }
+            }
+        };
         let taps = Taps {
-            stored,
+            channel,
             frames,
             reverse,
+            plain,
             map: |n| match exit {
                 Some((from, shift)) if n >= from => n - shift,
                 _ if n >= cycle.anchor || (behind && !crossfaded) => cycle.frame(n),
@@ -626,9 +740,10 @@ impl SampleReader {
         let progress = (self.position - before) as f64 / FRAME as f64 / (length + 1) as f64;
         let (out, incoming) = fade.law.gains_at::<F>(progress);
         let lead_in = Taps {
-            stored,
+            channel,
             frames,
             reverse,
+            plain: 0..0,
             map: |n| {
                 if mirrored {
                     2 * cycle.anchor + cycle.period - n

@@ -635,6 +635,29 @@ impl<F: Sample> FrameAccess for Pages<F> {
     fn get(&self, channel: usize, frame: usize) -> Option<F> {
         Some(self.pages[channel][frame / PAGE][frame % PAGE])
     }
+
+    fn frames_from(&self, channel: usize, frame: usize) -> Option<&[F]> {
+        Some(&self.pages[channel][frame / PAGE][frame % PAGE..])
+    }
+}
+
+/// Frames that lend none of themselves, so a read asks for each.
+struct OneByOne<'a, F: Sample>(Planes<'a, F>);
+
+impl<F: Sample> FrameAccess for OneByOne<'_, F> {
+    type Sample = F;
+
+    fn frames(&self) -> Samples {
+        self.0.frames()
+    }
+
+    fn channels(&self) -> ChannelCount {
+        self.0.channels()
+    }
+
+    fn get(&self, channel: usize, frame: usize) -> Option<F> {
+        Some(self.0.plane(channel)[frame])
+    }
 }
 
 /// The frames of `positions` read in blocks of `block`, one plane for each channel.
@@ -786,6 +809,9 @@ fn a_sinc_read_is_its_written_out_sum() {
                 assert_eq!(blocks(&reader, &planes, &band, &positions, block), whole);
             }
             assert_eq!(blocks(&reader, &pages, &band, &positions, 64), whole);
+            // Every tap asked for one at a time.
+            let each = blocks(&reader, &OneByOne(planes), &band, &positions, 64);
+            assert_eq!(each, whole);
             for (c, plane) in whole.iter().enumerate() {
                 let mono = Planes::mono(&data[c]);
                 assert_eq!(&blocks(&reader, &mono, &band, &positions, 64)[0], plane);
