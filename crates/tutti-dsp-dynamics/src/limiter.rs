@@ -179,7 +179,9 @@ struct TruePeak<F: Float> {
 /// linked, so the stereo image does not move.
 ///
 /// The ceiling is a guarantee about *samples*: after the lookahead, no output sample is over the
-/// ceiling to `f32` rounding. [`Limiter::true_peak`] also limits the peaks between samples. It
+/// ceiling to `f32` rounding. A true-peak limiter keeps this up to an input of `2^100` (600 dB over
+/// full scale): its detector reads no louder than that, so past it a sample can leave over the
+/// ceiling. [`Limiter::true_peak`] also limits the peaks between samples. It
 /// measures the level on a copy of the signal oversampled four times
 /// ([`Oversampler`]). On noise, tones and spikes the true
 /// peak of the output is then at most [`TRUE_PEAK_MARGIN`](Self::TRUE_PEAK_MARGIN) (2 dB) above the
