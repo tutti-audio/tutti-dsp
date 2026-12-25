@@ -42,6 +42,15 @@ jobs:
       - run: cargo doc --workspace --no-deps --all-features --document-private-items --locked
         env:
           RUSTDOCFLAGS: -D warnings
+      # Each crate alone, with no features and with each one: a workspace build unifies the features
+      # and hides what warns without one. cargo-hack rewrites the manifests while it runs, so the
+      # lock file is left unpinned and put back after.
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-hack@0.6.46
+      - run: |
+          cargo hack clippy --workspace --each-feature --no-dev-deps -- -D warnings
+          git checkout Cargo.lock
 
   # The crates are `no_std` (alloc comes with them) except those marked std only: build them for a
   # target with no std, and for the browser.
