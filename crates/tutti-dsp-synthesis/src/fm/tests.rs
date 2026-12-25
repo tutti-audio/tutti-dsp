@@ -426,8 +426,8 @@ fn a_block_past_the_prepared_length_is_refused() {
 }
 
 /// A NaN that reaches the feedback does not stay: the block that wrote it is passed on, and the
-/// voice recovers with the next, whatever the feedback. Two modulators of 3e38 radians sum past
-/// `f32::MAX` to an infinity, whose sine is NaN, in the operator that feeds itself.
+/// voice recovers with the next, whatever the feedback. No control writes one, so the test puts it
+/// there.
 #[test]
 fn a_nan_in_the_recursion_is_gone_after_the_block_that_wrote_it() {
     let route = |modulator, target| Route {
@@ -452,9 +452,10 @@ fn a_nan_in_the_recursion_is_gone_after_the_block_that_wrote_it() {
     let mut block = vec![0.0f32; 256];
     v.retarget(&FmControls {
         frequency: Hz::new(1_000.0),
-        index: ModulationIndex::new(3e38).unwrap(),
+        feedback: ModulationIndex::new(1.0).unwrap(),
         ..FmControls::DEFAULT
     });
+    v.stack.history[2] = [f32::NAN; 2];
     v.process(&mut block).unwrap();
     assert!(
         block.iter().any(|y| y.is_nan()),
@@ -822,4 +823,64 @@ fn a_short_signal_or_a_long_block_renders_nothing() {
         Err(FmProcessError::TooLong(_))
     ));
     assert!(out.iter().all(|&y| y == 0.5));
+}
+
+/// A depth past `1e6` rad plays as `1e6`, so the sums of modulations stay finite in `f32`: the
+/// index, the feedback, the modulators' levels and the index's offsets, with every operator routed
+/// to every one above it and to itself.
+#[test]
+fn a_depth_past_the_limit_plays_as_the_limit() {
+    const FRAMES: usize = 256;
+    let routed = core::array::from_fn(|k| ((2u16 << k) - 1) as u8);
+    let algorithm = Algorithm {
+        count: count(6),
+        modulated_by: routed,
+        carriers: 1 << 5,
+    };
+    let play = |depth: f64, offset: f32| {
+        let mut specs = [OperatorSpec::new(ratio(1.0)); 6];
+        for (k, spec) in specs.iter_mut().take(5).enumerate() {
+            *spec = OperatorSpec::new(ratio(1.0 + 0.5 * k as f64));
+            spec.level = Amplitude::new(depth).unwrap();
+        }
+        let mut v = FmVoice::<f32>::new(
+            FmPatch::new(algorithm).with_operators(&specs),
+            Oversampling::new(OversamplingFactor::X2),
+            RATE,
+            MaxBlock::new(Samples::new(FRAMES)).unwrap(),
+            Samples::ZERO,
+        )
+        .unwrap();
+        v.retarget(&controls(440.0, depth, depth));
+        let mut steady = vec![0.0f32; FRAMES];
+        v.process(&mut steady).unwrap();
+        v.retarget(&controls(440.0, 0.0, 1.0));
+        let index: Vec<f32> = (0..FRAMES)
+            .map(|n| if n % 3 == 0 { -offset } else { offset })
+            .collect();
+        let frequency = [0.0f32; FRAMES];
+        let signals = FmSignals {
+            frequency: Modulation {
+                law: Offset::Linear,
+                frames: &frequency,
+            },
+            index: Modulation {
+                law: Offset::Linear,
+                frames: &index,
+            },
+        };
+        let mut moved = vec![0.0f32; FRAMES];
+        v.process_modulated(signals, &mut moved).unwrap();
+        steady.extend(moved);
+        steady
+    };
+    let limit = play(1e6, 1e6);
+    assert!(limit.iter().any(|&y| y != 0.0));
+    for (depth, offset) in [(f64::MAX, 3e38), (1e39, f32::MAX)] {
+        let out = play(depth, offset);
+        for (n, (y, want)) in out.iter().zip(&limit).enumerate() {
+            assert!(y.is_finite(), "frame {n}: {y}");
+            assert_eq!(y, want, "frame {n}");
+        }
+    }
 }

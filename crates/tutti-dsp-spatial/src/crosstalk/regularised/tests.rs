@@ -452,3 +452,42 @@ fn a_regularisation_keeps_the_range_checked_shape() {
         invalid: &[0.0, -0.1, f64::NAN, f64::INFINITY, f64::NEG_INFINITY],
     });
 }
+
+/// A singular plant (silent, a null at DC, identical ears) gives finite filters at every
+/// regularisation, and one outside `1e-100` to `1e100` designs as the nearer of the two.
+#[test]
+fn a_singular_plant_has_finite_filters_at_every_regularisation() {
+    let silent = [0.0; 8];
+    let null = [1.0, -1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+    let near = [1.0, 0.5, 0.25, 0.0, 0.0, 0.0, 0.0, 0.0];
+    let plants = [
+        [[silent, silent], [silent, silent]],
+        [[null, silent], [silent, null]],
+        // Both ears hear the two loudspeakers as one does.
+        [[near, null], [near, null]],
+        [[near, near], [near, near]],
+    ];
+    for plant in plants {
+        let plant = plant.map(|row| row.map(|path| path.to_vec()));
+        let taps = |regularisation: f64| {
+            let mut d = CrosstalkDesign::new(Samples::new(64));
+            d.regularisation = Regularisation::new(regularisation).unwrap();
+            design(&plant, &d).paths
+        };
+        for (regularisation, taken) in [
+            (5e-324, 1e-100),
+            (1e-200, 1e-100),
+            (1e-100, 1e-100),
+            (1e100, 1e100),
+            (1e200, 1e100),
+            (f64::MAX, 1e100),
+        ] {
+            let got = taps(regularisation);
+            assert!(
+                got.iter().flatten().all(|x| x.is_finite()),
+                "{regularisation:e}"
+            );
+            assert_eq!(got, taps(taken), "{regularisation:e}");
+        }
+    }
+}

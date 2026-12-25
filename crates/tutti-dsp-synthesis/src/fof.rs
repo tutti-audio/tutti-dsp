@@ -14,7 +14,8 @@ pub struct FofControls {
     /// had.
     pub formant: Hz,
     /// The formant's width: the distance between its half-power (-3 dB) points, which sets the
-    /// grain's exponential decay `alpha = pi bandwidth`. One that is not finite and above 0 Hz is
+    /// grain's exponential decay `alpha = pi bandwidth`; a decay past 1000 per frame, silent from a
+    /// grain's first frame, is taken as 1000. One that is not finite and above 0 Hz is
     /// refused like the formant.
     pub bandwidth: Hz,
     /// The time `beta` the raised-cosine onset takes. One that is not finite and above zero is
@@ -156,7 +157,9 @@ impl Fof {
         {
             self.design = Some(Design {
                 omega: core::f64::consts::TAU * formant / rate,
-                alpha: core::f64::consts::PI * controls.bandwidth.get() / rate,
+                // `e^(-1000 n)` is 0 from the second frame on, as for any wider formant, and
+                // the product with the age 0 stays a number.
+                alpha: (core::f64::consts::PI * controls.bandwidth.get() / rate).min(1_000.0),
                 rise: controls.rise.get() * rate,
                 length: controls.duration.get() * rate,
             });

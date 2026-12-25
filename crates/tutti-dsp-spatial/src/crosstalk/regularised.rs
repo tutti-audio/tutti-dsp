@@ -55,7 +55,8 @@ pub struct CrosstalkDesign {
     /// least as long as the plant and a few times the delay of the far path; the longer the filter,
     /// the less of the inverse wraps round.
     pub length: Samples,
-    /// The weight of the effort.
+    /// The weight of the effort. A design takes one below `1e-100` as `1e-100` and one above
+    /// `1e100` as `1e100`.
     pub regularisation: Regularisation,
     /// The modelling delay `m` in frames, at most `length - 1`: the inverse is of the plant followed by
     /// `m` frames of delay, so the part of the inverse that precedes the impulse falls in the
@@ -216,28 +217,22 @@ pub struct CrosstalkFilters {
     rate: SampleRate,
 }
 
-/// `(Cᴴ C + β I)⁻¹ Cᴴ` for a 2 by 2 complex `c`, row by column.
+/// The regularisations a design tells apart: `β²` and `β ‖C‖²` stay numbers between them.
+const BETA_RANGE: (f64, f64) = (1e-100, 1e100);
+
+/// `(Cᴴ C + β I)⁻¹ Cᴴ` for a 2 by 2 complex `c`, row by column, as
+/// `(conj(Δ) adj(C) + β Cᴴ) / (|Δ|² + β ‖C‖² + β²)` with `Δ = det C` and `‖C‖` the Frobenius
+/// norm. No term of the divisor is negative, so a singular `c` loses nothing to cancellation.
 fn regularised_inverse(c: [[Complex64; 2]; 2], beta: f64) -> [[Complex64; 2]; 2] {
-    let h = |a: usize, i: usize| c[i][a].conj();
-    let mut m = [[Complex64::new(0.0, 0.0); 2]; 2];
-    for (a, row) in m.iter_mut().enumerate() {
-        for (b, entry) in row.iter_mut().enumerate() {
-            *entry = (0..2).map(|i| h(a, i) * c[i][b]).sum::<Complex64>();
-            if a == b {
-                *entry += beta;
-            }
-        }
-    }
-    // `m` is Hermitian and positive definite, so `det` is real and above `beta²`.
-    let det = m[0][0] * m[1][1] - m[0][1] * m[1][0];
-    let inverse = [
-        [m[1][1] / det, -m[0][1] / det],
-        [-m[1][0] / det, m[0][0] / det],
-    ];
+    let beta = beta.clamp(BETA_RANGE.0, BETA_RANGE.1);
+    let determinant = c[0][0] * c[1][1] - c[0][1] * c[1][0];
+    let norm: f64 = c.iter().flatten().map(|z| z.norm_sqr()).sum();
+    let divisor = determinant.norm_sqr() + beta * norm + beta * beta;
+    let adjugate = [[c[1][1], -c[0][1]], [-c[1][0], c[0][0]]];
     let mut k = [[Complex64::new(0.0, 0.0); 2]; 2];
     for (o, row) in k.iter_mut().enumerate() {
         for (i, entry) in row.iter_mut().enumerate() {
-            *entry = (0..2).map(|a| inverse[o][a] * h(a, i)).sum::<Complex64>();
+            *entry = (determinant.conj() * adjugate[o][i] + c[i][o].conj() * beta) / divisor;
         }
     }
     k

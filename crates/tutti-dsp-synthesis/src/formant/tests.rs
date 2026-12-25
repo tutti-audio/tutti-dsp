@@ -482,3 +482,24 @@ fn a_morph_thrown_about_stays_bounded() {
         assert!(peak < 100.0, "{every}: {peak:e}");
     }
 }
+
+/// A formant louder than +200 dB plays at +200 dB, finite in both floats.
+#[test]
+fn a_gain_past_the_limit_plays_at_the_limit() {
+    fn check<F: Float + core::fmt::Debug>(gain: f64) {
+        let at = |gain: f64| {
+            let mut formants = Formants::csound(Voice::Alto, Vowel::A);
+            formants.0[0].gain = Db::new(gain);
+            strike(&mut filter::<F>(&formants), 512, 64)
+        };
+        let (got, limit) = (at(gain), at(200.0));
+        for (n, (y, want)) in got.iter().zip(&limit).enumerate() {
+            assert!((*y).into().is_finite(), "{gain}, frame {n}: {y:?}");
+            assert_eq!(y, want, "{gain}, frame {n}");
+        }
+    }
+    for gain in [800.0, 1e4, f64::MAX] {
+        check::<f32>(gain);
+        check::<f64>(gain);
+    }
+}

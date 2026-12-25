@@ -53,7 +53,7 @@ pub struct Formant {
     /// `Q` is `frequency / bandwidth`. One that is not finite and above 0 Hz is a formant that is not
     /// played.
     pub bandwidth: Hz,
-    /// The level of its peak relative to the others'.
+    /// The level of its peak relative to the others'. One above +200 dB plays at +200 dB.
     pub gain: Db,
 }
 
@@ -454,6 +454,10 @@ const RETARGET_SECONDS: Seconds = Seconds::new(0.005);
 /// The formants of a filter as the sections of a parallel sum.
 type Sections<F> = Parallel<SvfCoefficients<F>, FORMANTS>;
 
+/// The loudest peak a formant plays at, in decibels: far past any use, and its amplitude, `1e10`,
+/// keeps the sections finite in `f32`.
+const MAX_GAIN: f64 = 200.0;
+
 /// The section of `formant`: a band-pass of `Q = frequency / bandwidth`, of peak gain the formant's
 /// level, or a silent section when the formant is not played.
 fn section<F: Real>(formant: &Formant, rate: SampleRate) -> SvfCoefficients<F> {
@@ -471,7 +475,8 @@ fn section<F: Real>(formant: &Formant, rate: SampleRate) -> SvfCoefficients<F> {
     if !(f > 0.0 && f < rate.get() / 2.0 && bw.is_finite() && bw > 0.0) {
         return silent;
     }
-    let gain = F::from_design(formant.gain.to_amplitude().get());
+    let gain = Db::new(formant.gain.get().min(MAX_GAIN));
+    let gain = F::from_design(gain.to_amplitude().get());
     let Some(q) = Q::new(f / bw) else {
         return silent;
     };

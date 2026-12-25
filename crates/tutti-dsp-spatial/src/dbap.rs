@@ -212,14 +212,16 @@ impl DbapLayout {
     ///
     /// With no blur, a source exactly on a speaker gives that speaker the whole gain (the paper's
     /// limit, equation 7; speakers at one position share it by their weights). The gains are computed
-    /// relative to the nearest speaker's distance so a far source does not underflow.
+    /// relative to the nearest speaker's distance so a far source does not underflow. A squared
+    /// distance past `f64::MAX` counts as `f64::MAX`.
     #[must_use]
     pub fn gains(&self, source: Position, rolloff: Rolloff, blur: Metres) -> VbapGains {
         let a = rolloff.exponent();
         let blur2 = blur.get() * blur.get();
         let mut squared = [0.0; MAX_CHANNELS];
         for (d, p) in squared.iter_mut().zip(&self.positions) {
-            *d = source.squared_distance(p) + blur2;
+            // Past the range of `f64` the distances count as equal, the far field's limit.
+            *d = (source.squared_distance(p) + blur2).min(f64::MAX);
         }
         let squared = &squared[..self.positions.len()];
         let nearest = squared.iter().copied().fold(f64::INFINITY, f64::min);

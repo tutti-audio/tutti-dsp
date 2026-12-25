@@ -235,6 +235,7 @@ pub struct OperatorSpec {
     /// How the operator's frequency follows the voice's.
     pub frequency: OperatorFrequency,
     /// A carrier's gain in the output, and a modulator's share of the index.
+    /// As a modulator's share of the index, one past `1e6` is taken as `1e6`.
     pub level: Amplitude,
 }
 
@@ -348,6 +349,11 @@ impl FmPatch {
     }
 }
 
+/// The deepest modulation a voice plays, in radians: an index, a feedback, a modulator's level and
+/// an index with its offset are each taken as no more than it. It is far past any use, and keeps
+/// every sum of modulations finite in `f32`.
+const MAX_DEPTH: f64 = 1e6;
+
 /// The live controls of an [`FmVoice`].
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -359,10 +365,10 @@ pub struct FmControls {
     /// The output's gain; the voice moves to a new one in a line over its `steps`.
     pub level: Amplitude,
     /// The index of modulation `I`, in radians, of a modulator at unity level; it moves like
-    /// [`level`](Self::level).
+    /// [`level`](Self::level). One past `1e6` rad plays as `1e6`.
     pub index: ModulationIndex,
     /// The feedback `beta`, in radians, of every operator the algorithm routes to itself; it moves
-    /// like [`level`](Self::level).
+    /// like [`level`](Self::level). One past `1e6` rad plays as `1e6`.
     pub feedback: ModulationIndex,
 }
 
@@ -391,7 +397,7 @@ pub struct FmSignals<'a, F> {
     /// ([`Offset::Octaves`]). An operator at a [`Fixed`](OperatorFrequency::Fixed) frequency does
     /// not follow it.
     pub frequency: Modulation<'a, F>,
-    /// The offset of [`FmControls::index`], in radians; the sum is no less than 0.
+    /// The offset of [`FmControls::index`], in radians; the sum is taken between 0 and `1e6`.
     pub index: Modulation<'a, F>,
 }
 
@@ -453,7 +459,7 @@ impl<F: Real> Stack<F> {
         for k in 0..usize::from(algorithm.count.get()) {
             let spec = self.patch.operators[k];
             let level = F::from_unit(spec.level);
-            self.share[k] = level;
+            self.share[k] = F::from_design(spec.level.get().min(MAX_DEPTH));
             self.gain[k] = if algorithm.carriers >> k & 1 == 1 {
                 level
             } else {
@@ -461,8 +467,9 @@ impl<F: Real> Stack<F> {
             };
         }
         self.level.retarget(F::from_unit(controls.level));
-        self.index.retarget(F::from_unit(controls.index));
-        self.feedback.retarget(F::from_unit(controls.feedback));
+        let depth = |index: ModulationIndex| F::from_design(index.get().min(MAX_DEPTH));
+        self.index.retarget(depth(controls.index));
+        self.feedback.retarget(depth(controls.feedback));
     }
 
     /// The phase step of each operator at the oversampled `rate` for a voice at `voice` Hz.
@@ -724,7 +731,9 @@ impl<F: Float> FmVoice<F> {
             let mut depth = index.value_at(i);
             if let Some((law, by)) = index_by {
                 let base: f64 = depth.into();
-                depth = F::from_design(law.apply(base, by).max(0.0));
+                // `max` first, so a NaN sum is 0; `clamp` would keep it.
+                let sum = law.apply(base, by).max(0.0);
+                depth = F::from_design(sum.min(MAX_DEPTH));
             }
             *y = self
                 .stack

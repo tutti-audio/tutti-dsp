@@ -269,3 +269,16 @@ fn f32_matches_f64() {
         assert!((wide - f64::from(narrow)).abs() < 1e-5);
     }
 }
+
+/// A formant so wide that its grain is over within a frame is silent, at any width: the decay per
+/// frame is past the range of `f64` at the widest.
+#[test]
+fn the_widest_formant_is_silent() {
+    for bandwidth in [1e9, f64::MAX] {
+        let c = controls(1_000.0, bandwidth, 0.002, 0.02);
+        let got = render(&mut fof(4, &c), 100.0, 1_000);
+        for (n, y) in got.iter().enumerate() {
+            assert_eq!(*y, 0.0, "{bandwidth:e}, frame {n}");
+        }
+    }
+}

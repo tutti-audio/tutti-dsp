@@ -222,3 +222,24 @@ fn a_rolloff_keeps_the_range_checked_shape() {
         invalid: &[-0.1, 24.1, f64::NAN, f64::INFINITY, f64::NEG_INFINITY],
     });
 }
+
+/// A source or a blur so far that a squared distance is past `f64::MAX` leaves the speakers equal,
+/// at unit power.
+#[test]
+fn a_distance_past_the_range_of_f64_gives_the_speakers_equal_gains() {
+    let pair = DbapLayout::new(&[position(-1.0, 0.0, 0.0), position(1.0, 0.0, 0.0)]).unwrap();
+    let rolloff = Rolloff::new(6.0).unwrap();
+    for (source, blur) in [
+        (position(1e200, 0.0, 0.0), no_blur()),
+        (position(0.5, 0.0, 0.0), Metres::new(1e200).unwrap()),
+        (position(-f64::MAX, f64::MAX, 0.0), no_blur()),
+    ] {
+        let gains = pair.gains(source, rolloff, blur);
+        for gain in gains.as_slice() {
+            assert!(
+                (gain - core::f64::consts::FRAC_1_SQRT_2).abs() < 1e-15,
+                "{gain}"
+            );
+        }
+    }
+}
