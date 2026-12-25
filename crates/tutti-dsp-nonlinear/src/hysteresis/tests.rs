@@ -1,23 +1,11 @@
-use tutti_dsp_fixtures::radau5_step;
 use tutti_test_support::range_contract::{RangeContract, check_range_contract};
+
+extern crate std;
 
 use super::*;
 use crate::testing;
 
 const EPS: f64 = f64::EPSILON;
-
-/// The splitmix64 generator, the fixed-seed stream of the randomized tests.
-struct SplitMix64(u64);
-
-impl SplitMix64 {
-    fn next_u64(&mut self) -> u64 {
-        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let mut z = self.0;
-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        z ^ (z >> 31)
-    }
-}
 
 /// The frames a drive takes to arrive: 5 ms at 192 kHz.
 const STEPS: usize = 960;
@@ -115,104 +103,69 @@ impl Ja {
         }
     }
 
-    /// `chi = dm/dh_e` at `(h, m)` going `delta`.
-    fn chi(&self, h: f64, m: f64, delta: f64) -> f64 {
-        let (l, l1) = langevin_and_slope(h + self.alpha * m);
+    /// `chi = dm/dx_e` at `(x_e, m)` going `delta`.
+    fn chi(&self, x: f64, m: f64, delta: f64) -> f64 {
+        let (l, l1) = langevin_and_slope(x);
         (1.0 - self.c) * (delta * (l - m)).max(0.0) / self.kappa + self.c * l1
     }
 
-    /// `dm/dh`.
-    fn slope(&self, h: f64, m: f64, delta: f64) -> f64 {
-        let chi = self.chi(h, m, delta);
-        chi / (1.0 - self.alpha * chi)
-    }
-
-    /// `d(dm/dh)/dm` by a central difference (its error `1e-12` of the slope's second derivative
-    /// scale is far under what the callers resolve).
-    fn slope_m(&self, h: f64, m: f64, delta: f64) -> f64 {
-        let e = 1e-6;
-        (self.slope(h, m + e, delta) - self.slope(h, m - e, delta)) / (2.0 * e)
-    }
-
-    /// `m` after `h0 -> h1` by Radau IIA (three stages, order 5, [`radau5_step`]) in `substeps` equal
-    /// steps, the field `h` the independent variable. Its error is the kink's: the pull `max(0, ..)`
-    /// has a corner, a local error of about `hs^2 / 2` times the corner's jump in slope, under `1e-9`
-    /// at the steps used.
-    fn radau(&self, h0: f64, m0: f64, h1: f64, substeps: usize) -> f64 {
-        let delta = (h1 - h0).signum();
-        let hs = (h1 - h0) / substeps as f64;
-        let rhs = |h: f64, m: &[f64; 1]| [self.slope(h, m[0], delta)];
-        let jac = |h: f64, m: &[f64; 1]| [[self.slope_m(h, m[0], delta)]];
-        let (mut h, mut m) = (h0, [m0]);
-        for _ in 0..substeps {
-            m = radau5_step(&rhs, &jac, h, &m, hs);
-            h += hs;
+    /// The anhysteretic root of `m = L(h + alpha' m)`, by bisection: `L(h + alpha' m) - m` falls
+    /// from positive to negative on `-1..1` since `alpha' / 3 < 1`.
+    fn anhysteretic(&self, h: f64) -> f64 {
+        let (mut lo, mut hi) = (-1.0, 1.0);
+        for _ in 0..60 {
+            let mid = 0.5 * (lo + hi);
+            if langevin_and_slope(h + self.alpha * mid).0 > mid {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
         }
-        m[0]
+        0.5 * (lo + hi)
+    }
+
+    /// `m` after the field moves `h0 -> h1` from `m0`: `dm/dx_e = chi` integrated along
+    /// `x_e = h + alpha' m` by the classical Runge-Kutta rule in steps of at most 0.004 (and a
+    /// quarter of `kappa`), to the first `x_e` with `x_e - alpha' m = h1`, placed in the last step
+    /// by linear interpolation. `chi` is regular everywhere, so this has no pole.
+    fn solve(&self, h0: f64, m0: f64, h1: f64) -> f64 {
+        if h0 == h1 {
+            return m0;
+        }
+        let delta = (h1 - h0).signum();
+        let dx = delta * (self.kappa / 4.0).min(0.004);
+        let (mut x, mut m) = (h0 + self.alpha * m0, m0);
+        loop {
+            let k1 = self.chi(x, m, delta);
+            let k2 = self.chi(x + dx / 2.0, m + dx / 2.0 * k1, delta);
+            let k3 = self.chi(x + dx / 2.0, m + dx / 2.0 * k2, delta);
+            let k4 = self.chi(x + dx, m + dx * k3, delta);
+            let next = m + dx / 6.0 * (k1 + 2.0 * k2 + 2.0 * k3 + k4);
+            let over = delta * (x + dx - self.alpha * next - h1);
+            if over >= 0.0 {
+                let short = delta * (x - self.alpha * m - h1);
+                return m + short / (short - over) * (next - m);
+            }
+            (x, m) = (x + dx, next);
+        }
+    }
+
+    /// The path of a field from rest.
+    fn path(&self, h: &[f64]) -> Vec<f64> {
+        let (mut hp, mut m) = (0.0, 0.0);
+        h.iter()
+            .map(|&h| {
+                m = self.solve(hp, m, h);
+                hp = h;
+                m
+            })
+            .collect()
     }
 }
 
 /// The unit of the module's `h` per unit of signal at `drive` decibels.
 fn field(x: &[f64], drive: f64) -> Vec<f64> {
     x.iter().map(|v| v * amplitude(drive)).collect()
-}
-
-/// The reference path of a field `h` from rest, one Radau solve over 8 substeps per sample.
-fn reference(ja: &Ja, h: &[f64]) -> Vec<f64> {
-    let (mut hp, mut m) = (0.0, 0.0);
-    h.iter()
-        .map(|&h| {
-            m = ja.radau(hp, m, h, 8);
-            hp = h;
-            m
-        })
-        .collect()
-}
-
-/// `d^2(dm/dh)/dm^2` by a second difference (its error `1e-6` relative is far under the
-/// second-order term it scales).
-fn slope_mm(ja: &Ja, h: f64, m: f64, delta: f64) -> f64 {
-    let e = 1e-3;
-    (ja.slope(h, m + e, delta) - 2.0 * ja.slope(h, m, delta) + ja.slope(h, m - e, delta)) / (e * e)
-}
-
-/// The envelope of the digital path's error against the reference at every sample. With
-/// `tau_n` the defect of the reference in the trapezoid's equation,
-/// `m_n - m_(n-1) - (dh / 2) (S_(n-1) + S_n)`, the digital root and the reference differ by
-/// `e_n (1 - a_n) = e_(n-1) (1 + p_n) + tau_n + r_n`, with `a_n = (dh / 2) S_m(h_n)` and
-/// `p_n = (dh / 2) S_m(h_(n-1))` read along the reference and `r_n` the second-order remainder
-/// of the slope's expansion, `(|dh| / 4) (|S_mm(n-1)| e_(n-1)^2 + |S_mm(n)| e_n^2)`. So
-/// `E_n = (|1 + p_n| E_(n-1) + |tau_n| + r_n) / (1 - a_n)` bounds `|e_n|` while `1 - a_n > 0`;
-/// the `e_n` in `r_n` is the envelope of a first pass without it, grown by 1%.
-fn envelope(ja: &Ja, h: &[f64], m: &[f64]) -> Vec<f64> {
-    let pass = |first: Option<&[f64]>| {
-        let mut e = 0.0;
-        let mut out = Vec::with_capacity(h.len());
-        for n in 0..h.len() {
-            let (hp, mp) = if n == 0 {
-                (0.0, 0.0)
-            } else {
-                (h[n - 1], m[n - 1])
-            };
-            let dh = h[n] - hp;
-            let delta = dh.signum();
-            let tau =
-                m[n] - mp - dh / 2.0 * (ja.slope(hp, mp, delta) + ja.slope(h[n], m[n], delta));
-            let a = dh / 2.0 * ja.slope_m(h[n], m[n], delta);
-            let p = dh / 2.0 * ja.slope_m(hp, mp, delta);
-            assert!(1.0 - a > 0.0, "the envelope's premise at {n}");
-            let remainder = first.map_or(0.0, |first| {
-                dh.abs() / 4.0
-                    * (slope_mm(ja, hp, mp, delta).abs() * e * e
-                        + slope_mm(ja, h[n], m[n], delta).abs() * (1.01 * first[n]).powi(2))
-            });
-            e = ((1.0 + p).abs() * e + tau.abs() + remainder) / (1.0 - a);
-            out.push(e);
-        }
-        out
-    };
-    let first = pass(None);
-    pass(Some(&first))
 }
 
 /// Where a sampled branch crosses `level`, by linear interpolation of the two samples that
@@ -235,109 +188,58 @@ fn crossing(h: &[f64], m: &[f64], level: f64, of_m: bool) -> f64 {
 #[test]
 fn the_langevin_function_near_zero_is_its_series_to_the_first_dropped_term() {
     for x in [1e-3, 1e-2, 0.1, 0.2, -1e-3, -0.2] {
-        let (l, l1, l2) = langevin::<f64>(x);
-        let t = x * x;
-        let part_l: f64 = (0..4).map(|j| SERIES[j] * x.powi(2 * j as i32 + 1)).sum();
-        let part_l1: f64 = (0..4)
-            .map(|j| SERIES[j] * (2 * j + 1) as f64 * t.powi(j as i32))
-            .sum();
-        let part_l2: f64 = (1..4)
-            .map(|j| SERIES[j] * ((2 * j + 1) * 2 * j) as f64 * x.powi(2 * j as i32 - 1))
-            .sum();
-        let next = SERIES[4].abs();
+        let l = langevin::<f64>(x);
+        let part: f64 = (0..4).map(|j| SERIES[j] * x.powi(2 * j as i32 + 1)).sum();
         let ax = x.abs();
-        let bound_l = 1.1 * next * ax.powi(9) + 4.0 * EPS * ax;
-        let bound_l1 = 1.1 * 9.0 * next * ax.powi(8) + 4.0 * EPS;
-        let bound_l2 = 1.1 * 72.0 * next * ax.powi(7) + 4.0 * EPS * ax;
-        assert!((l - part_l).abs() <= bound_l, "L({x}): {l} vs {part_l}");
-        assert!(
-            (l1 - part_l1).abs() <= bound_l1,
-            "L'({x}): {l1} vs {part_l1}"
-        );
-        assert!(
-            (l2 - part_l2).abs() <= bound_l2,
-            "L''({x}): {l2} vs {part_l2}"
-        );
+        let bound = 1.1 * SERIES[4].abs() * ax.powi(9) + 4.0 * EPS * ax;
+        assert!((l - part).abs() <= bound, "L({x}): {l} vs {part}");
     }
 }
 
-/// At the threshold the series and the closed forms are the same function: they differ by the
-/// closed forms' cancellation, `4 eps / x`, `4 eps / x^2` and `8 eps / x^3` of the terms
-/// `coth x`, `1 / x^2` and `1 / x^3` they subtract.
+/// At the threshold the series and the closed form are the same function: they differ by the
+/// closed form's cancellation, `4 eps / x` of the terms `coth x` and `1 / x` it subtracts.
 #[test]
-fn the_series_and_the_closed_forms_agree_at_the_threshold() {
+fn the_series_and_the_closed_form_agree_at_the_threshold() {
     let x: f64 = SERIES_BELOW;
-    let (a, a1, a2) = langevin_series(x);
-    let (b, b1, b2) = langevin_closed(x);
+    let (a, b) = (langevin_series(x), langevin_closed(x));
     assert!((a - b).abs() <= 4.0 * EPS / x, "L {a} {b}");
-    assert!((a1 - b1).abs() <= 4.0 * EPS / (x * x), "L' {a1} {b1}");
-    assert!((a2 - b2).abs() <= 8.0 * EPS / (x * x * x), "L'' {a2} {b2}");
     // coth 1 - 1 = 0.3130352854993313 (coth 1 = 1.3130352854993313).
-    assert!((langevin::<f64>(1.0).0 - 0.313_035_285_499_331_3).abs() <= 4.0 * EPS);
+    assert!((langevin::<f64>(1.0) - 0.313_035_285_499_331_3).abs() <= 4.0 * EPS);
 }
 
-/// For large `x`, `e^(-2 x)` is gone and `L = 1 - 1 / x`, `L' = 1 / x^2`, `L'' = -2 / x^3`;
-/// at an `x` where `e^x` overflows the forms are still finite.
+/// For large `x`, `e^(-2 x)` is gone and `L = 1 - 1 / x`; at an `x` where `e^x` overflows the
+/// form is still finite.
 #[test]
 fn the_langevin_function_saturates_without_overflow() {
-    let x = 40.0;
-    let (l, l1, l2) = langevin::<f64>(x);
-    assert!((l - (1.0 - 1.0 / x)).abs() <= EPS);
-    assert!((l1 - 1.0 / (x * x)).abs() <= EPS / (x * x));
-    assert!((l2 + 2.0 / (x * x * x)).abs() <= 4.0 * EPS / (x * x * x));
-    let (l, l1, l2) = langevin::<f64>(1.0e4);
-    assert!(l.is_finite() && l1.is_finite() && l2.is_finite());
-    assert!((l - (1.0 - 1.0e-4)).abs() <= EPS);
+    assert!((langevin::<f64>(40.0) - (1.0 - 1.0 / 40.0)).abs() <= EPS);
+    assert!((langevin::<f64>(1.0e4) - (1.0 - 1.0e-4)).abs() <= EPS);
 }
 
-/// `L` and `L''` are odd and `L'` is even, to the bit, on both sides of the threshold.
+/// `L` is odd, to the bit, on both sides of the threshold.
 #[test]
 fn the_langevin_function_is_odd_to_the_bit() {
     for x in [1e-4, 0.1, 0.2499, 0.25, 0.7, 3.0, 50.0] {
-        let (l, l1, l2) = langevin::<f64>(x);
-        let (nl, nl1, nl2) = langevin::<f64>(-x);
-        assert_eq!((nl, nl1, nl2), (-l, l1, -l2), "{x}");
+        assert_eq!(langevin::<f64>(-x), -langevin::<f64>(x), "{x}");
     }
 }
 
-/// The default material (`c` 0.2, `k` 400 A/m) at +12 dB, 2048 samples a period for three
-/// periods, against the model's ODE integrated by Radau at 8 substeps a sample (the field
-/// moves 0.012 a sample, 0.0015 a substep): every sample is within the envelope of the
-/// trapezoid's error, and the major loop's remanence (`m` where `h = 0` on the descending
-/// branch) and coercivity (`h` where `m = 0`), read from the digital samples and from the
-/// reference by the same interpolation, differ by at most the envelope there (the
-/// coercivity by the envelope over the slope at the crossing). The slope's denominator
-/// `1 - alpha' chi` stays above 0.2 along the path (it is 0.224 where `x_e = 0`).
+/// The default material (`c` 0.2, `k` 400 A/m) at +12 dB, 2048 samples a period for two periods,
+/// against the fine reference along `x_e`: every sample is within `LOOP_ERROR` of it, and the
+/// major loop's remanence (`m` where `h = 0` on the descending branch) and coercivity (`h` where
+/// `m = 0`), read from the digital samples and from the reference by the same interpolation,
+/// differ by at most that (the coercivity by that over the slope at the crossing).
 #[test]
-fn the_major_loops_remanence_and_coercivity_match_the_ode_within_the_trapezoids_envelope() {
-    let (per, periods, drive) = (2_048, 3, 12.0);
+fn the_major_loops_remanence_and_coercivity_match_the_reference() {
+    const LOOP_ERROR: f64 = 1e-4;
+    let (per, periods, drive) = (2_048, 2, 12.0);
     let ja = Ja::new(0.2, 0.5);
     let x = sine(per, periods);
     let h = field(&x, drive);
-    let truth = reference(&ja, &h);
-    let band = envelope(&ja, &h, &truth);
+    let truth = ja.path(&h);
     let y = run(&mut default_stage(drive), &x);
-    let mut worst = 0.0f64;
-    let mut worst_bound = 0.0f64;
-    let mut pole = 0.0f64;
-    for n in 0..y.len() {
-        let err = (y[n] - truth[n]).abs();
-        assert!(err <= band[n] + 8.0 * EPS, "{n}: {err:e} > {:e}", band[n]);
-        worst = worst.max(err);
-        worst_bound = worst_bound.max(band[n]);
-        let (hp, delta) = if n == 0 {
-            (0.0, 1.0)
-        } else {
-            (h[n - 1], (h[n] - h[n - 1]).signum())
-        };
-        let _ = hp;
-        pole = pole.max(ja.alpha * ja.chi(h[n], truth[n], delta));
+    for (n, (y, t)) in y.iter().zip(&truth).enumerate() {
+        assert!((y - t).abs() <= LOOP_ERROR, "{n}: {y} vs {t}");
     }
-    assert!(pole < 0.8, "the slope's denominator: {pole}");
-    assert!(
-        worst > worst_bound / 100.0,
-        "the envelope is tight to two decades: {worst:e} vs {worst_bound:e}"
-    );
     // The descending branch of the last period: from its peak (a quarter in) to its trough.
     let last = per * (periods - 1);
     let branch = last + per / 4..last + 3 * per / 4 + 1;
@@ -350,20 +252,20 @@ fn the_major_loops_remanence_and_coercivity_match_the_ode_within_the_trapezoids_
     let remanence_truth = crossing(hb, tb, 0.0, false);
     let coercivity_digital = crossing(hb, mb, 0.0, true);
     let coercivity_truth = crossing(hb, tb, 0.0, true);
-    let bound = band[branch].iter().fold(0.0f64, |m, v| m.max(*v));
     assert!(
         remanence_truth > 0.3 && coercivity_truth < -0.3,
         "a loop: {remanence_truth}, {coercivity_truth}"
     );
     assert!(
-        (remanence_digital - remanence_truth).abs() <= bound + 8.0 * EPS,
-        "remanence {remanence_digital} vs {remanence_truth}, bound {bound:e}"
+        (remanence_digital - remanence_truth).abs() <= LOOP_ERROR,
+        "remanence {remanence_digital} vs {remanence_truth}"
     );
-    let slope = ja.slope(coercivity_truth, 0.0, -1.0);
+    // `dm/dh = chi / (1 - alpha' chi)` at `m = 0`, going down.
+    let chi = ja.chi(coercivity_truth, 0.0, -1.0);
+    let slope = chi / (1.0 - ja.alpha * chi);
     assert!(
-        (coercivity_digital - coercivity_truth).abs() <= bound / slope + 8.0 * EPS,
-        "coercivity {coercivity_digital} vs {coercivity_truth}, bound {:e}",
-        bound / slope
+        (coercivity_digital - coercivity_truth).abs() <= LOOP_ERROR / slope,
+        "coercivity {coercivity_digital} vs {coercivity_truth}"
     );
 }
 
@@ -448,74 +350,143 @@ fn a_negated_input_gives_the_negated_output_bit_for_bit() {
     }
 }
 
-/// Over the whole range of `(c, w)` and of steps up to `STEP` (a random walk of full and
-/// partial steps that reverses every 3000 steps and stays within `|h| <= 8`), the residual of
-/// the trapezoid's equation after `HYSTERESIS_CAP` steps, read with the oracle's slope, is under
-/// `RESIDUAL`. The seed is the Euler step, within `0.09` of the root at `STEP` (the largest
-/// measured `e_0`, at the default material), and each step takes the error to
-/// `(K / 2) e^2` with `K = sup|f''| / inf|f'|` (`f' >= 1` where the pull is active); four steps
-/// leave `4e-12` at the worst corner, measured over `2e5` steps, `RESIDUAL` is 25 times that.
-/// With one step fewer the same walk leaves `1.8e-6`, over the bound.
-#[test]
-fn the_residual_of_the_trapezoid_equation_after_the_cap_is_under_the_stated_bound() {
-    const RESIDUAL: f64 = 1e-10;
-    let mut fewer = 0.0f64;
-    for (c, w) in [
-        (0.0, 0.0),
-        (0.2, 0.5),
-        (1.0, 0.5),
-        (0.2, 1.0),
-        (0.6, 0.0),
-        (0.0, 1.0),
-    ] {
-        let ja = Ja::new(c, w);
-        let model = Model::<f64>::new(Normalized::new(c).unwrap(), Normalized::new(w).unwrap());
-        let mut rng = SplitMix64(7);
-        let (mut hp, mut mp, mut dir) = (0.0f64, 0.0f64, 1.0);
-        let mut worst = 0.0f64;
-        for n in 0..30_000 {
-            if n % 3_000 == 0 {
-                dir = -dir;
-            }
-            let part = if n % 5 == 0 {
-                f64::from_fraction_bits(rng.next_u64())
-            } else {
-                1.0
-            };
-            let mut dh = dir * STEP * part;
-            if (hp + dh).abs() > 8.0 {
-                dir = -dir;
-                dh = -dh;
-            }
-            let h = hp + dh;
-            let delta = dh.signum();
-            let residual = |m: f64| {
-                (m - mp - dh / 2.0 * (ja.slope(hp, mp, delta) + ja.slope(h, m, delta))).abs()
-            };
-            let m = model.step(hp, mp, h);
-            worst = worst.max(residual(m));
-            if (c, w) == (0.2, 0.5) {
-                fewer = fewer.max(residual(
-                    model.step_capped::<{ HYSTERESIS_CAP - 1 }>(hp, mp, h),
-                ));
-            }
-            hp = h;
-            mp = m;
-        }
-        assert!(worst <= RESIDUAL, "c {c} w {w}: {worst:e}");
-    }
-    assert!(
-        fewer > RESIDUAL,
-        "one step fewer is over the bound: {fewer:e}"
-    );
+/// The materials the error and the order of the path are read over: the default, the softest
+/// and the hardest, no and nearly no reversible part.
+const MATERIALS: [(f64, f64); 6] = [
+    (0.2, 0.5),
+    (0.0, 0.0),
+    (0.2, 0.25),
+    (0.0, 0.5),
+    (0.2, 1.0),
+    (0.6, 0.5),
+];
+
+/// Signals whose field turns and jumps: a 440 Hz and a 7 kHz sine at 48 kHz, uniform noise, a
+/// square and a swing of 2 at every sample.
+fn turning_signals(frames: usize) -> Vec<Vec<f64>> {
+    let tone = |hz: f64| -> Vec<f64> {
+        (0..frames)
+            .map(|n| (core::f64::consts::TAU * hz * n as f64 / 48_000.0).sin())
+            .collect()
+    };
+    vec![
+        tone(440.0),
+        tone(7_000.0),
+        tutti_dsp_fixtures::noise(frames, 3),
+        (0..frames)
+            .map(|n| if n / 25 % 2 == 0 { 1.0 } else { -1.0 })
+            .collect(),
+        (0..frames)
+            .map(|n| if n % 2 == 0 { 2.0 } else { -2.0 })
+            .collect(),
+    ]
 }
 
-/// A move larger than `STEP` is split, so the solve starts from a seed within reach: a step
-/// of the whole field from `-8` to `+8` in one sample leaves the trapezoid's equation, solved
-/// in `n` substeps, within `1e-10` at its last substep, and the output is the model's
-/// saturated value (`m` between 0.85 and 1).
+/// The path is within `ERROR` of the fine reference along `x_e`, over `MATERIALS` and
+/// `turning_signals` at +12 and +18 dB: 0.6 of it was the largest measured, on the noise.
 #[test]
-fn a_full_scale_jump_is_solved_in_substeps_to_the_saturated_magnetization() {
+fn the_path_is_within_the_stated_error_of_the_fine_reference() {
+    const ERROR: f64 = 1e-3;
+    let mut worst = 0.0f64;
+    for (c, w) in MATERIALS {
+        let ja = Ja::new(c, w);
+        for drive in [12.0, 18.0] {
+            for (k, x) in turning_signals(160).iter().enumerate() {
+                let y = run(&mut stage(c, w, drive), x);
+                let truth = ja.path(&field(x, drive));
+                for (n, (y, t)) in y.iter().zip(&truth).enumerate() {
+                    let error = (y - t).abs();
+                    assert!(
+                        error <= ERROR,
+                        "c {c} w {w} {drive} dB signal {k} sample {n}: {y} vs {t}"
+                    );
+                    worst = worst.max(error);
+                }
+            }
+        }
+    }
+    assert!(worst > ERROR / 10.0, "the bound says something: {worst:e}");
+}
+
+/// The magnetization moves the way the field moves or not at all, to the bit; and from short of
+/// the anhysteretic root `m* = L(h + alpha' m*)` of the new field it does not pass it, to the
+/// error the crossing is placed with.
+#[test]
+fn the_magnetization_follows_the_field_and_does_not_pass_the_anhysteretic_curve() {
+    const PAST: f64 = 1e-6;
+    for (c, w) in MATERIALS.into_iter().chain([(1.0, 0.5), (0.0, 1.0)]) {
+        let ja = Ja::new(c, w);
+        for drive in [-24.0, 0.0, 12.0, 18.0] {
+            for (k, x) in turning_signals(600).iter().enumerate() {
+                let y = run(&mut stage(c, w, drive), x);
+                let h = field(x, drive);
+                let (mut hp, mut mp) = (0.0, 0.0);
+                for (n, (&h, &m)) in h.iter().zip(&y).enumerate() {
+                    let at = || format!("c {c} w {w} {drive} dB signal {k} sample {n}");
+                    if h == hp {
+                        assert_eq!(m, mp, "{}", at());
+                    } else {
+                        let way = (h - hp).signum();
+                        assert!(way * (m - mp) >= 0.0, "{}: {mp} -> {m}", at());
+                        let root = ja.anhysteretic(h);
+                        if way * (mp - ja.anhysteretic(hp)) <= 0.0 {
+                            assert!(way * (m - root) <= PAST, "{}: {m} past {root}", at());
+                        }
+                    }
+                    (hp, mp) = (h, m);
+                }
+            }
+        }
+    }
+}
+
+/// The march of a sample ends within `MAX_STEPS` steps for a field of any size: from one end of
+/// `REACH` to the other the rule takes at most `MAX_STEPS - 2`, from past `REACH` one step comes
+/// back within it, and going on outward one step passes any field.
+#[test]
+fn the_march_of_a_sample_takes_a_bounded_number_of_steps() {
+    for direction in [1.0f64, -1.0] {
+        for from in [REACH, 19.3, 7.0, 1.25, 1.2, 0.3, 0.05, 0.0] {
+            let mut x = -direction * from;
+            let mut steps = 0;
+            while x * direction <= REACH {
+                let step = Model::step_length(x, direction);
+                assert!(step >= BASE_STEP, "{x}: {step}");
+                x += direction * step;
+                steps += 1;
+                assert!(steps <= MAX_STEPS - 2, "from {from}");
+            }
+        }
+        for size in [20.5, 1.0e3, 1.0e30, f64::MAX] {
+            let x = -direction * size;
+            let back = x + direction * Model::step_length(x, direction);
+            assert!(back.abs() <= REACH, "{size}: {back}");
+            assert_eq!(Model::step_length(-x, direction), f64::MAX);
+        }
+    }
+}
+
+/// A field of any finite size, and a swing between two of them, ends at the saturation, and an
+/// input of the loudest drive is within `REACH`.
+#[test]
+fn a_field_of_any_size_reaches_the_saturation() {
+    for size in [8.0, 1.0e3, 1.0e30, 1.0e300] {
+        for (c, w) in [(0.2, 0.5), (0.0, 0.0), (1.0, 0.5)] {
+            let x = [size, -size, -size, size];
+            let y = run(&mut stage(c, w, 0.0), &x);
+            assert!(y[0] > 0.85 && y[0] <= 1.0, "{size:e} c {c}: {y:?}");
+            assert!(y[1] < -0.85 && y[1] >= -1.0, "{size:e} c {c}: {y:?}");
+            assert_eq!(y[1], y[2]);
+            assert!(y[3] > 0.85 && y[3] <= 1.0, "{size:e} c {c}: {y:?}");
+        }
+    }
+    assert!(2.0 * amplitude(18.0) + 1.6e-3 * 1.6e6 / 1_100.0 < REACH);
+}
+
+/// A move of the whole field from `-8` to `+8` in one sample is marched to the model's saturated
+/// value (`m` between 0.85 and 1).
+#[test]
+fn a_full_scale_jump_reaches_the_saturated_magnetization() {
     let mut s = default_stage(18.0);
     let hi = 8.0 / amplitude(18.0);
     let y = run(&mut s, &[-hi, hi, hi, -hi]);
@@ -552,7 +523,7 @@ fn a_reset_stage_renders_as_a_fresh_one() {
     assert_eq!(y, run(&mut default_stage(12.0), &x));
 }
 
-/// **The drive runs from -24 dB to +18 dB**, the range the solver's residual is stated over:
+/// **The drive runs from -24 dB to +18 dB**, the range the type accepts:
 /// both ends are valid, and a value past either, or not a number, is refused.
 #[test]
 fn a_drive_takes_exactly_the_documented_range() {
@@ -615,8 +586,8 @@ fn loop_area(c: f64, w: f64, drive: f64) -> f64 {
 
 /// With `c = 1` the whole magnetization is the reversible part: `chi = L'(x_e)` is the slope of the
 /// anhysteretic curve `m = L(h + alpha' m)` whatever the direction, so the path is that curve, the
-/// two branches of a loop are one and the loop has no area. The trapezoid's step error is `O(dh^2)`
-/// (`dh` under `0.0125` here), so the loop's area is under `2e-4` of its box `4 h_max`, and the
+/// two branches of a loop are one and the loop has no area. The error of the crossing is far under the bound here
+/// (the field moves under `0.0125` a sample), so the loop's area is under `2e-4` of its box `4 h_max`, and the
 /// `c = 0.2` loop of the default material, whose pinning opens it, is over 50 times that.
 #[test]
 fn with_all_of_the_magnetization_reversible_the_loop_has_no_area() {
@@ -876,4 +847,117 @@ fn every_corner_of_the_material_stays_within_the_saturation_in_f64() {
 #[test]
 fn every_corner_of_the_material_stays_within_the_saturation_in_f32() {
     every_corner_stays_within_the_saturation::<f32>();
+}
+
+/// A field that creeps by steps near the float's spacing, up to a level and back down, where the
+/// rounding of a step is as large as its move: the magnetization still follows it, to the bit.
+#[test]
+fn a_creeping_field_never_moves_the_magnetization_backward() {
+    let creep: Vec<f32> = [0.05f32, 0.3, 0.9, -0.6, 1.5]
+        .iter()
+        .flat_map(|&level| {
+            (0..200i16)
+                .chain((0..200).rev())
+                .map(move |k| level + f32::from(k) * level * f32::EPSILON)
+        })
+        .collect();
+    for (c, w) in MATERIALS.into_iter().chain([(1.0, 0.5)]) {
+        let mut s = Hysteresis::<f32>::new(
+            ChannelCount::MONO,
+            HysteresisMaterial {
+                saturation: Normalized::new(c).unwrap(),
+                coercivity: Normalized::new(w).unwrap(),
+            },
+            Samples::new(STEPS),
+        );
+        let (y, result) = testing::run(core::slice::from_ref(&creep), |block| s.process(block));
+        result.unwrap();
+        for n in 1..creep.len() {
+            let moved = y[0][n] - y[0][n - 1];
+            let way = creep[n] - creep[n - 1];
+            assert!(
+                way * moved >= 0.0 && (way != 0.0 || moved == 0.0),
+                "c {c} w {w} sample {n}: {} -> {}",
+                y[0][n - 1],
+                y[0][n]
+            );
+        }
+    }
+}
+
+/// Fields one to three times the smallest normal of `F` apart, from a magnetization of 0, of that
+/// size and well inside the curve. Their differences are below the smallest normal, so under
+/// flush-to-zero a move between two different fields measures 0.
+fn assert_the_smallest_normal_fields_are_solved<F: Float>(least: f64) {
+    let model = Model::<F>::new(Normalized::new(0.2).unwrap(), Normalized::new(0.5).unwrap());
+    let times = |i: u8| F::from_design(least * (1.0 + f64::from(i) * 0.05));
+    let mags = [0.0, least, -least, 0.3, -0.3].map(F::from_design);
+    for i in 0..40u8 {
+        for j in 0..40u8 {
+            for (before, after) in [
+                (times(i), times(j)),
+                (-times(i), -times(j)),
+                (times(i), -times(j)),
+            ] {
+                for m_p in mags {
+                    let m = model.advance(before, m_p, after);
+                    let moved_with_the_field = if after > before {
+                        m >= m_p
+                    } else if after < before {
+                        m <= m_p
+                    } else {
+                        m == m_p
+                    };
+                    assert!(
+                        m.is_finite() && moved_with_the_field,
+                        "h {before:?} -> {after:?}, m {m_p:?} -> {m:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn fields_at_the_smallest_normal_are_solved_with_and_without_flush_to_zero() {
+    let (single, double) = (f64::from(f32::MIN_POSITIVE), f64::MIN_POSITIVE);
+    assert_the_smallest_normal_fields_are_solved::<f32>(single);
+    assert_the_smallest_normal_fields_are_solved::<f64>(double);
+    flush_denormals::with_no_denormals(|| {
+        assert_the_smallest_normal_fields_are_solved::<f32>(single);
+        assert_the_smallest_normal_fields_are_solved::<f64>(double);
+    });
+}
+
+/// A sine and noise whose envelope grows exponentially from `10^-45`, about the smallest
+/// subnormal of `f32`, to 1 and falls back, rendered under flush-to-zero as a graph renders it.
+#[test]
+fn a_signal_fading_in_from_nothing_and_out_again_stays_finite() {
+    let rise = 24_000u32;
+    let frames = 2 * rise as usize;
+    let sine: Vec<f64> = (0..frames)
+        .map(|n| <f64 as Real>::sin(core::f64::consts::TAU * 440.0 * n as f64 / 48_000.0))
+        .collect();
+    for signal in [sine, tutti_dsp_fixtures::noise(frames, 3)] {
+        let fade: Vec<f32> = (0..rise)
+            .chain((0..rise).rev())
+            .zip(&signal)
+            .map(|(k, &v)| {
+                let decades = -45.0 + 45.0 * f64::from(k) / f64::from(rise - 1);
+                (<f64 as Real>::powf(10.0, decades) * v) as f32
+            })
+            .collect();
+        let mut stage = Hysteresis::<f32>::new(
+            ChannelCount::MONO,
+            HysteresisMaterial::default(),
+            Samples::new(frames),
+        );
+        let (y, result) = flush_denormals::with_no_denormals(|| {
+            testing::run(core::slice::from_ref(&fade), |block| stage.process(block))
+        });
+        result.unwrap();
+        if let Some((n, &v)) = y[0].iter().enumerate().find(|(_, v)| !v.is_finite()) {
+            panic!("sample {n}: {v}");
+        }
+    }
 }

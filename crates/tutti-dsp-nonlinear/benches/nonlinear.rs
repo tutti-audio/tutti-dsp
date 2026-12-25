@@ -2,6 +2,7 @@
 //! of each curve and order, the diode clipper, the tube stage and the hysteresis.
 
 use criterion::{Criterion, criterion_group, criterion_main};
+use flush_denormals::with_no_denormals;
 use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
 use tutti_dsp_nonlinear::{
     Curve, DiodeClipper, Hysteresis, HysteresisControls, HysteresisDrive, HysteresisMaterial,
@@ -94,7 +95,7 @@ fn block_of<S>(
                 PlanesMut::new(&mut out, stereo).unwrap(),
             )
             .unwrap();
-            process(&mut stage, &mut block);
+            with_no_denormals(|| process(&mut stage, &mut block));
         });
     });
 }
@@ -125,21 +126,34 @@ fn circuits(c: &mut Criterion) {
         |s, b| s.process(b).unwrap(),
     );
 
-    // The material's cost follows the input: a sine moves the field a little a sample, uniform
-    // noise at the default drive a few substeps, and a full-scale alternation at the highest drive
-    // the whole 128. The node's budget is the last.
+    // The material's cost follows the input: the field's move per sample. A 440 Hz sine moves it
+    // a little a sample, a 7 kHz one and noise more, and a full-scale alternation at the highest
+    // drive across the whole of its range. The node's budget is the last.
+    let tone = |hz: f32| -> Vec<f32> {
+        (0..2 * FRAMES)
+            .map(|i| (core::f32::consts::TAU * hz * (i % FRAMES) as f32 / 48_000.0).sin())
+            .collect()
+    };
     let noise: Vec<f32> = tutti_dsp_fixtures::noise(2 * FRAMES, 11)
         .iter()
         .map(|&x| x as f32)
         .collect();
-    block_of(
-        c,
-        "hysteresis_512_frames_stereo",
-        "uniform_noise_default_drive",
-        Hysteresis::<f32>::new(stereo, HysteresisMaterial::default(), steps),
-        &noise,
-        |s, b| s.process(b).unwrap(),
-    );
+    let quiet: Vec<f32> = noise.iter().map(|&x| 0.25 * x).collect();
+    for (name, input) in [
+        ("sine_440_hz_default_drive", tone(440.0)),
+        ("sine_7_khz_default_drive", tone(7_000.0)),
+        ("noise_quarter_default_drive", quiet),
+        ("uniform_noise_default_drive", noise),
+    ] {
+        block_of(
+            c,
+            "hysteresis_512_frames_stereo",
+            name,
+            Hysteresis::<f32>::new(stereo, HysteresisMaterial::default(), steps),
+            &input,
+            |s, b| s.process(b).unwrap(),
+        );
+    }
     let alternating: Vec<f32> = (0..2 * FRAMES)
         .map(|i| if i % 2 == 0 { 2.0 } else { -2.0 })
         .collect();

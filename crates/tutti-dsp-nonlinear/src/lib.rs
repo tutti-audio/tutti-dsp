@@ -25,11 +25,12 @@
 //!   start from a close closed-form guess), and [`wright_omega`] is the closed form of
 //!   `a u + b e^u = q`; a nonlinear feedback loop that cannot be solved in closed form (a ladder
 //!   stage, a circuit) takes its solve from them.
-//! - [`DiodeClipper`] (an RC-loaded antiparallel diode pair, Yeh, Abel and Smith 2007),
+//! - [`DiodeClipper`] (an RC-loaded antiparallel diode pair, Yeh, Abel and Smith 2007) and
 //!   [`TubeStage`] (a 12AX7 gain stage after Koren 1996, with its coupling capacitor as the
-//!   [`FirstOrder::dc_blocker`](tutti_dsp_section::FirstOrder::dc_blocker)) and [`Hysteresis`]
-//!   (the Jiles-Atherton model of magnetic hysteresis, Jiles and Atherton 1986) are circuits solved
-//!   by the trapezoidal rule with a capped Newton step per sample.
+//!   [`FirstOrder::dc_blocker`](tutti_dsp_section::FirstOrder::dc_blocker)) are circuits solved
+//!   by the trapezoidal rule with a capped Newton step per sample. [`Hysteresis`] (the
+//!   Jiles-Atherton model of magnetic hysteresis, Jiles and Atherton 1986) is solved along the
+//!   effective field in a bounded number of steps.
 //!
 //! - [`rectify`] is the half-wave to full-wave rectifier as a function of one sample and an amount.
 //!

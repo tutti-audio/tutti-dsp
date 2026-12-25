@@ -4,8 +4,6 @@ use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
 use tutti_dsp_interpolation::{Ramp, Steps};
 use tutti_units::{Db, Latency, Normalized, Real, Samples, Tail, Unit};
 
-use crate::newton_warm;
-
 /// The saturation magnetization `M_s` of the set, amperes per metre.
 const SATURATION_MAGNETIZATION: f64 = 1.6e6;
 /// The field scale `a` of the set, amperes per metre: a sample of 1 at 0 dB is this field.
@@ -21,18 +19,19 @@ const KAPPA_REF: f64 = PINNING / FIELD_SCALE;
 /// The factor `kappa` moves over each half of the coercivity scale.
 const KAPPA_SPAN: f64 = 16.0;
 
-/// The Newton steps of every substep. The seed is the Euler predictor, within 0.09 of the root
-/// at a `STEP` of 0.25 (the largest measured over the range of the controls); a step takes
-/// the error `e` to about `(K / 2) e^2`, and four steps from there leave a residual of `4e-12`
-/// at the worst corner (the default material), under the test's `1e-10`. Three leave `2e-6`.
-pub(crate) const HYSTERESIS_CAP: usize = 4;
-
-/// The widest move of `h` one Newton solve covers.
-pub(crate) const STEP: f64 = 0.25;
-/// The most substeps a sample takes: the move of an input of magnitude 2 at the highest
-/// drive (`+18 dB`, `h` of 7.9) is 31.6, and 128 of `STEP` cover 32. A larger move takes 128
-/// wider substeps.
-pub(crate) const MAX_SUBSTEPS: usize = 128;
+/// The shortest step of the effective field, taken where the Langevin function curves.
+pub(crate) const BASE_STEP: f64 = 0.125;
+/// A step is at least this share of `|x_e|`: it lengthens as the Langevin function flattens.
+pub(crate) const STEP_RATIO: f64 = 0.1;
+/// Past this `|x_e|` one step covers the rest of the way. Every input of magnitude 2 at the highest
+/// drive stays within it: a field of 15.9 and `alpha' |m|` of 2.3.
+pub(crate) const REACH: f64 = 20.0;
+/// The most steps the march of one sample takes, whatever its input. Within `REACH` the rule of
+/// `step_length` takes at most 77 steps from one end to the other, and a sample from past `REACH`
+/// takes one more on each side.
+pub(crate) const MAX_STEPS: usize = 96;
+/// The iterations that place the crossing within the step that passes it.
+pub(crate) const CROSSING_ITERATIONS: usize = 4;
 
 /// Below this `|x|` the Langevin function and its derivatives come from their series.
 pub(crate) const SERIES_BELOW: f64 = 0.25;
@@ -50,8 +49,7 @@ const LANGEVIN_SERIES: [f64; 8] = [
 ];
 
 /// The field into a [`Hysteresis`] in decibels over one `a` (the model's field scale) per
-/// unit of signal: from [`MIN`](Self::MIN) (-24 dB) to [`MAX`](Self::MAX) (+18 dB), the
-/// range the solver's residual is stated over.
+/// unit of signal: from [`MIN`](Self::MIN) (-24 dB) to [`MAX`](Self::MAX) (+18 dB).
 ///
 /// [`new`](Self::new) refuses a value outside it, and NaN, and never clamps.
 #[derive(Clone, Copy, Debug, PartialEq, Unit)]
@@ -139,11 +137,11 @@ impl Default for HysteresisControls {
     }
 }
 
-/// The Langevin function `L(x) = coth x - 1 / x` with its first and second derivatives, from
-/// the series below `SERIES_BELOW` and from the closed forms above.
+/// The Langevin function `L(x) = coth x - 1 / x`, from the series below `SERIES_BELOW` and from
+/// the closed form above.
 #[inline]
 #[must_use]
-pub(crate) fn langevin<F: Real>(x: F) -> (F, F, F) {
+pub(crate) fn langevin<F: Real>(x: F) -> F {
     if x.abs() < F::from_design(SERIES_BELOW) {
         langevin_series(x)
     } else {
@@ -151,49 +149,46 @@ pub(crate) fn langevin<F: Real>(x: F) -> (F, F, F) {
     }
 }
 
-/// `L`, `L'` and `L''` from the series `sum c_n x^(2n - 1)`, by Horner's rule in `x^2`.
+/// `L` from the series `sum c_n x^(2n - 1)`, by Horner's rule in `x^2`.
 #[inline]
 #[must_use]
-pub(crate) fn langevin_series<F: Real>(x: F) -> (F, F, F) {
+pub(crate) fn langevin_series<F: Real>(x: F) -> F {
     let t = x * x;
-    let (mut l, mut l1, mut l2) = (F::ZERO, F::ZERO, F::ZERO);
-    for j in (0..LANGEVIN_SERIES.len()).rev() {
-        let c = F::from_design(LANGEVIN_SERIES[j]);
-        let odd = F::from_design((2 * j + 1) as f64);
-        l = l * t + c;
-        l1 = l1 * t + c * odd;
-        if j >= 1 {
-            l2 = l2 * t + c * odd * F::from_design((2 * j) as f64);
-        }
-    }
-    (x * l, l1, x * l2)
+    let l = LANGEVIN_SERIES
+        .iter()
+        .rev()
+        .fold(F::ZERO, |l, &c| l * t + F::from_design(c));
+    x * l
 }
 
-/// `L`, `L'` and `L''` from the closed forms, with `e = exp(-2 |x|)` so nothing overflows:
-/// `coth = (1 + e) / (1 - e)`, `1 / sinh^2 = 4 e / (1 - e)^2` and
-/// `L'' = 2 (coth / sinh^2 - 1 / x^3)`.
+/// `L` from the closed form, with `e = exp(-2 |x|)` so nothing overflows:
+/// `coth |x| = (1 + e) / (1 - e)`.
 #[inline]
 #[must_use]
-pub(crate) fn langevin_closed<F: Real>(x: F) -> (F, F, F) {
+pub(crate) fn langevin_closed<F: Real>(x: F) -> F {
     let a = x.abs();
     let e = (F::lit(-2.0) * a).exp();
-    let inv = F::ONE / (F::ONE - e);
-    let coth = (F::ONE + e) * inv;
-    let csch2 = F::lit(4.0) * e * inv * inv;
-    let inv_a = F::ONE / a;
-    let l = coth - inv_a;
-    let l1 = inv_a * inv_a - csch2;
-    let l2 = F::lit(2.0) * (coth * csch2 - inv_a * inv_a * inv_a);
-    (x.signum() * l, l1, x.signum() * l2)
+    let l = (F::ONE + e) / (F::ONE - e) - F::ONE / a;
+    // `L` is odd.
+    if x < F::ZERO { -l } else { l }
 }
 
 /// The model's three numbers in the float `F`.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Model<F: Real> {
     alpha: F,
-    inv_kappa: F,
     c: F,
     one_minus_c: F,
+    /// The rate `(1 - c) / kappa` at which the pull closes, per unit of `x_e`.
+    rate: F,
+}
+
+/// A point of the path: the effective field, the magnetization and `L` there.
+#[derive(Clone, Copy, Debug)]
+struct Point<F: Real> {
+    x: F,
+    m: F,
+    l: F,
 }
 
 impl<F: Real> Model<F> {
@@ -207,78 +202,154 @@ impl<F: Real> Model<F> {
     pub(crate) fn from_parts(alpha: f64, kappa: f64, c: f64) -> Self {
         Self {
             alpha: F::from_design(alpha),
-            inv_kappa: F::from_design(1.0 / kappa),
             c: F::from_design(c),
             one_minus_c: F::from_design(1.0 - c),
+            rate: F::from_design((1.0 - c) / kappa),
         }
     }
 
-    /// `dm/dh` and `d(dm/dh)/dm` at the field `h`, magnetization `m` and direction `delta`
-    /// (`+-1`).
+    /// The length of the next step of `x_e` from `x`, going `direction` (`+-1`).
     #[inline]
-    pub(crate) fn slope(&self, h: F, m: F, delta: F) -> (F, F) {
-        let (l, l1, l2) = langevin(h + self.alpha * m);
-        let pull = delta * (l - m);
-        let active = pull > F::ZERO;
-        let irreversible = if active {
-            pull * self.inv_kappa
-        } else {
-            F::ZERO
-        };
-        let chi = self.one_minus_c * irreversible + self.c * l1;
-        let den = F::ONE - self.alpha * chi;
-        let dpull = if active {
-            self.one_minus_c * delta * (self.alpha * l1 - F::ONE) * self.inv_kappa
-        } else {
-            F::ZERO
-        };
-        let dchi = dpull + self.c * self.alpha * l2;
-        (chi / den, dchi / (den * den))
-    }
-
-    /// The trapezoidal step of `m` from `(h_p, m_p)` to the field `h`, the root of the
-    /// `f` of [`Hysteresis`] after `HYSTERESIS_CAP` Newton steps.
-    #[inline]
-    pub(crate) fn step(&self, h_p: F, m_p: F, h: F) -> F {
-        self.step_capped::<HYSTERESIS_CAP>(h_p, m_p, h)
-    }
-
-    #[inline]
-    pub(crate) fn step_capped<const CAP: usize>(&self, h_p: F, m_p: F, h: F) -> F {
-        let dh = h - h_p;
-        let delta = dh.signum();
-        let (s_p, _) = self.slope(h_p, m_p, delta);
-        let half = F::lit(0.5) * dh;
-        newton_warm::<F, CAP>(
-            |m| {
-                let (s, ds) = self.slope(h, m, delta);
-                (m - m_p - half * (s_p + s), F::ONE - half * ds)
-            },
-            m_p + dh * s_p,
-            m_p,
-        )
-    }
-
-    /// The magnetization after the move from `(h_p, m_p)` to `h`, in at most
-    /// `MAX_SUBSTEPS` substeps of at most `STEP`.
-    #[inline]
-    fn advance(&self, h_p: F, m_p: F, h: F) -> F {
-        let dh = h - h_p;
-        let wanted = <f64 as Real>::ceil(Into::<f64>::into(dh.abs()) / STEP) as usize;
-        let n = wanted.clamp(1, MAX_SUBSTEPS);
-        let (mut at, mut m) = (h_p, m_p);
-        for k in 1..=n {
-            let next = if k == n {
-                h
+    pub(crate) fn step_length(x: F, direction: F) -> F {
+        let (base, reach) = (F::from_design(BASE_STEP), F::from_design(REACH));
+        let size = x.abs();
+        let toward_zero = x * direction < F::ZERO;
+        if size > reach {
+            // From far out: to the edge of the reach, or on to past the target.
+            return if toward_zero {
+                size - reach + base
             } else {
-                h_p + dh * F::from_design(k as f64 / n as f64)
+                F::MAX
             };
-            // `|m| < 1` on every solution of the model. A root outside it comes from a slope past
-            // its pole (see the type's documentation); the limit keeps it at the saturation.
-            m = self.step(at, m, next).clamp(-F::ONE, F::ONE);
-            at = next;
         }
-        m
+        let step = F::from_design(STEP_RATIO) * size;
+        let step = if step > base { step } else { base };
+        // Toward the knee of `L`, not past it from afar.
+        if toward_zero && step > size && size > base {
+            size
+        } else {
+            step
+        }
+    }
+
+    /// The path from `a` to the effective field `x`, going `direction`, exact for an `L` that is
+    /// linear across the step.
+    #[inline(always)]
+    fn follow(&self, a: Point<F>, x: F, direction: F) -> Point<F> {
+        let l = langevin(x);
+        let rise = direction * (l - a.l);
+        let mut rise = if rise > F::ZERO { rise } else { F::ZERO };
+        let mut pull = direction * (a.l - a.m);
+        let mut length = direction * (x - a.x);
+        if pull < F::ZERO {
+            // `m` is ahead of the curve: it moves by the reversible part alone, until the curve
+            // catches it.
+            let closing = self.one_minus_c * rise;
+            if closing <= -pull {
+                let m = a.m + direction * self.c * rise;
+                return Point { x, m, l };
+            }
+            let left = F::ONE - -pull / closing;
+            (pull, rise, length) = (F::ZERO, left * rise, left * length);
+        }
+        let z = self.rate * length;
+        // `e^-z` and `(1 - e^-z) / z`.
+        let less = (-z).exp_m1();
+        let mean = if z == F::ZERO { F::ONE } else { -less / z };
+        let pull = pull * (F::ONE + less) + self.one_minus_c * rise * mean;
+        let m = l - direction * pull;
+        // `m` moves with the field or not at all, to the bit.
+        // The two values are compared, not their difference: under flush-to-zero a difference
+        // below the smallest normal is 0.
+        let back = if direction > F::ZERO {
+            m < a.m
+        } else {
+            m > a.m
+        };
+        let m = if back { a.m } else { m };
+        Point { x, m, l }
+    }
+
+    /// The magnetization after the move of the field from `h_p`, with `m = m_p`, to `h`: the
+    /// first `x_e` past the old one, in the field's direction, with `x_e - alpha' m(x_e) = h`.
+    /// A field or a magnetization that is not finite gives NaN.
+    #[inline]
+    pub(crate) fn advance(&self, h_p: F, m_p: F, h: F) -> F {
+        if !(h.is_finite() && h_p.is_finite() && m_p.is_finite()) {
+            return F::NAN;
+        }
+        let direction = if h > h_p { F::ONE } else { -F::ONE };
+        // Below 0 by the size of the move. A field that did not move, or moved by less than the
+        // format's difference holds (flush-to-zero), leaves the magnetization as it is.
+        let mut short = direction * (h_p - h);
+        if short >= F::ZERO {
+            return m_p;
+        }
+        // How far `x_e - alpha' m` is from `h` at `p`, below 0 short of it.
+        let off = |p: Point<F>| direction * (p.x - self.alpha * p.m - h);
+        let x = h_p + self.alpha * m_p;
+        let mut a = Point {
+            x,
+            m: m_p,
+            l: langevin(x),
+        };
+        for _ in 0..MAX_STEPS {
+            let step = Self::step_length(a.x, direction);
+            // No farther than surely past the target: `|m|` is at most 1.
+            let enough = self.alpha + self.alpha - short;
+            let step = if step < enough { step } else { enough };
+            let b = self.follow(a, a.x + direction * step, direction);
+            let over = off(b);
+            if over >= F::ZERO {
+                return self.crossing(a, short, b, over, direction, off);
+            }
+            (a, short) = (b, over);
+        }
+        a.m
+    }
+
+    /// The magnetization where `off` is 0 between `a`, where it is `short` (below 0), and `b`,
+    /// where it is `over`, by `CROSSING_ITERATIONS` of regula falsi with the Illinois rule.
+    #[inline(always)]
+    fn crossing(
+        &self,
+        a: Point<F>,
+        mut short: F,
+        b: Point<F>,
+        mut over: F,
+        direction: F,
+        off: impl Fn(Point<F>) -> F,
+    ) -> F {
+        // An end that is on the field is the answer. Past this test one end at least is off it,
+        // so the chord's denominator is not 0.
+        if over == F::ZERO {
+            return b.m;
+        }
+        let (mut low, mut high, mut at) = (a.x, b.x, b);
+        // The end the last iterate replaced: -1 the low one, 1 the high one.
+        let mut side = 0i8;
+        for _ in 0..CROSSING_ITERATIONS {
+            let x = high - over * (high - low) / (over - short);
+            at = self.follow(a, x, direction);
+            let value = off(at);
+            if value == F::ZERO {
+                break;
+            }
+            if value > F::ZERO {
+                (high, over) = (x, value);
+                if side == 1 {
+                    short *= F::lit(0.5);
+                }
+                side = 1;
+            } else {
+                (low, short) = (x, value);
+                if side == -1 {
+                    over *= F::lit(0.5);
+                }
+                side = -1;
+            }
+        }
+        at.m
     }
 }
 
@@ -296,13 +367,6 @@ const CHUNK: usize = 16;
 /// `saturation` is the share of the magnetization that is reversible, from 0 (the widest loop the
 /// pinning allows) to 1 (no loop), and `coercivity` is the loop's width, 0.5 being the default steel.
 ///
-/// **The soft materials are not solved right.** The slope the model integrates has a pole (see
-/// "The dimensionless form"), and a step that crosses it moves the magnetization against the
-/// field. This was measured with a coercivity under the default 0.5 (unless nearly all of the
-/// magnetization is reversible) and with a saturation of 0 at the default coercivity, on ordinary
-/// signals. The magnetization is limited to `-1..=1` after every solve, so the output stays at most
-/// at the saturation there, but it does not follow the material's loop.
-///
 /// The material keeps its remanence: when the input stops at 0 the output holds the
 /// magnetization it was left at, a constant that never decays, so the tail is unbounded (a graph
 /// blocks it with a DC blocker where it is unwanted). The nonlinearity creates harmonics that an
@@ -316,13 +380,17 @@ const CHUNK: usize = 16;
 ///
 /// Everything is allocated in [`new`](Self::new); [`process`](Self::process) allocates nothing.
 ///
-/// **Cost.** The work of a sample depends on the input: a move of the field up to 0.25 `a` is one
-/// solve of five slope evaluations (an Euler predictor and four Newton steps), and a larger move is
-/// split into equal substeps, at most 128, so a sample costs at most 128 of those solves, 640 slope
-/// evaluations. A sine that moves the field 0.1 `a` a sample takes one solve; uniform noise at the
-/// default drive takes a few (about 6 times a sine's time, measured); and a signal that jumps full
-/// scale back and forth at the highest drive takes the whole 128 (about 70 times a sine's). Budget
-/// the real-time cost for the worst case, not for a sine.
+/// **Cost.** The work of a sample grows with how far the field moves: the path is marched in
+/// steps of the effective field (see "The discretization"), each one evaluation of the Langevin
+/// function, and ends with four more to place the field it arrives at. It does not depend on the
+/// material. A field that moves a tenth of `a` a sample takes about six evaluations, and the most
+/// a sample of an input within magnitude 2 takes is under 90. Measured in `f32` at the default
+/// drive against a full-scale 440 Hz sine at 48 kHz: a 7 kHz sine costs 3 times as much, uniform
+/// noise 5 times, and a full-scale swing at every sample at the highest drive 13 times. Budget the
+/// real-time cost for the last, not for a sine.
+///
+/// A magnetically soft material (a coercivity near 0) has a thin loop close to the anhysteretic
+/// curve `m = L(h + alpha' m)`.
 ///
 /// # The model
 ///
@@ -330,15 +398,12 @@ const CHUNK: usize = 16;
 /// on where it has been (Jiles and Atherton 1986, "Theory of ferromagnetic hysteresis"). The
 /// effective field is `H_e = H + alpha M`, the field without loss is Langevin's
 /// `M_an = M_s L(H_e / a)` with `L(x) = coth x - 1 / x`, and `M` is pulled toward `M_an` by
-/// pinning of strength `k`, `c` of the pull being reversible. The slope integrated here is the
-/// effective-field form with the total magnetization in the irreversible term (in place of
-/// the irreversible part alone), which keeps the denominator away from the pole of the
-/// textbook irreversible slope; the trapezoidal discretization follows Holters and Zoelzer
-/// (2016, "Circuit simulation with inductors and transformers based on the Jiles-Atherton
-/// model of magnetization"), not their exact slope:
+/// pinning of strength `k`, `c` of the pull being reversible. The form solved here has the total
+/// magnetization in the irreversible term (in place of the irreversible part alone), and its
+/// slope is taken against the effective field:
 ///
 /// ```text
-/// dM/dH_e = (1 - c) max(0, delta (M_an - M)) / k + c dM_an/dH_e,    dM/dH = (dM/dH_e) / (1 - alpha dM/dH_e)
+/// dM/dH_e = (1 - c) max(0, delta (M_an - M)) / k + c dM_an/dH_e,    H = H_e - alpha M
 /// ```
 ///
 /// with `delta = sign(dH)`. The `max(0, ..)` is the model's `delta_M`: magnetization never
@@ -350,7 +415,7 @@ const CHUNK: usize = 16;
 /// `x_e = h + alpha' m`, `m_an = L(x_e)`,
 ///
 /// ```text
-/// chi = (1 - c) max(0, delta (L(x_e) - m)) / kappa + c L'(x_e),     dm/dh = chi / (1 - alpha' chi)
+/// dm/dx_e = chi = (1 - c) max(0, delta (L(x_e) - m)) / kappa + c L'(x_e),     h = x_e - alpha' m
 /// ```
 ///
 /// so the model is three numbers, `alpha'`, `kappa` and `c`; `M_s` is the unit of the output
@@ -366,34 +431,49 @@ const CHUNK: usize = 16;
 /// pinning allows and 1 a memoryless saturating curve. The coercivity position `w` in
 /// `0..=1` sets `kappa = kappa_ref 16^(2 w - 1)`: `w = 0.5` is the set's `k = 400 A/m`, and
 /// each half of the scale is a factor of 16. `alpha'` stays the set's (2.327): `alpha' / 3 < 1`,
-/// so the material has no spontaneous magnetization. The denominator `1 - alpha' chi` of the slope
-/// reaches 0 where the pull `delta (L(x_e) - m)` passes `kappa (1 / alpha' - c L'(x_e)) / (1 - c)`,
-/// a pole the solve does not treat.
+/// so the material has no spontaneous magnetization. `|m| <= 1` on every path from rest:
+/// `m = c L(x_e) + w`, where `w` only ever moves toward `(1 - c) L(x_e)`.
+///
+/// Against the field `h` itself the slope is `chi / (1 - alpha' chi)`, which has a pole where
+/// `alpha' chi` reaches 1. There `h` turns back as `x_e` goes on, and the material, which cannot
+/// follow it backward, jumps at a constant field. `chi` itself has no pole, so the model is solved
+/// along `x_e`, and the jump is where it comes out.
 ///
 /// # The discretization
 ///
 /// The model is rate independent: the loop depends on the path of `h`, not on how fast it is
-/// walked. One step takes `h` from `h_p` to `h` and `m` from `m_p` to the root of
+/// walked. A move of the field from `h_p` to `h` takes `x_e` from `h_p + alpha' m_p` the way the
+/// field goes, to the first `x_e` with `x_e - alpha' m(x_e) = h`. A field that has not moved
+/// leaves `m` as it was.
+///
+/// Across a step of `x_e` the curve `L` is taken as linear, and the equation is then solved
+/// exactly. With `p = delta (L - m)` the pull, `dL` the rise of `L` toward `delta` and
+/// `z = (1 - c) |dx_e| / kappa`, a pulled step (`p >= 0`) ends at
 ///
 /// ```text
-/// f(m) = m - m_p - (dh / 2) (S(h_p, m_p) + S(h, m)) = 0,        S = dm/dh at delta = sign(dh)
+/// p = p_0 e^-z + (1 - c) dL (1 - e^-z) / z,        m = L - delta p
 /// ```
 ///
-/// (the trapezoidal rule), solved by `HYSTERESIS_CAP` Newton steps from the better of the
-/// explicit Euler step `m_p + dh S(h_p, m_p)` and `m_p`. No closed form exists for the root,
-/// so the seed is the predictor, whose distance from the root is `e_0 <= (dh^2 / 2) |m''|`.
-/// A step covers at most `STEP` in `h`: a larger move is split into equal substeps (at most
-/// `MAX_SUBSTEPS`, the most a sample of magnitude 2 at the highest drive makes), so the
-/// Newton recurrence `e' <= (K / 2) e^2`, `K = sup|f''| / inf|f'|`, starts from a seed within
-/// `STEP^2 / 2 * |m''|` for every input in range. `f' = 1 - (dh / 2) S_m >= 1` where the pull
-/// is active, and `S_m` is small where it is not. `f''` is not bounded in closed form to a
-/// useful figure (the slope's denominator and the pull's corner both enter it), so the cap is
-/// the measured one: see `HYSTERESIS_CAP`.
+/// and where `m` is ahead of the curve it moves by `c dL` until the curve catches it. So at any
+/// step length `m` moves the way the field moves or not at all, from short of the anhysteretic
+/// root `m* = L(h + alpha' m*)` it does not pass it, and at `c = 1` it is `L(x_e)`.
 ///
-/// The Langevin function and its derivatives below `SERIES_BELOW` are evaluated from the
-/// series `x / 3 - x^3 / 45 + 2 x^5 / 945 - ..` (eight terms, truncation under `1e-19` at the
-/// threshold): the closed forms lose `eps / x`, `eps / x^2` and `eps / x^3` there to
-/// cancellation between terms of size `1 / x^n`.
+/// A step is `max(BASE_STEP, STEP_RATIO |x_e|)` long: short where `L` curves and longer as it
+/// flattens, and it does not pass the knee of `L` from far away. Past `REACH`, which no input
+/// within magnitude 2 reaches at any drive, one step covers the rest of the way, so a sample
+/// takes at most `MAX_STEPS` steps for a field of any size. The step that passes `h` is cut back
+/// to it by `CROSSING_ITERATIONS` of regula falsi with the Illinois rule.
+///
+/// The error depends on the length of the steps. Against a fine-step reference along `x_e` it was
+/// at most `6e-4` of the saturation (-65 dB), measured on 440 Hz and 7 kHz sines at 48 kHz,
+/// uniform noise, a square and a swing of 2 at every sample, at +12 and +18 dB, over materials
+/// from no reversible part to 0.6 and coercivities from 0 to 1; on the default material's loop
+/// of a slow sine it was under `1e-4`.
+///
+/// The Langevin function below `SERIES_BELOW` is evaluated from the series
+/// `x / 3 - x^3 / 45 + 2 x^5 / 945 - ..` (eight terms, truncation under `1e-19` at the
+/// threshold): the closed form loses `eps / x` there to cancellation between terms of size
+/// `1 / x`.
 ///
 /// # Examples
 ///
@@ -515,13 +595,11 @@ impl<F: Float> Hysteresis<F> {
     }
 
     /// Runs channel `c` of the block's input through the material into channel `c` of its output.
-    /// Allocates nothing, and takes at most 128 solves a sample (see the type's cost note).
+    /// Allocates nothing; the work of a sample is bounded (see the type's cost note).
     ///
     /// The gain is recomputed every 16 frames, counted from [`new`](Self::new) over everything
     /// processed and [`advance`](Self::advance)d, so the output is the same however the signal is
-    /// split into blocks. An input past magnitude 2 at the
-    /// highest drive moves the field more than 128 narrow substeps cover, so its substeps are wider
-    /// and the solve less accurate there.
+    /// split into blocks.
     ///
     /// # Errors
     ///
