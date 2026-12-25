@@ -398,3 +398,45 @@ fn a_swept_all_pass_at_its_worst_stays_within_its_bounds_and_its_tail() {
         }
     }
 }
+
+#[test]
+fn the_tail_counts_what_an_earlier_higher_coefficient_left_in_the_loop() {
+    let floor = TAIL_FLOOR.to_amplitude().get();
+    for form in [AllPassForm::Lattice, AllPassForm::Freeverb] {
+        for (high, low) in [(0.99, 0.5), (-0.99, 0.0), (0.9, 0.5)] {
+            let mut filter = AllPassFilter::<f64>::new(form, non_zero(100), coefficient(high));
+            // An input whose echoes add: every trip in step, or in turn for a negative one.
+            let at = |n: usize| {
+                if high < 0.0 && (n / 100) % 2 == 1 {
+                    -1.0
+                } else {
+                    1.0
+                }
+            };
+            for n in 0..100_000 {
+                filter.tick(at(n));
+            }
+            filter.retarget(coefficient(low));
+            let tail = filter.tail(TAIL_FLOOR).samples().unwrap().get();
+            let mut last = 0;
+            for n in 0..4 * tail + 1_000 {
+                if filter.tick(0.0).abs() > floor {
+                    last = n + 1;
+                }
+            }
+            assert!(
+                last <= tail,
+                "{form:?} {high} to {low}: {last} against {tail}"
+            );
+            filter.process(&mut vec![0.0; 1_000_000]);
+            let fresh = AllPassFilter::<f64>::new(form, non_zero(100), coefficient(low));
+            assert_eq!(filter.tail(TAIL_FLOOR), fresh.tail(TAIL_FLOOR));
+            let mut again = filter.clone();
+            again.process(&mut [1.0; 8]);
+            assert_eq!(again.tail(TAIL_FLOOR), fresh.tail(TAIL_FLOOR));
+            filter.retarget(coefficient(low));
+            filter.tick(1.0);
+            assert_eq!(filter.tail(TAIL_FLOOR), fresh.tail(TAIL_FLOOR));
+        }
+    }
+}

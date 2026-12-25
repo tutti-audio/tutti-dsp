@@ -78,7 +78,8 @@ impl<F: Real> AllPassFilter<F> {
 
     /// Takes the coefficient `gain`. The line and its contents are kept.
     pub fn retarget(&mut self, gain: AllPassCoefficient) {
-        self.core.gain = F::from_design(gain.get());
+        let ringing = !self.is_at_rest();
+        self.core.retarget(gain.get(), ringing);
     }
 
     /// Silences the all-pass: the line. The coefficient is kept.
@@ -200,6 +201,9 @@ impl<F: Real> AllPassFilter<F> {
     /// Runs `block` through the all-pass in place, and resets it if a NaN or an infinity reached
     /// its loop: the block that wrote it is passed on, and the next one starts from silence.
     pub fn process(&mut self, block: &mut [F]) {
+        if self.is_at_rest() {
+            self.core.forget();
+        }
         for x in &mut *block {
             *x = self.tick(*x);
         }
@@ -221,12 +225,28 @@ impl<F: Real> AllPassFilter<F> {
     /// the Freeverb form's are `a^(k - 1)`, which sum to `a^n / (1 - a)`. The figure is `(1 + n)(D + 2)`
     /// for the least `n` where that is at the floor, and since the echo `k` is at frame `k D` the frames
     /// past `(1 + n) D` hold only echoes past the `n`th.
+    ///
+    /// What the loop holds was fed round at the coefficients it has had. After a coefficient of a
+    /// greater magnitude `b`, until the loop is [at rest](Self::is_at_rest) or reset, the figure is
+    /// at least that of `n` trips with `b^n / (1 - b)` at the floor: the loop holds at most
+    /// `1 / (1 - b)` of the input's peak, no trip after the input keeps more than `b` of it, and the
+    /// output of either form is then no more than what it reads.
     #[must_use]
     pub fn tail(&self, floor: Db) -> Tail {
         let (trip, gain) = (self.delay().get() as f64, self.core.gain.into());
-        Tail::Finite(match self.form {
+        let own = match self.form {
             AllPassForm::Lattice => echo_train_scaled(trip, 2, gain, 1.0 + f64::abs(gain), floor),
             AllPassForm::Freeverb => echo_train_to_input(trip, 2, 1, gain, floor),
+        };
+        let earlier = if self.is_at_rest() {
+            0.0
+        } else {
+            self.core.earlier()
+        };
+        Tail::Finite(if earlier > f64::abs(gain) {
+            own.max(echo_train_to_input(trip, 2, 1, earlier, floor))
+        } else {
+            own
         })
     }
 }

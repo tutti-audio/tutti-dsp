@@ -1844,3 +1844,77 @@ fn advance_matches_rendering_silence_with_the_ramps_in_flight() {
         assert!(run(&mut skip, &x, 61) == run(&mut ran, &x, 61), "{skipped}");
     }
 }
+
+/// Runs `input` through a mono delay.
+fn through(delay: &mut Delay<f64>, input: &[f64]) -> Vec<f64> {
+    let mut output = vec![0.0; input.len()];
+    let zeros = vec![0.0; input.len()];
+    let mut block = Block::new(Planes::mono(input), PlanesMut::mono(&mut output)).unwrap();
+    delay.process(silent(&zeros), &mut block).unwrap();
+    output
+}
+
+/// A loop filled at a high feedback holds more than the input's peak; lowering the feedback does not
+/// take that out, so the tail after the ramp has ended still counts from it.
+#[test]
+fn the_tail_counts_what_an_earlier_higher_feedback_left_in_the_lines() {
+    for (mode, high, low) in [
+        (InterpolationMode::Linear, 0.9, 0.5),
+        (InterpolationMode::Linear, 0.99, 0.8),
+        (InterpolationMode::CubicHermite, 0.7, 0.4),
+    ] {
+        let rate = binary_rate();
+        let mut delay = Delay::<f64>::new(&mono(mode), rate, Samples::new(16));
+        delay.retarget(&controls(100.0 / 1024.0, high, 0.0), None);
+        delay.jump_to_target();
+        through(&mut delay, &vec![1.0; 100_000]);
+        delay.retarget(&controls(100.0 / 1024.0, low, 0.0), None);
+        // The ramp ends, the input still on.
+        through(&mut delay, &[1.0; 17]);
+        let tail = delay.tail(TAIL_FLOOR).samples().unwrap().get();
+        let out = through(&mut delay, &vec![0.0; 4 * tail]);
+        let floor = TAIL_FLOOR.to_amplitude().get();
+        let last = out
+            .iter()
+            .rposition(|y| y.abs() > floor)
+            .map_or(0, |i| i + 1);
+        assert!(
+            last <= tail,
+            "{mode:?} {high} to {low}: {last} against {tail}"
+        );
+        through(&mut delay, &vec![0.0; 1_000_000]);
+        let mut fresh = Delay::<f64>::new(&mono(mode), rate, Samples::new(16));
+        fresh.retarget(&controls(100.0 / 1024.0, low, 0.0), None);
+        fresh.jump_to_target();
+        assert_eq!(delay.tail(TAIL_FLOOR), fresh.tail(TAIL_FLOOR), "{mode:?}");
+        through(&mut delay, &[1.0; 8]);
+        assert_eq!(delay.tail(TAIL_FLOOR), fresh.tail(TAIL_FLOOR), "{mode:?}");
+    }
+}
+
+/// A time ramp that ran while the loop rang: what it left is counted as of a moving read, which a
+/// cubic one bounds through the sum of its weights, until the lines are silent.
+#[test]
+fn the_tail_after_a_time_ramp_is_still_that_of_a_moving_read() {
+    let still = controls(100.0 / 1024.0, 0.7, 0.0);
+    let make = || {
+        let mut delay = Delay::<f64>::new(
+            &mono(InterpolationMode::CubicHermite),
+            binary_rate(),
+            Samples::new(16),
+        );
+        delay.retarget(&still, None);
+        delay.jump_to_target();
+        delay
+    };
+    let rest = make().tail(TAIL_FLOOR);
+    let mut delay = make();
+    through(&mut delay, &vec![1.0; 1_000]);
+    delay.retarget(&controls(50.0 / 1024.0, 0.7, 0.0), None);
+    through(&mut delay, &vec![1.0; 1_000]);
+    delay.retarget(&still, None);
+    through(&mut delay, &vec![1.0; 1_000]);
+    assert!(delay.tail(TAIL_FLOOR).samples() > rest.samples());
+    through(&mut delay, &vec![0.0; 1_000_000]);
+    assert_eq!(delay.tail(TAIL_FLOOR), rest);
+}

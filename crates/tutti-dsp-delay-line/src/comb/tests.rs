@@ -342,3 +342,43 @@ fn advance_matches_rendering_silence_with_the_coefficient_ramping() {
         );
     }
 }
+
+/// The same for the comb: its loop keeps what the higher coefficient built up.
+#[test]
+fn the_tail_counts_what_an_earlier_higher_coefficient_left_in_the_loops() {
+    let mut comb = Comb::<f64>::new(
+        ChannelCount::MONO,
+        CombForm::Feedback,
+        NonZeroUsize::new(100).unwrap(),
+        Bipolar::new(0.9).unwrap(),
+        Samples::new(16),
+    );
+    let through = |comb: &mut Comb<f64>, input: &[f64]| {
+        let mut output = vec![0.0; input.len()];
+        let mut block = Block::new(Planes::mono(input), PlanesMut::mono(&mut output)).unwrap();
+        comb.process(&mut block).unwrap();
+        output
+    };
+    through(&mut comb, &vec![1.0; 100_000]);
+    comb.retarget(Bipolar::new(0.5).unwrap());
+    through(&mut comb, &[1.0; 17]);
+    let tail = comb.tail(TAIL_FLOOR).samples().unwrap().get();
+    let out = through(&mut comb, &vec![0.0; 4 * tail]);
+    let floor = TAIL_FLOOR.to_amplitude().get();
+    let last = out
+        .iter()
+        .rposition(|y| y.abs() > floor)
+        .map_or(0, |i| i + 1);
+    assert!(last <= tail, "{last} against {tail}");
+    through(&mut comb, &vec![0.0; 1_000_000]);
+    let fresh = Comb::<f64>::new(
+        ChannelCount::MONO,
+        CombForm::Feedback,
+        NonZeroUsize::new(100).unwrap(),
+        Bipolar::new(0.5).unwrap(),
+        Samples::new(16),
+    );
+    assert_eq!(comb.tail(TAIL_FLOOR), fresh.tail(TAIL_FLOOR));
+    through(&mut comb, &[1.0; 8]);
+    assert_eq!(comb.tail(TAIL_FLOOR), fresh.tail(TAIL_FLOOR));
+}

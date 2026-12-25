@@ -58,6 +58,15 @@ pub struct ModulatedDelaySignals<'a, F> {
     pub feedback: Modulation<'a, F>,
 }
 
+/// What the frames run since the lines were last silent did: what the lines carry comes of it.
+#[derive(Clone, Copy, Debug, Default)]
+struct Fed {
+    /// The greatest feedback one ran.
+    gain: f64,
+    /// Whether the delay of one moved, or could have.
+    moved: bool,
+}
+
 /// A delay line per channel, each read at `delay(t) = centre + depth * sin(2 pi (rate t + offset))`
 /// with the recirculation of a feedback comb: the structure behind flanging, chorus and vibrato
 /// (after Julius O. Smith, *Physical Audio Signal Processing*, on time-varying delay). Which of the three it is, is the [`Sweep`] it is told.
@@ -166,8 +175,7 @@ pub struct ModulatedDelay<F> {
     rate: Hz,
     /// Whether the last call that ran a frame had an offset that was not zero.
     driving: bool,
-    /// The greatest feedback a frame with offsets has run since the lines were last silent.
-    driven_gain: Option<f64>,
+    fed: Fed,
     /// The delay the LFO sweeps around.
     centre: Ramp<Position>,
     /// How far the delay moves either side of the centre, in frames.
@@ -209,7 +217,7 @@ impl<F: Float> ModulatedDelay<F> {
             lines: (0..width.count()).map(|_| line.clone()).collect(),
             rate,
             driving: false,
-            driven_gain: None,
+            fed: Fed::default(),
             centre: Ramp::new(Position::new(ReadPosition::ZERO)),
             depth: Ramp::new(0.0),
             feedback: Ramp::new(F::ZERO).with_steps(layout.steps()),
@@ -300,7 +308,7 @@ impl<F: Float> ModulatedDelay<F> {
             line.reset();
         }
         self.driving = false;
-        self.driven_gain = None;
+        self.fed = Fed::default();
     }
 
     /// Sets the LFOs to `cycles` cycles since the start, channel `c` its spread of `c` times the
@@ -428,12 +436,14 @@ impl<F: Float> ModulatedDelay<F> {
     /// 1800 times the line for a linear read, and about 8000 times the line and the window for a
     /// cubic one.
     ///
-    /// Once a call's offsets are all zero the figure is for the sweep again, counted from the first
-    /// frame of zero offsets and no input. What the lines carry was fed round at up to the greatest
-    /// feedback the offsets reached, so until the lines are silent ([`reset`](Self::reset),
-    /// [`advance`](Self::advance) or at rest) the trips are counted at that feedback if it is the
-    /// larger, and as for a delay that moves. The echoes still to come make `n` trips or more, each
-    /// no longer than the sweep's longest delay, so the bound of the moving read holds at that `g`.
+    /// **What the lines already carry** was fed round by the frames that ran. Until they are silent
+    /// ([`reset`](Self::reset), [`advance`](Self::advance) or [at rest](Self::is_at_rest)), the
+    /// trips are counted at the greatest feedback a frame has run, offsets included, if it is the
+    /// larger, so a lower feedback shortens the figure only then; and once a sweep has moved, as for
+    /// a delay that moves. So once a call's offsets are all zero the figure is for the sweep again,
+    /// counted from the first frame of zero offsets and no input: the echoes still to come make `n`
+    /// trips or more, each no longer than the sweep's longest delay, so the bound of the moving read
+    /// holds at that feedback.
     #[must_use]
     pub fn tail(&self, floor: Db) -> Tail {
         if self.driving {
@@ -492,10 +502,15 @@ impl<F: Float> ModulatedDelay<F> {
         let depth = larger(self.depth.now(), depth_to);
         let reach = (centre + depth).min(self.capacity.span().get());
         let gain = larger(self.feedback.now().into(), feedback_to);
-        let gain = self.driven_gain.map_or(gain, |driven| larger(gain, driven));
-        // What a driven call fed into the lines was not fed by a delay at rest.
-        let driven = self.driven_gain.is_some();
-        let moving = driven || depth > 0.0 || self.centre.now().get() != centre_to;
+        // Silent lines carry nothing of what fed them.
+        let fed = if self.is_at_rest() {
+            Fed::default()
+        } else {
+            self.fed
+        };
+        let gain = larger(gain, fed.gain);
+        // What a moving delay fed into the lines was not fed by a delay at rest.
+        let moving = fed.moved || depth > 0.0 || self.centre.now().get() != centre_to;
         echo_train_to_input_limited(reach, SPREAD, self.mode.taps(), gain, moving, floor)
     }
 
@@ -667,7 +682,7 @@ impl<F: Float> ModulatedDelay<F> {
         let depth = self.depth.block(frames);
         let feedback = self.feedback.block(frames);
         let sample_rate = self.sample_rate;
-        let mut greatest = self.driven_gain.unwrap_or(0.0);
+        let mut greatest = self.fed.gain;
         let mut chunk = [FrameControls {
             centre: ReadPosition::ZERO,
             depth: 0.0,
@@ -713,7 +728,7 @@ impl<F: Float> ModulatedDelay<F> {
         if let Some(last) = n.checked_sub(1) {
             self.last_depth = chunk[last % CHUNK].depth;
         }
-        self.driven_gain = Some(greatest);
+        self.fed.gain = greatest;
     }
 
     /// Runs a block of the effect's width and of `frames` frames, at least one: `driven` for a call
@@ -728,15 +743,23 @@ impl<F: Float> ModulatedDelay<F> {
             return;
         }
         // Lines at rest carry nothing of an earlier call.
-        if self.driven_gain.is_some() && self.is_at_rest() {
-            self.driven_gain = None;
+        if self.is_at_rest() {
+            self.fed = Fed::default();
         }
+        let feedback: f64 = self.feedback.now().into();
+        let (centre, depth) = (self.centre.now().get(), self.depth.now());
         let (input, mut output) = block.split();
         self.driving = driven.is_some();
         match driven {
             Some(driven) => driven(self, &input, &mut output),
             None => self.run_controls(frames, &input, &mut output),
         }
+        // The ramps are straight lines, so no frame's control is past both ends.
+        self.fed.gain = self.fed.gain.max(feedback).max(self.feedback.now().into());
+        self.fed.moved |= self.driving
+            || depth > 0.0
+            || self.depth.now() > 0.0
+            || centre != self.centre.now().get();
         for line in &mut self.lines {
             if !line.is_finite() {
                 line.reset();

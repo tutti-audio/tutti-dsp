@@ -1050,3 +1050,48 @@ fn the_tail_follows_the_controls_and_the_ceiling_is_over_them() {
     moved.jump_to_target();
     assert!(frames(moved.tail(TAIL_FLOOR)) < frames(asked));
 }
+
+/// A chain that resonated at a high feedback holds many times the input's peak; the ramp to none
+/// leaves it in the stages, so the tail after it still counts from it.
+#[test]
+fn the_tail_counts_what_an_earlier_higher_feedback_left_in_the_chain() {
+    let floor = TAIL_FLOOR.to_amplitude().get();
+    for (break_frequency, stages) in [(200.0, 4), (1_000.0, 2)] {
+        let mut phaser = frozen(stages, break_frequency, 0.99);
+        // Four stages give DC back as it is, two turn it over at the break frequency's side: a
+        // constant for the first, and for two a sine at the break frequency, half a turn there.
+        let input: Vec<f64> = (0..200_000)
+            .map(|n| {
+                if stages == 4 {
+                    1.0
+                } else {
+                    (std::f64::consts::TAU * break_frequency * n as f64 / RATE.get()).sin()
+                }
+            })
+            .collect();
+        run(&mut phaser, &input, 512);
+        let high = phaser.tail(TAIL_FLOOR).samples().unwrap().get();
+        phaser.retarget(&controls(0.0, 0.0, 0.0));
+        run(&mut phaser, &input[..241], 512);
+        let tail = phaser.tail(TAIL_FLOOR).samples().unwrap().get();
+        // The bound is over the feedback of every frame since the input, so the figure stays.
+        assert_eq!(tail, high, "{stages} stages");
+        let out = run(&mut phaser, &vec![0.0; 4 * tail + 2_000], 512);
+        let last = out
+            .iter()
+            .rposition(|y| y.abs() > floor)
+            .map_or(0, |i| i + 1);
+        assert!(last <= tail, "{stages} stages: {last} against {tail}");
+        // A chain's states reach 0 with denormals flushed, as a render runs them.
+        // Input, then one block of silence at whose end the chain is at rest; then input again.
+        run(&mut phaser, &[1.0; 8], 8);
+        flush_denormals::with_no_denormals(|| {
+            run(&mut phaser, &vec![0.0; 1_000_000], 1_000_000);
+        });
+        assert!(phaser.is_at_rest(), "{stages} stages");
+        let fresh = frozen(stages, break_frequency, 0.0);
+        assert_eq!(phaser.tail(TAIL_FLOOR), fresh.tail(TAIL_FLOOR));
+        run(&mut phaser, &[1.0; 8], 8);
+        assert_eq!(phaser.tail(TAIL_FLOOR), fresh.tail(TAIL_FLOOR));
+    }
+}

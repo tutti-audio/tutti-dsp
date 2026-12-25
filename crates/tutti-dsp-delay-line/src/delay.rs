@@ -31,6 +31,15 @@ pub struct DelaySignals<'a, F> {
     pub feedback: Modulation<'a, F>,
 }
 
+/// What the frames run since the lines were last silent did: what the lines carry comes of it.
+#[derive(Clone, Copy, Debug, Default)]
+struct Fed {
+    /// The greatest gain per pass one ran.
+    gain: f64,
+    /// Whether the delay of one moved, or could have.
+    moved: bool,
+}
+
 /// A feedback delay of any width: a [`FeedbackLine`] per channel, the loop that recirculates each
 /// line's tap into itself and, through a [`FeedbackRouting`], into the others, and the ramps that
 /// carry the times and the feedbacks from one control to the next (Julius O. Smith, *Physical Audio
@@ -124,8 +133,7 @@ pub struct Delay<F> {
     steps: Samples,
     /// Whether the last call that ran a frame had a signal that was not zero.
     driving: bool,
-    /// The greatest gain per pass a driven frame has run since the lines were last silent.
-    driven_gain: Option<f64>,
+    fed: Fed,
 }
 
 impl<F: Float> Delay<F> {
@@ -159,7 +167,7 @@ impl<F: Float> Delay<F> {
             cross: Ramp::new(F::ZERO),
             steps,
             driving: false,
-            driven_gain: None,
+            fed: Fed::default(),
         }
     }
 
@@ -183,14 +191,14 @@ impl<F: Float> Delay<F> {
     }
 
     /// Silences every line. The ramps keep their targets, and [`tail`](Self::tail) no longer counts
-    /// what earlier signals fed the lines.
+    /// what earlier feedbacks and signals fed the lines.
     pub fn reset(&mut self) {
         for line in &mut self.lines {
             line.reset();
         }
         self.taps.fill(F::ZERO);
         self.driving = false;
-        self.driven_gain = None;
+        self.fed = Fed::default();
     }
 
     /// Moves the ramps of the times, the feedback and the cross-feedback on by `frames` frames, as
@@ -362,6 +370,11 @@ impl<F: Float> Delay<F> {
     /// larger of the gain over the ramps where they are and where they go: a ramp in flight has each
     /// of its two feedbacks between its own ends.
     ///
+    /// **What the lines already carry** was fed round by the frames that ran. Until they are silent
+    /// ([`reset`](Self::reset) or [at rest](Self::is_at_rest)), the passes are counted at the
+    /// greatest `g` a frame has run if it is the larger, so a lower feedback shortens the figure
+    /// only then, and a time ramp or a signal that has run leaves the delay counted as moving.
+    ///
     /// **A read with negative weights** (cubic, or Lagrange of order 2 or more) may answer more
     /// than the frames it reads, so past a `g` of `3 / (4 w - 1)`, `w` its weights' sum (0.75 for a
     /// cubic read), the figure is [`echo_train_to_input_limited`]'s: a pass keeps at most `(3 + g) /
@@ -378,9 +391,7 @@ impl<F: Float> Delay<F> {
     /// feedbacks into the stable range whatever the signals say, and a pass keeps at most `p = min(w
     /// g, (3 + g) / 4)` of the peak it reads, so the echoes of more than `n` passes add to at most
     /// `w p^n / (1 - p)` of the input's peak: the level is covered as well as the length. Once the
-    /// signals are zero again, what the lines carry was fed round at up to the greatest `g` the
-    /// signals reached, and until the lines are silent ([`reset`](Self::reset) or at rest) the passes
-    /// are counted at that `g` if it is the larger.
+    /// signals are zero again, the `g` they reached counts as what any frame ran does.
     #[must_use]
     pub fn tail(&self, floor: Db) -> Tail {
         if self.driving {
@@ -482,11 +493,15 @@ impl<F: Float> Delay<F> {
             whole.get()
         };
         let gain = Feedback::clamped(feedback.get() + cross.get()).get();
-        let gain = self
-            .driven_gain
-            .map_or(gain, |driven| f64::max(gain, driven));
+        // Silent lines carry nothing of what fed them.
+        let fed = if self.is_at_rest() {
+            Fed::default()
+        } else {
+            self.fed
+        };
+        let gain = f64::max(gain, fed.gain);
         let moving = sync == DelaySync::Synced
-            || self.driven_gain.is_some()
+            || fed.moved
             || (0..self.lines.len()).any(|c| self.time[c].now().get() != time_to(c));
         let trip = (frames + self.interpolation.spread()) as f64;
         let taps = self.interpolation.taps();
@@ -530,6 +545,11 @@ impl<F: Float> Delay<F> {
 
         let coupled = !self.routing.is_none()
             && (self.cross.now() != F::ZERO || self.cross.target() != F::ZERO);
+        // Lines at rest carry nothing of an earlier call.
+        if self.is_at_rest() {
+            self.fed = Fed::default();
+        }
+        let from: (f64, f64) = (self.feedback.now().into(), self.cross.now().into());
         let times: [RampBlock<Position>; MAX_CHANNELS] =
             core::array::from_fn(|c| self.time[c].block(frames));
         let feedback = self.feedback.block(frames);
@@ -552,11 +572,14 @@ impl<F: Float> Delay<F> {
         // depend on it, so where the stream is cut changes nothing.
         let at_zero = signals.feedback.is_zero(frames) && (!free || signals.time.is_zero(frames));
         if n > 0 {
-            // Lines at rest carry nothing of an earlier call.
-            if self.driven_gain.is_some() && self.is_at_rest() {
-                self.driven_gain = None;
-            }
             self.driving = !at_zero;
+            // The ramps are straight lines, so no frame's feedback is past both ends.
+            let (fb, cf) = bounded(
+                from.0.max(self.feedback.now().into()),
+                from.1.max(self.cross.now().into()),
+            );
+            self.fed.gain = self.fed.gain.max(fb.into() + cf.into());
+            self.fed.moved |= !at_zero || !free || times[..w].iter().any(|t| t.blended().get() > 0);
         }
         if at_zero && !moving {
             // Nothing moves and nothing is driven: every control is a constant of the loop.
@@ -580,7 +603,7 @@ impl<F: Float> Delay<F> {
             // The design of a frame is a pure function of the ramped values and the frame's offset,
             // so the last one is kept and a frame that repeats it costs a compare and no law.
             let mut last_gain: Option<([u64; 3], (F, F))> = None;
-            let mut greatest = self.driven_gain.unwrap_or(0.0);
+            let mut greatest = self.fed.gain;
             let gain = |i: usize| -> (F, F) {
                 let (ramped, cross) = (feedback.value_at(i).into(), cross.value_at(i).into());
                 let offset = signals.feedback.offset(i);
@@ -621,7 +644,7 @@ impl<F: Float> Delay<F> {
             };
             self.run(&xs[..w], &mut ys[..w], coupled, gain, delay_at);
             if n > 0 {
-                self.driven_gain = Some(greatest);
+                self.fed.gain = greatest;
             }
         }
         for line in &mut self.lines {

@@ -117,7 +117,8 @@ impl<F: Real> CombFilter<F> {
     /// Takes the coefficient `gain`, clamped to the range of the comb's form
     /// ([`CombForm::clamp`]). The line and its contents are kept.
     pub fn retarget(&mut self, gain: Bipolar) {
-        self.core.gain = F::from_design(self.form.clamp(gain).get());
+        let ringing = !self.is_at_rest();
+        self.core.retarget(self.form.clamp(gain).get(), ringing);
     }
 
     /// Takes the one-pole `damping` of the loop of a feedback comb ([`OnePole::INSTANT`] is
@@ -292,6 +293,9 @@ impl<F: Real> CombFilter<F> {
     /// Runs `block` through the comb in place, and resets it if a NaN or an infinity reached its
     /// loop: the block that wrote it is passed on, and the next one starts from silence.
     pub fn process(&mut self, block: &mut [F]) {
+        if self.is_at_rest() {
+            self.core.forget();
+        }
         for x in &mut *block {
             *x = self.tick(*x);
         }
@@ -303,6 +307,11 @@ impl<F: Real> CombFilter<F> {
     /// Returns how long the comb rings after its input stops, until it is `floor` down the peak of
     /// its input, whatever the input (`tutti-dsp-lti`'s `TAIL_FLOOR`, -60 dB, is the
     /// usual figure). The result may be longer than the true ring-out but never shorter.
+    ///
+    /// What the loop holds was fed round at the coefficients it has had, so a feedback comb's figure
+    /// is at the greatest of them since it was last [at rest](Self::is_at_rest) or reset: a lower one
+    /// shortens it once the loop has fallen silent. Input fed to a
+    /// [frozen](Self::set_frozen) comb is added to a loop that loses nothing, and is not counted.
     ///
     /// A feedforward comb rings for its delay, at any floor: its response ends there. A feedback comb rings for its first echo and the
     /// trips to the floor at the coefficient it is aimed at. An input of one sign adds every echo (a
@@ -321,7 +330,16 @@ impl<F: Real> CombFilter<F> {
         match self.form {
             CombForm::Feedforward => Tail::Finite(Samples::new(self.delay().get())),
             CombForm::Feedback if self.frozen => Tail::Unbounded,
-            CombForm::Feedback => self.tail_at_gain(self.core.gain.into(), floor),
+            CombForm::Feedback => {
+                let gain = f64::abs(self.core.gain.into());
+                // At rest, nothing is left of a higher coefficient.
+                let earlier = if self.is_at_rest() {
+                    0.0
+                } else {
+                    self.core.earlier()
+                };
+                self.tail_at_gain(gain.max(earlier), floor)
+            }
         }
     }
 

@@ -712,3 +712,36 @@ fn a_swept_comb_at_its_worst_stays_within_its_bound_and_its_tail() {
         assert!(most > 0.999 * bound, "damping {damping}: {most}");
     }
 }
+
+/// The coefficient of a unit filter is taken at once, and what the loop built up at the one before
+/// is still in it.
+#[test]
+fn the_tail_counts_what_an_earlier_higher_coefficient_left_in_the_loop() {
+    let floor = TAIL_FLOOR.to_amplitude().get();
+    for (high, low) in [(0.9, 0.5), (0.99, 0.8)] {
+        let mut comb = CombFilter::<f64>::new(CombForm::Feedback, non_zero(100), bipolar(high));
+        for _ in 0..100_000 {
+            comb.tick(1.0);
+        }
+        comb.retarget(bipolar(low));
+        let tail = comb.tail(TAIL_FLOOR).samples().unwrap().get();
+        let mut last = 0;
+        for n in 0..4 * tail {
+            if comb.tick(0.0).abs() > floor {
+                last = n + 1;
+            }
+        }
+        assert!(last <= tail, "{high} to {low}: {last} against {tail}");
+        comb.process(&mut vec![0.0; 1_000_000]);
+        let fresh = CombFilter::<f64>::new(CombForm::Feedback, non_zero(100), bipolar(low));
+        assert_eq!(comb.tail(TAIL_FLOOR), fresh.tail(TAIL_FLOOR));
+        // Input again after the silence, block by block.
+        let mut again = comb.clone();
+        again.process(&mut [1.0; 8]);
+        assert_eq!(again.tail(TAIL_FLOOR), fresh.tail(TAIL_FLOOR));
+        // And frame by frame after a coefficient taken at rest.
+        comb.retarget(bipolar(low));
+        comb.tick(1.0);
+        assert_eq!(comb.tail(TAIL_FLOOR), fresh.tail(TAIL_FLOOR));
+    }
+}

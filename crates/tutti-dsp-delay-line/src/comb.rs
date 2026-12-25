@@ -63,6 +63,8 @@ pub struct Comb<F> {
     form: CombForm,
     delay: NonZeroUsize,
     gain: Ramp<F>,
+    /// The greatest coefficient a frame has run since the loops were last found silent.
+    fed: f64,
     filters: Box<[CombFilter<F>]>,
 }
 
@@ -83,6 +85,7 @@ impl<F: Float> Comb<F> {
             form,
             delay: filter.delay(),
             gain: Ramp::new(F::from_unit(form.clamp(gain))).with_steps(steps),
+            fed: 0.0,
             filters: (0..width.count()).map(|_| filter.clone()).collect(),
         }
     }
@@ -150,6 +153,7 @@ impl<F: Float> Comb<F> {
         for filter in &mut self.filters {
             filter.reset();
         }
+        self.fed = 0.0;
     }
 
     /// Whether every channel's comb [is at rest](CombFilter::is_at_rest): silent input gives exactly 0
@@ -167,10 +171,11 @@ impl<F: Float> Comb<F> {
     }
 
     /// Returns how long the comb rings after its input stops, until it is `floor` down the peak of
-    /// its input. A feedback comb's is taken at the larger of the coefficient the ramp is at and
-    /// the one it is aimed at: the ramp is a straight line between them, so no later frame's gain is
-    /// past it. The result may be longer than the true ring-out but never shorter. See
-    /// [`CombFilter::tail`].
+    /// its input. A feedback comb's is taken at the largest of the coefficient the ramp is at, the
+    /// one it is aimed at (the ramp is a straight line between them, so no later frame's gain is
+    /// past them) and every one a frame has run since the loops were last at rest or reset, which
+    /// is what they were fed round at. The result may be longer than the true ring-out but never
+    /// shorter. See [`CombFilter::tail`].
     #[must_use]
     pub fn tail(&self, floor: Db) -> Tail {
         match self.form {
@@ -178,6 +183,12 @@ impl<F: Float> Comb<F> {
             CombForm::Feedback => {
                 // A feedback comb's coefficient is from 0 up, so the larger is the longer ring.
                 let gain = f64::max(self.gain.now().into(), self.gain.target().into());
+                // At rest, nothing is left of a higher coefficient.
+                let gain = if self.is_at_rest() {
+                    gain
+                } else {
+                    gain.max(self.fed)
+                };
                 self.filters
                     .first()
                     .map_or(Tail::Unknown, |f| f.tail_at_gain(gain, floor))
@@ -199,7 +210,15 @@ impl<F: Float> Comb<F> {
         block.check_channels(width, width)?;
         let frames = block.frames();
         let (input, mut output) = block.split();
+        if self.is_at_rest() {
+            self.fed = 0.0;
+        }
+        let from: f64 = self.gain.now().into();
         let ramp = self.gain.block(frames);
+        if frames != Samples::ZERO {
+            // The ramp is a straight line, so no frame's coefficient is past both ends.
+            self.fed = self.fed.max(from).max(self.gain.now().into());
+        }
         let blended = ramp.blended().get();
         let target = ramp.target();
         for (c, filter) in self.filters.iter_mut().enumerate() {

@@ -2057,3 +2057,67 @@ fn a_cubic_read_swept_fast_is_covered() {
         );
     }
 }
+
+/// A loop filled at a high feedback holds more than the input's peak; the ramp to a lower one does
+/// not take that out, so the tail after it still counts from it.
+#[test]
+fn the_tail_counts_what_an_earlier_higher_feedback_left_in_the_lines() {
+    let floor = TAIL_FLOOR.to_amplitude().get();
+    // A centre of 100 frames, which the input's echoes add at.
+    let at = |feedback: f64| sweep(100.0 / RATE.get(), 0.0, 0.0, feedback);
+    for (high, low) in [(0.99, 0.5), (0.9, 0.5)] {
+        let mut delay = fresh_delay(ChannelCount::MONO, 0.01, quarter(), &at(high));
+        run(&mut delay, &vec![1.0; 100_000], 512);
+        delay.retarget(&at(low));
+        // The ramp ends, the input still on.
+        run(&mut delay, &[1.0; 241], 512);
+        let tail = delay.tail(TAIL_FLOOR).samples().unwrap().get();
+        let out = run(&mut delay, &vec![0.0; 4 * tail], 512);
+        let last = out
+            .iter()
+            .rposition(|y| y.abs() > floor)
+            .map_or(0, |i| i + 1);
+        assert!(last <= tail, "{high} to {low}: {last} against {tail}");
+        // One block of silence, at whose end the lines are at rest; then input again.
+        run(&mut delay, &vec![0.0; 1_000_000], 1_000_000);
+        assert!(delay.is_at_rest());
+        let fresh = fresh_delay(ChannelCount::MONO, 0.01, quarter(), &at(low));
+        assert_eq!(delay.tail(TAIL_FLOOR), fresh.tail(TAIL_FLOOR));
+        run(&mut delay, &[1.0; 8], 8);
+        assert_eq!(delay.tail(TAIL_FLOOR), fresh.tail(TAIL_FLOOR));
+    }
+}
+
+/// A centre or a depth that moved while the loop rang: what it left is counted as of a moving read,
+/// which a cubic one bounds through the sum of its weights, until the lines are silent.
+#[test]
+fn the_tail_of_a_sweep_that_has_stopped_is_still_that_of_a_moving_read() {
+    let still = sweep(100.0 / RATE.get(), 0.0, 0.0, 0.7);
+    for moved in [
+        sweep(50.0 / RATE.get(), 0.0, 0.0, 0.7),
+        sweep(100.0 / RATE.get(), 10.0 / RATE.get(), 1.0, 0.7),
+    ] {
+        let make = || {
+            fresh_delay_reading(
+                ChannelCount::MONO,
+                0.01,
+                quarter(),
+                InterpolationMode::CubicHermite,
+                &still,
+            )
+        };
+        let rest = make().tail(TAIL_FLOOR);
+        let mut delay = make();
+        run(&mut delay, &vec![1.0; 1_000], 512);
+        delay.retarget(&moved);
+        run(&mut delay, &vec![1.0; 1_000], 512);
+        delay.retarget(&still);
+        run(&mut delay, &vec![1.0; 1_000], 512);
+        assert!(
+            delay.tail(TAIL_FLOOR).samples() > rest.samples(),
+            "{moved:?}"
+        );
+        run(&mut delay, &vec![0.0; 1_000_000], 4_096);
+        assert_eq!(delay.tail(TAIL_FLOOR), rest);
+    }
+}

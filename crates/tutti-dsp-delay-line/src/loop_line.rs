@@ -11,6 +11,9 @@ use crate::{DelayLine, InterpolationMode};
 pub(crate) struct LoopLine<F> {
     line: DelayLine<F>,
     pub(crate) gain: F,
+    /// The greatest magnitude the loop was retargeted from while it rang: what it holds may have
+    /// been fed round at up to that.
+    earlier: f64,
 }
 
 impl<F: Real> LoopLine<F> {
@@ -19,6 +22,7 @@ impl<F: Real> LoopLine<F> {
             // The loop reads before it pushes, so a delay of `D` frames is `D - 1` back.
             line: DelayLine::new(Samples::new(delay.get() - 1)),
             gain: F::from_design(gain),
+            earlier: 0.0,
         }
     }
 
@@ -53,8 +57,30 @@ impl<F: Real> LoopLine<F> {
         self.line.read(delay, mode)
     }
 
+    /// Takes the coefficient `gain`, `ringing` whether the loop still holds anything.
+    pub(crate) fn retarget(&mut self, gain: f64, ringing: bool) {
+        self.earlier = if ringing {
+            self.earlier.max(f64::abs(self.gain.into()))
+        } else {
+            0.0
+        };
+        self.gain = F::from_design(gain);
+    }
+
+    /// Forgets the coefficients left, for a loop found at rest.
+    pub(crate) fn forget(&mut self) {
+        self.earlier = 0.0;
+    }
+
+    /// The greatest magnitude left that what the loop holds may come from, 0 for none. The
+    /// caller knows whether the loop is at rest.
+    pub(crate) fn earlier(&self) -> f64 {
+        self.earlier
+    }
+
     pub(crate) fn reset(&mut self) {
         self.line.reset();
+        self.earlier = 0.0;
     }
 
     pub(crate) fn is_finite(&self) -> bool {

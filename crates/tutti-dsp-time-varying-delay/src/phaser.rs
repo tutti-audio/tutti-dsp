@@ -290,6 +290,9 @@ pub struct Phaser<F> {
     last: Box<[F]>,
     depth: Ramp<f64>,
     feedback: Ramp<F>,
+    /// The greatest feedback, and the highest break frequency, a frame has run since the chains
+    /// were last silent.
+    fed: (f64, f64),
 }
 
 /// The break frequency of the wave `u` at the depth `depth`, over `range`.
@@ -340,6 +343,7 @@ impl<F: Float> Phaser<F> {
             last: vec![F::ZERO; width.count()].into_boxed_slice(),
             depth: Ramp::new(0.0).with_steps(layout.steps()),
             feedback: Ramp::new(F::ZERO).with_steps(layout.steps()),
+            fed: (0.0, 0.0),
         };
         this.locate(0.0);
         this.retarget(controls);
@@ -412,6 +416,7 @@ impl<F: Float> Phaser<F> {
     pub fn reset(&mut self) {
         self.states.fill(OrthogonalAllPassState::default());
         self.last.fill(F::ZERO);
+        self.fed = (0.0, 0.0);
     }
 
     /// Whether every state the next frame reads is exactly 0, so that silent input gives exactly 0 out
@@ -555,10 +560,12 @@ impl<F: Float> Phaser<F> {
     /// exists for every feedback under 1, so the figure is finite. It is exact arithmetic: it does
     /// not count the rounding of the stages' states.
     ///
-    /// The bound is over the band and the feedback of the frames from the input to the output. Like
-    /// every figure here it is for the controls the phaser has: what an earlier, higher feedback
-    /// left in the chain is not counted. While a [`locate`](Self::locate) glides, the band is the
-    /// whole [`SweepRange`].
+    /// The bound is over the band and the feedback of the frames from the input to the output, so
+    /// the figure takes the highest feedback and break frequency a frame has run since the chains
+    /// were last [at rest](Self::is_at_rest) or reset, when they are past the present ones: what
+    /// those left in the chain is counted, and a lower control shortens the figure once the chains
+    /// have fallen silent. While a [`locate`](Self::locate) glides, the band is the whole
+    /// [`SweepRange`].
     ///
     /// # Examples
     ///
@@ -612,12 +619,24 @@ impl<F: Float> Phaser<F> {
     fn ring(&self, depth_to: f64, feedback_to: f64, floor: Db) -> Tail {
         let depth = self.depth.now().max(depth_to);
         let feedback = f64::max(self.feedback.now().into(), feedback_to);
-        let top = if self.glides.iter().any(|g| g.now() != 0.0) {
+        let top = self.top(depth);
+        // Silent chains carry nothing of what fed them.
+        let (feedback, top) = if self.is_at_rest() {
+            (feedback, top)
+        } else {
+            (feedback.max(self.fed.0), top.max(self.fed.1))
+        };
+        self.band_ring(top, feedback, floor)
+    }
+
+    /// The highest break frequency of the sweep at a depth of at most `depth`: the range's, while
+    /// a glide runs.
+    fn top(&self, depth: f64) -> f64 {
+        if self.glides.iter().any(|g| g.now() != 0.0) {
             self.range.max.get()
         } else {
             swept(self.range, 1.0, depth)
-        };
-        self.band_ring(top, feedback, floor)
+        }
     }
 
     /// The tail for a break frequency anywhere from the range's bottom to `top`.
@@ -646,8 +665,25 @@ impl<F: Float> Phaser<F> {
         block.check_channels(width, width)?;
         let frames = block.frames();
         let (input, mut output) = block.split();
+        // Chains at rest carry nothing of an earlier call.
+        if self.is_at_rest() {
+            self.fed = (0.0, 0.0);
+        }
+        if frames != Samples::ZERO {
+            // The ramps are straight lines, so no frame's control is past their ends and targets.
+            let feedback: f64 = self.feedback.now().into();
+            let top = self.top(self.depth.now());
+            self.fed = (self.fed.0.max(feedback), self.fed.1.max(top));
+        }
         let depth = self.depth.block(frames);
         let feedback = self.feedback.block(frames);
+        if frames != Samples::ZERO {
+            let top = self.top(self.depth.now());
+            self.fed = (
+                self.fed.0.max(self.feedback.now().into()),
+                self.fed.1.max(top),
+            );
+        }
         let range = self.range;
         let stages = self.stages.get();
         for c in 0..width.count() {
