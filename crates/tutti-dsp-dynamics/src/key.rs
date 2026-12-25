@@ -9,6 +9,10 @@ pub(crate) fn largest_level<F: Float>() -> F {
     F::from_f32(f32::MAX)
 }
 
+/// The largest magnitude a true-peak limiter and a loudness meter read a finite sample as: `2^100`
+/// (600 dB over full scale). See each for the sums it keeps finite.
+pub(crate) const LOUDEST_INPUT: f64 = 1.267_650_600_228_229_4e30;
+
 /// `x`'s magnitude as a level of a signal: a NaN reads as quiet (0) and an infinity as the largest
 /// `f32`, so a detector never sees a value its dB conversion turns into an infinity.
 #[inline]

@@ -14,7 +14,7 @@ use crate::curve::{FloatCurve, LimiterCurve};
 use crate::error::{ControlsError, within};
 use crate::follower::{DrivenPole, pole_tail};
 use crate::gain_ramp::GainRamp;
-use crate::key::{largest_level, level};
+use crate::key::{LOUDEST_INPUT, largest_level, level};
 use crate::sliding_min::SlidingMinimum;
 
 /// How far a [`Limiter`] looks ahead: above 0 and at most one second.
@@ -130,9 +130,6 @@ impl<F: Float> LimiterSignals<'_, F> {
 /// The widest level, in dB either way, a moved threshold or ceiling is limited to.
 const SIGNAL_DB_LIMIT: f64 = 300.0;
 
-/// The largest magnitude the oversampler is fed: `2^100`, so its sums stay finite in `f32`.
-const TRUE_PEAK_INPUT_LIMIT: f64 = 1.267_650_600_228_229_4e30;
-
 /// The controls of a limiter, checked and in the limiter's float.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Design<F> {
@@ -179,9 +176,9 @@ struct TruePeak<F: Float> {
 /// linked, so the stereo image does not move.
 ///
 /// The ceiling is a guarantee about *samples*: after the lookahead, no output sample is over the
-/// ceiling to `f32` rounding. A true-peak limiter keeps this up to an input of `2^100` (600 dB over
-/// full scale): its detector reads no louder than that, so past it a sample can leave over the
-/// ceiling. [`Limiter::true_peak`] also limits the peaks between samples. It
+/// ceiling to `f32` rounding, at any input. [`Limiter::true_peak`] reads a sample louder than `2^100`
+/// (600 dB over full scale) as `2^100`, on the audio path as in its detector, so that the
+/// oversampler's sums stay finite. It also limits the peaks between samples: it
 /// measures the level on a copy of the signal oversampled four times
 /// ([`Oversampler`]). On noise, tones and spikes the true
 /// peak of the output is then at most [`TRUE_PEAK_MARGIN`](Self::TRUE_PEAK_MARGIN) (2 dB) above the
@@ -195,7 +192,8 @@ struct TruePeak<F: Float> {
 /// keeps recovering after a peak, and [`tail`](Self::tail) says for how long.
 ///
 /// A NaN input sample reads as quiet and comes out as NaN. An infinite one is limited to `f32::MAX`
-/// and comes out finite, and the gain it asks for (about `1e-38`) recovers as any limiter gain
+/// (`2^100` by a true-peak limiter) and comes out finite, and the gain it asks for (about `1e-38`,
+/// or `1e-30`) recovers as any limiter gain
 /// does, with the release's time constant: within 1 % in five of them once the sliding window and
 /// the moving average have let it go. Nothing latches. Nothing allocates after construction.
 ///
@@ -632,6 +630,11 @@ impl<F: Float> Limiter<F> {
             self.rate,
         );
         let mut levels = [F::ZERO; CHUNK];
+        // The loudest a delayed sample leaves at: what its detector reads it as at most.
+        let loudest = match self.detector {
+            Some(_) => F::from_design(LOUDEST_INPUT),
+            None => largest_level::<F>(),
+        };
         let mut start = 0;
         while start < frames {
             let n = (frames - start).min(CHUNK);
@@ -675,13 +678,13 @@ impl<F: Float> Limiter<F> {
                 for ((y, &x), &g) in ys.iter_mut().zip(xs).zip(peaks.iter()) {
                     line.push(x);
                     let d = line.read_whole(Samples::new(self.delay));
-                    // A NaN stays NaN, and an infinite sample is limited to the level the detector
-                    // read it at, so its product with the gain (a ceiling over that level, or 0)
+                    // A NaN stays NaN, and a louder sample than the detector reads is limited to
+                    // the level it read it at, so its product with the gain (a ceiling over that level, or 0)
                     // is finite and not `inf * 0`.
                     *y = if d.is_nan() {
                         d + d
                     } else {
-                        d.clamp(-largest_level::<F>(), largest_level::<F>()) * g
+                        d.clamp(-loudest, loudest) * g
                     };
                 }
             }
@@ -707,7 +710,7 @@ fn lookahead_frames(lookahead: Lookahead, rate: SampleRate) -> usize {
 /// is limited to `2^100`, so the oversampler's recursion cannot be poisoned.
 fn group_peaks<F: Float>(detector: &mut TruePeak<F>, input: &Planes<'_, F>, peaks: &mut [F]) {
     let n = peaks.len();
-    let limit = F::from_design(TRUE_PEAK_INPUT_LIMIT);
+    let limit = F::from_design(LOUDEST_INPUT);
     for (c, plane) in input.iter().enumerate() {
         for (clean, &x) in detector.clean[c * n..(c + 1) * n].iter_mut().zip(plane) {
             *clean = if x.is_nan() {

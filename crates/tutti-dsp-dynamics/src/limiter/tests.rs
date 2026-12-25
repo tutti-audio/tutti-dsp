@@ -1015,3 +1015,21 @@ fn a_signal_resumed_after_the_tail_is_within_the_floor_of_one_that_rested() {
         |l, input, _| run(l, ChannelCount::MONO, input),
     );
 }
+
+/// The ceiling holds for samples past `2^100`, where the true-peak detector reads no louder: the
+/// audio is limited to the same level, so none leaves over it.
+#[test]
+fn a_true_peak_limiter_holds_its_ceiling_past_the_loudest_it_reads() {
+    let ceiling = amplitude(-0.3) * (1.0 + 1e-6);
+    for level in [1e31, 3e38] {
+        let mut l = Limiter::<f32>::true_peak(ChannelCount::MONO, RATE, lookahead(0.005)).unwrap();
+        l.retarget(&controls(-6.0, -0.3, 0.1)).unwrap();
+        let input: Vec<f32> = (0..4_800)
+            .map(|i| (level * (f64::from(i) * 0.13).sin()) as f32)
+            .collect();
+        let peak = run(&mut l, ChannelCount::MONO, &input)
+            .iter()
+            .fold(0.0f32, |m, v| m.max(v.abs()));
+        assert!(f64::from(peak) <= ceiling, "{level:e}: {peak}");
+    }
+}
