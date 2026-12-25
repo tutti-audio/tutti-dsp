@@ -396,7 +396,8 @@ impl<F: Real> Section for SallenKeyCoefficients<F> {
     /// How long the linearised filter rings, to `floor` of the input's peak, summed over its whole
     /// response (see [`Decay`]): the figure of the filter for a signal small against the
     /// saturator's knee, and of the filter with no saturator. A loud signal moves through the
-    /// saturator, whose slope is under 1 where it bends, and the figure is not proven there.
+    /// saturator, whose slope is under 1 where it bends: the figure is not proven there, and covered
+    /// the ring after loud bursts tried against it.
     /// [`Tail::Unbounded`] from a resonance of 1.
     fn tail(&self, floor: Db) -> Tail {
         if self.k >= F::lit(SELF_OSCILLATION) {

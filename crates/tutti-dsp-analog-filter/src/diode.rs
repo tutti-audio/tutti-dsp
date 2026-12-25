@@ -462,7 +462,8 @@ impl<F: Real> Section for DiodeLadderCoefficients<F> {
     /// How long the linearised loop rings, to `floor` of the input's peak, summed over its whole
     /// response (see [`Decay`]): the figure of the filter for a signal small against the
     /// saturators' knees, and of the filter with no saturator. A loud signal moves through the
-    /// `tanh` of each element and the figure is not proven there. [`Tail::Unbounded`] from a
+    /// `tanh` of each element and the figure is not proven there: up to 5 kHz it covered the ring after
+    /// loud bursts tried against it, and at 15 kHz at 48 kHz some rang 8 % past it. [`Tail::Unbounded`] from a
     /// resonance of 1.
     fn tail(&self, floor: Db) -> Tail {
         if self.k >= F::lit(SELF_OSCILLATION) {

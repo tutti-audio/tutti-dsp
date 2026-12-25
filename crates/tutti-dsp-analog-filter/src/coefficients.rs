@@ -413,7 +413,8 @@ impl<F: Real> Section for LadderCoefficients<F> {
     /// How long the linearised loop rings, to `floor` of the input's peak, summed over its whole
     /// response (see [`Decay`]): the figure of the filter for a signal small against the
     /// saturators' knees, and of [`LadderSaturation::Linear`] at any level. A loud signal moves through
-    /// the `tanh` of a saturating model and the figure is not proven there.
+    /// the `tanh` of a saturating model: the figure is not proven there, and covered the ring after
+    /// loud bursts tried against it.
     /// [`Tail::Unbounded`] from a resonance of 1.
     fn tail(&self, floor: Db) -> Tail {
         // The poles are on the unit circle exactly at `k = 4`; their computed modulus is one ulp

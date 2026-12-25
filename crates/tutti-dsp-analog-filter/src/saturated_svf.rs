@@ -369,7 +369,9 @@ impl<F: Real> Section for SaturatedSvfCoefficients<F> {
     /// How long the linearised filter rings, to `floor` of the input's peak, summed over its whole
     /// response (see [`Decay`]): the figure of the filter for a signal small against the
     /// antisaturator's knee, and of the filter with no antisaturator. A loud signal adds damping
-    /// through the antisaturator and the figure is not proven there. [`Tail::Unbounded`] at a
+    /// through the antisaturator, which slows the ring of a little damped or heavily driven filter: the
+    /// figure is **short** there, by 1 % after a burst of peak 1 at no resonance and unity drive, and
+    /// nearly 7 times short at a driven peak of 1000. [`Tail::Unbounded`] at a
     /// damping of 0.
     fn tail(&self, floor: Db) -> Tail {
         if self.damping <= F::ZERO {

@@ -105,6 +105,8 @@
 extern crate alloc;
 
 #[cfg(test)]
+mod burst_tests;
+#[cfg(test)]
 mod carried_tests;
 #[cfg(test)]
 mod clamped_tests;
