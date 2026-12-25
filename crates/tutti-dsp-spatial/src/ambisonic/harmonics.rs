@@ -10,7 +10,7 @@ use crate::direction_set::finite_direction;
 /// `Y(n, m) = sqrt((2 - [m = 0]) (n - |m|)! / (n + |m|)!) P(n, |m|)(sin θ)` times `cos(|m| φ)` for
 /// `m >= 0` and `sin(|m| φ)` for `m < 0`, with `P` the associated Legendre function without the
 /// Condon-Shortley phase, by the upward recurrence in the degree.
-pub(super) fn sn3d(order: u8, direction: Direction) -> [f64; MAX_CHANNELS] {
+pub(crate) fn sn3d(order: u8, direction: Direction) -> [f64; MAX_CHANNELS] {
     let azimuth = direction.azimuth.to_radians().get();
     let elevation = direction.elevation.to_radians().get();
     let (sin_el, cos_el) = (<f64 as Real>::sin(elevation), <f64 as Real>::cos(elevation));
@@ -33,7 +33,7 @@ pub(super) fn sn3d(order: u8, direction: Direction) -> [f64; MAX_CHANNELS] {
                 p_prev = p;
                 p = sin_el * f64::from(2 * m + 1) * diagonal;
             }
-            // `(n - m)! / (n + m)!` as a product, `n + m` at most 6.
+            // `(n - m)! / (n + m)!` as a product, `n + m` at most 14.
             let mut ratio = 1.0;
             for j in (n - m + 1)..=(n + m) {
                 ratio /= f64::from(j);

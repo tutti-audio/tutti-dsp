@@ -1,15 +1,16 @@
 use alloc::vec::Vec;
 
 use tutti_buffers::{AmbisonicFormat, AmbisonicNormalization};
-use tutti_units::Real;
+use tutti_units::{Azimuth, Direction, Elevation, Real};
 
 use super::{FoldError, Rows};
-use crate::ambisonic::{degree_of, n3d_over_sn3d};
+use crate::ambisonic::{degree_of, n3d_over_sn3d, sn3d};
 
-/// The square of MaxN's gain over SN3D, as a ratio, per ACN harmonic: the reciprocal of the square of
-/// the harmonic's peak over the sphere. Degrees 0 and 1 peak at one; degree 2 is `4/3` except `R` (1);
-/// degree 3 is `8/5` for `P` and `Q`, `9/5` for `N` and `O`, `45/32` for `L` and `M`, and 1 for `K`.
-/// The tests measure each peak over the sphere.
+/// The square of MaxN's gain over SN3D, as a ratio, per ACN harmonic up to degree 3: the reciprocal
+/// of the square of the harmonic's peak over the sphere. Degrees 0 and 1 peak at one; degree 2 is
+/// `4/3` except `R` (1); degree 3 is `8/5` for `P` and `Q`, `9/5` for `N` and `O`, `45/32` for `L`
+/// and `M`, and 1 for `K`. Above degree 3 the peaks are not ratios of small integers, and
+/// [`peak`] searches for them. The tests measure each peak over the sphere.
 const MAXN_SQUARED: [(u32, u32); 16] = [
     (1, 1),
     (1, 1),
@@ -28,6 +29,45 @@ const MAXN_SQUARED: [(u32, u32); 16] = [
     (9, 5),
     (8, 5),
 ];
+
+/// The largest magnitude over the sphere of the SN3D harmonic of ACN number `n`, to within the
+/// rounding of its evaluation, some `1e-14`.
+///
+/// Its azimuth factor peaks at one, so the search is over the elevation alone, at the azimuth 0 of
+/// the cosine harmonic of the same degree and index. The lobes of a harmonic of degree 7 or under
+/// are over 20 degrees wide: every local maximum of a grid of one degree is refined by a golden
+/// section.
+fn peak(n: usize) -> f64 {
+    let degree = degree_of(n);
+    let centre = usize::from(degree) * usize::from(degree) + usize::from(degree);
+    let cosine = centre + n.abs_diff(centre);
+    let at = |elevation: f64| {
+        // Past a pole the harmonic mirrors itself, so a clamp to the pole finds the same peak.
+        let direction = Direction::new(Azimuth::new(0.0), Elevation::clamped(elevation));
+        sn3d(degree, direction)[cosine].abs()
+    };
+    let golden = (<f64 as Real>::sqrt(5.0) - 1.0) / 2.0;
+    let mut best = 0.0;
+    for i in -90i32..=90 {
+        let here = f64::from(i);
+        let value = at(here);
+        if value < at(here - 1.0) || value < at(here + 1.0) {
+            continue;
+        }
+        let (mut low, mut high) = (here - 1.0, here + 1.0);
+        // 40 steps leave a bracket of 1e-8 degrees, where the harmonic is flat to the rounding.
+        for _ in 0..40 {
+            let (a, b) = (high - golden * (high - low), low + golden * (high - low));
+            if at(a) < at(b) {
+                low = a;
+            } else {
+                high = b;
+            }
+        }
+        best = <f64 as Real>::max(best, <f64 as Real>::max(value, at(low)));
+    }
+    best
+}
 
 /// A full-sphere normalization: the four whose scales over SN3D are defined for every harmonic.
 #[derive(Clone, Copy)]
@@ -53,9 +93,9 @@ impl Scale {
 
     /// What multiplies an SN3D channel to give ACN harmonic `n` in this scale.
     fn over_sn3d(self, n: usize) -> f64 {
-        let maxn = || {
-            let (numerator, den) = MAXN_SQUARED[n];
-            <f64 as Real>::sqrt(f64::from(numerator) / f64::from(den))
+        let maxn = || match MAXN_SQUARED.get(n) {
+            Some(&(numerator, den)) => <f64 as Real>::sqrt(f64::from(numerator) / f64::from(den)),
+            None => 1.0 / peak(n),
         };
         match self {
             Self::Sn3d => 1.0,

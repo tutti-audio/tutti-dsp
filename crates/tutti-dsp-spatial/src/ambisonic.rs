@@ -10,6 +10,7 @@ mod rotation;
 mod zoom;
 
 pub use decoder::AmbisonicDecoder;
+pub(crate) use harmonics::sn3d;
 pub use harmonics::{AmbisonicEncoder, Harmonics, HarmonicsError};
 pub use mirror::{AmbisonicMirror, MirrorAxis};
 pub use near_field::{NearFieldCompensator, NearFieldFilter, NearFieldRadius};

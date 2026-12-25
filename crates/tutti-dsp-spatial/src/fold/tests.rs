@@ -1051,3 +1051,98 @@ fn a_horizontal_format_converts_to_and_from_a_full_sphere_one() {
     );
     check(&fuma, &mixed(2), &[1.0, 2.0, 3.0, 8.0, 9.0]);
 }
+
+/// Every format the types accept, to every format: a fold or a named error.
+#[test]
+fn every_ambisonic_format_folds_to_every_other_or_is_refused_by_name() {
+    use AmbisonicNormalization::*;
+    let order = |n| AmbisonicOrder::new(n).unwrap();
+    let mut formats = Vec::new();
+    for n in 0..=AmbisonicOrder::MAX.get() {
+        for ordering in [AmbisonicOrdering::Acn, AmbisonicOrdering::FuMa] {
+            for normalization in [Sn3d, N3d, MaxN, FuMa, Sn2d, N2d] {
+                formats.extend(AmbisonicFormat::new(order(n), ordering, normalization));
+            }
+        }
+        for v in 0..n {
+            formats.extend(AmbisonicFormat::fuma_mixed(order(n), order(v)));
+        }
+    }
+    for &from in &formats {
+        for &to in &formats {
+            let built =
+                Fold::<f64>::between(&ChannelMap::Ambisonic(from), &ChannelMap::Ambisonic(to));
+            match built {
+                Ok(f) => assert_eq!(f.outputs(), to.channels(), "{from:?} to {to:?}"),
+                Err(FoldError::PlanarNormalization { .. }) => {}
+                Err(e) => panic!("{from:?} to {to:?}: {e}"),
+            }
+        }
+    }
+}
+
+/// Every MaxN harmonic peaks at one over the sphere, at every order: SN3D times the gain of the fold
+/// into MaxN, over elevations every 0.0137 degrees, at the azimuths where the cosine or the sine of
+/// an index is one. A peak is missed by at most `n^2 step^2 / 8`, under `4e-7` at degree 7.
+#[test]
+fn every_maxn_harmonic_of_every_order_peaks_at_one() {
+    use AmbisonicNormalization::*;
+    let top = AmbisonicOrder::MAX.get();
+    let sn3d = AmbisonicFormat::ambix(AmbisonicOrder::MAX);
+    let channels = sn3d.channels().count();
+    let mut peaks = vec![0.0f64; channels];
+    let azimuths = core::iter::once(0.0).chain((1..=top).map(|m| 90.0 / f64::from(m)));
+    for az in azimuths {
+        let mut el = -90.0f64;
+        while el <= 90.0 {
+            let d = Direction::new(Azimuth::new(az), Elevation::new(el).unwrap());
+            for (peak, y) in peaks
+                .iter_mut()
+                .zip(Harmonics::new(sn3d, d).unwrap().as_slice())
+            {
+                *peak = peak.max(y.abs());
+            }
+            el += 0.0137;
+        }
+    }
+    for n in 0..=top {
+        let f = fold(&acn(n, Sn3d), &acn(n, MaxN));
+        let of_order = usize::from(n + 1) * usize::from(n + 1);
+        for (c, peak) in peaks.iter().enumerate().take(of_order) {
+            let at = row(&f, c)[0].1 * peak;
+            assert!(
+                at <= 1.0 + 1e-12 && at > 1.0 - 1e-6,
+                "order {n} channel {c}: {at}"
+            );
+        }
+    }
+}
+
+/// At every order every pair of full-sphere scales that has a format there builds, and its gain is
+/// the gain out of SN3D into the one over the gain into the other: N3D's and MaxN's at every order,
+/// FuMa's up to third.
+#[test]
+fn every_pair_of_scales_converts_at_every_order_it_has() {
+    use AmbisonicNormalization::*;
+    for n in 0..=AmbisonicOrder::MAX.get() {
+        let scales: &[AmbisonicNormalization] = if n <= AmbisonicOrder::FUMA_MAX.get() {
+            &[Sn3d, N3d, MaxN, FuMa]
+        } else {
+            &[Sn3d, N3d, MaxN]
+        };
+        let channels = usize::from(n + 1) * usize::from(n + 1);
+        for &from in scales {
+            for &to in scales {
+                let f = fold(&acn(n, from), &acn(n, to));
+                let (out_of, into) = (
+                    fold(&acn(n, Sn3d), &acn(n, from)),
+                    fold(&acn(n, Sn3d), &acn(n, to)),
+                );
+                for c in 0..channels {
+                    let want = row(&into, c)[0].1 / row(&out_of, c)[0].1;
+                    near(row(&f, c)[0].1, want, "one scale into another");
+                }
+            }
+        }
+    }
+}
