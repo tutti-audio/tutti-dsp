@@ -99,8 +99,20 @@ fn the_envelope_drops_the_log_lines_above_the_cutoff() {
     assert_close(&envelope, &envelope_want, 1e-9);
 }
 
+/// The energy of a frame from its one-sided magnitudes.
+fn energy(magnitudes: &[f64]) -> f64 {
+    let inner: f64 = magnitudes[1..BINS - 1].iter().map(|x| x * x).sum();
+    magnitudes[0].powi(2) + 2.0 * inner + magnitudes[BINS - 1].powi(2)
+}
+
+/// `frame` under the one factor that leaves it no more energy than `modulator`.
+fn limited(frame: &[f64], modulator: &[f64]) -> Vec<f64> {
+    let factor = (energy(modulator) / energy(frame)).sqrt().min(1.0);
+    frame.iter().map(|x| factor * x).collect()
+}
+
 /// The output of a bin is the modulator's envelope times the carrier's fine structure:
-/// `C E_m / E_c = E_m F` for a carrier `E_c F`, from the closed forms.
+/// `C E_m / E_c = E_m F` for a carrier `E_c F`, from the closed forms, under the frame's limit.
 #[test]
 fn a_carrier_takes_the_modulators_envelope_and_keeps_its_fine_structure() {
     let envelope_c = [(5, 1.0), (2, -0.3)];
@@ -111,7 +123,7 @@ fn a_carrier_takes_the_modulators_envelope_and_keeps_its_fine_structure() {
     let gains = gains_of(&mut transfer(8), &carrier, &modulator);
     let out: Vec<f64> = carrier.iter().zip(&gains).map(|(c, g)| c * g).collect();
     let want = spectrum_of_lines(0.4, &[envelope_m[0], envelope_m[1], fine]);
-    assert_close(&out, &want, 1e-9);
+    assert_close(&out, &limited(&want, &modulator), 1e-9);
 }
 
 /// A flat modulator flattens the carrier: the output is the level times the fine structure, whose
@@ -123,13 +135,18 @@ fn a_flat_modulator_leaves_the_carriers_envelope_flat() {
     let gains = gains_of(&mut transfer(8), &carrier, &flat);
     let out: Vec<f64> = carrier.iter().zip(&gains).map(|(c, g)| c * g).collect();
     let want = spectrum_of_lines(3f64.ln(), &[(40, 0.9)]);
-    assert_close(&out, &want, 1e-9);
-    // The output's own envelope is the level.
+    assert_close(&out, &limited(&want, &flat), 1e-9);
+    // The output's own envelope is the level, under the factor the frame took.
     let mut envelope = vec![0.0; BINS];
     transfer(8)
         .envelope(Spectrum::new(&out), SpectrumMut::new(&mut envelope))
         .unwrap();
-    assert_close(&envelope, &flat, 1e-9);
+    let factor = out[0] / want[0];
+    assert!(
+        factor < 1.0,
+        "the fine structure puts the frame over the limit"
+    );
+    assert_close(&envelope, &vec![3.0 * factor; BINS], 1e-9);
 }
 
 /// A frame that is its own modulator has gain 1 in every bin, whatever its shape.
@@ -663,4 +680,102 @@ fn a_lifter_is_a_param_value() {
     assert_eq!(<Lifter as Stepped>::COUNT, 1 << 20);
     assert_eq!(Lifter::from_cell(1e12), lifter(1 << 20));
     assert_eq!(lifter((1 << 20) + 5).to_step(), (1 << 20) - 1);
+}
+
+/// The magnitudes of a Hann-windowed frame.
+fn frame_magnitudes(signal: &[f64]) -> Vec<f64> {
+    (0..BINS)
+        .map(|k| {
+            let (mut re, mut im) = (0.0, 0.0);
+            for (n, &x) in signal.iter().enumerate() {
+                let w = 0.5 - 0.5 * (TAU * n as f64 / WINDOW as f64).cos();
+                let phase = TAU * ((k * n) % WINDOW) as f64 / WINDOW as f64;
+                re += w * x * phase.cos();
+                im -= w * x * phase.sin();
+            }
+            re.hypot(im)
+        })
+        .collect()
+}
+
+/// Every carrier against every modulator, in `F`: the carrier's frame times the gains has no
+/// more energy than the modulator's, and the gains are `E_m / E_c` under one factor.
+fn assert_no_frame_passes_the_modulator<F: tutti_dsp_stft::FftFloat>() {
+    let sine = |f: f64| -> Vec<f64> {
+        (0..WINDOW)
+            .map(|n| (TAU * f * n as f64 / 48_000.0).sin())
+            .collect()
+    };
+    let saw = (0..WINDOW).map(|n| 2.0 * (220.0 * n as f64 / 48_000.0).fract() - 1.0);
+    let square = sine(440.0).into_iter().map(f64::signum);
+    let pulses: Vec<f64> = (0..WINDOW)
+        .map(|n| if n % 100 == 0 { 1.0 } else { 0.0 })
+        .collect();
+    let carriers = [
+        ("sine 440", sine(440.0)),
+        ("sine 15k", sine(15_000.0)),
+        ("saw", saw.collect()),
+        ("square", square.collect()),
+        ("white", noise(WINDOW, 9)),
+    ];
+    let vowel = two_pole(&two_pole(&pulses, 0.97, TAU * 700.0 / 48_000.0), 0.97, 0.16);
+    let modulators = [("noise", noise(WINDOW, 3)), ("vowel", vowel)];
+    let as_float = |x: &[f64]| x.iter().map(|&x| F::from_design(x)).collect::<Vec<F>>();
+    let mut t =
+        EnvelopeTransfer::<F>::new(ColumnCount::new(BINS), Lifter::new(30).unwrap()).unwrap();
+    let mut limited_frames = 0;
+    for (carrier_name, carrier) in &carriers {
+        for (modulator_name, modulator) in &modulators {
+            let carrier = as_float(&frame_magnitudes(carrier));
+            let modulator = as_float(&frame_magnitudes(modulator));
+            let mut gains = vec![F::ZERO; BINS];
+            let mut ec = vec![F::ZERO; BINS];
+            let mut em = vec![F::ZERO; BINS];
+            t.gains(
+                Spectrum::new(&carrier),
+                Spectrum::new(&modulator),
+                SpectrumMut::new(&mut gains),
+            )
+            .unwrap();
+            t.envelope(Spectrum::new(&carrier), SpectrumMut::new(&mut ec))
+                .unwrap();
+            t.envelope(Spectrum::new(&modulator), SpectrumMut::new(&mut em))
+                .unwrap();
+            let wide = |x: &[F]| x.iter().map(|&x| x.into()).collect::<Vec<f64>>();
+            let (carrier, modulator, gains) = (wide(&carrier), wide(&modulator), wide(&gains));
+            let (ec, em) = (wide(&ec), wide(&em));
+            let times = |g: &[f64]| {
+                carrier
+                    .iter()
+                    .zip(g)
+                    .map(|(c, g)| c * g)
+                    .collect::<Vec<_>>()
+            };
+            let out = times(&gains);
+            let name = format!("{carrier_name} under {modulator_name}");
+            let ratio = energy(&out) / energy(&modulator);
+            assert!(ratio <= 1.0 + 1e-4, "{name}: {ratio} times the energy");
+            let unlimited: Vec<f64> = em.iter().zip(&ec).map(|(m, c)| m / c).collect();
+            let want = limited(&times(&unlimited), &modulator);
+            limited_frames += usize::from(energy(&times(&unlimited)) > energy(&modulator));
+            // The loudest bin sets the scale: a bin far under it is rounding in `f32`.
+            let scale = want.iter().fold(0.0f64, |a, &b| a.max(b));
+            for (k, (got, want)) in out.iter().zip(&want).enumerate() {
+                assert!(
+                    (got - want).abs() <= 2e-3 * want + 1e-6 * scale,
+                    "{name}, bin {k}: {got} against {want}"
+                );
+            }
+        }
+    }
+    assert!(
+        limited_frames >= 6,
+        "{limited_frames} frames over the limit"
+    );
+}
+
+#[test]
+fn no_frame_has_more_energy_than_the_modulators() {
+    assert_no_frame_passes_the_modulator::<f32>();
+    assert_no_frame_passes_the_modulator::<f64>();
 }

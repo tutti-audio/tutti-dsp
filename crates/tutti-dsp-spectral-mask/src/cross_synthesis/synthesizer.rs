@@ -24,6 +24,12 @@ use super::{CrossSynthesisError, EnvelopeTransfer, Lifter};
 /// noise). The output's level follows the modulator's envelope, so a quiet modulator gives a
 /// quiet output and a silent one silence.
 ///
+/// **No analysis frame has more energy than the modulator's** ([`EnvelopeTransfer::gains`]). The
+/// bound is on each frame's spectrum, before the synthesis window and the overlap-add: from it,
+/// the energy of the whole output is at most a constant of the two windows times the
+/// modulator's. A single output sample is not bounded by the modulator's samples around it,
+/// since the gains move the carrier's sound within its window.
+///
 /// Built on the control side: the transforms and the scratch are sized there, and nothing after
 /// allocates. There is no state across frames, so nothing latches: a frame with a non-finite
 /// sample in either channel leaves the carrier as it is, and the frame after it that has none is

@@ -94,6 +94,59 @@ fn check_lifter(lifter: Lifter, size: usize) -> Result<(), CrossSynthesisError> 
     Ok(())
 }
 
+/// Turns `gains`, the log envelope differences `ln E_m - ln E_c`, into the gains: their `exp`,
+/// times `min(1, |M| / |C exp(gains)|)`.
+///
+/// The norms are of the frame's one-sided spectrum, the first and last bins counted once and the
+/// others twice. Each is formed over its peak, and the exponentials under their largest, so
+/// nothing overflows however large the gains.
+fn limit_to_energy<F: FftFloat>(gains: &mut [F], carrier: &[F], modulator: &[F]) {
+    let peak = |x: &[F]| {
+        x.iter()
+            .fold(F::ZERO, |peak, &x| if x > peak { x } else { peak })
+    };
+    let largest = gains.iter().fold(
+        gains[0],
+        |largest, &d| if d > largest { d } else { largest },
+    );
+    for gain in gains.iter_mut() {
+        *gain = F::exp(*gain - largest);
+    }
+    let carrier_peak = peak(carrier);
+    let product_peak = carrier
+        .iter()
+        .zip(gains.iter())
+        .fold(F::ZERO, |peak, (&c, &g)| {
+            let p = c / carrier_peak * g;
+            if p > peak { p } else { peak }
+        });
+    // The log of the factor on the gains under one; where the product is 0 as computed there is
+    // nothing to limit.
+    let mut limit = largest;
+    if product_peak > F::ZERO {
+        let modulator_peak = peak(modulator);
+        let last = gains.len() - 1;
+        let (mut product, mut target) = (F::ZERO, F::ZERO);
+        for (k, ((&c, &m), &g)) in carrier.iter().zip(modulator).zip(gains.iter()).enumerate() {
+            let weight = if k == 0 || k == last {
+                F::ONE
+            } else {
+                F::ONE + F::ONE
+            };
+            let p = c / carrier_peak * g / product_peak;
+            let m = m / modulator_peak;
+            product += weight * p * p;
+            target += weight * m * m;
+        }
+        limit = F::ln(modulator_peak) - F::ln(carrier_peak) - F::ln(product_peak)
+            + F::from_design(0.5) * F::ln(target / product);
+    }
+    let scale = F::exp(largest.min(limit));
+    for gain in gains {
+        *gain *= scale;
+    }
+}
+
 /// The gain of each bin of a carrier frame that replaces the carrier's spectral envelope by a
 /// modulator's: `E_m / E_c`, where `E` is the cepstrally smoothed magnitude of the frame.
 ///
@@ -109,9 +162,13 @@ fn check_lifter(lifter: Lifter, size: usize) -> Result<(), CrossSynthesisError> 
 /// cepstrum `IDFT(ln |X|)` (a [`Cepstrum`]) with the quefrencies past the [`Lifter`] set to zero,
 /// transformed back (Smith, *Spectral Audio Signal Processing*, "Spectral Envelope by the
 /// Cepstral Windowing Method"). It is the geometric mean of the magnitude over the quefrency's
-/// resolution, so the output level is the modulator's own. The envelope of the output frame is the
-/// modulator's: the liftering is linear and keeps what it kept, so the log envelope of
-/// `C E_m / E_c` is `ln E_m`.
+/// resolution. The envelope of `C E_m / E_c` is the modulator's: the liftering is linear and keeps
+/// what it kept, so its log envelope is `ln E_m`.
+///
+/// **No frame has more energy than the modulator's.** A geometric mean is far under the peaks of
+/// a peaky frame, so `C E_m / E_c` alone can be tens of dB over the modulator. Where it would have
+/// more energy than the modulator's frame, every gain of that frame is scaled down by one factor
+/// ([`gains`](Self::gains)): the output's envelope is then the modulator's, that much lower.
 ///
 /// A frame whose magnitudes are all zero has no envelope: it reads as silence, and a gain with
 /// a silent carrier or a silent modulator is 0 in every bin. Every magnitude under `1e-12` of the
@@ -226,8 +283,14 @@ impl<F: FftFloat> EnvelopeTransfer<F> {
     /// modulator's. The carrier's bins times the gains have the modulator's envelope. No
     /// allocation.
     ///
-    /// The gain is 0 in every bin when either frame is silent. It is not bounded above: a bin the
-    /// carrier's envelope lacks and the modulator's has is boosted by the ratio.
+    /// The gains are `E_m / E_c` times one factor for the frame,
+    /// `min(1, |M| / |C E_m / E_c|)`, so the carrier's frame times the gains never has more
+    /// energy than the modulator's, to rounding (`|X|` is the root of the frame's energy, over
+    /// the one-sided spectrum: every bin but the first and the last counted twice). The factor is
+    /// under 1 where the carrier has peaks far above its envelope, which is a geometric mean: a
+    /// sine's or a sawtooth's harmonics. The gain is 0 in every bin when either frame is silent. A
+    /// single gain is not bounded: a bin the carrier's envelope lacks and the modulator's has is
+    /// boosted by the ratio.
     ///
     /// # Errors
     ///
@@ -250,8 +313,9 @@ impl<F: FftFloat> EnvelopeTransfer<F> {
         let gains = gains.as_mut_slice();
         if carrier_found && modulator_found {
             for ((gain, &c), &m) in gains.iter_mut().zip(&self.carrier).zip(&self.modulator) {
-                *gain = F::exp(m - c);
+                *gain = m - c;
             }
+            limit_to_energy(gains, carrier.as_slice(), modulator.as_slice());
         } else {
             gains.fill(F::ZERO);
         }
