@@ -111,6 +111,32 @@ impl<S: Sample> Planner<S> {
         self.slots.iter().filter(|slot| slot.unanswered).count()
     }
 
+    /// Whether every page with a frame of `frames` has been sent: whether the last swap sent for
+    /// some slot carries it, whole. The [`Slots`](crate::Slots) have it once that swap is
+    /// installed, which an answer says; it may still be on its way.
+    ///
+    /// - An empty range is sent: it has no frame to miss.
+    /// - As a span a [`Plan`] is told, `frames` is cut at the sample's end, so the frames past it
+    ///   do not count, and a range wholly past it is sent.
+    /// - A page whose swap out has been sent, one that empties its slot or gives it another
+    ///   page, is not sent from then on, though the slots have it until that swap is installed.
+    /// - A page sent [short](Filling::truncate) is not sent, whichever of its frames are asked
+    ///   about.
+    ///
+    /// It takes time in the pages of `frames`.
+    #[must_use]
+    pub fn sent(&self, frames: Range<Samples>) -> bool {
+        let start = frames.start.get();
+        let end = frames.end.get().min(self.shape.frames().get());
+        start >= end
+            || (self.shape.place(start).0..=self.shape.place(end - 1).0).all(|page| {
+                // `NONE`, for a page in no slot, is past every slot.
+                self.slots
+                    .get(self.at[page] as usize)
+                    .is_some_and(|slot| !slot.short)
+            })
+    }
+
     /// Starts over with nothing wanted.
     pub fn plan(&mut self) -> Plan<'_, S> {
         for &page in &self.wanted {

@@ -331,6 +331,74 @@ fn nothing_is_recorded_for_a_swap_not_sent() {
     assert!(rig.planner.answered(answer).is_ok());
 }
 
+/// A span is sent once every page it has a frame of has been, installed or not.
+#[test]
+fn a_span_is_sent_once_all_its_pages_are() {
+    let mut rig = Rig::new(64 * PAGE, 4, 0);
+    assert!(!rig.planner.sent(span(0, 1)));
+    rig.send(&[pages(1, 2)], &[]);
+    // Nothing is installed yet.
+    assert!(rig.planner.sent(pages(1, 2)));
+    assert!(rig.planner.sent(span(2 * PAGE + 1, 2 * PAGE + 2)));
+    assert!(!rig.planner.sent(span(PAGE - 1, 2 * PAGE)));
+    assert!(!rig.planner.sent(span(2 * PAGE, 3 * PAGE + 1)));
+}
+
+/// An empty span is sent, whether or not its place is.
+#[test]
+fn an_empty_span_is_sent() {
+    let rig = Rig::new(64 * PAGE, 2, 0);
+    assert!(rig.planner.sent(span(5, 5)));
+    assert!(rig.planner.sent(span(70 * PAGE, 70 * PAGE)));
+}
+
+/// The frames past the sample's end do not count.
+#[test]
+fn a_span_is_cut_at_the_samples_end() {
+    let frames = 63 * PAGE + 5;
+    let mut rig = Rig::new(frames, 2, 0);
+    assert!(rig.planner.sent(span(frames, 80 * PAGE)));
+    assert!(!rig.planner.sent(span(63 * PAGE, 80 * PAGE)));
+    rig.send(&[pages(63, 1)], &[]);
+    assert!(rig.planner.sent(span(63 * PAGE, 80 * PAGE)));
+    assert!(!rig.planner.sent(span(62 * PAGE, 80 * PAGE)));
+}
+
+/// A page is not sent once a swap that takes it out of its slot has been, while the slots still
+/// have it: an emptying one, and one with another page.
+#[test]
+fn a_page_whose_swap_out_is_sent_is_not_sent() {
+    let mut rig = Rig::new(64 * PAGE, 1, 0);
+    rig.finish(&[pages(3, 1)], &[]);
+    rig.send(&[], &[]);
+    assert!(!rig.planner.sent(pages(3, 1)));
+    assert_eq!(rig.resident(), [3]);
+    rig.answer(1);
+    rig.finish(&[pages(3, 1)], &[]);
+    rig.send(&[pages(7, 1)], &[]);
+    assert!(!rig.planner.sent(pages(3, 1)));
+    assert!(rig.planner.sent(pages(7, 1)));
+    assert_eq!(rig.resident(), [3]);
+}
+
+/// A page sent with fewer frames than it has is not sent, until it has been sent whole.
+#[test]
+fn a_page_sent_short_is_not_sent() {
+    let mut rig = Rig::new(64 * PAGE, 2, 0);
+    let mut plan = rig.planner.plan();
+    plan.ahead(&[pages(3, 1)]).unwrap();
+    let Step::Load(loading) = plan.step() else {
+        panic!("a page is wanted");
+    };
+    let mut filling = loading.fill(rig.spare.pop_back().unwrap()).unwrap();
+    filling.truncate(Samples::new(5));
+    rig.sent.push_back(filling.send());
+    assert!(!rig.planner.sent(span(3 * PAGE, 3 * PAGE + 1)));
+    rig.answer(1);
+    rig.send(&[pages(3, 1)], &[]);
+    assert!(rig.planner.sent(pages(3, 1)));
+}
+
 /// A small fixed-seed generator.
 struct Random(u64);
 
