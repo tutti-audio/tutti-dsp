@@ -235,6 +235,15 @@ struct Spring<F> {
     tone: OnePoleState<F>,
 }
 
+/// The longest decay, darkest tone (as its pole) and most dispersion a frame has run since the
+/// springs were last found silent: what they hold was fed round at up to these.
+#[derive(Clone, Copy, Debug, Default)]
+struct Fed {
+    decay: f64,
+    pole: f64,
+    dispersion: f64,
+}
+
 /// A spring reverb: echoes that arrive as a chirp, the highs before the lows, as in a real spring.
 ///
 /// After Valimaki, Parker and Abel, "Parametric spring reverberation effect", *Journal of the
@@ -299,6 +308,7 @@ pub struct SpringReverb<F> {
     /// The controls last taken, for the model.
     taken: (f64, f64, f64),
     chunks: Chunks,
+    fed: Fed,
 }
 
 /// The frames a trip takes at DC: the loop delay, the low cascade and the tone: `N + M K (1 + g) /
@@ -357,6 +367,7 @@ impl<F: Float> SpringReverb<F> {
             dispersion: Ramp::new(F::ZERO).with_steps(steps),
             taken: (0.0, 0.0, 0.0),
             chunks: Chunks::new(),
+            fed: Fed::default(),
         };
         // The default controls are in range, so they are never refused.
         spring.retarget(&SpringControls::DEFAULT).ok();
@@ -476,6 +487,7 @@ impl<F: Float> SpringReverb<F> {
             }
             s.tone = OnePoleState::ZERO;
         }
+        self.fed = Fed::default();
     }
 
     /// The processing latency: none, the echoes are the effect.
@@ -508,13 +520,31 @@ impl<F: Float> SpringReverb<F> {
     /// ([`TAIL_FLOOR`](tutti_dsp_lti::TAIL_FLOOR) is the usual one; a floor twice as deep takes twice
     /// the trips), for the controls it was last given and those it is leaving, whichever are slower:
     /// a bound for an input of any signs, with the dispersion cascades' smear and the tone's in the
-    /// loop's norm.
+    /// loop's norm. Until the springs are silent ([at rest](Self::is_at_rest) or
+    /// [reset](Self::reset)) they also carry what earlier frames fed them, so each control counts at
+    /// the slowest a frame has run where that is slower.
     #[must_use]
     pub fn tail(&self, floor: Db) -> Tail {
         let decay: f64 = self.decay.now().max(self.decay.target()).into();
         let pole: f64 = self.tone.now().max(self.tone.target()).into();
         let dispersion: f64 = self.dispersion.now().max(self.dispersion.target()).into();
-        self.ring(decay, pole, dispersion, floor)
+        self.ring_with_fed(decay, pole, dispersion, floor)
+    }
+
+    /// The tail at these controls, each at what the springs were fed at where that is larger and
+    /// the springs are not silent.
+    fn ring_with_fed(&self, decay: f64, pole: f64, dispersion: f64, floor: Db) -> Tail {
+        let fed = if self.is_at_rest() {
+            Fed::default()
+        } else {
+            self.fed
+        };
+        self.ring(
+            decay.max(fed.decay),
+            pole.max(fed.pole),
+            dispersion.max(fed.dispersion),
+            floor,
+        )
     }
 
     /// Returns what [`tail`](Self::tail) to `floor` would return after [`retarget`](Self::retarget)
@@ -529,7 +559,7 @@ impl<F: Float> SpringReverb<F> {
             return self.tail_ceiling(floor);
         };
         let through = |x: f64| -> f64 { F::from_design(x).into() };
-        self.ring(through(decay), through(pole), through(dispersion), floor)
+        self.ring_with_fed(through(decay), through(pole), through(dispersion), floor)
     }
 
     /// Returns the longest [`tail`](Self::tail) to `floor` any controls make: the layout's [`MaxDecay`] at full
@@ -606,6 +636,10 @@ impl<F: Float> SpringReverb<F> {
     /// processed then.
     pub fn process(&mut self, block: &mut Block<'_, F>) -> Result<(), BlockMismatch> {
         block.check_channels(self.width, self.width)?;
+        // Silent springs carry nothing of what fed them.
+        if self.is_at_rest() {
+            self.fed = Fed::default();
+        }
         let mut chunks = self.chunks;
         chunks.each(block, |starts, _, part| {
             if starts {
@@ -620,6 +654,11 @@ impl<F: Float> SpringReverb<F> {
                 self.tone.now().into(),
                 self.dispersion.now().into(),
             );
+            self.fed = Fed {
+                decay: self.fed.decay.max(decay),
+                pole: self.fed.pole.max(pole),
+                dispersion: self.fed.dispersion.max(dispersion),
+            };
             let (g_low, g_high) = (LOW_COEFFICIENT * dispersion, HIGH_COEFFICIENT * dispersion);
             let trip = trip_frames(self.length, self.stages, g_low, pole);
             let feedback = F::from_design(trip_gain(trip, decay, self.rate));

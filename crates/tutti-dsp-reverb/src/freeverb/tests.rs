@@ -6,6 +6,7 @@ use tutti_dsp_lti::TAIL_FLOOR;
 use tutti_units::Db;
 
 use super::*;
+use crate::lowered::{FLOORS, assert_covers};
 
 const RATE: SampleRate = SampleRate::HZ_44100;
 
@@ -556,7 +557,12 @@ fn a_frozen_reverb_mutes_its_input_and_a_thaw_restores_the_controls_kept() {
     assert!(!r.is_frozen());
     r.jump_to_target();
     let thawed = at_target::<f64>(RATE, &controls(0.2, 0.9));
-    assert_eq!(r.tail(TAIL_FLOOR), thawed.tail(TAIL_FLOOR));
+    // The combs still carry what was fed in the larger room; silenced, the figure is that of the
+    // controls.
+    assert!(r.tail(TAIL_FLOOR).samples() > thawed.tail(TAIL_FLOOR).samples());
+    let mut silenced = r.clone();
+    silenced.reset();
+    assert_eq!(silenced.tail(TAIL_FLOOR), thawed.tail(TAIL_FLOOR));
     // The loop decays at the room taken while frozen: 60 dB down inside the tail it states.
     let ring = thawed.tail(TAIL_FLOOR).samples().unwrap().get();
     let (left, _) = run(&mut r, &vec![0.0; 2 * ring], 4_096);
@@ -805,4 +811,62 @@ fn reset_keeps_the_frames_the_chunks_fall_on() {
             "{sound} {skipped}"
         );
     }
+}
+
+/// The combs filled in a large room, or a dull one, are still full when the room is made small, so
+/// the figure after the ramp still counts from what they were fed at, until they are silent.
+///
+/// No input rings past the figure of the small room alone by measurement, the chain's share of the
+/// floor leaving more room than the combs can store; the bound is over the controls of the frames
+/// since the input, so the figure stays.
+#[test]
+fn the_tail_counts_what_an_earlier_larger_room_left_in_the_combs() {
+    for (from, to) in [
+        (controls(1.0, 0.2), controls(0.0, 0.2)),
+        (controls(0.8, 0.5), controls(0.1, 0.0)),
+    ] {
+        let mut reverb = at_target::<f64>(RATE, &from);
+        run(&mut reverb, &vec![1.0; 200_000], 512);
+        let before = FLOORS.map(|floor| reverb.tail(floor));
+        reverb.retarget(&to);
+        assert_eq!(FLOORS.map(|floor| reverb.tail_at(&to, floor)), before);
+        run(&mut reverb, &[1.0; 2_000], 512);
+        let stated = FLOORS.map(|floor| reverb.tail(floor));
+        assert_eq!(stated, before);
+        assert_covers("room", stated, |x| {
+            let (l, r) = run(&mut reverb, x, 512);
+            vec![l, r]
+        });
+        // Fed in the large room again, then one block of silence at whose end the combs are at
+        // rest; then input again.
+        let fresh = at_target::<f64>(RATE, &to).tail(TAIL_FLOOR);
+        reverb.retarget(&from);
+        run(&mut reverb, &[1.0; 4_000], 512);
+        reverb.retarget(&to);
+        flush_denormals::with_no_denormals(|| {
+            run(&mut reverb, &vec![0.0; 2_000_000], 2_000_000);
+        });
+        assert!(reverb.is_at_rest());
+        assert_eq!(reverb.tail(TAIL_FLOOR), fresh);
+        run(&mut reverb, &[1.0; 8], 8);
+        assert_eq!(reverb.tail(TAIL_FLOOR), fresh);
+    }
+}
+
+/// A thaw leaves in the combs what the freeze kept, which the figure counts at the largest gain a
+/// comb runs.
+#[test]
+fn the_tail_after_a_thaw_covers_what_the_freeze_left() {
+    let mut reverb = at_target::<f64>(RATE, &controls(1.0, 0.0));
+    run(&mut reverb, &vec![1.0; 200_000], 512);
+    reverb.set_frozen(true);
+    run(&mut reverb, &vec![1.0; 50_000], 512);
+    reverb.retarget(&controls(0.0, 0.0));
+    reverb.set_frozen(false);
+    run(&mut reverb, &vec![1.0; 2_000], 512);
+    let stated = FLOORS.map(|floor| reverb.tail(floor));
+    assert_covers("thaw", stated, |x| {
+        let (l, r) = run(&mut reverb, x, 512);
+        vec![l, r]
+    });
 }

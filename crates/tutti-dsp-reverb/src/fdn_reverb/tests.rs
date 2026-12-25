@@ -6,6 +6,7 @@ use tutti_dsp_lti::TAIL_FLOOR;
 use tutti_units::Seconds;
 
 use super::*;
+use crate::lowered::{FLOORS, assert_covers};
 use crate::matrix::tests::{orthogonal_row, reflection, rotation};
 use crate::{Circulant, Dense};
 
@@ -1038,6 +1039,8 @@ fn a_value_sent_every_block_converges_as_one_sent_once() {
         r.retarget(&taken).unwrap();
         run(&mut r, &x[..480], 480);
     }
+    // Silenced, so that nothing the decay left fed is counted.
+    r.reset();
     assert_eq!(r.tail(TAIL_FLOOR), want);
 }
 
@@ -1240,7 +1243,12 @@ fn a_frozen_reverb_mutes_its_input_and_a_thaw_restores_it() {
     assert!(!r.is_frozen());
     r.jump_to_target();
     let thawed = fresh_fdn::<f64>(&l, &bands(0.4, 0.3, 0.2));
-    assert_eq!(r.tail(TAIL_FLOOR), thawed.tail(TAIL_FLOOR));
+    // The lines still carry what was fed at the longer decay and frozen; silenced, the figure is
+    // that of the controls.
+    assert!(r.tail(TAIL_FLOOR).samples() > thawed.tail(TAIL_FLOOR).samples());
+    let mut silenced = r.clone();
+    silenced.reset();
+    assert_eq!(silenced.tail(TAIL_FLOOR), thawed.tail(TAIL_FLOOR));
     // The decays taken while frozen are in force: the loop's energy falls 60 dB in the 0.4 s asked.
     let silent = run(&mut r, &vec![0.0; 2 * 48_000], 4_800);
     let energy = |from: usize, to: usize| -> f64 {
@@ -1916,5 +1924,126 @@ fn reset_keeps_the_frames_the_chunks_fall_on() {
             run(&mut ran, &x, 480),
             "{sound} {skipped}"
         );
+    }
+}
+
+/// The lines filled at a long decay are still full when the decay is made short, so the figure
+/// after the ramp still counts from the long one, until they are silent. One line of 401 frames
+/// after 60 s rings past the figure of 0.2 s alone.
+#[test]
+fn the_tail_counts_what_an_earlier_longer_decay_left_in_the_lines() {
+    for (lengths, matrix, from, to) in [
+        (vec![401], Matrix::Identity, 60.0, 0.2),
+        (vec![1031, 1327, 1523, 1801], Matrix::Householder, 8.0, 0.1),
+    ] {
+        let l =
+            layout(&lengths, matrix, 1).with_max_decay(MaxDecay::new(Seconds::new(60.0)).unwrap());
+        let mut reverb = fresh_fdn::<f64>(&l, &controls(from, from));
+        run(&mut reverb, &vec![1.0; 2_800_000], 512);
+        let before = FLOORS.map(|floor| reverb.tail(floor));
+        reverb.retarget(&controls(to, to)).unwrap();
+        assert_eq!(
+            FLOORS.map(|floor| reverb.tail_at(&controls(to, to), floor)),
+            before
+        );
+        run(&mut reverb, &[1.0; 2_000], 512);
+        let stated = FLOORS.map(|floor| reverb.tail(floor));
+        assert_covers("decay", stated, |x| run(&mut reverb, x, 512));
+        assert_eq!(stated, before);
+        let fresh = fresh_fdn::<f64>(&l, &controls(to, to)).tail(TAIL_FLOOR);
+        // Fed at the long decay again, then one block of silence at whose end the lines are at
+        // rest; then input again.
+        reverb.retarget(&controls(from, from)).unwrap();
+        run(&mut reverb, &[1.0; 4_000], 512);
+        reverb.retarget(&controls(to, to)).unwrap();
+        flush_denormals::with_no_denormals(|| {
+            run(&mut reverb, &vec![0.0; 2_000_000], 2_000_000);
+        });
+        assert!(reverb.is_at_rest());
+        assert_eq!(reverb.tail(TAIL_FLOOR), fresh);
+        run(&mut reverb, &[1.0; 8], 8);
+        assert_eq!(reverb.tail(TAIL_FLOOR), fresh);
+    }
+}
+
+/// The size, the diffusion and the depth that ran are counted too: other lines, lines mixed or not
+/// and a stopped modulation do not shorten the figure while the lines ring. Short lines under a
+/// deep modulation ring longer by the figure than long ones.
+#[test]
+fn the_tail_counts_what_earlier_lines_mixing_and_modulation_did() {
+    let tuned = tuned(RATE, Matrix::Householder);
+    let short = layout(&[31, 37, 41, 43], Matrix::Householder, 1);
+    let base = bands(1.0, 1.0, 1.0);
+    let with = |size: Mix, diffusion: Mix, depth: Mix| FdnControls {
+        size,
+        diffusion,
+        depth,
+        ..base
+    };
+    let half = base.size;
+    let (dry, wet) = (Mix::DRY, Mix::WET);
+    for (l, earlier, later) in [
+        (&tuned, with(wet, wet, dry), base),
+        (&tuned, with(half, dry, dry), base),
+        (&tuned, base, with(half, dry, dry)),
+        (&tuned, with(half, wet, wet), base),
+        (&short, with(dry, wet, wet), with(wet, wet, wet)),
+    ] {
+        let mut reverb = fresh_fdn::<f64>(l, &earlier);
+        run(&mut reverb, &vec![1.0; 20_000], 512);
+        let before = reverb.tail(TAIL_FLOOR).samples();
+        reverb.retarget(&later).unwrap();
+        reverb.jump_to_target();
+        run(&mut reverb, &[1.0; 512], 512);
+        let fresh = fresh_fdn::<f64>(l, &later).tail(TAIL_FLOOR).samples();
+        let stated = reverb.tail(TAIL_FLOOR).samples();
+        assert!(
+            stated >= before && stated >= fresh,
+            "{earlier:?} then {later:?}: {stated:?}"
+        );
+    }
+}
+
+/// One line of 401 frames filled at 60 s and frozen holds hundreds of times its input's peak, which
+/// the figure after the thaw counts: that of 0.2 s alone is short of its ring-out.
+#[test]
+fn the_tail_after_a_thaw_covers_the_peak_the_line_holds() {
+    let l = layout(&[401], Matrix::Identity, 1)
+        .with_max_decay(MaxDecay::new(Seconds::new(60.0)).unwrap());
+    let mut reverb = fresh_fdn::<f64>(&l, &controls(60.0, 60.0));
+    run(&mut reverb, &vec![1.0; 2_800_000], 512);
+    reverb.set_frozen(true);
+    run(&mut reverb, &vec![1.0; 2_000], 512);
+    reverb.retarget(&controls(0.2, 0.2)).unwrap();
+    reverb.set_frozen(false);
+    reverb.jump_to_target();
+    let stated = FLOORS.map(|floor| reverb.tail(floor));
+    assert_covers("thaw", stated, |x| run(&mut reverb, x, 512));
+}
+
+/// What a frozen loop mixed, or one that loses nothing piled up, is counted from the peak written to
+/// the lines: with the lines' outputs far over the input's peak, the figure still covers them.
+#[test]
+fn the_tail_after_a_lossless_loop_covers_what_it_left_in_the_lines() {
+    for freeze in [true, false] {
+        let l = tuned(RATE, Matrix::Householder);
+        let mut reverb = fresh_fdn::<f64>(&l, &bands(2.0, 2.0, 2.0));
+        run(&mut reverb, &vec![1.0; 100_000], 512);
+        if freeze {
+            reverb.set_frozen(true);
+        } else {
+            reverb.retarget(&FdnControls::LOSSLESS).unwrap();
+        }
+        run(&mut reverb, &vec![1.0; 500_000], 512);
+        reverb.set_frozen(false);
+        reverb.retarget(&bands(0.2, 0.2, 0.2)).unwrap();
+        run(&mut reverb, &[1.0; 2_000], 512);
+        let stated = FLOORS.map(|floor| reverb.tail(floor));
+        let fresh = fresh_fdn::<f64>(&l, &bands(0.2, 0.2, 0.2));
+        assert!(
+            stated[0].samples() > fresh.tail(TAIL_FLOOR).samples(),
+            "{freeze}"
+        );
+        assert_covers("lossless", stated, |x| run(&mut reverb, x, 512));
     }
 }

@@ -400,6 +400,7 @@ pub struct PlateReverb<F> {
     left: [f64; 5],
     /// What the path bound reads at each point of its grid, which the lengths and the rate fix.
     grid: Vec<BoundPoint>,
+    fed: Fed,
     /// The last [`tail`](Self::tail) asked and its answer, so a repeated question costs a comparison.
     memo: Cell<Option<TailMemo>>,
 }
@@ -444,6 +445,20 @@ fn bound_grid(
             }
         })
         .collect()
+}
+
+/// What the frames run since the tank was last found silent did: what it carries comes of them.
+#[derive(Clone, Copy, Debug, Default)]
+struct Fed {
+    /// The largest value of each control a frame ran, the bandwidth as its pole.
+    c: f64,
+    band: f64,
+    damping: f64,
+    diffusion: f64,
+    depth: f64,
+    /// Whether a frame ran frozen: a lossless tank mixes what it holds, which no figure from the
+    /// input bounds.
+    frozen: bool,
 }
 
 /// A [`PlateReverb::tail`] answer with the ring and the floor it was asked at.
@@ -529,6 +544,7 @@ impl<F: Float> PlateReverb<F> {
             loop_frames,
             grid,
             left: [0.0; 5],
+            fed: Fed::default(),
             memo: Cell::new(None),
         };
         // The default controls are in range, so they are never refused.
@@ -800,6 +816,7 @@ impl<F: Float> PlateReverb<F> {
             h.delay2.reset();
             h.damped = OnePoleState::ZERO;
         }
+        self.fed = Fed::default();
     }
 
     /// The processing latency: none, the reverb is the effect.
@@ -874,7 +891,11 @@ impl<F: Float> PlateReverb<F> {
     /// backwards rings to. It is for the controls it was last given and the ones it is leaving,
     /// whichever are longer: while a ramp moves, a control counts as the larger of its target and the
     /// value it left when it got that target, so the answer is the same all the way to the target.
-    /// It follows the decay and the damping.
+    /// Until the tank is silent ([at rest](Self::is_at_rest) or [reset](Self::reset)) it also carries
+    /// what earlier frames fed it, so each control counts at the largest value a frame has run where
+    /// that is larger, and after a freeze the figure is [`Tail::Unknown`] until then: the lossless
+    /// tank mixes what it holds, which no figure from the input bounds. It follows the decay and the
+    /// damping.
     ///
     /// The figure is computed once for the controls, the ramps' state and the floor asked at; the
     /// same question again is a comparison, and a changed one is a bounded computation without
@@ -896,6 +917,26 @@ impl<F: Float> PlateReverb<F> {
             diffusion: larger(&self.diffusion, self.left[3]),
             depth: larger(&self.depth, self.left[4]),
         };
+        self.ring_with_fed(ring, floor)
+    }
+
+    /// The tail at the controls of `ring`, each at what the tank was fed at where that is larger
+    /// and the tank is not silent.
+    fn ring_with_fed(&self, mut ring: Ring, floor: Db) -> Tail {
+        let fed = if self.is_at_rest() {
+            Fed::default()
+        } else {
+            self.fed
+        };
+        // A loop that never decays says so; what a freeze left has no figure.
+        if fed.frozen && ring.c < 1.0 {
+            return Tail::Unknown;
+        }
+        ring.c = ring.c.max(fed.c);
+        ring.band = ring.band.max(fed.band);
+        ring.damping = ring.damping.max(fed.damping);
+        ring.diffusion = ring.diffusion.max(fed.diffusion);
+        ring.depth = ring.depth.max(fed.depth);
         match self.memo.get() {
             Some(memo) if memo.ring == ring && memo.floor == floor => memo.tail,
             _ => {
@@ -919,7 +960,7 @@ impl<F: Float> PlateReverb<F> {
             return Tail::Unbounded;
         }
         let through = |x: f64| -> f64 { F::from_design(x).into() };
-        self.ring(
+        self.ring_with_fed(
             Ring {
                 c: through(clamped.gain),
                 band: through(clamped.band),
@@ -1174,6 +1215,10 @@ impl<F: Float> PlateReverb<F> {
     pub fn process(&mut self, block: &mut Block<'_, F>) -> Result<(), BlockMismatch> {
         block.check_output(ChannelCount::STEREO)?;
         let scale = F::from_design(1.0 / block.input().channels().count().max(1) as f64);
+        // A silent tank carries nothing of what fed it.
+        if self.is_at_rest() {
+            self.fed = Fed::default();
+        }
         let mut chunks = self.chunks;
         chunks.each(block, |starts, into, part| {
             if starts {
@@ -1191,6 +1236,14 @@ impl<F: Float> PlateReverb<F> {
             for v in &mut x[..frames] {
                 *v *= gate;
             }
+            self.fed = Fed {
+                c: self.fed.c.max(c.into()),
+                band: self.fed.band.max(band.into()),
+                damping: self.fed.damping.max(damping.into()),
+                diffusion: self.fed.diffusion.max(self.diffusion.now().into()),
+                depth: self.fed.depth.max(self.depth.now().into()),
+                frozen: self.fed.frozen || self.frozen,
+            };
             for (k, &x) in x[..frames].iter().enumerate() {
                 let across = (into + k + 1) as f64 / CHUNK as f64;
                 let (left, right) = self.frame(x, c, damping, band, across);

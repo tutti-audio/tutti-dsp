@@ -4,6 +4,7 @@ use tutti_dsp_lti::TAIL_FLOOR;
 use tutti_test_support::range_contract::{RangeContract, check_range_contract};
 
 use super::*;
+use crate::lowered::{FLOORS, assert_covers};
 
 const RATE: SampleRate = SampleRate::HZ_48000;
 
@@ -783,5 +784,40 @@ fn reset_keeps_the_frames_the_chunks_fall_on() {
             run(&mut ran, &x, 480),
             "{sound} {skipped}"
         );
+    }
+}
+
+/// The springs filled at a long decay are still full when the decay is made short, so the figure
+/// after the ramp still counts from the long one, until they are silent. The figure of 0.2 s alone
+/// is short of the ring-out of what 60 s left.
+#[test]
+fn the_tail_counts_what_an_earlier_longer_decay_left_in_the_springs() {
+    let l = layout(1, 0.03, 1).with_max_decay(MaxDecay::new(Seconds::new(60.0)).unwrap());
+    for (from, to) in [
+        (controls(60.0, 20_000.0, 0.0), controls(0.2, 20_000.0, 0.0)),
+        (controls(5.0, 500.0, 1.0), controls(0.2, 20_000.0, 0.0)),
+    ] {
+        let mut spring = fresh_spring::<f64>(&l, RATE, &from);
+        run(&mut spring, &vec![1.0; 2_500_000], 512);
+        let before = FLOORS.map(|floor| spring.tail(floor));
+        spring.retarget(&to).unwrap();
+        assert_eq!(FLOORS.map(|floor| spring.tail_at(&to, floor)), before);
+        run(&mut spring, &[1.0; 2_000], 512);
+        let stated = FLOORS.map(|floor| spring.tail(floor));
+        assert_covers("decay", stated, |x| run(&mut spring, x, 512));
+        assert_eq!(stated, before);
+        let fresh = fresh_spring::<f64>(&l, RATE, &to).tail(TAIL_FLOOR);
+        // Fed at the long decay again, then one block of silence at whose end the springs are at
+        // rest; then input again.
+        spring.retarget(&from).unwrap();
+        run(&mut spring, &[1.0; 4_000], 512);
+        spring.retarget(&to).unwrap();
+        flush_denormals::with_no_denormals(|| {
+            run(&mut spring, &vec![0.0; 2_000_000], 2_000_000);
+        });
+        assert!(spring.is_at_rest());
+        assert_eq!(spring.tail(TAIL_FLOOR), fresh);
+        run(&mut spring, &[1.0; 8], 8);
+        assert_eq!(spring.tail(TAIL_FLOOR), fresh);
     }
 }

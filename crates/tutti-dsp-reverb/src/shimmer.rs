@@ -107,6 +107,8 @@ struct Feedback<F: Float + FftFloat> {
     amount: Ramp<F>,
     /// The share of this chunk.
     share: F,
+    /// Whether the share has changed since the shimmer was last found silent.
+    moved: bool,
     /// `1 / G`.
     scale: F,
     /// The lines' feedback of the chunk in hand, a plane of 32 frames a line.
@@ -249,6 +251,7 @@ impl<F: Float + FftFloat> Shimmer<F> {
                 shifter,
                 amount: Ramp::new(half).with_steps(Samples::new(ramp_chunks(rate))),
                 share: half,
+                moved: false,
                 scale: F::from_design(1.0 / bounds.gain),
                 taken: vec![F::ZERO; lines * CHUNK].into_boxed_slice(),
                 shifted: vec![F::ZERO; lines * CHUNK].into_boxed_slice(),
@@ -385,14 +388,22 @@ impl<F: Float + FftFloat> Shimmer<F> {
     /// peak; it may be longer than the true ring-out, never shorter. It is the reverb's figure for
     /// a loop that never gains and whose trips are a line, the [`loop_delay`](Self::loop_delay) and
     /// the latest the shifter delays, bounded by the energy of the whole loop.
-    /// [`Tail::Unknown`] while the [amount](Self::amount) moves (a share that changes mixes the two
-    /// paths' energies), [`Tail::Unbounded`] for a lossless or frozen reverb.
+    /// [`Tail::Unknown`] while the [amount](Self::amount) moves, and after it has moved until the
+    /// shimmer is [at rest](Self::is_at_rest) or [reset](Self::reset) (a share that changes mixes
+    /// the two paths' energies, so the loop's bound does not cover what went round meanwhile),
+    /// [`Tail::Unbounded`] for a lossless or frozen reverb. Until then the reverb's figure also
+    /// counts what earlier frames fed the lines ([`FdnReverb::tail`]).
     #[must_use]
     pub fn tail(&self, floor: Db) -> Tail {
         if self.feedback.amount.is_moving() {
             return Tail::Unknown;
         }
-        self.reverb.tail(floor)
+        let silent = self.is_at_rest();
+        let tail = self.reverb.tail_after(floor, silent);
+        if self.feedback.moved && !silent && tail != Tail::Unbounded {
+            return Tail::Unknown;
+        }
+        tail
     }
 
     fn lines(&self) -> usize {
@@ -412,6 +423,11 @@ impl<F: Float + FftFloat> Shimmer<F> {
             .input()
             .iter()
             .any(|plane| plane.iter().any(|x| !x.is_finite()));
+        // A silent shimmer carries nothing of what fed it.
+        if self.is_at_rest() {
+            self.reverb.forget();
+            self.feedback.moved = false;
+        }
         let Self {
             reverb, feedback, ..
         } = self;
@@ -432,6 +448,7 @@ impl<F: Float + FftFloat> Feedback<F> {
         self.mute = self.lead_in;
         self.poisoned = false;
         self.silent = self.rest_after;
+        self.moved = false;
     }
 
     /// The silent stretch of `frames` frames, from `into` frames into a chunk with `starts` chunk
@@ -455,6 +472,7 @@ impl<F: Float + FftFloat> Feedback<F> {
     fn frame(&mut self, into: usize, f: &mut [F]) {
         if into == 0 {
             self.amount.advance(Samples::new(1));
+            self.moved |= self.amount.now() != self.share;
             self.share = self.amount.now();
         }
         let lines = f.len();

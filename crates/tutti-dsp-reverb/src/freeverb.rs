@@ -141,12 +141,21 @@ pub struct Freeverb<F> {
     /// The gain of the input, one, or zero while frozen, stepped once a chunk.
     gate: Ramp<F>,
     chunks: Chunks,
+    fed: Fed,
     /// The last [`tail`](Self::tail) worked out and what it was worked out from, so asking again costs a
     /// comparison.
     memo: Cell<Option<TailMemo>>,
 }
 
 /// A [`Freeverb::tail`] answer with the loop gain, the damping and the floor it was asked at.
+/// The largest loop gain and damping a frame with open input has run since the lines were last
+/// found silent: what they hold was fed round at up to these.
+#[derive(Clone, Copy, Debug, Default)]
+struct Fed {
+    loop_gain: f64,
+    damping: f64,
+}
+
 #[derive(Clone, Copy, Debug)]
 struct TailMemo {
     loop_gain: f64,
@@ -198,6 +207,7 @@ impl<F: Float> Freeverb<F> {
             frozen: false,
             gate: Ramp::new(F::ONE).with_steps(steps),
             chunks: Chunks::new(),
+            fed: Fed::default(),
             memo: Cell::new(None),
         };
         reverb.set_combs();
@@ -280,6 +290,7 @@ impl<F: Float> Freeverb<F> {
         for all_pass in self.all_passes.iter_mut().flatten() {
             all_pass.reset();
         }
+        self.fed = Fed::default();
     }
 
     /// Moves the reverb on by `frames` frames without running them: the count of chunks and the ramps
@@ -378,7 +389,11 @@ impl<F: Float> Freeverb<F> {
     /// reverb never stops: [`Tail::Unbounded`].
     ///
     /// It is [`tail_at`](Self::tail_at) of the room and the damping it was last given or those it is
-    /// leaving, whichever are larger: the combs' bound and then the all-passes', each to its share of the
+    /// leaving, whichever are larger. Until the lines are silent ([at rest](Self::is_at_rest) or
+    /// [reset](Self::reset)) they also carry what earlier frames fed them, so the largest room and
+    /// damping a frame with open input has run are counted where they are larger: a smaller room
+    /// shortens the figure once the reverb has fallen silent, and after a thaw, whose ramp starts at
+    /// a gain of one, the figure is at [`Feedback::MAX_STABLE`] until then. The bound is the combs' and then the all-passes', each to its share of the
     /// floor over the absolute sums of the others (an input of one sign adds every echo). A comb is bounded
     /// with its damping one-pole's response on a circle just outside the unit circle (the smear of the
     /// damping is in it), an all-pass of gain `g` sums to at most `1 + 1 / (1 - g)` and its echoes past
@@ -407,7 +422,7 @@ impl<F: Float> Freeverb<F> {
         }
         let room = self.feedback.target().max(self.feedback.now());
         let damp = self.damp.target().max(self.damp.now());
-        self.ring(room.into(), damp.into(), floor)
+        self.ring_with_fed(room.into(), damp.into(), floor)
     }
 
     /// Returns what [`tail`](Self::tail) to `floor` would return after [`retarget`](Self::retarget)
@@ -435,11 +450,25 @@ impl<F: Float> Freeverb<F> {
             return Tail::Unbounded;
         }
         let through = |x: f64| -> f64 { F::from_design(x).into() };
-        self.ring(
+        self.ring_with_fed(
             through(controls.feedback().get()),
             through(controls.damping().get()),
             floor,
         )
+    }
+
+    /// The tail at a loop gain and a damping, or at those the lines were fed at where they are
+    /// larger and the lines are not silent. A comb runs no gain past [`Feedback::MAX_STABLE`],
+    /// though a thaw's ramp starts from one.
+    fn ring_with_fed(&self, loop_gain: f64, damping: f64, floor: Db) -> Tail {
+        let fed = if self.is_at_rest() {
+            Fed::default()
+        } else {
+            self.fed
+        };
+        let loop_gain = loop_gain.max(fed.loop_gain);
+        let most: f64 = F::from_design(Feedback::MAX_STABLE.get()).into();
+        self.ring(loop_gain.min(most), damping.max(fed.damping), floor)
     }
 
     /// Returns the longest [`tail`](Self::tail) to `floor` any controls make: the room at its
@@ -552,6 +581,10 @@ impl<F: Float> Freeverb<F> {
         block.check_output(ChannelCount::STEREO)?;
         let scale: F =
             F::from_design(Self::FIXED_GAIN.get() / block.input().channels().count().max(1) as f64);
+        // Silent lines carry nothing of what fed them.
+        if self.is_at_rest() {
+            self.fed = Fed::default();
+        }
         let mut chunks = self.chunks;
         chunks.each(block, |starts, _, run| {
             if starts {
@@ -561,6 +594,13 @@ impl<F: Float> Freeverb<F> {
                 self.set_combs();
             }
             let frames = run.frames().get();
+            // A muted input adds nothing to what the combs carry.
+            if self.gate.now() > F::ZERO {
+                self.fed = Fed {
+                    loop_gain: self.fed.loop_gain.max(self.feedback.now().into()),
+                    damping: self.fed.damping.max(self.damp.now().into()),
+                };
+            }
             let (input, mut output) = run.split();
             let mut x = [F::ZERO; CHUNK];
             mix_down(&input, scale * self.gate.now(), &mut x[..frames]);

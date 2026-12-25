@@ -1,7 +1,9 @@
 use super::*;
 use crate::MaxDecay;
+use crate::lowered::{FLOORS, assert_covers};
 use alloc::vec::Vec;
 use tutti_dsp_fixtures::noise;
+use tutti_dsp_lti::TAIL_FLOOR;
 use tutti_dsp_stft::{HopSize, StftGeometry, WindowLength};
 use tutti_units::{Hz, Seconds};
 
@@ -477,4 +479,44 @@ fn advancing_a_shimmer_at_rest_is_running_the_silence() {
             assert_eq!(got, want, "{skipped} frames skipped");
         }
     });
+}
+
+/// The lines filled at a long decay are still full when the decay is made short, so the figure after
+/// the ramp is still that of the long one.
+#[test]
+fn the_tail_counts_what_an_earlier_longer_decay_left_in_the_loop() {
+    for (amount, from, to) in [(0.0, 6.0, 0.2), (0.5, 6.0, 0.2)] {
+        let mut s = shimmer(1_200.0, amount, &controls(from));
+        run(&mut s, &vec![1.0; 200_000], 512);
+        let before = FLOORS.map(|floor| s.tail(floor));
+        s.retarget(&controls(to)).unwrap();
+        run(&mut s, &[1.0; 2_000], 512);
+        let stated = FLOORS.map(|floor| s.tail(floor));
+        assert_eq!(stated, before, "{amount}");
+        assert_covers("decay", stated, |x| vec![run(&mut s, x, 512)]);
+    }
+}
+
+/// A share that changed mixed the paths' energies, which the loop's bound does not cover, and a
+/// freeze left in the shifter what the reverb cannot see: no figure until the shimmer is silent.
+#[test]
+fn a_tail_after_the_share_moved_or_a_freeze_is_unknown_until_rest() {
+    for freeze in [true, false] {
+        let mut s = shimmer(1_200.0, 0.5, &controls(0.5));
+        run(&mut s, &vec![1.0; 20_000], 512);
+        if freeze {
+            s.set_frozen(true);
+            run(&mut s, &vec![0.0; 20_000], 512);
+            s.set_frozen(false);
+        } else {
+            s.set_amount(Mix::new(0.2).unwrap());
+        }
+        run(&mut s, &[1.0; 8_000], 512);
+        assert_eq!(s.tail(TAIL_FLOOR), Tail::Unknown, "{freeze}");
+        flush_denormals::with_no_denormals(|| run(&mut s, &vec![0.0; 2_000_000], 512));
+        assert!(s.is_at_rest(), "{freeze}");
+        assert!(matches!(s.tail(TAIL_FLOOR), Tail::Finite(_)), "{freeze}");
+        run(&mut s, &[1.0; 8], 8);
+        assert!(matches!(s.tail(TAIL_FLOOR), Tail::Finite(_)), "{freeze}");
+    }
 }

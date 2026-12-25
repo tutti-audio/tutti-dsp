@@ -442,6 +442,53 @@ pub struct FdnReverb<F> {
     bounded_by_energy: bool,
     /// The last [`tail`](Self::tail) asked, so a repeated question costs a comparison.
     memo: Cell<Option<TailMemo>>,
+    fed: Fed,
+}
+
+/// What the frames run since the lines were last found silent did: what they carry comes of them.
+#[derive(Clone, Copy, Debug)]
+struct Fed {
+    /// The slowest rate of each band a frame ran that was not zero; infinite for none.
+    rates: [f64; 3],
+    /// Whether a frame ran a band that loses nothing, or ran frozen: what the lines carry then has
+    /// no figure from the controls, only from the peak written.
+    lossless: bool,
+    /// The deepest and the fastest modulation.
+    depth: f64,
+    sweep: f64,
+    /// Whether a frame ran with the lines mixed, and whether one ran with each on its own.
+    mixed: bool,
+    unmixed: bool,
+    /// The largest input the lines have taken and the largest value written to them.
+    input: f64,
+    peak: f64,
+    /// The shortest and the longest each line has been, the first `lines` of each; 0 for none.
+    lengths: [[usize; MAX_LINES]; 2],
+}
+
+impl Fed {
+    const NOTHING: Self = Self {
+        rates: [f64::INFINITY; 3],
+        lossless: false,
+        input: 0.0,
+        peak: 0.0,
+        depth: 0.0,
+        sweep: 0.0,
+        mixed: false,
+        unmixed: false,
+        lengths: [[0; MAX_LINES]; 2],
+    };
+}
+
+/// The controls a figure is asked for.
+#[derive(Clone, Copy, Debug)]
+struct Ask {
+    rates: [f64; 3],
+    depth: f64,
+    sweep: f64,
+    mixing: bool,
+    /// The lines' lengths now and where they are going.
+    lengths: [[usize; MAX_LINES]; 2],
 }
 
 /// What a [`FdnReverb::tail`] answer was worked out from, and the answer.
@@ -450,10 +497,12 @@ struct TailMemo {
     rates: [f64; 3],
     depth: f64,
     sweep: f64,
-    mixing: bool,
+    /// Whether a figure is worked out with the lines mixed, and whether one is with each on its own.
+    mixing: [bool; 2],
     floor: Db,
-    /// The lengths of the lines now and where they are going, the first `lines` of each.
-    lengths: [[usize; MAX_LINES]; 2],
+    /// The lengths of the lines a figure is worked out for: now, where they are going, and the
+    /// shortest and longest they were fed at. The first `lines` of each.
+    lengths: [[usize; MAX_LINES]; 4],
     tail: Tail,
 }
 
@@ -538,6 +587,7 @@ impl<F: Float> FdnReverb<F> {
             loop_delay: Samples::ZERO,
             bounded_by_energy: false,
             memo: Cell::new(None),
+            fed: Fed::NOTHING,
         };
         // The default controls are in range, so they are never refused.
         reverb.retarget(&start).ok();
@@ -743,6 +793,46 @@ impl<F: Float> FdnReverb<F> {
             line.reset();
         }
         self.stores.fill([FirstOrderState::default(); 2]);
+        self.forget();
+    }
+
+    /// Forgets what the lines were fed at, for lines found silent.
+    pub(crate) fn forget(&mut self) {
+        self.fed = Fed::NOTHING;
+    }
+
+    /// Whether the reverb can tell for itself that nothing is left of what it was fed: its lines
+    /// and shelves are at rest and no processor in the feedback holds a copy.
+    fn is_silent(&self) -> bool {
+        self.loop_delay == Samples::ZERO && !self.bounded_by_energy && self.is_at_rest()
+    }
+
+    /// Records what the chunk in hand runs.
+    fn record(&mut self) {
+        let rates: [f64; 3] = [0, 1, 2].map(|b| self.decay[b].now().into());
+        self.fed.lossless |= self.frozen || rates.contains(&0.0);
+        for (fed, rate) in self.fed.rates.iter_mut().zip(rates) {
+            if rate > 0.0 {
+                *fed = fed.min(rate);
+            }
+        }
+        self.fed.depth = self.fed.depth.max(self.depth.now().into());
+        self.fed.sweep = self.fed.sweep.max(self.taken.rate);
+        if self.is_mixing(self.diffusion.now().into()) {
+            self.fed.mixed = true;
+        } else {
+            self.fed.unmixed = true;
+        }
+        let [shortest, longest] = &mut self.fed.lengths;
+        for ((short, long), &base) in shortest.iter_mut().zip(longest).zip(&self.base) {
+            let length = (<f64 as Real>::ceil(base) as usize).max(1);
+            *short = if *short == 0 {
+                length
+            } else {
+                (*short).min(length)
+            };
+            *long = (*long).max(length);
+        }
     }
 
     /// Moves the reverb on by `frames` frames without running them: the modulation's phase, the
@@ -939,7 +1029,16 @@ impl<F: Float> FdnReverb<F> {
     ///
     /// At rest it is [`tail_at`](Self::tail_at) for the current controls; while a decay or a line
     /// length is still moving it is the longer of the figures for the controls it is leaving and the
-    /// controls it is going to. [`Tail::Unbounded`] for a lossless loop, and [`Tail::Unknown`] where the
+    /// controls it is going to. Until the lines are silent ([at rest](Self::is_at_rest) with no
+    /// [loop delay](Self::set_loop_delay), or [reset](Self::reset)) they also carry what earlier
+    /// frames fed them, so the figure is at the slowest decay of each band, the deepest and fastest
+    /// modulation, the shortest and longest lines and the mixing that frames have run. A frame that
+    /// ran frozen, or a band that loses nothing, piled up or mixed what no figure from the controls
+    /// bounds: from then until silence the figure is at the present controls, with the floor counted
+    /// from the largest value written to a line over the peak of the input, and [`Tail::Unknown`]
+    /// with a processor in the feedback. A reverb with a loop delay cannot see what its processor
+    /// holds, and keeps what it was fed at until reset.
+    /// [`Tail::Unbounded`] for a lossless loop, and [`Tail::Unknown`] where the
     /// modulation costs more a trip than the decay takes away.
     ///
     /// The figure designs the shelves of every line, which takes a few microseconds a line; the
@@ -947,6 +1046,11 @@ impl<F: Float> FdnReverb<F> {
     /// at rest is a comparison of the lines' lengths.
     #[must_use]
     pub fn tail(&self, floor: Db) -> Tail {
+        self.tail_after(floor, self.is_silent())
+    }
+
+    /// [`tail`](Self::tail), `silent` whether nothing is left of what the lines were fed.
+    pub(crate) fn tail_after(&self, floor: Db, silent: bool) -> Tail {
         let rates = [0, 1, 2].map(|b| {
             let (now, target): (f64, f64) =
                 (self.decay[b].now().into(), self.decay[b].target().into());
@@ -956,47 +1060,113 @@ impl<F: Float> FdnReverb<F> {
             let (now, target): (f64, f64) = (ramp.now().into(), ramp.target().into());
             now.max(target)
         };
-        let (diffusion, depth) = (larger(&self.diffusion), larger(&self.depth));
         // A line moving toward the size's length: the figure is the longer of those of the lines
         // where they are and where they go (not a bound for the move itself).
-        let mut lengths = [[0; MAX_LINES]; 2];
+        let mut now = [0; MAX_LINES];
+        let mut to = [0; MAX_LINES];
         for i in 0..self.lines.len() {
-            lengths[0][i] = (<f64 as Real>::ceil(self.base[i]) as usize).max(1);
-            lengths[1][i] = self.length_at(i, self.taken.scale);
+            now[i] = (<f64 as Real>::ceil(self.base[i]) as usize).max(1);
+            to[i] = self.length_at(i, self.taken.scale);
         }
-        let mixing = self.is_mixing(diffusion);
-        let sweep = self.taken.rate;
-        if let Some(memo) = self.memo.get()
-            && memo.rates == rates
-            && memo.depth == depth
-            && memo.sweep == sweep
-            && memo.mixing == mixing
-            && memo.floor == floor
-            && memo.lengths == lengths
-        {
-            return memo.tail;
-        }
-        let figure_of = |lengths: &[usize; MAX_LINES]| {
-            self.figure(rates, |i| lengths[i], depth, sweep, mixing, floor)
-        };
-        let tail = if lengths[0] == lengths[1] {
-            figure_of(&lengths[0])
-        } else {
-            match (figure_of(&lengths[0]), figure_of(&lengths[1])) {
-                (Tail::Finite(a), Tail::Finite(b)) => Tail::Finite(a.max(b)),
-                (a, b) => a.max(b),
-            }
-        };
-        self.memo.set(Some(TailMemo {
+        let ask = Ask {
             rates,
-            depth,
-            sweep,
+            depth: larger(&self.depth),
+            sweep: self.taken.rate,
+            mixing: self.is_mixing(larger(&self.diffusion)),
+            lengths: [now, to],
+        };
+        if !silent && self.fed.lossless {
+            self.figure_from_peak(ask, floor)
+        } else {
+            self.figure_with_fed(ask, silent, floor)
+        }
+    }
+
+    /// The tail for the controls of `ask`, each at what the lines were fed at where that is slower
+    /// and the lines are not silent.
+    fn figure_with_fed(&self, ask: Ask, silent: bool, floor: Db) -> Tail {
+        let fed = if silent { Fed::NOTHING } else { self.fed };
+        let [now, to] = ask.lengths;
+        let mut mixing = [ask.mixing, !ask.mixing];
+        mixing[0] |= fed.mixed;
+        mixing[1] |= fed.unmixed;
+        let lengths = [
+            now,
+            to,
+            if fed.lengths[0][0] == 0 {
+                now
+            } else {
+                fed.lengths[0]
+            },
+            if fed.lengths[1][0] == 0 {
+                now
+            } else {
+                fed.lengths[1]
+            },
+        ];
+        let key = TailMemo {
+            rates: core::array::from_fn(|b| ask.rates[b].min(fed.rates[b])),
+            depth: ask.depth.max(fed.depth),
+            sweep: ask.sweep.max(fed.sweep),
             mixing,
             floor,
             lengths,
-            tail,
-        }));
-        tail
+            tail: Tail::None,
+        };
+        match self.memo.get() {
+            Some(memo)
+                if memo.rates == key.rates
+                    && memo.depth == key.depth
+                    && memo.sweep == key.sweep
+                    && memo.mixing == key.mixing
+                    && memo.floor == floor
+                    && memo.lengths == key.lengths =>
+            {
+                memo.tail
+            }
+            _ => {
+                let mut tail = Tail::None;
+                for (i, lengths) in key.lengths.iter().enumerate() {
+                    if key.lengths[..i].contains(lengths) {
+                        continue;
+                    }
+                    for (mixed, wanted) in [true, false].into_iter().zip(key.mixing) {
+                        if wanted {
+                            let one = self.figure(
+                                key.rates,
+                                |i| lengths[i],
+                                key.depth,
+                                key.sweep,
+                                mixed,
+                                floor,
+                            );
+                            tail = tail.max(one);
+                        }
+                    }
+                }
+                self.memo.set(Some(TailMemo { tail, ..key }));
+                tail
+            }
+        }
+    }
+
+    /// The figure for lines a lossless loop wrote, at the controls of `ask`: every line holds at most
+    /// the peak written, which is what an input of that peak on each line's own gain of one puts
+    /// there, so it is the figure with the floor that much further down. A processor in the
+    /// feedback holds what this cannot see.
+    fn figure_from_peak(&self, ask: Ask, floor: Db) -> Tail {
+        // A loop that never decays says so.
+        let tail = self.figure_with_fed(ask, true, floor);
+        if tail == Tail::Unbounded {
+            return tail;
+        }
+        let holds = <f64 as Real>::sqrt(self.lines.len() as f64) * self.fed.peak / self.fed.input;
+        if self.loop_delay != Samples::ZERO || self.bounded_by_energy || !holds.is_finite() {
+            return Tail::Unknown;
+        }
+        // In whole decibels, so a peak that creeps does not work the figure out afresh each time.
+        let over = <f64 as Real>::ceil(20.0 * <f64 as Real>::log10(holds.max(1.0)));
+        self.figure_with_fed(ask, true, Db::new(floor.get() - over))
     }
 
     /// Returns what [`tail`](Self::tail) to `floor` would return after [`retarget`](Self::retarget)
@@ -1029,16 +1199,24 @@ impl<F: Float> FdnReverb<F> {
         }
         // The figure the reverb gives after the ramps finish: the values as the ramps hold them.
         let through = |x: f64| -> f64 { F::from_design(x).into() };
-        let rates = d.rates.map(through);
-        let (diffusion, depth) = (through(d.diffusion), through(d.depth));
-        self.figure(
-            rates,
-            |i| self.length_at(i, d.scale),
-            depth,
-            through(d.rate),
-            self.is_mixing(diffusion),
-            floor,
-        )
+        let mut lengths = [0; MAX_LINES];
+        for (i, length) in lengths.iter_mut().enumerate().take(self.lines.len()) {
+            *length = self.length_at(i, d.scale);
+        }
+        let ask = Ask {
+            rates: d.rates.map(through),
+            depth: through(d.depth),
+            sweep: through(d.rate),
+            mixing: self.is_mixing(through(d.diffusion)),
+            lengths: [lengths; 2],
+        };
+        // With nothing to remember the lines where they are now are not asked about.
+        let silent = self.is_silent() || self.fed.lengths[0][0] == 0;
+        if !silent && self.fed.lossless {
+            self.figure_from_peak(ask, floor)
+        } else {
+            self.figure_with_fed(ask, silent, floor)
+        }
     }
 
     /// Returns the longest [`tail`](Self::tail) any controls make, which is [`Tail::Unbounded`]:
@@ -1180,6 +1358,10 @@ impl<F: Float> FdnReverb<F> {
         block.check_output(self.width)?;
         let scale = F::from_design(1.0 / block.input().channels().count().max(1) as f64);
         let width = self.width.count();
+        // Silent lines carry nothing of what fed them.
+        if self.is_silent() {
+            self.forget();
+        }
         let mut chunks = self.chunks;
         chunks.each(block, |starts, into, part| {
             if starts {
@@ -1191,6 +1373,7 @@ impl<F: Float> FdnReverb<F> {
                 self.gate.advance(Samples::new(1));
                 self.begin_chunk(false);
             }
+            self.record();
             let frames = part.frames().get();
             let (input, mut output) = part.split();
             let mut x = [F::ZERO; CHUNK];
@@ -1230,9 +1413,14 @@ impl<F: Float> FdnReverb<F> {
                     _ => self.matrix.apply(&mut self.mixed),
                 }
                 feedback(place, &mut self.mixed);
+                let mut peak = F::ZERO;
                 for (i, line) in self.lines.iter_mut().enumerate() {
-                    line.push(self.input[i] * x + self.mixed[i]);
+                    let written = self.input[i] * x + self.mixed[i];
+                    peak = peak.max(written.abs());
+                    line.push(written);
                 }
+                self.fed.peak = self.fed.peak.max(peak.into());
+                self.fed.input = self.fed.input.max(f64::abs(x.into()));
                 for c in 0..width {
                     let sum = self
                         .outs

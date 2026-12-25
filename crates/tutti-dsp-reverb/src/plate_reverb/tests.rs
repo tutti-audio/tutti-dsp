@@ -7,6 +7,7 @@ use tutti_dsp_section::ring;
 use tutti_units::Db;
 
 use super::*;
+use crate::lowered::{FLOORS, assert_covers};
 
 /// The frames until the echoes of an impulse's first pass are under `floor` of the first: `ceil((1 +
 /// trips)(trip + 2))`, `trips` the least count with `gain^trips` under the floor. It is what a loop
@@ -795,11 +796,17 @@ fn a_frozen_plate_mutes_its_input_and_a_thaw_restores_it() {
         p.tail_at(&controls(0.4, 0.2, 12_000.0), TAIL_FLOOR),
         Tail::Unbounded
     );
+    // A frame run frozen mixes what the tank holds.
+    run(&mut p, &more[..500], 500);
     p.retarget(&controls(0.3, 0.2, 12_000.0)).unwrap();
     p.set_frozen(false);
     p.jump_to_target();
+    // What the lossless tank mixed has no figure; silenced, the figure is that of the controls.
+    assert_eq!(p.tail(TAIL_FLOOR), Tail::Unknown);
+    let mut silenced = p.clone();
+    silenced.reset();
     assert_eq!(
-        p.tail(TAIL_FLOOR),
+        silenced.tail(TAIL_FLOOR),
         fresh_plate::<f64>(RATE, &controls(0.3, 0.2, 12_000.0)).tail(TAIL_FLOOR)
     );
     let (l, r) = run(&mut p, &vec![0.0; 3 * 48_000], 4_800);
@@ -1479,5 +1486,51 @@ fn reset_keeps_the_frames_the_chunks_fall_on() {
             run(&mut ran, &x, 480),
             "{sound} {skipped}"
         );
+    }
+}
+
+/// The tank filled at a long decay is still full when the decay is made short, so the figure after
+/// the ramp still counts from the long one, until it is silent. With no diffusion the figure of 0.3
+/// s alone is a quarter short of the ring-out of what 60 s left.
+#[test]
+fn the_tail_counts_what_an_earlier_longer_decay_left_in_the_tank() {
+    let layout = PlateLayout::new(MaxDecay::new(Seconds::new(60.0)).unwrap());
+    let with = |decay: f64, damping: f64| PlateControls {
+        diffusion: Mix::DRY,
+        depth: Mix::DRY,
+        ..controls(decay, damping, 20_000.0)
+    };
+    for (from, to) in [
+        (with(60.0, 0.0), with(0.3, 0.0)),
+        (with(3.0, 0.8), with(0.3, 0.0)),
+    ] {
+        let mut plate = PlateReverb::<f64>::new(&layout, RATE);
+        plate.retarget(&from).unwrap();
+        plate.jump_to_target();
+        run(&mut plate, &vec![1.0; 2_800_000], 512);
+        let before = FLOORS.map(|floor| plate.tail(floor));
+        plate.retarget(&to).unwrap();
+        run(&mut plate, &[1.0; 2_000], 512);
+        let stated = FLOORS.map(|floor| plate.tail(floor));
+        assert_covers("decay", stated, |x| {
+            let (l, r) = run(&mut plate, x, 512);
+            vec![l, r]
+        });
+        assert_eq!(stated, before);
+        let mut fresh = PlateReverb::<f64>::new(&layout, RATE);
+        fresh.retarget(&to).unwrap();
+        fresh.jump_to_target();
+        // Fed at the long decay again, then one block of silence at whose end the tank is at
+        // rest; then input again.
+        plate.retarget(&from).unwrap();
+        run(&mut plate, &[1.0; 4_000], 512);
+        plate.retarget(&to).unwrap();
+        flush_denormals::with_no_denormals(|| {
+            run(&mut plate, &vec![0.0; 2_000_000], 2_000_000);
+        });
+        assert!(plate.is_at_rest());
+        assert_eq!(plate.tail(TAIL_FLOOR), fresh.tail(TAIL_FLOOR));
+        run(&mut plate, &[1.0; 8], 8);
+        assert_eq!(plate.tail(TAIL_FLOOR), fresh.tail(TAIL_FLOOR));
     }
 }
