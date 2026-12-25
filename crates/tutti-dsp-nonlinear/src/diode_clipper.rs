@@ -34,6 +34,9 @@ const BETA: f64 = 2.0 * RESISTANCE * SATURATION_CURRENT / SLOPE_VOLTAGE;
 /// `u` per unit of signal at 0 dB drive: `FULL_SCALE / (n V_T)`.
 const SCALE: f64 = FULL_SCALE / SLOPE_VOLTAGE;
 
+/// The largest drive the solve takes, `2^56` in units of the diodes' slope voltage.
+const LOUDEST_DRIVEN: f64 = 72_057_594_037_927_936.0;
+
 /// The gain into a [`DiodeClipper`], in decibels over 1 V per unit of signal: from
 /// [`MIN`](Self::MIN) (-60 dB) to [`MAX`](Self::MAX) (+60 dB), the range the Newton solve's residual
 /// is stated over.
@@ -703,6 +706,9 @@ impl<F: Float> DiodeClipper<F> {
         let (input, mut output) = block.split();
         let frames = frames.get();
         let volts = F::from_design(1.0 / SCALE);
+        // The solve squares what drives it. `2^56` diode units are past `1e13` times full scale at
+        // the largest drive, and their square is finite in `f32`.
+        let loudest = F::from_design(LOUDEST_DRIVEN);
         let mut start = 0;
         while start < frames {
             if self.into == 0 {
@@ -715,7 +721,14 @@ impl<F: Float> DiodeClipper<F> {
                 let y = &mut output.plane_mut(c)[start..end];
                 for (y, &x) in y.iter_mut().zip(x) {
                     let (u, p) = *state;
-                    let x = step.gain * x;
+                    // A finite sample is limited, whatever its product with the gain; a NaN or an
+                    // infinity is passed on.
+                    let driven = step.gain * x;
+                    let x = if x.is_finite() {
+                        driven.clamp(-loudest, loudest)
+                    } else {
+                        driven
+                    };
                     let q = p + step.g * x;
                     let u = newton_warm::<F, NEWTON_CAP>(|u| step.residual(q, u), step.seed(q), u);
                     *state = (u, step.state(u, x));

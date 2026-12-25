@@ -883,3 +883,32 @@ fn the_figure_kept_for_a_small_state_is_not_given_for_a_larger_one() {
     assert!(rung > small, "{rung} is within {small}");
     assert!(rung <= stated, "{rung} against {stated}");
 }
+
+/// Finite input gives finite output, at the largest drive and the top of each float.
+#[test]
+fn a_finite_input_however_loud_gives_a_finite_output() {
+    fn run_at<F: Float>(level: f64) {
+        let mut c = DiodeClipper::<F>::new(ChannelCount::MONO, rate(), Samples::new(STEPS));
+        c.retarget(&DiodeClipperControls {
+            cutoff: Hz::new(19_200.0),
+            drive: ClipperDrive::MAX,
+        })
+        .unwrap();
+        c.jump_to_target();
+        let x: Vec<F> = (0..256)
+            .map(|i| F::from_design(if i / 3 % 2 == 0 { level } else { -level }))
+            .collect();
+        let (out, result) = testing::run(&[x], |block| c.process(block));
+        result.unwrap();
+        assert!(
+            out[0].iter().all(|y| y.is_finite()),
+            "{level:e} gives a non-finite sample"
+        );
+    }
+    for level in [1e15, 1e24, 3e38] {
+        run_at::<f32>(level);
+    }
+    for level in [1e150, 1e200, 1e308] {
+        run_at::<f64>(level);
+    }
+}
