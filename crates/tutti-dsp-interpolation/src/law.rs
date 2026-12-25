@@ -161,8 +161,8 @@ impl Law {
             }
             Self::Exp(k) => {
                 let k: R = R::from_unit(k);
-                // `expm1` is accurate down to the smallest `k`; only 0 is `0 / 0`.
-                if k == zero {
+                // Under the epsilon the law is `t` to rounding, and `k * t` can underflow to 0.
+                if k.abs() < R::EPSILON {
                     t
                 } else {
                     (k * t).exp_m1() / k.exp_m1()
@@ -230,7 +230,7 @@ impl Law {
             Self::Logarithmic(decades) => pow(R::lit(10.0), (y - one) * R::from_unit(decades)),
             Self::Exp(k) => {
                 let k: R = R::from_unit(k);
-                if k == zero {
+                if k.abs() < R::EPSILON {
                     y
                 } else {
                     (y * k.exp_m1()).ln_1p() / k
@@ -242,7 +242,8 @@ impl Law {
 }
 
 // `x^p` for `x` in `[0, 1]`: the integer exponents up to 5 and the square root by exact
-// operations, anything else through `Real::powf`.
+// operations, anything else through `Real::powf`. A zero base is 0 at every exponent: an exponent
+// too small for `R` is 0 in it, and `powf(0, 0)` is 1.
 #[inline]
 fn pow<R: Real>(x: R, p: R) -> R {
     if p == R::lit(1.0) {
@@ -259,6 +260,8 @@ fn pow<R: Real>(x: R, p: R) -> R {
         x2 * x2 * x
     } else if p == R::lit(0.5) {
         x.sqrt()
+    } else if x == R::ZERO {
+        x
     } else {
         x.powf(p)
     }

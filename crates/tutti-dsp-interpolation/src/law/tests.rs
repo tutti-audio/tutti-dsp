@@ -484,3 +484,26 @@ fn inverse_is_the_first_progress_that_reaches_a_level() {
     let want = (0.5 * 3.0_f64.exp_m1()).ln_1p() / 3.0;
     assert!((exp.inverse_in(0.5_f64) - want).abs() < 1e-15);
 }
+
+/// A power too small for the float still pins both ends: `0^p = 0` and `1^p = 1` for every `p > 0`.
+#[test]
+fn an_exponent_too_small_for_the_float_keeps_the_ends() {
+    let p = Exponent::new(1e-300).unwrap();
+    for law in [Law::PowerIn(p), Law::PowerOut(p), Law::PowerInOut(p)] {
+        assert_eq!(law.eval_in(0.0_f32), 0.0, "{law:?}");
+        assert_eq!(law.eval_in(1.0_f32), 1.0, "{law:?}");
+    }
+}
+
+/// `expm1(kt) / expm1(k)` tends to `t` as `k` goes to 0, down to the smallest curvature, where
+/// `k t` is no longer representable; the inverse tends to `y`.
+#[test]
+fn the_smallest_curvature_reads_as_a_straight_line() {
+    for k in [5e-324, -5e-324] {
+        let law = Law::Exp(Curvature::new(k).unwrap());
+        for t in [0.25, 0.5, 0.75] {
+            assert_eq!(law.eval_in(t), t, "{k:e} {t}");
+            assert_eq!(law.inverse_in(t), t, "{k:e} {t}");
+        }
+    }
+}
