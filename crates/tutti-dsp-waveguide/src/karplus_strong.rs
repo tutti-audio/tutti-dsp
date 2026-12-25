@@ -229,7 +229,9 @@ impl<F: Real> KarplusStrong<F> {
     /// The tuning jumps with the call: the line's length changes and the all-pass coefficient steps,
     /// so a retune that moves the pitch by more than a fraction of a semitone is not click-free in
     /// itself; [`retarget_in`](Self::retarget_in) moves it in small steps. Each call costs a few
-    /// `sin`, `exp` and `sqrt` (a designed loss a few times more, and, with an [`Inharmonicity`], a fit of a few hundred `atan2`).
+    /// `sin`, `exp` and `sqrt`, some 40 ns with [`StringLoss::Average`]; a designed loss, the
+    /// default, makes that some 0.3 µs, five to nine times as much, and an [`Inharmonicity`] adds a
+    /// fit of a few hundred `atan2`.
     /// For a per-frame change of delay (vibrato), use
     /// `tutti_dsp_time_varying_delay::ModulatedDelay`.
     pub fn retarget(&mut self, controls: &KarplusStrongControls) {
@@ -244,6 +246,9 @@ impl<F: Real> KarplusStrong<F> {
     /// crossed one and the all-pass coefficient follows in between. The decay, the loss, the
     /// dynamics and the inharmonicity take effect at once. A glide on its way is left from where it
     /// is, and `frames` of zero is [`retarget`](Self::retarget).
+    ///
+    /// The redesigns are what a gliding frame costs: with a designed loss some 25 ns, against 5 of
+    /// a still string.
     ///
     /// The loop's content is kept. A line that is rewritten at a whole-frame crossing reads a
     /// neighbouring frame of the ring, so the output has no step larger than the signal's own
