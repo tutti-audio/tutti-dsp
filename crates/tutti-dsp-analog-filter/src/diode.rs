@@ -12,6 +12,20 @@ const SELF_OSCILLATION: f64 = 17.0;
 /// The Newton steps of the saturated model: four, from the closed-form solution of the linear loop.
 const NEWTON_STEPS: usize = 4;
 
+/// The most any of the four equations of the saturated loop may miss by after the Newton steps
+/// before the frame is solved again by [`bisected`].
+const RESIDUAL_LIMIT: f64 = 1e-3;
+
+/// The largest integrator gain the saturated model runs: just over that of the top of
+/// [`cutoff_range`](tutti_dsp_section::cutoff_range), `tan(0.499 pi) = 318.3`.
+const MAX_SATURATED_GAIN: f64 = 319.0;
+
+/// The most steps of each loop of the solve that takes over from Newton's: the bisection of the
+/// loop value, the Newton steps of the chain under one value, and the search along one step.
+const LOOP_STEPS: usize = 100;
+const CHAIN_STEPS: usize = 100;
+const SEARCH_STEPS: usize = 40;
+
 /// Where the diode ladder saturates: the two models of its zero-delay loop.
 ///
 /// Both close the loop within the frame and have the same response for a signal small against the
@@ -29,6 +43,18 @@ pub enum DiodeSaturation {
     /// by the trapezoidal rule. The four-dimensional implicit equation of section 6.10 is solved by
     /// four Newton steps on the four stage outputs from the linear model's solution. About
     /// ten times the cost of [`Linear`](Self::Linear) a frame.
+    ///
+    /// Each frame's equations are solved to within `1e-3` each, to the rounding of the float, at a
+    /// cutoff inside [`cutoff_range`](tutti_dsp_section::cutoff_range). Four Newton steps do not reach that at
+    /// every cutoff, drive and state: from a quarter of the rate upward with a drive over unity
+    /// they can leave a point far from the solution. Such a frame is solved again by a search that
+    /// cannot diverge, in `f64`: a bisection of the loop's value around a damped Newton solve of
+    /// the four elements under it. It costs several times a Newton frame and runs on as many as
+    /// three frames in five of a loud input at the top of the range. A cutoff above the top of
+    /// that range, up to the Nyquist frequency, runs as the top. The dearest corner measured, the
+    /// top of the range with a loud input and a drive of 10 or more, is about 1 ms for 512 mono
+    /// frames of `f32` at 48 kHz (10.7 ms of audio), against under 0.2 ms where Newton's steps
+    /// suffice.
     Tanh,
 }
 
@@ -173,6 +199,119 @@ fn solve<F: Real>(mut a: [[F; 4]; 4], mut b: [F; 4]) -> [F; 4] {
     y
 }
 
+/// The four outputs of the saturated loop, by a search that cannot diverge.
+///
+/// Under a fixed value `w` of the loop's saturator the four equations are those of the minimum of a
+/// strictly convex function, `sum W (y - s)^2 / (2 g) + ln cosh(y1 - y2) + ln cosh(y2 - y3) +
+/// ln cosh(y3 - y4) + ln cosh(y4) - w y1` with `W = (1, 2, 2, 2)`, and `y4` rises with `w`. So
+/// `w - tanh(x - k y4(w))` rises with `w` and is negative at -1 and positive at 1: it has one root,
+/// found by regula falsi (the Illinois variant) inside a bracket that only shrinks.
+#[cold]
+#[inline(never)]
+fn bisected(g: f64, k: f64, s: &[f64; 4], x: f64) -> [f64; 4] {
+    let mut y = *s;
+    let (mut low, mut high, mut at_low, mut at_high) = (-1.0f64, 1.0f64, -2.0f64, 2.0f64);
+    let mut w = <f64 as Real>::tanh(x - k * y[3]);
+    // The end of the bracket the last value moved.
+    let mut moved_low = None;
+    for _ in 0..LOOP_STEPS {
+        chain(g, s, w, &mut y);
+        let miss = w - <f64 as Real>::tanh(x - k * y[3]);
+        // `g miss` is what the first equation misses by.
+        if (g * miss).abs() <= 0.5 * RESIDUAL_LIMIT {
+            break;
+        }
+        if miss < 0.0 {
+            (low, at_low) = (w, miss);
+            if moved_low == Some(true) {
+                at_high *= 0.5;
+            }
+            moved_low = Some(true);
+        } else {
+            (high, at_high) = (w, miss);
+            if moved_low == Some(false) {
+                at_low *= 0.5;
+            }
+            moved_low = Some(false);
+        }
+        w = low - at_low * (high - low) / (at_high - at_low);
+        if !(w > low && w < high) {
+            w = 0.5 * (low + high);
+        }
+    }
+    y
+}
+
+/// Moves `y` to the solution of the four elements' equations under the loop value `w`, by Newton
+/// steps with a search along each for a point where the convex function they minimize still falls,
+/// or has only just turned.
+fn chain(g: f64, s: &[f64; 4], w: f64, y: &mut [f64; 4]) {
+    let h = 0.5 * g;
+    let miss = |y: &[f64; 4]| {
+        let t = [y[0] - y[1], y[1] - y[2], y[2] - y[3], y[3]].map(<f64 as Real>::tanh);
+        let r = [
+            y[0] - s[0] - g * (w - t[0]),
+            y[1] - s[1] - h * (t[0] - t[1]),
+            y[2] - s[2] - h * (t[1] - t[2]),
+            y[3] - s[3] - h * (t[2] - t[3]),
+        ];
+        (r, t)
+    };
+    let (mut r, mut t) = miss(y);
+    for _ in 0..CHAIN_STEPS {
+        if r.iter().all(|v| v.abs() <= 1e-9) {
+            return;
+        }
+        let b = t.map(slope);
+        // The Jacobian is tridiagonal and diagonally dominant: eliminate and substitute.
+        let mut diagonal = [
+            1.0 + g * b[0],
+            1.0 + h * (b[0] + b[1]),
+            1.0 + h * (b[1] + b[2]),
+            1.0 + h * (b[2] + b[3]),
+        ];
+        let above = [-g * b[0], -h * b[1], -h * b[2]];
+        let below = [-h * b[0], -h * b[1], -h * b[2]];
+        let mut right = r;
+        for i in 1..4 {
+            let m = below[i - 1] / diagonal[i - 1];
+            diagonal[i] -= m * above[i - 1];
+            right[i] -= m * right[i - 1];
+        }
+        let mut d = [0.0; 4];
+        d[3] = right[3] / diagonal[3];
+        for i in (0..3).rev() {
+            d[i] = (right[i] - above[i] * d[i + 1]) / diagonal[i];
+        }
+        // Minus `g` times the function's slope along `-d`: positive while it falls.
+        let falls = |r: &[f64; 4]| r[0] * d[0] + 2.0 * (r[1] * d[1] + r[2] * d[2] + r[3] * d[3]);
+        let at_start = falls(&r);
+        let at = |part: f64| {
+            let trial = [0, 1, 2, 3].map(|i| y[i] - part * d[i]);
+            let (r, t) = miss(&trial);
+            (trial, r, t)
+        };
+        let (mut low, mut high, mut at_low, mut at_high) = (0.0, 1.0, at_start, 0.0);
+        let mut part = 1.0;
+        let mut next = None;
+        for step in 0..SEARCH_STEPS {
+            let (trial, tr, tt) = at(part);
+            let v = falls(&tr);
+            if v >= 0.0 && (step == 0 || v <= 0.5 * at_start) {
+                next = Some((trial, tr, tt));
+                break;
+            }
+            if v < 0.0 {
+                (high, at_high) = (part, v);
+            } else {
+                (low, at_low) = (part, v);
+            }
+            part = low + (high - low) * (at_low / (at_low - at_high)).clamp(0.1, 0.9);
+        }
+        (*y, r, t) = next.unwrap_or_else(|| at(low));
+    }
+}
+
 impl<F: Real> DiodeLadderCoefficients<F> {
     /// The set that passes its input unchanged: an integrator gain of zero, which no design makes (a
     /// cutoff of 0 Hz is refused), read by [`tick`](Self::tick) as a wire. It fills the unused places of a
@@ -249,14 +388,22 @@ impl<F: Real> DiodeLadderCoefficients<F> {
         [y1, y2, y3, y4]
     }
 
-    /// The four outputs of the saturated loop for the input `x`: `steps` Newton steps on `R(y) = y - s - g
+    /// The four outputs of the saturated loop for the input `x` at the integrator gain `g`, and the
+    /// last step taken: `STEPS` Newton steps on `R(y) = y - s - g
     /// F(y)` from `start`, `F` the four rates of [`DiodeSaturation::Tanh`]. The Jacobian `I - g dF/dy`
     /// has a row sum of one in each of the first three rows plus the loop term of the first, so it is
     /// not singular for `k >= 0` away from the saturators' flat parts, which only raise its diagonal.
     #[inline(always)]
-    fn saturated<const STEPS: usize>(&self, s: &[F; 4], x: F, start: [F; 4]) -> [F; 4] {
-        let (g, k, half) = (self.g, self.k, F::lit(0.5));
+    fn saturated<const STEPS: usize>(
+        &self,
+        g: F,
+        s: &[F; 4],
+        x: F,
+        start: [F; 4],
+    ) -> ([F; 4], [F; 4]) {
+        let (k, half) = (self.k, F::lit(0.5));
         let mut y = start;
+        let mut last = [F::ZERO; 4];
         for _ in 0..STEPS {
             let tu = (x - k * y[3]).tanh();
             let t12 = (y[0] - y[1]).tanh();
@@ -288,8 +435,33 @@ impl<F: Real> DiodeLadderCoefficients<F> {
             for (v, d) in y.iter_mut().zip(step) {
                 *v -= d;
             }
+            last = step;
         }
-        y
+        (y, last)
+    }
+
+    /// What each of the four equations of the saturated loop misses by at `y`, at most.
+    fn residual(&self, g: F, s: &[F; 4], x: F, y: &[F; 4]) -> F {
+        let half = F::lit(0.5);
+        let tu = (x - self.k * y[3]).tanh();
+        let t12 = (y[0] - y[1]).tanh();
+        let t23 = (y[1] - y[2]).tanh();
+        let t34 = (y[2] - y[3]).tanh();
+        let rate = [
+            tu - t12,
+            (t12 - t23) * half,
+            (t23 - t34) * half,
+            (t34 - y[3].tanh()) * half,
+        ];
+        let mut worst = F::ZERO;
+        for ((y, s), f) in y.iter().zip(s).zip(rate) {
+            let miss = (*y - *s - g * f).abs();
+            // A NaN is kept.
+            if miss > worst || miss.is_nan() {
+                worst = miss;
+            }
+        }
+        worst
     }
 
     /// Runs one frame in the saturation the set names. The input is multiplied by the drive first. The
@@ -326,8 +498,22 @@ impl<F: Real> DiodeLadderCoefficients<F> {
     #[inline]
     pub fn tick_tanh(&self, state: &mut DiodeLadderState<F>, x: F) -> F {
         let x = x * self.drive;
-        let start = self.linear(&state.0, x);
-        let y = self.saturated::<NEWTON_STEPS>(&state.0, x, start);
+        let top = F::from_design(MAX_SATURATED_GAIN);
+        let g = if self.g > top { top } else { self.g };
+        let start = Self { g, ..*self }.linear(&state.0, x);
+        let (mut y, last) = self.saturated::<NEWTON_STEPS>(g, &state.0, x, start);
+        // The equations hold exactly for the step's own linear model, so what they miss by after
+        // it is the second-order remainder of each `tanh`, at most `0.385 g ((k d4)^2 + 2 |d|^2)`:
+        // under the limit there is no need to evaluate them.
+        let loop_step = self.k * last[3];
+        let square = last.iter().fold(F::ZERO, |sum, &d| sum + d * d);
+        let bound = F::lit(0.385) * g * (loop_step * loop_step + square + square);
+        let limit = F::from_design(RESIDUAL_LIMIT);
+        let near = bound <= limit || self.residual(g, &state.0, x, &y) <= limit;
+        if !near && x.is_finite() && state.0.iter().all(|s| s.is_finite()) {
+            let s = state.0.map(Into::into);
+            y = bisected(g.into(), self.k.into(), &s, x.into()).map(F::from_design);
+        }
         Self::finish(state, y)
     }
 

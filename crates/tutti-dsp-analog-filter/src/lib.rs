@@ -118,6 +118,8 @@ mod decay;
 mod diode;
 mod ladder;
 mod range;
+#[cfg(test)]
+mod recovery_tests;
 mod rest;
 #[cfg(test)]
 mod rest_tests;

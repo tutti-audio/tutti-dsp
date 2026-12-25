@@ -263,7 +263,7 @@ fn four_newton_steps_converge() {
     for &v in &x {
         let ya = c.tick_tanh(&mut a, v);
         let start = c.linear(&b.0, v);
-        let y = c.saturated::<20>(&b.0, v, start);
+        let (y, _) = c.saturated::<20>(c.g, &b.0, v, start);
         let yb = DiodeLadderCoefficients::<f64>::finish(&mut b, y);
         assert!((ya - yb).abs() < 1e-9, "{ya} {yb}");
     }
@@ -367,4 +367,59 @@ fn a_non_finite_input_is_reset_after_its_block() {
         fresh.jump_to_target();
         assert_eq!(run(&mut filter, &after), run(&mut fresh, &after));
     }
+}
+
+/// Every frame of the saturated loop solves its four equations, at cutoffs, resonances and drives
+/// over the whole working range with a loud input, in the float `F`. The stage outputs are read back
+/// as half the sum of the stored values before and after.
+fn solves_every_frame<F: Real>(limit: f64) {
+    let x = noise(1_024, 11);
+    for cutoff in [
+        100.0, 4_000.0, 12_000.0, 16_000.0, 20_000.0, 23_000.0, 23_952.0,
+    ] {
+        for resonance in [0.0, 0.5, 0.9, 1.0] {
+            for drive in [1.0, 10.0, 1_000.0] {
+                let controls = DiodeLadderControls {
+                    drive: Drive::new(drive),
+                    ..controls(cutoff, resonance, DiodeSaturation::Tanh)
+                };
+                let c = DiodeLadderCoefficients::<F>::new(&controls, RATE).unwrap();
+                let (g, k): (f64, f64) = (c.g.into(), c.k.into());
+                let mut state = DiodeLadderState::default();
+                for (i, &v) in x.iter().enumerate() {
+                    let before: [f64; 4] = state.get().map(Into::into);
+                    c.tick(&mut state, F::from_design(v));
+                    let after: [f64; 4] = state.get().map(Into::into);
+                    let y = [0, 1, 2, 3].map(|n| 0.5 * (before[n] + after[n]));
+                    let driven: f64 = (F::from_design(v) * c.drive).into();
+                    let t = [y[0] - y[1], y[1] - y[2], y[2] - y[3], y[3]].map(f64::tanh);
+                    let rate = [
+                        (driven - k * y[3]).tanh() - t[0],
+                        0.5 * (t[0] - t[1]),
+                        0.5 * (t[1] - t[2]),
+                        0.5 * (t[2] - t[3]),
+                    ];
+                    for n in 0..4 {
+                        let miss = (y[n] - before[n] - g * rate[n]).abs();
+                        assert!(
+                            miss <= limit,
+                            "{cutoff} Hz res {resonance} drive {drive} frame {i} stage {n}: {miss:e}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn the_saturated_loop_is_solved_at_every_frame_in_f32() {
+    // The stored values and the read-back round to `f32`, which at a state of some hundreds is
+    // some `1e-5` in each, times the loop's gain in the first equation.
+    solves_every_frame::<f32>(3e-2);
+}
+
+#[test]
+fn the_saturated_loop_is_solved_at_every_frame_in_f64() {
+    solves_every_frame::<f64>(1.1e-3);
 }
