@@ -113,13 +113,13 @@
 //! (see [`SvfCoefficients::tick`]). A runner can then ask whether a ring has ended by comparing its
 //! state with 0.
 //!
-//! **Which type a section computes in.** A second-order direct form computes in `f64`: its two
-//! poles near `z = 1` multiply the rounding of the coefficients, while a first-order one only adds
-//! it, and the state-variable form keeps its accuracy in `F`. So [`SecondOrder`] has no type
-//! parameter and filters `f32` and `f64` audio alike, a [`Filter`] converting at its input and its
-//! output; [`FirstOrder`] computes in `F` and states what that costs in its documentation; and an
-//! [`Svf`] computes in `F`. A [`SecondOrder`] in `f32` audio is still at rest at the level of `f32`
-//! ([`Section::tick_for`]).
+//! **Which type a section computes in.** At a low cutoff the poles of a direct form are near
+//! `z = 1`, and its error grows as rate / frequency for one pole and as the square of that for two.
+//! So a second-order direct form computes in `f64`; a first-order one computes in `F`, and so does
+//! the state-variable form, which keeps its accuracy there. [`SecondOrder`] has no type parameter
+//! and filters `f32` and `f64` audio alike, a [`Filter`] converting at its input and its output;
+//! [`FirstOrder`] states what `f32` costs in its documentation. A [`SecondOrder`] in `f32` audio is
+//! still at rest at the level of `f32` ([`Section::tick_for`]).
 #![forbid(unsafe_code)]
 #![cfg_attr(not(test), no_std)]
 #![deny(missing_docs)]

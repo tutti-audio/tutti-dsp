@@ -16,8 +16,8 @@ use crate::{FirstOrder, Section, negligible};
 /// this type. A design's `a0` is divided out.
 ///
 /// The coefficients and the state are `f64` whatever the audio is: the two poles of a low cutoff are
-/// near `z = 1` and multiply the rounding of the coefficients, so that in `f32` a 20 Hz high-pass
-/// would be several percent off near DC. A [`Filter`](crate::Filter) takes `f32` or `f64` audio and
+/// near `z = 1`, where the error grows as the square of `rate / frequency`, so that in `f32` a
+/// 20 Hz high-pass at 48 kHz would be several percent off near DC. A [`Filter`](crate::Filter) takes `f32` or `f64` audio and
 /// converts a frame on its way into a channel's sections and once on the way out.
 ///
 /// Each response is the bilinear transform of the analog prototype with its corner prewarped to

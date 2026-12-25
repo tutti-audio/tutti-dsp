@@ -1,7 +1,7 @@
 //! What the direct-form sections do to `f32` audio at low cutoffs, against the analog prototypes
 //! of their designs; every design they accept is stable; and their rings end at the audio's level.
 
-use core::f64::consts::{PI, TAU};
+use core::f64::consts::TAU;
 
 use num_complex::Complex64;
 use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
@@ -146,13 +146,7 @@ fn f32_audio_has_the_prototypes_gain_at_dc_and_at_the_corner() {
                 );
                 let got = 2.0 * f64::hypot(re, im) / measured as f64;
                 // The bilinear transform sends the corner to `s = j`.
-                let want = kind.prototype(
-                    Complex64::new(
-                        0.0,
-                        (PI * cutoff / RATE.get()).tan() / (PI * cutoff / RATE.get()).tan(),
-                    ),
-                    q,
-                );
+                let want = kind.prototype(Complex64::new(0.0, 1.0), q);
                 assert!(
                     (got - want).abs() < 2e-4 * want.max(0.1),
                     "{kind:?} {cutoff} Hz Q {q} at the corner: {got} against {want}"
