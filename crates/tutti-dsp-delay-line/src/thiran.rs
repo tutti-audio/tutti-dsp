@@ -3,6 +3,10 @@ use tutti_units::{Real, SampleSpan, Unit};
 /// The longest order, as a count of coefficients: the arrays of a [`ThiranAllPass`] hold this many.
 const MAX_ORDER: usize = 16;
 
+/// The least product of `1 - k_i^2` over the reflection coefficients of an accepted design, in
+/// epsilons of its float.
+const STABILITY_EPSILONS: f64 = 64.0;
+
 /// The order of a [`ThiranAllPass`], `1..=16`: the number of its poles, and the number of frames
 /// of delay it adds to the fractional part it tunes.
 ///
@@ -37,6 +41,15 @@ pub enum ThiranError {
         /// The delay asked for, in frames.
         delay: f64,
     },
+    /// The coefficients, rounded to the filter's float, have a pole on, outside or too near the
+    /// unit circle for the direct-form recursion to stay bounded.
+    #[error("a Thiran all-pass of order {order} at {delay} frames is not stable in its float")]
+    Unstable {
+        /// The order asked for.
+        order: u8,
+        /// The delay asked for, in frames.
+        delay: f64,
+    },
 }
 
 /// A fractional delay as an all-pass filter of order `N`, whose group delay is flat at DC and equal
@@ -58,9 +71,14 @@ pub enum ThiranError {
 ///
 /// # Range of the delay
 ///
-/// The filter is stable exactly when `D > N - 1`; [`new`](Self::new) and
+/// The design is stable exactly when `D > N - 1`; [`new`](Self::new) and
 /// [`retarget`](Self::retarget) refuse a delay at or under that with [`ThiranError::TooShort`].
-/// PASP's rule of thumb is to take `D` near the order. A filter whose delay is swept is not the
+/// PASP's rule of thumb is to take `D` near the order, and every `D` within half a frame of `N`
+/// is accepted. Far above it the poles crowd towards `z = 1`, where the rounding of the
+/// coefficients and of the state can put the filter's output past all bounds: a design whose
+/// rounded coefficients have `prod (1 - k_i^2)` under `64` epsilons of `F`, `k_i` its reflection
+/// coefficients, is refused with [`ThiranError::Unstable`]. In `f32` that is past a few hundred
+/// frames at order 2 and a few tens from order 4. A filter whose delay is swept is not the
 /// interpolation to use: the recursive state keeps the response of the delay it had, so a change
 /// of delay makes a transient that a [`DelayLine`](crate::DelayLine) read does not. Use the
 /// all-pass for a delay that stays put (the tuning of a loop), and a line read for a swept one.
@@ -118,12 +136,37 @@ fn design(n: usize, d: f64) -> [f64; MAX_ORDER] {
     a
 }
 
+/// The product of `1 - k_i^2` over the reflection coefficients `k_i` of `A(z) = 1 + a_1 z^-1 +
+/// ... + a_N z^-N`, taken by the step-down recursion (Schur-Cohn): 0 unless every `|k_i| < 1`,
+/// which is when every pole is inside the unit circle. It is the recursion's margin: it falls
+/// towards 0 as poles near the circle and each other, where rounding in the state is amplified
+/// most.
+fn reflection_margin(a: &[f64]) -> f64 {
+    let mut poly = [0.0; MAX_ORDER];
+    poly[..a.len()].copy_from_slice(a);
+    let mut margin = 1.0;
+    for n in (1..=a.len()).rev() {
+        let k = poly[n - 1];
+        if !matches!(k.abs().partial_cmp(&1.0), Some(core::cmp::Ordering::Less)) {
+            return 0.0;
+        }
+        let rest = (1.0 - k) * (1.0 + k);
+        margin *= rest;
+        let above = poly;
+        for i in 0..n - 1 {
+            poly[i] = (above[i] - k * above[n - 2 - i]) / rest;
+        }
+    }
+    margin
+}
+
 impl<F: Real> ThiranAllPass<F> {
     /// Creates a silent all-pass of `order` whose group delay at DC is `delay` frames.
     ///
     /// # Errors
     ///
-    /// [`ThiranError::TooShort`] unless `delay > order - 1`.
+    /// [`ThiranError::TooShort`] unless `delay > order - 1`, and [`ThiranError::Unstable`] for a
+    /// delay whose design is not stable in `F` (see [`ThiranAllPass`]).
     pub fn new(order: ThiranOrder, delay: SampleSpan) -> Result<Self, ThiranError> {
         let mut filter = Self {
             order,
@@ -166,10 +209,13 @@ impl<F: Real> ThiranAllPass<F> {
         if d <= f64::from(order) - 1.0 {
             return Err(ThiranError::TooShort { order, delay: d });
         }
-        let a = design(n, d);
-        for (slot, &ak) in self.a.iter_mut().zip(&a) {
-            *slot = F::from_design(ak);
+        let rounded = design(n, d).map(F::from_design);
+        let epsilon: f64 = F::EPSILON.into();
+        let margin = reflection_margin(&rounded.map(Into::into)[..n]);
+        if margin < STABILITY_EPSILONS * epsilon {
+            return Err(ThiranError::Unstable { order, delay: d });
         }
+        self.a = rounded;
         self.delay = delay;
         Ok(())
     }

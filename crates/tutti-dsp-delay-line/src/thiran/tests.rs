@@ -1,5 +1,6 @@
 use super::*;
 use crate::{AllPassFilter, AllPassForm};
+use core::f64::consts::TAU;
 use core::num::NonZeroUsize;
 use tutti_dsp_fixtures::{dtft, dtft_magnitude, impulse};
 use tutti_test_support::range_contract::{RangeContract, check_range_contract};
@@ -262,4 +263,83 @@ fn an_f32_filter_follows_the_f64_one() {
     for (g, w) in x32.iter().zip(&h) {
         assert!((f64::from(*g) - w).abs() < 1e-5);
     }
+}
+
+/// Every design the constructor accepts, from just above `N - 1` to 20000 frames, stays bounded:
+/// an all-pass of magnitude 1 on full-scale sines and noise puts out under 3.
+fn assert_accepted_designs_stay_bounded<F: Real>() {
+    let frames = 24_000;
+    let sine = |f: f64| {
+        (0..frames)
+            .map(|t| (TAU * f * f64::from(t) / 48_000.0).sin())
+            .collect::<Vec<_>>()
+    };
+    let signals = [
+        sine(50.0),
+        sine(440.0),
+        tutti_dsp_fixtures::noise(24_000, 3),
+    ];
+    for n in 1..=16u8 {
+        let mut d = f64::from(n) - 0.9;
+        while d < 20_000.0 {
+            if let Ok(filter) = ThiranAllPass::<F>::new(order(n), span(d)) {
+                for x in &signals {
+                    let mut filter = filter.clone();
+                    let peak = x.iter().fold(0.0f64, |peak, &x| {
+                        let y: f64 = filter.tick(F::from_design(x)).into();
+                        if y.abs() <= peak { peak } else { y.abs() }
+                    });
+                    assert!(peak <= 3.0, "order {n}, delay {d}: {peak}");
+                }
+            }
+            d = d * 1.2 + 0.1;
+        }
+    }
+}
+
+#[test]
+fn every_accepted_design_stays_bounded_in_f32() {
+    assert_accepted_designs_stay_bounded::<f32>();
+}
+
+#[test]
+fn every_accepted_design_stays_bounded_in_f64() {
+    assert_accepted_designs_stay_bounded::<f64>();
+}
+
+#[test]
+fn a_delay_within_half_a_frame_of_the_order_is_accepted() {
+    for n in 1..=16u8 {
+        for step in 0..=20 {
+            let d = f64::from(n) - 0.5 + 0.05 * f64::from(step);
+            assert!(
+                ThiranAllPass::<f32>::new(order(n), span(d)).is_ok(),
+                "f32 {n} {d}"
+            );
+            assert!(
+                ThiranAllPass::<f64>::new(order(n), span(d)).is_ok(),
+                "f64 {n} {d}"
+            );
+        }
+    }
+}
+
+/// A delay far above the order is refused by name, and a refused retarget keeps the filter as it
+/// was.
+#[test]
+fn a_design_that_is_not_stable_in_its_float_is_refused() {
+    let unstable = |order, delay| ThiranError::Unstable { order, delay };
+    assert_eq!(
+        ThiranAllPass::<f32>::new(order(8), span(100.0)).unwrap_err(),
+        unstable(8, 100.0)
+    );
+    assert_eq!(
+        ThiranAllPass::<f64>::new(order(16), span(1_000.0)).unwrap_err(),
+        unstable(16, 1_000.0)
+    );
+    let mut filter = ThiranAllPass::<f32>::new(order(4), span(4.2)).unwrap();
+    let before = filter.coefficients().to_vec();
+    assert_eq!(filter.retarget(span(4_000.0)), Err(unstable(4, 4_000.0)));
+    assert_eq!(filter.coefficients(), before);
+    assert_eq!(filter.delay(), span(4.2));
 }
