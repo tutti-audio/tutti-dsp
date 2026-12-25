@@ -335,6 +335,47 @@ impl<F: Real> DelayLine<F> {
         self.tap(delay.get().min(self.capacity.get()))
     }
 
+    /// The `N` frames that end `back` whole frames back, oldest first: element `k` is
+    /// [`read_whole(back + N - 1 - k)`](Self::read_whole), so a frame past the capacity reads the
+    /// capacity.
+    ///
+    /// Within the capacity the frames are one copy, two where they cross the end of the buffer, so
+    /// a sum over a tap can be computed for `N` outputs side by side.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_delay_line::DelayLine;
+    /// use tutti_units::Samples;
+    ///
+    /// let mut line = DelayLine::<f32>::new(Samples::new(4));
+    /// for x in [1.0, 2.0, 3.0, 4.0, 5.0] {
+    ///     line.push(x);
+    /// }
+    /// assert_eq!(line.read_whole_chunk(Samples::new(1)), [2.0, 3.0, 4.0]);
+    /// ```
+    #[inline]
+    #[must_use]
+    pub fn read_whole_chunk<const N: usize>(&self, back: Samples) -> [F; N] {
+        let oldest = back.get().saturating_add(N.saturating_sub(1));
+        if oldest > self.capacity.get() {
+            return core::array::from_fn(|k| {
+                self.read_whole(Samples::new(back.get().saturating_add(N - 1 - k)))
+            });
+        }
+        let len = self.buffer.len();
+        let i = self.write + len - 1 - oldest;
+        let (start, end) = self.buffer.split_at(if i >= len { i - len } else { i });
+        if let Some(chunk) = end.first_chunk::<N>() {
+            return *chunk;
+        }
+        let mut chunk = [F::ZERO; N];
+        let (older, newer) = chunk.split_at_mut(end.len());
+        older.copy_from_slice(end);
+        newer.copy_from_slice(&start[..newer.len()]);
+        chunk
+    }
+
     /// The feedback tap of a loop whose output is read at `delay` after the push: the frame one
     /// nearer, read before the push, so that the loop's period is `delay` and not `delay + 1`.
     ///

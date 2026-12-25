@@ -710,3 +710,34 @@ fn the_cubic_read_weighs_five_quarters_at_most_and_never_boosts() {
     }
     assert!((widest - 1.25).abs() < 1e-12, "{widest}");
 }
+
+/// Element `k` of a chunk is the single read `back + N - 1 - k` frames back, wherever the write
+/// position is in the buffer and however far past the capacity the chunk reaches.
+fn assert_a_chunk_is_its_single_reads<const N: usize>(line: &DelayLine<f32>) {
+    for back in 0..line.capacity().get() + 3 {
+        let chunk = line.read_whole_chunk::<N>(Samples::new(back));
+        let singles: [f32; N] =
+            core::array::from_fn(|k| line.read_whole(Samples::new(back + N - 1 - k)));
+        assert_eq!(
+            chunk.map(f32::to_bits),
+            singles.map(f32::to_bits),
+            "{N} frames ending {back} back: {chunk:?} against {singles:?}"
+        );
+    }
+}
+
+#[test]
+fn a_chunk_read_is_the_single_reads_at_every_distance_and_write_position() {
+    for capacity in [0, 1, 7, 40] {
+        let mut line = DelayLine::<f32>::new(Samples::new(capacity));
+        // Every write position, twice over, each frame a value of its own.
+        for n in 1..=u16::try_from(2 * (capacity + SPARE) + 2).unwrap_or(u16::MAX) {
+            line.push(f32::from(n));
+            assert_a_chunk_is_its_single_reads::<0>(&line);
+            assert_a_chunk_is_its_single_reads::<1>(&line);
+            assert_a_chunk_is_its_single_reads::<4>(&line);
+            assert_a_chunk_is_its_single_reads::<8>(&line);
+            assert_a_chunk_is_its_single_reads::<64>(&line);
+        }
+    }
+}

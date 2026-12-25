@@ -54,8 +54,9 @@ impl<F: Real> Level<F> {
 /// frames of that level, is `(1 - g^2)` times the delayed impulse response of the inner nest.
 ///
 /// A nest of one level is [`AllPassFilter`](tutti_dsp_delay_line::AllPassFilter) in its lattice
-/// form, and every level is computed as it is, in the normalized form. The loop recirculates, so a NaN or an infinity stays in it until
-/// [`reset`](Self::reset); [`process`](Self::process) resets after a block that wrote one.
+/// form, and every level is computed as it is, in the normalized form. The loop recirculates, so a
+/// NaN or an infinity stays in it until [`reset`](Self::reset); [`process`](Self::process) resets
+/// after a block that wrote one.
 ///
 /// Only [`new`](Self::new) allocates; every other method is allocation-free.
 ///

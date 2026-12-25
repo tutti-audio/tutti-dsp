@@ -138,15 +138,16 @@ impl<F: Real> AllPassFilter<F> {
     /// the longest the line holds, and one under a frame reads the frame pushed last. With the
     /// whole delay it was built with it is [`tick`](Self::tick), bit for bit.
     ///
-    /// **A swept delay cannot make the loop grow.** At a constant coefficient: the read is linear, so it answers a value
-    /// between two stored frames, whatever `delay` does from frame to frame: with an input of peak
-    /// 1, `v[n] = x[n] + g r` with `|r|` at most the largest `|v|` of the last `D` frames, so `|v|`
-    /// never passes `1 / (1 - |g|)`; the lattice's output, `(1 - g^2) r - g x`, never passes
-    /// `1 + 2 |g|`, and the Freeverb form's, `r - x`, `1 + 1 / (1 - |g|)`. Once the input stops
-    /// the peak of every `D` frames is at most `|g|` of the one before, so
-    /// [`tail`](Self::tail) holds for a swept delay too. A read of negative weights (cubic, or
-    /// Lagrange of order 2 and up) has no such bound, so this takes no mode: a loop that needs one
-    /// is composed on a [`FeedbackLine`](crate::FeedbackLine), which limits what it feeds back.
+    /// **At a constant coefficient a swept delay cannot make the loop grow.** The read is linear,
+    /// so it answers a value between two stored frames, whatever `delay` does from frame to frame:
+    /// with an input of peak 1, `v[n] = x[n] + g r` with `|r|` at most the largest `|v|` of the
+    /// last `D` frames, so `|v|` never passes `1 / (1 - |g|)`; the lattice's output,
+    /// `(1 - g^2) r - g x`, never passes `1 + 2 |g|`, and the Freeverb form's, `r - x`,
+    /// `1 + 1 / (1 - |g|)`. Once the input stops the peak of every `D` frames is at most `|g|` of
+    /// the one before, so [`tail`](Self::tail) holds for a swept delay too. A read of negative
+    /// weights (cubic, or Lagrange of order 2 and up) has no such bound, so this takes no mode: a
+    /// loop that needs one is composed on a [`FeedbackLine`](crate::FeedbackLine), which limits
+    /// what it feeds back.
     ///
     /// # Examples
     ///
