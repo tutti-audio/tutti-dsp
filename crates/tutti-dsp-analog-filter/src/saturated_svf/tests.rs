@@ -397,3 +397,98 @@ fn sinh_and_cosh_are_accurate_at_every_size() {
     }
     assert!(worst[0] <= 4.0 && worst[1] <= 4.0, "{worst:?} ulp");
 }
+
+/// The root of `y slope + 2 g sinh y = rhs` by bisection, the oracle of the loop's solve.
+fn bisected(g: f64, slope: f64, rhs: f64) -> f64 {
+    let (mut low, mut high) = (0.0f64, (rhs / (2.0 * g)).asinh());
+    for _ in 0..200 {
+        let middle = 0.5 * (low + high);
+        if middle * slope + 2.0 * g * middle.sinh() > rhs {
+            high = middle;
+        } else {
+            low = middle;
+        }
+    }
+    low
+}
+
+/// The loop's solve reaches the root from a linear solution of any size: cutoffs from 1 Hz to
+/// just under Nyquist, dampings 0 to 1 and linear solutions from 0.01 to 1e8, of either sign.
+fn solves<F: Real>(within: f64) {
+    let gains = (0..48).map(|i| 6.5e-5 * (1.5e4f64 / 6.5e-5).powf(f64::from(i) / 47.0));
+    for g in gains.chain([1.0]) {
+        for r in [0.0, 0.1, 0.5, 1.0] {
+            let slope = 1.0 + g * (2.0 * (r - 1.0) + g);
+            for tenth in -20..=80 {
+                let linear = 10f64.powf(f64::from(tenth) / 10.0);
+                for sign in [1.0, -1.0] {
+                    let rhs = linear * (slope + 2.0 * g);
+                    let mut c = SaturatedSvfCoefficients::<F>::IDENTITY;
+                    c.g = F::from_design(g);
+                    c.damping = F::from_design(r);
+                    c.saturation = SaturatedSvfDamping::Sinh;
+                    let state = [F::from_design(sign * rhs), F::ZERO];
+                    let got: f64 = c.band_pass::<NEWTON_STEPS>(&state, F::ZERO).into();
+                    let want = sign * bisected(g, slope, rhs);
+                    let error = (got - want).abs() / want.abs().max(1.0);
+                    assert!(
+                        error <= within,
+                        "g {g:e} damping {r} linear {linear:e}: {got} for {want}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn the_loop_is_solved_however_far_the_linear_solution_is_past_it_in_f32() {
+    solves::<f32>(1e-6);
+}
+
+#[test]
+fn the_loop_is_solved_however_far_the_linear_solution_is_past_it_in_f64() {
+    solves::<f64>(1e-14);
+}
+
+/// A full-scale sine at a quarter of the rate, driven at [`MAX_DRIVE`](crate::MAX_DRIVE) at each
+/// resonance, leaves a finite output whose band-pass state has a `sinh` the float holds.
+fn driven_hard_stays_finite<F: Real>() {
+    for cutoff in [1.0, 300.0, 12_000.0, 23_999.0] {
+        for resonance in [0.0, 0.5, 1.0] {
+            let mut controls = controls(morph(0.0), cutoff, resonance, SaturatedSvfDamping::Sinh);
+            controls.drive = crate::MAX_DRIVE;
+            let c = SaturatedSvfCoefficients::<F>::new(&controls, RATE).unwrap();
+            let mut state = SaturatedSvfState::default();
+            for n in 0..4_000 {
+                let x = F::from_design([0.0, 1.0, 0.0, -1.0][n % 4]);
+                let y: f64 = c.tick(&mut state, x).into();
+                assert!(
+                    y.abs() < 1e5,
+                    "cutoff {cutoff} resonance {resonance} frame {n}: {y}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_hard_drive_stays_finite_in_both_widths() {
+    driven_hard_stays_finite::<f32>();
+    driven_hard_stays_finite::<f64>();
+}
+
+/// `new` moves a drive past the range into it, as `new_clamped` does.
+#[test]
+fn new_clamps_the_drive() {
+    let with = |drive: f64| {
+        let mut c = controls(morph(0.0), 1_000.0, 0.5, SaturatedSvfDamping::Sinh);
+        c.drive = Drive::new(drive);
+        SaturatedSvfCoefficients::<f64>::new(&c, RATE)
+            .unwrap()
+            .drive
+    };
+    assert_eq!(with(1e30), 1000.0);
+    assert_eq!(with(-1.0), 0.0);
+    assert_eq!(with(f64::NAN), 1.0);
+}

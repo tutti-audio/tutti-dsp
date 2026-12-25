@@ -190,7 +190,9 @@ impl<F: Real> SallenKeyCoefficients<F> {
         linear_part: F::ONE,
     };
 
-    /// The set of `controls` at `rate`, solved in `f64` and narrowed to `F` once.
+    /// The set of `controls` at `rate`, solved in `f64` and narrowed to `F` once. The drive is
+    /// moved into [`MIN_DRIVE`](crate::MIN_DRIVE) up to [`MAX_DRIVE`](crate::MAX_DRIVE) (a NaN
+    /// is unity), as [`clamp_drive`] does.
     ///
     /// # Errors
     ///
@@ -204,18 +206,11 @@ impl<F: Real> SallenKeyCoefficients<F> {
     }
 
     /// As [`new`](Self::new) with the cutoff moved into
-    /// [`cutoff_range`](tutti_dsp_section::cutoff_range) (a NaN gives the lower edge) and the drive
-    /// into [`MIN_DRIVE`](crate::MIN_DRIVE) up to [`MAX_DRIVE`](crate::MAX_DRIVE) (a NaN is unity),
-    /// so no controls are refused. Inside the ranges it is the set `new` designs, bit for bit.
+    /// [`cutoff_range`](tutti_dsp_section::cutoff_range) (a NaN gives the lower edge), so no
+    /// controls are refused. Inside the range it is the set `new` designs, bit for bit.
     #[must_use]
     pub fn new_clamped(controls: &SallenKeyControls, rate: SampleRate) -> Self {
-        Self::from_prewarped(
-            prewarp_clamped(controls.cutoff, rate),
-            &SallenKeyControls {
-                drive: clamp_drive(controls.drive),
-                ..*controls
-            },
-        )
+        Self::from_prewarped(prewarp_clamped(controls.cutoff, rate), controls)
     }
 
     /// The set of `controls` at the prewarped gain `g`.
@@ -223,7 +218,7 @@ impl<F: Real> SallenKeyCoefficients<F> {
         Self {
             g: F::from_design(g),
             k: F::from_design(SELF_OSCILLATION * controls.resonance.get()),
-            drive: F::from_unit(controls.drive),
+            drive: F::from_unit(clamp_drive(controls.drive)),
             mode: controls.mode,
             linear_part: match controls.saturation {
                 SallenKeySaturation::Linear => F::ONE,

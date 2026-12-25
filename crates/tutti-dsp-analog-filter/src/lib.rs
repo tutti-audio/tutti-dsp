@@ -73,8 +73,8 @@
 //!
 //! Each coefficient set has a fallible `new`, which refuses a cutoff outside `(0, Nyquist)`, and an
 //! infallible `new_clamped`, which moves the cutoff into [`cutoff_range`](tutti_dsp_section::cutoff_range)
-//! and the drive into [`MIN_DRIVE`] up to [`MAX_DRIVE`] ([`clamp_drive`]) and is `new`'s set, bit for
-//! bit, inside those ranges.
+//! and is `new`'s set, bit for bit, inside that range. Both move the drive into [`MIN_DRIVE`] up to
+//! [`MAX_DRIVE`] ([`clamp_drive`]).
 //!
 //! # Features
 //!

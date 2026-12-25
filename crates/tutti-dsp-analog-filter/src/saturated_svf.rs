@@ -9,6 +9,10 @@ use tutti_units::{Db, Drive, Hz, Mix, Real, Resonance, SampleRate, Tail};
 /// `sinh` is stiff: four leave a few parts in 1e9 at a hot input).
 const NEWTON_STEPS: usize = 6;
 
+/// Up to this size of the linear solution the Newton steps start from it: there they reach the
+/// root to the rounding of the float.
+const PAST_LINEAR: f64 = 2.0;
+
 /// Which output of the state-variable filter is taken.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
@@ -36,7 +40,10 @@ pub enum SaturatedSvfDamping {
     /// sinh y)` for the band-pass state `y`, which is `2 R y` for a small signal and grows exponentially
     /// for a large one, so the state cannot grow without bound at any `R >= 0`, and the filter stays
     /// stable at a resonance of 1, where the linear one oscillates. The loop is the scalar equation of
-    /// the first integrator, solved by six Newton steps from the closed form.
+    /// the first integrator, solved by six Newton steps from the closed form, or from a bound on
+    /// the root where the closed form is past 2. For a damping in `0..=1` the steps end within
+    /// `1e-6` of the root in `f32` and `1e-14` in `f64`, relative to the larger of the root and 1,
+    /// at every cutoff, state and input.
     Sinh,
 }
 
@@ -166,7 +173,9 @@ impl<F: Real> SaturatedSvfCoefficients<F> {
         saturation: SaturatedSvfDamping::Linear,
     };
 
-    /// The set of `controls` at `rate`, solved in `f64` and narrowed to `F` once.
+    /// The set of `controls` at `rate`, solved in `f64` and narrowed to `F` once. The drive is
+    /// moved into [`MIN_DRIVE`](crate::MIN_DRIVE) up to [`MAX_DRIVE`](crate::MAX_DRIVE) (a NaN
+    /// is unity), as [`clamp_drive`] does.
     ///
     /// # Errors
     ///
@@ -180,18 +189,11 @@ impl<F: Real> SaturatedSvfCoefficients<F> {
     }
 
     /// As [`new`](Self::new) with the cutoff moved into
-    /// [`cutoff_range`](tutti_dsp_section::cutoff_range) (a NaN gives the lower edge) and the drive
-    /// into [`MIN_DRIVE`](crate::MIN_DRIVE) up to [`MAX_DRIVE`](crate::MAX_DRIVE) (a NaN is unity),
-    /// so no controls are refused. Inside the ranges it is the set `new` designs, bit for bit.
+    /// [`cutoff_range`](tutti_dsp_section::cutoff_range) (a NaN gives the lower edge), so no
+    /// controls are refused. Inside the range it is the set `new` designs, bit for bit.
     #[must_use]
     pub fn new_clamped(controls: &SaturatedSvfControls, rate: SampleRate) -> Self {
-        Self::from_prewarped(
-            prewarp_clamped(controls.cutoff, rate),
-            &SaturatedSvfControls {
-                drive: clamp_drive(controls.drive),
-                ..*controls
-            },
-        )
+        Self::from_prewarped(prewarp_clamped(controls.cutoff, rate), controls)
     }
 
     /// The set of `controls` at the prewarped gain `g`.
@@ -206,7 +208,7 @@ impl<F: Real> SaturatedSvfCoefficients<F> {
         Self {
             g: F::from_design(g),
             damping: F::from_design(1.0 - controls.resonance.get()),
-            drive: F::from_unit(controls.drive),
+            drive: F::from_unit(clamp_drive(controls.drive)),
             low: F::from_design(low),
             high: F::from_design(high),
             band: F::from_design(band),
@@ -231,9 +233,29 @@ impl<F: Real> SaturatedSvfCoefficients<F> {
                     let (sinh, cosh) = sinh_cosh(y);
                     (y * slope + two * g * sinh - rhs, slope + two * g * cosh)
                 },
-                linear,
+                if linear.abs() > F::lit(PAST_LINEAR) {
+                    self.above_root(linear, rhs)
+                } else {
+                    linear
+                },
             ),
         }
+    }
+
+    /// A start for the loop's Newton steps when the linear solution `linear` is far past the root,
+    /// where the `sinh` of it overflows and steps from it fall by about 1 each: the smaller of
+    /// `linear` and `ln(2 z + 1)`, `z = |rhs| / (2 g) + |linear|`, of the sign of `linear`.
+    ///
+    /// Both are at or past the root. With `c = slope + 2 g` the equation is `c y + 2 g (sinh y - y)
+    /// = rhs`, its two terms of one sign, so `|y| <= |rhs| / c = |linear|` and `sinh |y| <= |rhs|
+    /// / (2 g) + |y| <= z`, and `asinh z <= ln(2 z + 1)`. The left side is convex past 0, so the
+    /// steps from there come down to the root and do not cross it, and `2 g sinh` of the start is
+    /// at most `rhs + 2 g |linear| + g`.
+    #[inline]
+    fn above_root(&self, linear: F, rhs: F) -> F {
+        let z = rhs.abs() / (F::lit(2.0) * self.g) + linear.abs();
+        let start = linear.abs().min((z + z).ln_1p());
+        if linear < F::ZERO { -start } else { start }
     }
 
     /// Runs one frame in the saturation the set names. The input is multiplied by the drive first. The set
