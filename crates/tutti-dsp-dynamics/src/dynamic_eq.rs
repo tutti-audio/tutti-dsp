@@ -15,7 +15,7 @@ use crate::common::{
 };
 use crate::curve::{CompressorCurve, gain_reduction, ratio_in, upward_gain_lift};
 use crate::error::{ControlsError, within};
-use crate::follower::DrivenPole;
+use crate::follower::{DrivenPole, gain_floor};
 use crate::key::expect_key;
 use crate::key_filter::{KeyFilter, KeyPath};
 
@@ -308,6 +308,9 @@ pub struct DynamicEq<F: Float> {
     mean_square: OnePoleState<F>,
     /// The movement in dB, positive.
     moved: OnePoleState<F>,
+    /// The most movement, in dB, that a change of controls or an offset has left, since the last
+    /// reset: what the [tail](Self::tail) counts from where it is more than the range.
+    carried: F,
     bell: Filter<SvfCoefficients<F>>,
     /// The bell's gain the filter is aimed at, in dB, or `None` before the first design.
     designed: Option<F>,
@@ -372,6 +375,7 @@ impl<F: Float> DynamicEq<F> {
             key: KeyPath::new(width, rate),
             mean_square: OnePoleState::ZERO,
             moved: OnePoleState::ZERO,
+            carried: F::ZERO,
             bell: Filter::new(width, identity, interval),
             designed: None,
             phase: 0,
@@ -420,6 +424,7 @@ impl<F: Float> DynamicEq<F> {
     pub fn reset(&mut self) {
         self.mean_square = OnePoleState::ZERO;
         self.moved = OnePoleState::ZERO;
+        self.carried = F::ZERO;
         self.bell.reset();
         self.key.reset();
         self.driven = Driven::NONE;
@@ -593,6 +598,7 @@ impl<F: Float> DynamicEq<F> {
             self.designed = None;
         }
         self.design = design;
+        self.carried = self.carried.max(self.moved.get().abs());
     }
 
     /// The design of `controls` whose threshold and knee are in range, with the centre, `Q` and range
@@ -698,7 +704,9 @@ impl<F: Float> DynamicEq<F> {
     /// release (the slower of the attack and the release for an upward band, which moves toward
     /// more), as [`Dynamics::tail`](crate::Dynamics::tail) counts them, and the bell takes up to
     /// two intervals more to follow the movement (the design lands at the next interval and ramps
-    /// over one). A band with a range of 0 dB or a ratio of 1 does not move. A key that is quieter than full scale
+    /// over one). A band with a range of 0 dB or a ratio of 1 does not move. The movement is counted from the range, past `floor` as
+    /// [`Dynamics::tail`](crate::Dynamics::tail) counts a gain's distance, with the range as the
+    /// lift at rest of an upward band. A key that is quieter than full scale
     /// reaches the level sooner. The figure is an upper bound, which a band whose follower is
     /// slow overstates by up to one release tail.
     ///
@@ -792,12 +800,19 @@ impl<F: Float> DynamicEq<F> {
         } else {
             Tail::Unbounded
         };
+        // A boosting band rests lifted by its range.
+        let lift = match design.mode {
+            DynamicMode::Downward => 0.0,
+            DynamicMode::Upward => range,
+        };
+        let travel = design.range.max(self.moved.get().abs()).max(self.carried);
+        let followed = gain_floor(floor, travel.into(), lift);
         let follow = match design.mode {
-            DynamicMode::Downward => design.follower.release_tail(floor),
+            DynamicMode::Downward => design.follower.release_tail(followed),
             DynamicMode::Upward => design
                 .follower
-                .release_tail(floor)
-                .max(design.follower.attack_tail(floor)),
+                .release_tail(followed)
+                .max(design.follower.attack_tail(followed)),
         };
         let bell = ramp_tail(Samples::new(2 * self.interval));
         detect.then(follow).then(bell).max(ring)
@@ -854,7 +869,11 @@ impl<F: Float> DynamicEq<F> {
         }
         // Offsets of zero move nothing by any law, so with no design left from a stride in
         // progress the loop that reads no signal renders the same bits.
+        let driven = self.modulated;
         self.modulated = self.driven.is_some() || !signals.is_zero(frames);
+        if driven && !self.modulated {
+            self.carried = self.carried.max(self.moved.get().abs());
+        }
         if self.modulated {
             self.driven_frames(&signals, &key, block);
         } else {

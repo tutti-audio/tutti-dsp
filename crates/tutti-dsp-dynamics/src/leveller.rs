@@ -7,7 +7,7 @@ use crate::Follower;
 use crate::common::{MAX_THRESHOLD, clamp_db, db_gain, moved, ramp_tail};
 use crate::dynamics::instant;
 use crate::error::{ControlsError, within};
-use crate::follower::DrivenPole;
+use crate::follower::{DrivenPole, gain_floor};
 use crate::loudness_meter::{LoudnessMeter, SHORT_TERM_HOPS};
 use crate::weights::ChannelWeights;
 
@@ -178,6 +178,9 @@ pub struct Leveller<F: Float> {
     settings: Settings<F>,
     /// The gain in dB.
     gain: OnePoleState<F>,
+    /// The farthest, in dB, the gain may have to cover where the controls or an offset have left it
+    /// outside their boost and cut, since the last reset.
+    carried: F,
     /// The gain the last frame applied, in dB and as an amplitude: a gain that did not move reuses it.
     applied: (F, F),
     aim: Aim<F>,
@@ -208,6 +211,7 @@ impl<F: Float> Leveller<F> {
                 follower: Follower::HOLD,
             },
             gain: OnePoleState::ZERO,
+            carried: F::ZERO,
             applied: (F::ZERO, F::ONE),
             aim: Aim {
                 target: F::ZERO,
@@ -237,6 +241,7 @@ impl<F: Float> Leveller<F> {
         self.meter.reset();
         self.meter.window_mut().advance(into);
         self.gain = OnePoleState::ZERO;
+        self.carried = F::ZERO;
         self.applied = (F::ZERO, F::ONE);
         self.loudness = None;
         self.hops = 0;
@@ -358,6 +363,19 @@ impl<F: Float> Leveller<F> {
             follower: Follower::new(times, self.rate),
         };
         self.aim = self.aimed();
+        self.carry();
+    }
+
+    /// Keeps the distance the gain may have to cover where the controls or an offset have left it
+    /// outside their boost and cut.
+    fn carry(&mut self) {
+        let gain = Into::<f64>::into(self.gain.get());
+        let (boost, cut) = (self.settings.max_boost, self.settings.max_cut);
+        if gain > boost || gain < -cut {
+            self.carried = self
+                .carried
+                .max(F::from_design(gain.abs() + boost.max(cut)));
+        }
     }
 
     /// The short-term loudness of the input, in LKFS, as of the last completed hop of 100 ms (over
@@ -391,10 +409,12 @@ impl<F: Float> Leveller<F> {
     /// gate. A gain that is over its aim (the cut a louder programme asked for, or a boost the
     /// controls now cap) falls with the follower's release pole, the time of
     /// [`LevellerControls::times`]' `attack`, whatever the window holds: `ceil(ln(floor) /
-    /// ln(decay))` frames and one more (see [`Dynamics::tail`](crate::Dynamics::tail)), from the
-    /// distance at the moment the signal stops; a gain that is nearer its aim takes less.
+    /// ln(decay))` frames and one more, past `floor` as
+    /// [`Dynamics::tail`](crate::Dynamics::tail) counts a gain's distance: from the boost and the
+    /// cut together, the farthest a gain can be from its aim (more after controls left it outside
+    /// them), with the most boost as the lift at rest. A gain that is nearer its aim takes less.
     ///
-    /// The tail is of the gain and not of the output, which is silent as soon as its input is.
+    /// The tail is of the gain: the output is silent as soon as its input is.
     ///
     /// The figure is for offsets of zero. After a call in which an offset moved a control
     /// ([`LevellerSignals`]) it is [`Tail::Unknown`], until a call whose offsets are all zero or a
@@ -409,7 +429,10 @@ impl<F: Float> Leveller<F> {
         let window = ramp_tail(Samples::new(
             self.meter.window().hop() * (SHORT_TERM_HOPS + 1),
         ));
-        window.max(self.settings.follower.release_tail(floor))
+        let (boost, cut) = (self.settings.max_boost, self.settings.max_cut);
+        let travel = (boost + cut).max(self.carried.into());
+        let followed = gain_floor(floor, travel, boost);
+        window.max(self.settings.follower.release_tail(followed))
     }
 
     /// Where the gain aims for the loudness read and the settings.
@@ -490,7 +513,11 @@ impl<F: Float> Leveller<F> {
         let width = self.meter.width();
         block.check_channels(width, width)?;
         signals.check(block.frames())?;
+        let driven = self.modulated;
         self.modulated = !signals.is_zero(block.frames());
+        if driven && !self.modulated {
+            self.carry();
+        }
         let frames = block.frames().get();
         let (input, mut output) = block.split();
         let follower = self.settings.follower;

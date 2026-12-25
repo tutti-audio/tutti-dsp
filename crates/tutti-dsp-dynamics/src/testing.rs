@@ -111,3 +111,15 @@ pub(crate) fn silence_frames(tail: tutti_units::Tail) -> usize {
 pub(crate) fn flush_frames(attack: f64, release: f64) -> usize {
     (745.0 * 48_000.0 * attack.max(release)).ceil() as usize + 64
 }
+
+/// The dB a gain may be from where it goes and still be within `floor` of the input's peak, with
+/// `lift` dB of gain at rest: a gain off by `d` dB is off by `d ln 10 / 20` of itself.
+pub(crate) fn gain_within(floor: Db, lift: f64) -> f64 {
+    floor.to_amplitude().get() * 20.0 / core::f64::consts::LN_10 / 10f64.powf(lift / 20.0)
+}
+
+/// The floor a follower of a gain counts to for that, from `travel` dB away.
+pub(crate) fn followed(floor: Db, travel: f64, lift: f64) -> Db {
+    let over = 20.0 * (travel * core::f64::consts::LN_10 / 20.0).log10() + lift;
+    Db::new(floor.get() - over.max(0.0))
+}

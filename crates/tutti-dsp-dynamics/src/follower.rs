@@ -4,7 +4,9 @@ use core::ops::Range;
 use tutti_buffers::{Float, Planes};
 use tutti_dsp_interpolation::Modulation;
 use tutti_dsp_section::{OnePole, OnePoleState, ring};
-use tutti_units::{Ballistics, Db, Real, SampleRate, SampleSpan, Samples, Seconds, Tail};
+use tutti_units::{
+    Amplitude, Ballistics, Db, Real, SampleRate, SampleSpan, Samples, Seconds, Tail,
+};
 
 use crate::common::moved;
 use crate::key_levels;
@@ -146,6 +148,17 @@ impl<F: Real> DrivenPole<F> {
         }
         self.last
     }
+}
+
+/// The floor a follower of a gain in dB counts to, so that the gain it stands for comes within
+/// `floor` of the input's peak of where it goes. The follower's count is of the fraction `f` of its
+/// distance that is left. A distance of `travel` dB leaves a gain off by at most `f travel ln 10 /
+/// 20` of itself, and `gain` dB, where over 0, multiplies that: the makeup or the lift the output has
+/// at rest. Where the two together are under 1 the count is to `floor` itself.
+pub(crate) fn gain_floor(floor: Db, travel: f64, gain: f64) -> Db {
+    let weight = travel.max(0.0) * core::f64::consts::LN_10 / 20.0;
+    let over = Db::from_amplitude(Amplitude::clamped(weight)).get() + gain.max(0.0);
+    Db::new(floor.get() - over.max(0.0))
 }
 
 /// The frames a one-pole `pole` takes to leave `floor` of its distance to a constant target:

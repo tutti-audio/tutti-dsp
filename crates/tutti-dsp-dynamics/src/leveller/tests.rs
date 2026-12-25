@@ -6,7 +6,9 @@ use tutti_units::Hz;
 
 use super::*;
 use crate::k_weighting::KWeighting;
-use crate::testing::{CUTS, amplitude, exact_floor, linear, octaves, render, silence_frames};
+use crate::testing::{
+    CUTS, amplitude, exact_floor, followed, gain_within, linear, octaves, render, silence_frames,
+};
 use crate::weights::ChannelWeight;
 
 const RATE: SampleRate = SampleRate::HZ_48000;
@@ -378,7 +380,16 @@ fn silence_gains(l: &mut Leveller<f64>, frames: usize) -> Vec<f64> {
 /// `rest` when the silence began and stays there: the steps the gain takes, as the gate's test counts
 /// them.
 fn frames_to_rest(gain: &[f64], rest: f64, floor: Db) -> usize {
-    let bound = floor.to_amplitude().get() * (gain[0] - rest).abs();
+    frames_to_rest_within(
+        gain,
+        rest,
+        floor.to_amplitude().get() * (gain[0] - rest).abs(),
+    )
+}
+
+/// The frames from the first silent one until the gain is within `bound` dB of `rest` and stays
+/// there.
+fn frames_to_rest_within(gain: &[f64], rest: f64, bound: f64) -> usize {
     gain.iter()
         .rposition(|g| (g - rest).abs() > bound)
         .map_or(0, |n| n + 1)
@@ -403,7 +414,7 @@ fn the_tail_covers_the_gain_after_silence_and_is_close_to_it_for_a_fall() {
         let tail = tail_frames(&l, floor);
         let gain = gain_after_silence(&mut l, &tone(6.0, -10.0), tail + 48_000);
         let rest = *gain.last().expect("gains");
-        let measured = frames_to_rest(&gain, rest, floor);
+        let measured = frames_to_rest_within(&gain, rest, gain_within(floor, rest));
         assert!(measured <= tail, "rise {floor:?}: {measured} > {tail}");
         assert!(measured > 140_000, "the rise runs while the window drains");
 
@@ -423,8 +434,11 @@ fn the_tail_covers_the_gain_after_silence_and_is_close_to_it_for_a_fall() {
         .unwrap();
         let tail = tail_frames(&l, floor);
         let gain = silence_gains(&mut l, tail + 48_000);
-        let measured = frames_to_rest(&gain, 5.0, floor);
+        let measured = frames_to_rest_within(&gain, 5.0, gain_within(floor, 5.0));
         assert!(measured <= tail, "fall {floor:?}: {measured} > {tail}");
+        // The figure counts from the most the retarget left: the 17 dB in force and the 12 dB of
+        // cut, under a boost of 5 dB.
+        let measured = frames_to_rest(&gain, 5.0, followed(floor, 29.0, 5.0));
         assert!(tail <= measured + 3, "fall {floor:?}: {tail} vs {measured}");
     }
 }

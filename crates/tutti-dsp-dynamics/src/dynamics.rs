@@ -13,6 +13,7 @@ use crate::common::{
 use crate::curve::GainCurve;
 use crate::error::{ControlsError, within};
 use crate::follower::DrivenPole;
+use crate::follower::gain_floor;
 use crate::key::expect_key;
 use crate::key_filter::{KeyFilter, KeyPath};
 
@@ -219,6 +220,10 @@ pub struct Dynamics<F: Float, C> {
     ramp: Samples,
     /// The smoothed gain change, in dB.
     change: OnePoleState<F>,
+    /// The farthest, in dB, the gain change was from a curve's rest when the curve, the threshold or
+    /// an offset left it there, since the last reset: what the [tail](Self::tail) counts from where
+    /// it is more than the curve itself can reach.
+    carried: F,
     /// The farthest the smoothed gain change has been from 0 dB since the last
     /// [`take_deepest`](Self::take_deepest), as a magnitude.
     deepest: F,
@@ -249,6 +254,7 @@ impl<F: Float, C: GainCurve> Dynamics<F, C> {
             makeup: Ramp::new(F::ZERO).with_steps(steps),
             ramp: steps,
             change: OnePoleState::ZERO,
+            carried: F::ZERO,
             deepest: F::ZERO,
             key: KeyPath::new(width, rate),
             modulated: false,
@@ -268,6 +274,7 @@ impl<F: Float, C: GainCurve> Dynamics<F, C> {
     /// target. No allocation.
     pub fn reset(&mut self) {
         self.change = OnePoleState::ZERO;
+        self.carried = F::ZERO;
         self.deepest = F::ZERO;
         self.makeup.jump_to_target();
         self.key.reset();
@@ -401,6 +408,13 @@ impl<F: Float, C: GainCurve> Dynamics<F, C> {
             self.ramp = steps;
         }
         self.makeup.retarget_in(self.design.makeup, steps);
+        self.carry();
+    }
+
+    /// Keeps the gain change's distance from the rest of the curve in force.
+    fn carry(&mut self) {
+        let away = (self.change.get() - self.rest_change()).abs();
+        self.carried = self.carried.max(away);
     }
 
     /// Checks `controls` as [`retarget`](Self::retarget) does, changing nothing: the makeup in dB when
@@ -442,9 +456,16 @@ impl<F: Float, C: GainCurve> Dynamics<F, C> {
     /// frames of the release pole (the release time constant in frames times the natural log of
     /// the floor's amplitude ratio) and one frame more. For a curve that lifts, or a cut whose
     /// threshold lies at or under the floor, the gain change at silence is not 0 dB and the
-    /// follower may move either way, so the slower of the attack and the release counts. The
-    /// distance is the gain change's, in dB, at the moment the key goes silent; a gain change that
-    /// is already near its rest takes less.
+    /// follower may move either way, so the slower of the attack and the release counts.
+    ///
+    /// The figure is of the output: past it, a signal resumed comes out within `floor` of the
+    /// input's peak of what a processor already at rest makes of it. The follower counts a
+    /// fraction of its distance, and a distance of `d` dB leaves the gain off by `d ln 10 / 20` of
+    /// itself for each part left, so where `d ln 10 / 20`, times the gain the output has at rest
+    /// (a lift and the makeup, where over 0 dB), is above 1 the follower is counted that much past
+    /// `floor`. `d` is the farthest the gain change can be from its rest: what the curve asks of a
+    /// key at full scale, or what an earlier curve or offset left, whichever is more. A gain change
+    /// that is already near its rest takes less.
     ///
     /// The figure is for offsets of zero. After a call in which an offset moved a control
     /// ([`DynamicsSignals`]) it is [`Tail::Unknown`], until a call whose offsets are all zero or a
@@ -462,7 +483,7 @@ impl<F: Float, C: GainCurve> Dynamics<F, C> {
     /// and a curve whose gain change still moves under the floor (an upward range or a threshold
     /// not reached by then), since the filter's ring reads levels under the floor before it is 0.
     ///
-    /// The tail is of the gain and not of the output, which is silent as soon as its input is. The
+    /// The tail is of the gain: the output is silent as soon as its input is. The
     /// makeup ramp counts its full length (the built one, or that of
     /// [`retarget_clamped_in`](Self::retarget_clamped_in)) while it is moving and nothing once it has arrived (or
     /// [`jump_to_target`](Self::jump_to_target) took it there).
@@ -477,6 +498,7 @@ impl<F: Float, C: GainCurve> Dynamics<F, C> {
             &d.curve,
             d.threshold,
             self.makeup.is_moving().then_some(self.ramp),
+            self.highest_makeup(),
             floor,
         )
     }
@@ -495,12 +517,18 @@ impl<F: Float, C: GainCurve> Dynamics<F, C> {
             } else {
                 self.makeup.is_moving().then_some(self.ramp)
             },
+            self.highest_makeup().max(makeup.into()),
             floor,
         )
     }
 
     /// The tail of a gain that follows `curve` at `threshold` through `follower`, after the key
-    /// filter's ring `key`, and of the makeup `ramp` where one is in flight.
+    /// filter's ring `key`, and of the makeup `ramp` where one is in flight, `makeup` dB the most the
+    /// output has.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "each is one stage of the figure, asked of two sets of controls"
+    )]
     fn tail_of(
         &self,
         key: Tail,
@@ -508,6 +536,7 @@ impl<F: Float, C: GainCurve> Dynamics<F, C> {
         curve: &C,
         threshold: F,
         ramp: Option<Samples>,
+        makeup: f64,
         floor: Db,
     ) -> Tail {
         if self.modulated {
@@ -517,12 +546,18 @@ impl<F: Float, C: GainCurve> Dynamics<F, C> {
         if key != Tail::None && curve.gain_change(F::from_design(UNDER_FLOOR), threshold) != rest {
             return Tail::Unknown;
         }
+        // The farthest the gain change can be from its rest when the key goes silent: what the curve
+        // asks of a key at full scale, or what an earlier curve or offset left.
+        let full = curve.gain_change(F::ZERO, threshold);
+        let away = (self.change.get() - rest).abs();
+        let travel = (full - rest).abs().max(away).max(self.carried);
+        let floor_followed = gain_floor(floor, travel.into(), Into::<f64>::into(rest) + makeup);
         let follow = if rest == F::ZERO {
-            follower.release_tail(floor)
+            follower.release_tail(floor_followed)
         } else {
             follower
-                .release_tail(floor)
-                .max(follower.attack_tail(floor))
+                .release_tail(floor_followed)
+                .max(follower.attack_tail(floor_followed))
         };
         key.then(follow).max(ramp.map_or(Tail::None, ramp_tail))
     }
@@ -559,7 +594,11 @@ impl<F: Float, C: GainCurve> Dynamics<F, C> {
         expect_key(block, &key)?;
         let frames = block.frames();
         signals.check(frames)?;
+        let driven = self.modulated;
         self.modulated = !signals.is_zero(frames);
+        if driven && !self.modulated {
+            self.carry();
+        }
         let (input, mut output) = block.split();
         if self.modulated {
             self.modulated_frames(&signals, &key, &input, &mut output);

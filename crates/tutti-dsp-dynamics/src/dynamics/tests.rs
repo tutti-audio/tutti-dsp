@@ -7,7 +7,8 @@ use tutti_units::{CompressionRatio, Hz, Q};
 use super::*;
 use crate::curve::{CompressorCurve, UpwardCompressorCurve, UpwardExpanderCurve};
 use crate::testing::{
-    CUTS, amplitude, decibels, exact_floor, flush_frames, linear, octaves, render, silence_frames,
+    CUTS, amplitude, decibels, exact_floor, flush_frames, followed, linear, octaves, render,
+    silence_frames,
 };
 
 const RATE: SampleRate = SampleRate::HZ_48000;
@@ -794,7 +795,9 @@ fn the_tail_covers_the_gain_coming_back_to_rest_and_is_close_to_it() {
             let tail = proc.tail(floor).samples().expect("a finite tail").get();
             // 20 dB over the threshold at 4:1 cuts 15 dB.
             let gain = gain_after_silence(&mut proc, 1.0, 64, tail + 16);
-            let measured = steps_to_come_within(&gain, 0.0, -15.0, floor);
+            // Within the floor of the output: a gain 15 dB away is counted past the floor of
+            // its distance.
+            let measured = steps_to_come_within(&gain, 0.0, -15.0, followed(floor, 15.0, 0.0));
             assert!(
                 measured <= tail,
                 "release {release}, floor {floor:?}: {measured} > {tail}"
@@ -825,7 +828,8 @@ fn the_tail_covers_the_gain_coming_back_to_rest_in_f32() {
         still(&mut proc, Planes::mono(&key[range]), block).unwrap();
     });
     let gain: Vec<f64> = out[64..].iter().map(|&y| decibels(f64::from(y))).collect();
-    assert!(steps_to_come_within(&gain, 0.0, -15.0, TAIL_FLOOR) <= tail);
+    let far = followed(TAIL_FLOOR, 15.0, 0.0);
+    assert!(steps_to_come_within(&gain, 0.0, -15.0, far) <= tail);
 }
 
 /// A longer release gives a longer tail, and so does a deeper floor.
@@ -875,12 +879,61 @@ fn the_tail_is_the_release_for_a_cut_and_the_slower_time_for_a_lift() {
     let tail = proc.tail(floor).samples().expect("a finite tail").get();
     // A loud key leaves no lift; silence lifts by the range, 12 dB.
     let gain = gain_after_silence(&mut proc, 1.0, 4_800, tail + 16);
-    let measured = steps_to_come_within(&gain, 12.0, 0.0, floor);
+    // The lift rests 12 dB up, which the floor of the output counts too.
+    let measured = steps_to_come_within(&gain, 12.0, 0.0, followed(floor, 12.0, 12.0));
     assert!(
         measured <= tail && tail <= measured + 2,
         "{tail} vs {measured}"
     );
     assert!(tail > release_tail_frames(&controls(-20.0, 4.0, 0.0, 0.001), floor));
+}
+
+/// After the tail the signal resumed comes out within the floor of what a processor that never
+/// rested makes of it against one that did: a cut of 57 dB, and a lift of 24 dB with 12 dB of
+/// makeup, whose gains are more than 8.7 dB from their rest, where the floor of the distance alone
+/// is over the floor of the output.
+#[test]
+fn a_signal_resumed_after_the_tail_is_within_the_floor_of_one_that_rested() {
+    fn worst<C: GainCurve>(
+        mut run_on: Dynamics<f64, C>,
+        mut rested: Dynamics<f64, C>,
+        loud: f64,
+        floor: Db,
+    ) -> f64 {
+        let tail = run_on.tail(floor).samples().expect("a finite tail").get();
+        gain_after_silence(&mut run_on, loud, 4_800, tail);
+        gain_after_silence(&mut rested, 0.0, 0, 48_000);
+        let resume = |c: &mut Dynamics<f64, C>| {
+            render(ChannelCount::MONO, &[1.0; 64], usize::MAX, |_, block| {
+                still(c, Planes::mono(&[0.0; 64]), block).unwrap();
+            })
+        };
+        resume(&mut run_on)
+            .iter()
+            .zip(resume(&mut rested))
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0, f64::max)
+    }
+
+    let floor = Db::new(-100.0);
+    let bound = floor.to_amplitude().get();
+    let deep = controls(-60.0, 20.0, 0.0, 0.01);
+    let at_rest = compressor::<f64>(ChannelCount::MONO, &deep);
+    let cut = worst(at_rest.clone(), at_rest, 1.0, floor);
+    assert!(cut <= bound, "cut: {cut:e} over {bound:e}");
+
+    let upward =
+        UpwardCompressorCurve::new(Db::new(-24.0), None, Db::new(0.0), Db::new(24.0)).unwrap();
+    let mut lift = Dynamics::<f64, _>::new(ChannelCount::MONO, RATE, STEPS, upward);
+    lift.retarget(&DynamicsControls {
+        times: times(0.01, 0.01),
+        makeup: Db::new(12.0),
+        ..DynamicsControls::new(upward)
+    })
+    .unwrap();
+    lift.jump_to_target();
+    let lifted = worst(lift.clone(), lift, 1.0, floor);
+    assert!(lifted <= bound, "lift: {lifted:e} over {bound:e}");
 }
 
 /// The makeup ramp counts while it moves, and nothing once it has arrived.
@@ -1088,7 +1141,8 @@ fn the_tail_is_to_the_rest_and_not_to_0_db() {
         .iter()
         .map(|&y| decibels(y))
         .collect();
-        let measured = steps_to_come_within(&gain, 12.0, 0.0, floor);
+        // The lift rests 12 dB up, which the floor of the output counts too.
+        let measured = steps_to_come_within(&gain, 12.0, 0.0, followed(floor, 12.0, 12.0));
         assert!(measured <= tail, "{floor:?}: {measured} > {tail}");
         assert!(gain[0] < 12.0 - 0.1, "the gain started away from its rest");
     }

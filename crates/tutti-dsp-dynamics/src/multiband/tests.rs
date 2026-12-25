@@ -7,7 +7,7 @@ use tutti_units::{Ballistics, CompressionRatio, Hz, SampleRate, Seconds};
 
 use super::*;
 use crate::Follower;
-use crate::testing::{CUTS, amplitude, decibels, linear, octaves, render};
+use crate::testing::{CUTS, amplitude, decibels, followed, linear, octaves, render};
 
 const RATE: SampleRate = SampleRate::HZ_48000;
 const RAMP: Samples = Samples::new(240);
@@ -643,7 +643,8 @@ fn the_tail_covers_the_gain_of_a_band_after_silence() {
         });
         let widest = reduction.iter().copied().fold(0.0, f64::max);
         assert!(widest > 25.0, "the tone is compressed: {widest}");
-        let bound = floor.to_amplitude().get() * widest;
+        // The band is compressed by at most 30 dB, so it is counted from there.
+        let bound = widest * followed(floor, 30.0, 0.0).to_amplitude().get();
         let measured = reduction
             .iter()
             .rposition(|&r| r > bound)
@@ -665,7 +666,8 @@ fn the_tail_is_the_crossover_then_the_compressors_and_counts_a_moving_ramp() {
             Ballistics::new(Seconds::ZERO, Seconds::new(seconds)).unwrap(),
             RATE,
         )
-        .release_tail(floor)
+        // A -40 dB threshold at 4:1 can cut 30 dB.
+        .release_tail(followed(floor, 30.0, 0.0))
     };
     let (slow, controls) = slow_band(&[1_000.0], 0.02);
     assert_eq!(slow.tail(floor), ring.then(release(0.02)));
