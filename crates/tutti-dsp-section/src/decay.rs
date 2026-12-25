@@ -557,7 +557,8 @@ pub(crate) fn frames_to_tail(frames: f64) -> Tail {
 /// The tail of an output whose samples `y` satisfy `sum_n |y[n]| s^n <= weight(s)` for every `s`
 /// from 1 up to `1 / radius`, `radius` that of the largest pole: the frame past which each is at
 /// most `level`, from the best circle of a few tried. [`Tail::Unbounded`] for a `radius` of 1 or
-/// more or a `level` of 0 or less; [`Tail::None`] where the whole sum is under `level`.
+/// more or a `level` of 0 or less; [`Tail::None`] where the whole sum is under `level`;
+/// [`Tail::Unknown`] where `weight` is a NaN, which says that no bound is known.
 ///
 /// A structure of sections states its weight by [`Section::weight`](crate::Section::weight) and
 /// [`Section::state_weight`](crate::Section::state_weight): after a section `S` in series a bound `w`
@@ -573,12 +574,18 @@ pub(crate) fn frames_to_tail(frames: f64) -> Tail {
 /// let tail = bound_tail(0.5, 1e-3, |s| 1.0 / (1.0 - 0.5 * s));
 /// assert!(tail.samples().unwrap().get() >= 10);
 /// assert_eq!(bound_tail(0.5, 4.0, |_| 3.0), Tail::None);
+/// // No bound is known.
+/// assert_eq!(bound_tail(0.5, 1e-3, |_| f64::NAN), Tail::Unknown);
 /// ```
 pub fn bound_tail(radius: f64, level: f64, weight: impl Fn(f64) -> f64) -> Tail {
     if level.is_nan() || level <= 0.0 || radius.is_nan() || radius >= 1.0 {
         return Tail::Unbounded;
     }
-    if weight(1.0) <= level {
+    let whole = weight(1.0);
+    if whole.is_nan() {
+        return Tail::Unknown;
+    }
+    if whole <= level {
         return Tail::None;
     }
     frames_to_tail(chernoff(radius, level, weight) + 1.0)

@@ -54,7 +54,7 @@ pub trait Section: Copy + Lerp {
     /// How long the section rings after its input stops: the frame past which the output stays
     /// under `floor` of the input's peak for every input of that peak, so that the sum of `|h|` past
     /// it is under `floor`. [`Tail::Unbounded`] when its slowest pole is on or outside the unit
-    /// circle.
+    /// circle, and [`Tail::Unknown`] where the section has no figure, as one that saturates may not.
     fn tail(&self, floor: Db) -> Tail;
 
     /// The largest pole modulus, the figure every [`weight`](Self::weight) is finite below: `1 / radius`.
@@ -65,6 +65,10 @@ pub trait Section: Copy + Lerp {
     /// radius` under 1 (infinite otherwise). The weight of a [`Cascade`](crate::Cascade) is at most
     /// the product of its sections' and the weight of a [`Parallel`](crate::Parallel) the sum: see
     /// [`Decay`](crate::Decay).
+    ///
+    /// A NaN says that no bound is known: the tails of a cascade with the section in it are then
+    /// [`Tail::Unknown`]. Such a section answers a NaN here and from
+    /// [`state_weight`](Self::state_weight) and `Unknown` from its own tails.
     fn weight(&self, s: f64) -> f64;
 
     /// A lower bound of `|h[0]|`, the response's first frame: a cascade has the product of its
@@ -78,7 +82,8 @@ pub trait Section: Copy + Lerp {
 
     /// A bound of `sum_n |y[n]| s^n` over what the section gives from `state` with no input, for
     /// `s >= 1` with `s * radius` under 1, as [`weight`](Self::weight) is for the impulse response.
-    /// A section that saturates answers for its linear regime, as its [`tail`](Self::tail) does.
+    /// A section that saturates answers as its [`tail`](Self::tail) does: for its linear regime
+    /// where that covers it, and a NaN where it has no figure.
     fn state_weight(&self, state: &Self::State, s: f64) -> f64;
 
     /// The frame from which what the section gives from `state` with no input stays at most

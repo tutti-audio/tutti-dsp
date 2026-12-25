@@ -413,9 +413,17 @@ impl<F: Real> Section for LadderCoefficients<F> {
 
     /// How long the linearised loop rings, to `floor` of the input's peak, summed over its whole
     /// response (see [`Decay`]): the figure of the filter for a signal small against the
-    /// saturators' knees, and of [`LadderSaturation::Linear`] at any level. A loud signal moves through
-    /// the `tanh` of a saturating model: the figure is not proven there, and covered the ring after
-    /// loud bursts tried against it.
+    /// saturators' knees, and of [`LadderSaturation::Linear`] at any level. For a loud signal in a
+    /// saturating model it is **measured**, not proven: after loud bursts no output rang past it on
+    /// the grid below, over both models and the four types.
+    ///
+    /// The grid, in `f64` at 48 kHz: square waves at the cutoff and an eighth of it, noise and a step, each
+    /// 40 periods of the cutoff (2 000 to 100 000 frames). At 50, 100, 500, 1 000, 5 000, 10 000,
+    /// 15 000, 20 000 and 23 000 Hz: resonances 0, 0.25, 0.5, 0.75, 0.9 and 0.99, drives 1, 4, 10
+    /// and 1000, peaks 0.1, 0.5, 1, 1.5, 2, 3, 5, 10, 100 and 1000, floors -40, -60 and -120 dB.
+    /// At 20 and 30 Hz: resonances 0, 0.25 and 0.99, drives 1, 4 and 1000, peaks 0.1, 1, 5 and
+    /// 1000, floors -40 and -120 dB.
+    ///
     /// [`Tail::Unbounded`] from a resonance of 1.
     fn tail(&self, floor: Db) -> Tail {
         // The poles are on the unit circle exactly at `k = 4`; their computed modulus is one ulp

@@ -368,6 +368,12 @@ impl<F: Real> Lerp for SaturatedSvfCoefficients<F> {
 }
 
 impl<F: Real> SaturatedSvfCoefficients<F> {
+    /// Whether the filter saturates, so that no ring-out of it is bounded here. The wire of
+    /// [`IDENTITY`](Self::IDENTITY) does not.
+    fn has_no_bound(&self) -> bool {
+        self.saturation == SaturatedSvfDamping::Sinh && self.g != F::ZERO
+    }
+
     /// The bound of what the filter's linear regime gives from `state` with no input.
     fn zero_input(&self, state: &SaturatedSvfState<F>) -> Decay {
         if self.radius() == 0.0 {
@@ -397,14 +403,18 @@ impl<F: Real> Section for SaturatedSvfCoefficients<F> {
         state.0.iter().all(|w| w.is_finite())
     }
 
-    /// How long the linearised filter rings, to `floor` of the input's peak, summed over its whole
-    /// response (see [`Decay`]): the figure of the filter for a signal small against the
-    /// antisaturator's knee, and of the filter with no antisaturator. A loud signal adds damping
-    /// through the antisaturator, which slows the ring of a little damped or heavily driven filter: the
-    /// figure is **short** there, by 1 % after a burst of peak 1 at no resonance and unity drive, and
-    /// nearly 7 times short at a driven peak of 1000. [`Tail::Unbounded`] at a
-    /// damping of 0.
+    /// With the antisaturator ([`SaturatedSvfDamping::Sinh`]) [`Tail::Unknown`]: the
+    /// antisaturator adds damping with the level, which slows the ring of a little damped or heavily
+    /// driven filter past the linear figure, so no figure of the controls alone bounds it. A runner
+    /// asks [`Filter::is_at_rest`](tutti_dsp_section::Filter::is_at_rest) in its place, which a
+    /// ring reaches once the state is under [`negligible()`](tutti_dsp_section::negligible).
+    ///
+    /// Without it, how long the filter rings, to `floor` of the input's peak, summed over its whole
+    /// response (see [`Decay`]), and [`Tail::Unbounded`] at a damping of 0.
     fn tail(&self, floor: Db) -> Tail {
+        if self.has_no_bound() {
+            return Tail::Unknown;
+        }
         if self.damping <= F::ZERO {
             return Tail::Unbounded;
         }
@@ -416,18 +426,30 @@ impl<F: Real> Section for SaturatedSvfCoefficients<F> {
     }
 
     fn weight(&self, s: f64) -> f64 {
+        if self.has_no_bound() {
+            return f64::NAN;
+        }
         self.decay().weight(s)
     }
 
     fn head(&self) -> f64 {
+        if self.has_no_bound() {
+            return 0.0;
+        }
         self.decay().head()
     }
 
     fn state_weight(&self, state: &Self::State, s: f64) -> f64 {
+        if self.has_no_bound() {
+            return f64::NAN;
+        }
         self.zero_input(state).weight(s)
     }
 
     fn state_tail(&self, state: &Self::State, level: f64) -> Tail {
+        if self.has_no_bound() {
+            return Tail::Unknown;
+        }
         self.zero_input(state).peak_tail(level)
     }
 }

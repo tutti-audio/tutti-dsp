@@ -65,6 +65,9 @@ pub fn cascade_tail<S: Section>(sections: &[S], floor: Db) -> Tail {
         [] => Tail::None,
         [only] => only.tail(floor),
         _ => {
+            if has_no_bound(sections) {
+                return Tail::Unknown;
+            }
             let amplitude = floor.to_amplitude().get();
             let radius = largest_radius(sections);
             if amplitude.is_nan() || amplitude <= 0.0 || radius.is_nan() || radius >= 1.0 {
@@ -148,6 +151,13 @@ impl<S: Section, const N: usize> Lerp for Cascade<S, N> {
     fn distance(&self, to: &Self) -> f64 {
         self.0.iter().zip(&to.0).map(|(a, b)| a.distance(b)).sum()
     }
+}
+
+/// Whether a section states no weight, so that no figure of a cascade it is in is known. Asked of
+/// each, not of their product, which a weight of 0 beside an infinite one also makes a NaN, and
+/// before the floor under `max`, which drops a NaN.
+fn has_no_bound<S: Section>(sections: &[S]) -> bool {
+    sections.iter().any(|section| section.weight(1.0).is_nan())
 }
 
 /// [`Section::state_tail`] of the sections of a cascade from the states of each.

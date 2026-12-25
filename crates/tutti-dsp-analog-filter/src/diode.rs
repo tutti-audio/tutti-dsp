@@ -431,6 +431,12 @@ impl<F: Real> Lerp for DiodeLadderCoefficients<F> {
 }
 
 impl<F: Real> DiodeLadderCoefficients<F> {
+    /// Whether the filter saturates, so that no ring-out of it is bounded here. The wire of
+    /// [`IDENTITY`](Self::IDENTITY) does not.
+    fn has_no_bound(&self) -> bool {
+        self.saturation == DiodeSaturation::Tanh && self.g != F::ZERO
+    }
+
     /// The bound of what the filter's linear regime gives from `state` with no input.
     fn zero_input(&self, state: &DiodeLadderState<F>) -> Decay {
         if self.radius() == 0.0 {
@@ -460,15 +466,21 @@ impl<F: Real> Section for DiodeLadderCoefficients<F> {
         state.0.iter().all(|w| w.is_finite())
     }
 
-    /// How long the linearised loop rings, to `floor` of the input's peak, summed over its whole
-    /// response (see [`Decay`]): the figure of the filter for a signal small against the
-    /// saturators' knees, and of the filter with no saturator. A loud signal moves through the
-    /// `tanh` of each element and the figure is not proven there: up to 5 kHz it covered the ring after
-    /// loud bursts tried against it, and at 15 kHz at 48 kHz some rang 8 % past it. [`Tail::Unbounded`] from a
-    /// resonance of 1.
+    /// [`Tail::Unbounded`] from a resonance of 1. Below it, with the saturators
+    /// ([`DiodeSaturation::Tanh`]) [`Tail::Unknown`]: after a loud burst the `tanh` of each element
+    /// slows the ring past the linear figure (by up to 18 % between 5 and 20 kHz at 48 kHz, and many
+    /// times over at 23 kHz), and no range of cutoffs is proven free of it. A runner
+    /// asks [`Filter::is_at_rest`](tutti_dsp_section::Filter::is_at_rest) in its place, which a
+    /// ring reaches once the state is under [`negligible()`](tutti_dsp_section::negligible).
+    ///
+    /// Without them, how long the loop rings, to `floor` of the input's peak, summed over its whole
+    /// response (see [`Decay`]).
     fn tail(&self, floor: Db) -> Tail {
         if self.k >= F::lit(SELF_OSCILLATION) {
             return Tail::Unbounded;
+        }
+        if self.has_no_bound() {
+            return Tail::Unknown;
         }
         self.decay().tail(floor)
     }
@@ -478,18 +490,34 @@ impl<F: Real> Section for DiodeLadderCoefficients<F> {
     }
 
     fn weight(&self, s: f64) -> f64 {
+        if self.has_no_bound() {
+            return f64::NAN;
+        }
         self.decay().weight(s)
     }
 
     fn head(&self) -> f64 {
+        if self.has_no_bound() {
+            return 0.0;
+        }
         self.decay().head()
     }
 
     fn state_weight(&self, state: &Self::State, s: f64) -> f64 {
+        if self.has_no_bound() {
+            return f64::NAN;
+        }
         self.zero_input(state).weight(s)
     }
 
     fn state_tail(&self, state: &Self::State, level: f64) -> Tail {
+        if self.has_no_bound() {
+            return if self.radius() >= 1.0 {
+                Tail::Unbounded
+            } else {
+                Tail::Unknown
+            };
+        }
         self.zero_input(state).peak_tail(level)
     }
 }

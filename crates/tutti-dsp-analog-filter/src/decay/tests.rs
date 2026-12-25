@@ -1,7 +1,8 @@
 //! The tail of each model in its linear regime: the worst input of peak 1 (the response's signs
 //! reversed) is under the floor from the stated frame on, and the figure is within a stated factor
-//! of the measured ring-out. A saturating model is covered at a small amplitude, where its
-//! saturators are the identity to the order of the amplitude squared.
+//! of the measured ring-out. A saturating transistor ladder or Sallen-Key states the same figure and
+//! is covered at a small amplitude, where its saturators are the identity to the order of the
+//! amplitude squared.
 
 use tutti_dsp_fixtures::assert_tail_covers_worst_input;
 use tutti_dsp_section::Section;
@@ -255,8 +256,8 @@ fn state_variable(
     .unwrap()
 }
 
-/// The saturated state-variable filter: low-pass, notch, high-pass and band-pass outputs, the damping
-/// from 1 to 0.01, and the antisaturator at a small amplitude.
+/// The state-variable filter with no antisaturator: low-pass, notch, high-pass and band-pass
+/// outputs, the damping from 1 to 0.01.
 #[test]
 fn the_saturated_state_variable_tail_covers_the_worst_input_within_one_and_a_half() {
     let outputs = [
@@ -276,9 +277,6 @@ fn the_saturated_state_variable_tail_covers_the_worst_input_within_one_and_a_hal
                 if cutoff == 1_000.0 {
                     check_weight(&name, &linear);
                 }
-                let saturating =
-                    state_variable(output, cutoff, resonance, SaturatedSvfDamping::Sinh);
-                check(&name, &saturating, &linear, -60.0, SMALL, 1.5);
             }
         }
     }
@@ -304,7 +302,7 @@ fn diode(cutoff: f64, resonance: f64, saturation: DiodeSaturation) -> DiodeLadde
     .unwrap()
 }
 
-/// The diode ladder: resonance from 0 to 0.99 and the `tanh` model at a small amplitude.
+/// The diode ladder: resonance from 0 to 0.99.
 #[test]
 fn the_diode_ladder_tail_covers_the_worst_input() {
     for cutoff in CUTOFFS {
@@ -317,8 +315,6 @@ fn the_diode_ladder_tail_covers_the_worst_input() {
             if cutoff == 1_000.0 {
                 check_weight(&name, &linear);
             }
-            let saturating = diode(cutoff, resonance, DiodeSaturation::Tanh);
-            check(&name, &saturating, &linear, -60.0, SMALL, 1.6);
         }
     }
     assert_eq!(
