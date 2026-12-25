@@ -289,7 +289,7 @@ fn tick_at_reads_between_frames() {
     for (n, &x0) in x.iter().enumerate() {
         let past = |k: usize| if n >= k { x[n - k] } else { 0.0 };
         let want = x0 - 0.4 * (0.75 * past(7) + 0.25 * past(8));
-        let got = comb.tick_at(x0, at, InterpolationMode::Linear);
+        let got = comb.tick_at(x0, at);
         assert!(
             (got - want).abs() < 1e-12,
             "frame {n}: {got} against {want}"
@@ -629,13 +629,9 @@ fn tick_at_is_the_filter_of_the_delay_it_reads() {
         let (mut roomy, mut exact) = (filter_with_delay(30), filter_with_delay(11));
         for (n, &x) in x.iter().enumerate() {
             let want = plain.tick(x);
+            assert_eq!(ticked.tick_at(x, at(11.0)), want, "{name} {n}");
             assert_eq!(
-                ticked.tick_at(x, at(11.0), InterpolationMode::Nearest),
-                want,
-                "{name} {n}"
-            );
-            assert_eq!(
-                roomy.tick_at(x, at(11.0), InterpolationMode::Nearest),
+                roomy.tick_at(x, at(11.0)),
                 exact.tick(x),
                 "{name} {n}, roomy"
             );
@@ -681,4 +677,38 @@ fn only_a_frozen_feedback_comb_passes_the_stable_gain() {
     assert_eq!(response(ff, 10)[5], 0.5);
     let h = comb(CombForm::Feedback, 3, 1.0, 301);
     assert!((h[300] - Feedback::MAX_STABLE.get().powi(99)).abs() < 1e-12);
+}
+
+/// The feedback comb under the delay that reads the largest value it holds, every frame: `|v|`
+/// reaches `1 / (1 - g)` and no more, damped or not, and the comb is under the floor after `tail`.
+#[test]
+fn a_swept_comb_at_its_worst_stays_within_its_bound_and_its_tail() {
+    let (frames, g) = (7usize, 0.99);
+    let back = |k: usize| ReadPosition::from_samples(Samples::new(k));
+    for damping in [0.0, 0.7] {
+        let mut comb = CombFilter::<f64>::new(CombForm::Feedback, non_zero(frames), bipolar(g));
+        comb.retarget_damping(OnePole::from_coefficient(1.0 - damping));
+        let tail = comb.tail(TAIL_FLOOR).samples().unwrap().get();
+        let stops = 40_000;
+        let mut most = 0.0f64;
+        for n in 0..stops + tail + 2_000 {
+            let (k, _) = (0..frames)
+                .map(|k| (k, comb.read(back(k), InterpolationMode::Nearest).abs()))
+                .max_by(|a, b| a.1.total_cmp(&b.1))
+                .unwrap();
+            let x = if n < stops { 1.0 } else { 0.0 };
+            let y = comb.tick_at(x, back(k + 1));
+            most = most.max(comb.read(back(0), InterpolationMode::Nearest).abs());
+            if n >= stops + tail {
+                assert!(
+                    y.abs() <= TAIL_FLOOR.to_amplitude().get(),
+                    "damping {damping}: {y} at {}",
+                    n - stops
+                );
+            }
+        }
+        let bound = 1.0 / (1.0 - g);
+        assert!(most <= bound * (1.0 + 1e-12), "damping {damping}: {most}");
+        assert!(most > 0.999 * bound, "damping {damping}: {most}");
+    }
 }

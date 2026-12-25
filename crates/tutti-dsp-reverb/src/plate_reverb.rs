@@ -1236,11 +1236,9 @@ impl<F: Float> PlateReverb<F> {
             let half = &mut self.halves[h];
             let d_1 = ReadPosition::from_samples(Samples::new(half.lengths[1].get()));
             let input = u + c * ends[1 - h];
-            let y = half.lattice1.tick_at(
-                input,
-                ReadPosition::from_span(SampleSpan::clamped(delay)),
-                InterpolationMode::Linear,
-            );
+            let y = half
+                .lattice1
+                .tick_at(input, ReadPosition::from_span(SampleSpan::clamped(delay)));
             let z = half.delay1.loop_tap(d_1, InterpolationMode::Nearest);
             half.delay1.push(y);
             let damped = OnePole::Decay(damping).step(&mut half.damped, z);

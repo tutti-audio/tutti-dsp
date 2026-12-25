@@ -218,16 +218,21 @@ impl<F: Real> CombFilter<F> {
 
     /// One frame in, one out with the loop read at `delay` frames in place of
     /// [`delay`](Self::delay): a delay that moves, as a flanger's comb. `delay` is the loop's
-    /// period in frames and a fraction is filled as `mode` says, so a line built for `D + E`
+    /// period in frames and a fraction is read linearly, so a line built for `D + E`
     /// frames takes a delay of `D` frames moved by up to `E` either way. A `delay` past the one the
     /// comb was built with is that delay, the longest the line holds, and one under a frame reads
     /// the frame pushed last. With the whole delay the comb was built with it is
     /// [`tick`](Self::tick), bit for bit.
     ///
-    /// The loop is not limited: with a read of negative weights (cubic, or Lagrange of order 2 and
-    /// up) a delay moved at an audio rate under a high coefficient can make it grow without limit.
-    /// A [`Nearest`](InterpolationMode::Nearest) or [`Linear`](InterpolationMode::Linear) read
-    /// cannot.
+    /// **A swept delay cannot make the loop grow.** The read is linear, so it answers a value
+    /// between two stored frames, whatever `delay` does from frame to frame: in a feedback comb,
+    /// with an input of peak 1, `|v|` never passes `1 / (1 - g)` (the damping is a weighted mean of
+    /// what the loop has read, and keeps within the same figure), and once the input stops the loop
+    /// falls no slower than at its longest delay, so [`tail`](Self::tail) holds for a swept delay
+    /// too. A frozen comb keeps its peak. A feedforward comb has no loop. A read of negative
+    /// weights (cubic, or Lagrange of order 2 and up) has no such bound, so this takes no mode: a
+    /// loop that needs one is composed on a [`FeedbackLine`](crate::FeedbackLine), which limits
+    /// what it feeds back.
     ///
     /// # Examples
     ///
@@ -235,7 +240,7 @@ impl<F: Real> CombFilter<F> {
     ///
     /// ```
     /// use core::num::NonZeroUsize;
-    /// use tutti_dsp_delay_line::{CombFilter, CombForm, InterpolationMode};
+    /// use tutti_dsp_delay_line::{CombFilter, CombForm};
     /// use tutti_units::{Bipolar, ReadPosition, Samples};
     ///
     /// let g = Bipolar::new(0.5).unwrap();
@@ -244,12 +249,12 @@ impl<F: Real> CombFilter<F> {
     /// let four = ReadPosition::from_samples(Samples::new(4));
     /// for n in 0..20 {
     ///     let x = if n == 0 { 1.0 } else { 0.0 };
-    ///     assert_eq!(roomy.tick_at(x, four, InterpolationMode::Nearest), exact.tick(x));
+    ///     assert_eq!(roomy.tick_at(x, four), exact.tick(x));
     /// }
     /// ```
     #[inline]
-    pub fn tick_at(&mut self, x: F, delay: ReadPosition, mode: InterpolationMode) -> F {
-        let old = self.core.output_at(delay, mode);
+    pub fn tick_at(&mut self, x: F, delay: ReadPosition) -> F {
+        let old = self.core.output_at(delay);
         self.step(self.core.gain, x, old)
     }
 

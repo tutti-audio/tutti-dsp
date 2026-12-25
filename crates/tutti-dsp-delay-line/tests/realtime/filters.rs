@@ -39,7 +39,7 @@ fn every_realization_runs_without_allocating() {
                 sum += filter.tick(0.5);
                 filter.process(&mut block);
                 let _ = filter.tail(tutti_dsp_lti::TAIL_FLOOR);
-                sum += filter.tick_at(0.1, at, InterpolationMode::Linear);
+                sum += filter.tick_at(0.1, at);
                 sum += filter.read(at, InterpolationMode::Nearest);
                 let _ = (filter.delay(), filter.is_finite());
                 filter.reset();
@@ -49,7 +49,7 @@ fn every_realization_runs_without_allocating() {
                 sum += filter.tick(0.5);
                 filter.process(&mut block);
                 let _ = filter.tail(tutti_dsp_lti::TAIL_FLOOR);
-                sum += filter.tick_at(0.1, at, InterpolationMode::Linear);
+                sum += filter.tick_at(0.1, at);
                 sum += filter.read(at, InterpolationMode::Nearest);
                 let _ = (filter.delay(), filter.is_finite());
                 filter.reset();

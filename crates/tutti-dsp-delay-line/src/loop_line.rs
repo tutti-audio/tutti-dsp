@@ -33,10 +33,14 @@ impl<F: Real> LoopLine<F> {
         self.line.read_whole(self.line.capacity())
     }
 
-    /// The loop's output with the loop read at `delay` frames.
+    /// The loop's output with the loop read at `delay` frames, linearly: a moving read of a loop
+    /// must weigh no frame below zero, or the loop can grow.
     #[inline]
-    pub(crate) fn output_at(&self, delay: ReadPosition, mode: InterpolationMode) -> F {
-        self.line.read(delay.saturating_sub(Samples::new(1)), mode)
+    pub(crate) fn output_at(&self, delay: ReadPosition) -> F {
+        self.line.read(
+            delay.saturating_sub(Samples::new(1)),
+            InterpolationMode::Linear,
+        )
     }
 
     #[inline]

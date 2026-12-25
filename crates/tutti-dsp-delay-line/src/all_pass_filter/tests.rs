@@ -317,16 +317,84 @@ fn tick_at_is_the_filter_of_the_delay_it_reads() {
         let (mut roomy, mut exact) = (filter_with_delay(30), filter_with_delay(11));
         for (n, &x) in x.iter().enumerate() {
             let want = plain.tick(x);
+            assert_eq!(ticked.tick_at(x, at(11.0)), want, "{form:?} {n}");
             assert_eq!(
-                ticked.tick_at(x, at(11.0), InterpolationMode::Nearest),
-                want,
-                "{form:?} {n}"
-            );
-            assert_eq!(
-                roomy.tick_at(x, at(11.0), InterpolationMode::Nearest),
+                roomy.tick_at(x, at(11.0)),
                 exact.tick(x),
                 "{form:?} {n}, roomy"
             );
+        }
+    }
+}
+
+/// Runs an all-pass of `frames` frames for `len` frames of its worst trajectory: each frame the
+/// delay is the one, whole or half way between two frames, where a read as `by` would answer the
+/// most, and the input, until `stops`, adds to it. Scored by a linear read that is a whole delay,
+/// since a linear read answers no more than the larger of two stored frames; scored by a cubic read
+/// it is the sweep that makes a cubic loop grow. Returns the loop's value and the output of each
+/// frame.
+fn worst_sweep(
+    filter: &mut AllPassFilter<f64>,
+    frames: usize,
+    gain: f64,
+    (len, stops): (usize, usize),
+    by: InterpolationMode,
+) -> Vec<(f64, f64)> {
+    let back = |halves: usize| ReadPosition::new((halves as u64) << 31);
+    (0..len)
+        .map(|n| {
+            let (halves, largest) = (0..2 * frames - 1)
+                .map(|h| (h, filter.read(back(h), by)))
+                .max_by(|a, b| a.1.abs().total_cmp(&b.1.abs()))
+                .unwrap();
+            let x = if n >= stops {
+                0.0
+            } else if gain * largest < 0.0 {
+                -1.0
+            } else {
+                1.0
+            };
+            let y = filter.tick_at(x, back(halves + 2));
+            (
+                filter.read(back(0), InterpolationMode::Nearest).abs(),
+                y.abs(),
+            )
+        })
+        .collect()
+}
+
+/// The all-pass writes `x + g v` and reads `v`: under the worst moving linear read it reaches
+/// `1 / (1 - |g|)` and no more, its output keeps to the bounds of `tick_at`, and it is under the
+/// floor after `tail`.
+#[test]
+fn a_swept_all_pass_at_its_worst_stays_within_its_bounds_and_its_tail() {
+    let floor = TAIL_FLOOR.to_amplitude().get();
+    for by in [InterpolationMode::Linear, InterpolationMode::CubicHermite] {
+        for form in [AllPassForm::Lattice, AllPassForm::Freeverb] {
+            for g in [0.99, -0.99, 0.5] {
+                let frames = 7;
+                let mut filter = AllPassFilter::<f64>::new(form, non_zero(frames), coefficient(g));
+                let tail = filter.tail(TAIL_FLOOR).samples().unwrap().get();
+                let stops = 20_000;
+                let run = worst_sweep(&mut filter, frames, g, (stops + 2 * tail, stops), by);
+                let a = g.abs();
+                let loop_bound = 1.0 / (1.0 - a);
+                let output = match form {
+                    AllPassForm::Lattice => 1.0 + 2.0 * a,
+                    AllPassForm::Freeverb => 1.0 + loop_bound,
+                };
+                let most = run.iter().fold(0.0, |m: f64, r| m.max(r.0));
+                assert!(most <= loop_bound * (1.0 + 1e-12), "{form:?} {g}: {most}");
+                if by == InterpolationMode::Linear {
+                    assert!(most > 0.999 * loop_bound, "{form:?} {g}: {most}");
+                }
+                for (n, r) in run.iter().enumerate() {
+                    assert!(r.1 <= output * (1.0 + 1e-12), "{form:?} {g} {n}: {}", r.1);
+                    if n >= stops + tail {
+                        assert!(r.1 <= floor, "{form:?} {g}: {} past the tail", n - stops);
+                    }
+                }
+            }
         }
     }
 }

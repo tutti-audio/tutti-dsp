@@ -111,15 +111,20 @@ impl<F: Real> AllPassFilter<F> {
     /// One frame in, one out with the loop read at `delay` frames in place of
     /// [`delay`](Self::delay): a delay that moves, as the modulated all-pass of Dattorro's plate
     /// ("Effect Design, Part 1", 1997). `delay` is the loop's period in frames and a fraction is
-    /// filled as `mode` says, so a line built for `D + E` frames takes a delay of `D` frames moved
+    /// read linearly, so a line built for `D + E` frames takes a delay of `D` frames moved
     /// by up to `E` either way. A `delay` past the one the all-pass was built with is that delay,
     /// the longest the line holds, and one under a frame reads the frame pushed last. With the
     /// whole delay it was built with it is [`tick`](Self::tick), bit for bit.
     ///
-    /// The loop is not limited: with a read of negative weights (cubic, or Lagrange of order 2 and
-    /// up) a delay moved at an audio rate under a high coefficient can make it grow without limit.
-    /// A [`Nearest`](InterpolationMode::Nearest) or [`Linear`](InterpolationMode::Linear) read
-    /// cannot.
+    /// **A swept delay cannot make the loop grow.** The read is linear, so it answers a value
+    /// between two stored frames, whatever `delay` does from frame to frame: with an input of peak
+    /// 1, `v[n] = x[n] + g r` with `|r|` at most the largest `|v|` of the last `D` frames, so `|v|`
+    /// never passes `1 / (1 - |g|)`; the lattice's output, `(1 - g^2) r - g x`, never passes
+    /// `1 + 2 |g|`, and the Freeverb form's, `r - x`, `1 + 1 / (1 - |g|)`. Once the input stops
+    /// the peak of every `D` frames is at most `|g|` of the one before, so
+    /// [`tail`](Self::tail) holds for a swept delay too. A read of negative weights (cubic, or
+    /// Lagrange of order 2 and up) has no such bound, so this takes no mode: a loop that needs one
+    /// is composed on a [`FeedbackLine`](crate::FeedbackLine), which limits what it feeds back.
     ///
     /// # Examples
     ///
@@ -127,7 +132,7 @@ impl<F: Real> AllPassFilter<F> {
     ///
     /// ```
     /// use core::num::NonZeroUsize;
-    /// use tutti_dsp_delay_line::{AllPassFilter, AllPassForm, InterpolationMode};
+    /// use tutti_dsp_delay_line::{AllPassFilter, AllPassForm};
     /// use tutti_units::{AllPassCoefficient, ReadPosition, Samples};
     ///
     /// let g = AllPassCoefficient::clamped(0.5);
@@ -136,12 +141,12 @@ impl<F: Real> AllPassFilter<F> {
     /// let four = ReadPosition::from_samples(Samples::new(4));
     /// for n in 0..20 {
     ///     let x = if n == 0 { 1.0 } else { 0.0 };
-    ///     assert_eq!(roomy.tick_at(x, four, InterpolationMode::Nearest), exact.tick(x));
+    ///     assert_eq!(roomy.tick_at(x, four), exact.tick(x));
     /// }
     /// ```
     #[inline]
-    pub fn tick_at(&mut self, x: F, delay: ReadPosition, mode: InterpolationMode) -> F {
-        let old = self.core.output_at(delay, mode);
+    pub fn tick_at(&mut self, x: F, delay: ReadPosition) -> F {
+        let old = self.core.output_at(delay);
         self.step(x, old)
     }
 

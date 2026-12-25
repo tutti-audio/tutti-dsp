@@ -172,7 +172,7 @@ fn a_comb_at_the_highest_gain_with_its_read_moving_and_damped_reaches_rest() {
             let bound = landing_bound(g, 40 + 8, 40 + 16);
             let frames = frames_to_rest(
                 &mut comb,
-                |c, x, n| c.tick_at(x, swung(40, n), InterpolationMode::CubicHermite),
+                |c, x, n| c.tick_at(x, swung(40, n)),
                 CombFilter::is_at_rest,
                 bound,
             );
@@ -208,7 +208,7 @@ fn an_all_pass_at_the_highest_coefficient_with_its_read_moving_reaches_rest() {
         let bound = landing_bound(g, 40 + 8, 40 + 16);
         let frames = frames_to_rest(
             &mut ap,
-            |c, x, n| c.tick_at(x, swung(40, n), InterpolationMode::CubicHermite),
+            |c, x, n| c.tick_at(x, swung(40, n)),
             AllPassFilter::is_at_rest,
             bound,
         );
@@ -247,22 +247,22 @@ fn a_comb_that_skipped_its_silence_gives_the_bits_of_one_that_ran_it() {
         );
         ran.retarget_damping(OnePole::from_coefficient(0.5));
         for (n, &x) in wide_signal(300).iter().enumerate() {
-            ran.tick_at(x as f32, swung(40, n), InterpolationMode::CubicHermite);
+            ran.tick_at(x as f32, swung(40, n));
         }
         let mut n = 300;
         while !ran.is_at_rest() {
-            ran.tick_at(0.0, swung(40, n), InterpolationMode::CubicHermite);
+            ran.tick_at(0.0, swung(40, n));
             n += 1;
         }
         let mut skipped = ran.clone();
         for k in 0..5_000 {
-            ran.tick_at(0.0, swung(40, n + k), InterpolationMode::CubicHermite);
+            ran.tick_at(0.0, swung(40, n + k));
         }
         n += 5_000;
         let back = wide_signal(600);
         for (k, &x) in back.iter().enumerate() {
-            let a = ran.tick_at(x as f32, swung(40, n + k), InterpolationMode::CubicHermite);
-            let b = skipped.tick_at(x as f32, swung(40, n + k), InterpolationMode::CubicHermite);
+            let a = ran.tick_at(x as f32, swung(40, n + k));
+            let b = skipped.tick_at(x as f32, swung(40, n + k));
             assert_eq!(a.to_bits(), b.to_bits(), "frame {k}");
         }
     });
