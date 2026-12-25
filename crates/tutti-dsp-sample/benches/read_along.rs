@@ -200,6 +200,7 @@ fn speeds<F: Float + SamplePoint<F>>(c: &mut Criterion, name: &str) {
         ("1", FROM, 1.0),
         ("1.01", FROM, 1.01),
         ("2", FROM, 2.0),
+        ("2.01", FROM, 2.01),
         ("8", FROM, 8.0),
     ] {
         let at = positions_from(from, step);
