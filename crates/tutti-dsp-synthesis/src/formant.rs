@@ -5,10 +5,10 @@ use tutti_dsp_section::{Parallel, Svf, SvfCoefficients};
 use crate::driven::{Body, Driven};
 use tutti_units::{Db, Hz, Latency, Mix, Q, Real, SampleRate, Samples, Seconds, Tail};
 
-/// The formants of a [`Formants`] set and the sections of a [`FormantFilter`]: five.
+/// How many formants a vowel has here: five.
 pub const FORMANTS: usize = 5;
 
-/// The kind of voice a vowel table is for, the five of the Csound manual's formant values.
+/// The kind of singing voice a vowel is for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
@@ -25,7 +25,7 @@ pub enum Voice {
     Soprano,
 }
 
-/// The five vowels of the Csound manual's formant values.
+/// A sung vowel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
@@ -42,23 +42,29 @@ pub enum Vowel {
     U,
 }
 
-/// One formant: a resonance of the vocal tract.
+/// One resonance of the mouth and throat: a band of pitches that comes out louder.
+///
+/// A vowel is known by where these *formants* lie.
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Formant {
-    /// The centre frequency. One that is not above 0 Hz, is not finite or is at or above the Nyquist
-    /// frequency is a formant that is not played.
+    /// The centre frequency. A formant at or below 0 Hz, not finite or at or above the Nyquist
+    /// frequency (half the sample rate) is not played.
     pub frequency: Hz,
-    /// The width of the resonance, the distance between its two half-power points (-3 dB), so its
-    /// `Q` is `frequency / bandwidth`. One that is not finite and above 0 Hz is a formant that is not
-    /// played.
+    /// The width of the resonance, between its two half-power (-3 dB) points.
+    ///
+    /// So its `Q` (sharpness) is `frequency / bandwidth`. A formant whose bandwidth is not finite
+    /// and above 0 Hz is not played.
     pub bandwidth: Hz,
-    /// The level of its peak relative to the others'. One above +200 dB plays at +200 dB.
+    /// The loudness of its peak relative to the others, in decibels. Above +200 dB plays at +200
+    /// dB.
     pub gain: Db,
 }
 
 impl Formant {
-    /// A formant at `frequency` of width `bandwidth` and peak level `gain`.
+    /// Returns a formant at `frequency`, `bandwidth` wide, with a peak level of `gain`.
+    ///
+    /// See [`Formants::new`] for an example.
     #[must_use]
     pub const fn new(frequency: Hz, bandwidth: Hz, gain: Db) -> Self {
         Self {
@@ -69,23 +75,22 @@ impl Formant {
     }
 }
 
-/// The formants of one vowel: [`FORMANTS`] of them, lowest first.
-///
-/// [`csound`](Self::csound) is the table of the Csound manual, Appendix D, "Formant Values": for
-/// each of five voices and five vowels the frequency, the amplitude in decibels (the first formant
-/// at 0 dB) and the bandwidth of five formants. The page gives no source for the values. It was
-/// fetched and every number copied from it by a program. [`between`](Self::between) is the vowel part of the way from one table to
-/// another, which is how a vowel morphs.
+/// The formants of one vowel, [`FORMANTS`] of them, lowest first.
 ///
 /// # Examples
 ///
+/// The tenor "a" and "e" from the table, and half way between:
+///
 /// ```
 /// use tutti_dsp_synthesis::{Formants, Voice, Vowel};
+/// use tutti_units::Mix;
 ///
 /// let a = Formants::csound(Voice::Tenor, Vowel::A);
-/// // The tenor "a" has its first formant at 650 Hz and its second at 1080 Hz.
+/// let e = Formants::csound(Voice::Tenor, Vowel::E);
 /// assert_eq!(a.as_slice()[0].frequency.get(), 650.0);
-/// assert_eq!(a.as_slice()[1].frequency.get(), 1_080.0);
+/// assert_eq!(e.as_slice()[0].frequency.get(), 400.0);
+/// let between = a.between(&e, Mix::clamped(0.5));
+/// assert_eq!(between.as_slice()[0].frequency.get(), 525.0);
 /// ```
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -297,7 +302,16 @@ const CSOUND: [[(f64, f64, f64); FORMANTS]; 25] = [
 ];
 
 impl Formants {
-    /// The formants of `vowel` as a `voice` sings it, from the Csound manual's table.
+    /// Returns the formants of `vowel` as a `voice` sings it.
+    ///
+    /// # Background
+    ///
+    /// The table is that of the Csound manual, Appendix D, "Formant Values": frequency, bandwidth
+    /// and level in decibels (the first formant at 0 dB) of five formants, for five voices and five
+    /// vowels. The page gives no source for the values. A program fetched it and copied every
+    /// number.
+    ///
+    /// See [`Formants`] for an example.
     #[must_use]
     pub fn csound(voice: Voice, vowel: Vowel) -> Self {
         let voice = match voice {
@@ -320,20 +334,35 @@ impl Formants {
         )
     }
 
-    /// Formants from the five of `formants`.
+    /// Creates a vowel from five formants of your own.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_synthesis::{Formant, Formants};
+    /// use tutti_units::{Db, Hz};
+    ///
+    /// let one = Formant::new(Hz::new(500.0), Hz::new(60.0), Db::new(0.0));
+    /// let vowel = Formants::new([one; 5]);
+    /// assert_eq!(vowel.as_slice().len(), 5);
+    /// ```
     #[must_use]
     pub const fn new(formants: [Formant; FORMANTS]) -> Self {
         Self(formants)
     }
 
-    /// The formants, lowest first.
+    /// Returns the formants, lowest first.
     #[must_use]
     pub const fn as_slice(&self) -> &[Formant; FORMANTS] {
         &self.0
     }
 
-    /// The formants a fraction `mix` of the way from `self` (at 0) to `to` (at 1): each frequency,
-    /// bandwidth and level moves in a straight line.
+    /// Returns the vowel a fraction `mix` of the way from this one (at 0) to `to` (at 1).
+    ///
+    /// Each frequency, bandwidth and level moves in a straight line. This is how one vowel turns
+    /// into another.
+    ///
+    /// See [`Formants`] for an example.
     #[must_use]
     pub fn between(&self, to: &Self, mix: Mix) -> Self {
         let t = mix.get();
@@ -365,8 +394,11 @@ impl<'a> IntoIterator for &'a Formants {
     }
 }
 
-/// The controls of a [`FormantFilter`]: a vowel, a second one and how far the way there the
-/// filter is.
+/// The settings of a [`FormantFilter`]: a vowel, a second one, and how far towards it.
+///
+/// # Examples
+///
+/// A single vowel converts into settings that go nowhere:
 ///
 /// ```
 /// use tutti_dsp_synthesis::{FormantControls, Formants, Voice, Vowel};
@@ -381,7 +413,7 @@ pub struct FormantControls {
     pub formants: Formants,
     /// The vowel at a mix of 1.
     pub toward: Formants,
-    /// How far from the first to the second, as [`Formants::between`] reads it.
+    /// How far from the first to the second, as for [`Formants::between`].
     pub mix: Mix,
 }
 
@@ -521,40 +553,22 @@ impl<F: Float> Body for Tract<F> {
     }
 }
 
-/// A vowel filter: [`FORMANTS`] resonant band-passes in parallel, on every channel, each at a
-/// [`Formant`]'s frequency, bandwidth and level.
+/// Makes a plain buzz or hiss sound like a sung vowel.
 ///
-/// The parallel formant filter of speech and singing synthesis: the vocal tract's resonances are a
-/// parallel sum of two-pole band-passes, each of constant 0 dB peak gain with
-/// `Q = frequency / bandwidth`, scaled by the formant's level, so the sum is the vowel's spectral
-/// envelope; the input is the source (a pulse train, a sawtooth or noise). The peaks of the sum are
-/// near the formants but not at them exactly, since the skirts of one band-pass add to its
-/// neighbours'.
-///
-/// # Controls that move
-///
-/// A [`retarget`](Self::retarget) moves the coefficients in a straight line over 5 ms and the state
-/// is kept. [`process_modulated`](Self::process_modulated) moves the mix between two vowels by a
-/// signal, read every [`STRIDE`](Self::STRIDE) frames. Each band-pass is a trapezoidal
-/// state-variable section ([`SvfCoefficients`]), whose step on silence never lengthens the state,
-/// for a design and for every blend of two, so neither makes a ring grow. A still or slowly moving
-/// filter peaks within its resonances' gain times the input's; a mix that jumps from one vowel to
-/// another is not bounded by that: see
-/// [coefficient jumps](tutti_dsp_section#coefficient-jumps).
-///
-/// A channel whose state is not finite after a block (a NaN or an infinity in the input) is reset
-/// after it. Built on the control side, where it allocates; nothing after that does.
+/// Feed it a bright source, such as a sawtooth, a pulse train or noise. Five resonant filters in
+/// parallel, each tuned to one [`Formant`], give it the colour of the vowel.
 ///
 /// # Examples
+///
+/// An alto "a", given one click:
 ///
 /// ```
 /// use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
 /// use tutti_dsp_synthesis::{FormantFilter, Formants, Voice, Vowel};
 /// use tutti_units::SampleRate;
 ///
-/// let rate = SampleRate::HZ_48000;
 /// let vowel = Formants::csound(Voice::Alto, Vowel::A);
-/// let mut filter = FormantFilter::<f32>::new(&vowel, ChannelCount::MONO, rate);
+/// let mut filter = FormantFilter::<f32>::new(&vowel, ChannelCount::MONO, SampleRate::HZ_48000);
 /// let mut input = [0.0f32; 64];
 /// input[0] = 1.0;
 /// let mut output = [0.0f32; 64];
@@ -566,17 +580,41 @@ impl<F: Float> Body for Tract<F> {
 /// filter.process(&mut block).unwrap();
 /// assert!(output.iter().any(|&y| y != 0.0));
 /// ```
+///
+/// # Changing vowels while playing
+///
+/// [`retarget`](Self::retarget) moves to a new vowel over 5 ms and the ringing carries on.
+/// [`process_modulated`](Self::process_modulated) moves the mix between two vowels by a signal,
+/// read every [`STRIDE`](Self::STRIDE) frames.
+///
+/// Neither can make a ringing filter grow. A mix that jumps from one vowel to another can pass
+/// the filter's usual peak level: see [coefficient jumps](tutti_dsp_section#coefficient-jumps).
+///
+/// # Bad input and memory
+///
+/// A channel whose state is not finite after a block (a NaN or an infinity came in) is reset.
+/// Creating and cloning allocate. Nothing else does.
+///
+/// # Algorithm
+///
+/// Each formant is a two-pole band-pass with a 0 dB peak and `Q = frequency / bandwidth`, scaled by
+/// its level: a trapezoidal state-variable section ([`SvfCoefficients`]). Their sum is the vowel's
+/// spectral envelope. Its peaks are near the formants, not exactly on them, because the skirts of
+/// one filter add to its neighbours'.
 #[derive(Clone, Debug)]
 pub struct FormantFilter<F: Float> {
     bank: Driven<Tract<F>>,
 }
 
 impl<F: Float> FormantFilter<F> {
-    /// The frames between two designs of a filter a signal drives.
+    /// How many frames pass between two updates of a filter that a signal drives.
     pub const STRIDE: Samples = Samples::new(crate::driven::STRIDE as usize);
 
-    /// A silent filter of `formants` on `width` channels at `rate`. Allocates; call it on the control
-    /// side.
+    /// Creates a silent filter of `formants` on `width` channels at `rate`.
+    ///
+    /// This allocates, so call it while setting up.
+    ///
+    /// See [`FormantFilter`] for an example.
     #[must_use]
     pub fn new(formants: &Formants, width: ChannelCount, rate: SampleRate) -> Self {
         let steps = RETARGET_SECONDS.to_samples(rate).max(Samples::new(1));
@@ -590,14 +628,28 @@ impl<F: Float> FormantFilter<F> {
         }
     }
 
-    /// The number of channels.
+    /// Returns the number of channels.
     #[must_use]
     pub fn width(&self) -> ChannelCount {
         self.bank.width()
     }
 
-    /// Aims the filter at `controls`: the coefficients move there over 5 ms and the state is kept.
-    /// A formant with a value that is not finite is not played. Allocates nothing.
+    /// Moves towards `controls` over 5 ms, keeping the ringing.
+    ///
+    /// A formant with a value that is not finite is not played. This never allocates.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_buffers::ChannelCount;
+    /// use tutti_dsp_synthesis::{FormantControls, FormantFilter, Formants, Voice, Vowel};
+    /// use tutti_units::SampleRate;
+    ///
+    /// let a = Formants::csound(Voice::Bass, Vowel::A);
+    /// let mut filter = FormantFilter::<f32>::new(&a, ChannelCount::MONO, SampleRate::HZ_48000);
+    /// filter.retarget(&FormantControls::from(Formants::csound(Voice::Bass, Vowel::O)));
+    /// filter.jump_to_target(); // no glide
+    /// ```
     pub fn retarget(&mut self, controls: &FormantControls) {
         self.bank.retarget(FormantControls {
             formants: finite(&controls.formants),
@@ -606,75 +658,108 @@ impl<F: Float> FormantFilter<F> {
         });
     }
 
-    /// Moves the coefficients to the target at once, skipping the ramp. Allocates nothing.
+    /// Moves to the new settings at once, skipping the glide.
     pub fn jump_to_target(&mut self) {
         self.bank.jump_to_target();
     }
 
-    /// Back to silence: every section's state is zero, the coefficients keep their target. No
-    /// allocation.
+    /// Silences the ringing. The settings keep their target.
     pub fn reset(&mut self) {
         self.bank.reset();
     }
 
-    /// Moves the ramp and the count of frames of the stride on as `frames` frames of silence with a
-    /// signal of zeros would, without touching the state. Call it for the frames a node skips,
-    /// while the filter [is at rest](Self::is_at_rest) or has just been reset. Allocates nothing.
+    /// Moves the filter's clock on by `frames` silent frames without computing them.
+    ///
+    /// Call it for frames you skip, while the filter is [at rest](Self::is_at_rest) or just reset.
+    ///
+    /// See [`ModalBank::advance`](crate::ModalBank::advance) for an example of the same call.
     pub fn advance(&mut self, frames: Samples) {
         self.bank.advance(frames);
     }
 
-    /// The processing latency: none, the filter answers from its first frame.
+    /// Returns the processing delay: none.
     #[must_use]
     pub fn latency(&self) -> Latency {
         Latency::ZERO
     }
 
-    /// How long the filter rings after its input stops: the frame past which the output stays under
-    /// `floor` of the input's peak for every input of that peak, one of a single sign included, for
-    /// the controls it is aimed at. [`Tail::Unknown`] while they move, and after a signal has moved
-    /// them, up to the end of its stride.
+    /// Returns how long the filter keeps ringing after its input stops.
     ///
-    /// The frames past `T` of the output are at most the peak times `sum_(k > T) |h[k]|`, `h` the
-    /// filter's impulse response, which is at most the sum of the formants' own remainders. Each is
-    /// bounded in closed form from its poles (the residue and secant forms of
-    /// [`Decay`](tutti_dsp_section::Decay)) and taken to a fifth of `floor` ([`Parallel`]). The last
-    /// answer is kept, so asking once a block with the same floor is a comparison.
+    /// The *tail* is the frame after which the output stays under `floor` relative to the input's
+    /// peak, for any input of that peak. It is [`Tail::Unknown`] while the settings move, and after
+    /// a signal has moved them, until the end of that stride.
+    ///
+    /// See [`ModalBank::tail`](crate::ModalBank::tail) for an example of the same call.
+    ///
+    /// # Algorithm
+    ///
+    /// The output after frame `T` is at most the peak times `sum_(k > T) |h[k]|`, for the impulse
+    /// response `h`. That is at most the sum of what each formant has left, each bounded in closed
+    /// form from its poles (the residue and secant forms of [`Decay`](tutti_dsp_section::Decay))
+    /// and taken to a fifth of `floor` ([`Parallel`]). The last answer is kept, so asking once per
+    /// block with the same floor is cheap.
     #[must_use]
     pub fn tail(&self, floor: Db) -> Tail {
         self.bank.tail(floor)
     }
 
-    /// Whether the coefficients are still and every formant's state is exactly 0, so silent input
-    /// gives exactly 0 out and changes nothing.
+    /// Returns `true` if silent input would give exactly silent output, and change nothing.
     #[must_use]
     pub fn is_at_rest(&self) -> bool {
         self.bank.is_at_rest()
     }
 
-    /// Runs the block's input through the formants into its output, channel by channel; the output
-    /// replaces what was in it. A channel whose state is not finite after the block is reset after it
-    /// (the block that wrote the NaN is passed on). Allocates nothing.
+    /// Filters the block's input into its output, replacing what was there.
+    ///
+    /// A channel whose state is not finite after the block is reset. The block that has the NaN is
+    /// passed on. This never allocates.
     ///
     /// # Errors
     ///
-    /// [`BlockMismatch`] when the block's input or output is not the filter's width in channels.
+    /// Returns [`BlockMismatch`] if the block's input or output does not have the filter's number
+    /// of channels.
+    ///
+    /// See [`FormantFilter`] for an example.
     pub fn process(&mut self, block: &mut Block<'_, F>) -> Result<(), BlockMismatch> {
         self.bank.process(true, |_| None, block)
     }
 
-    /// [`process`](Self::process) with the mix moved by `mix`, frame `i` of the signal at frame `i`
-    /// of the block; the sum is clamped to 0 to 1. The offset is added to the mix as it ramps and
-    /// is not ramped itself. It is read at the frames that are a multiple of
-    /// [`STRIDE`](Self::STRIDE), counted from [`new`](Self::new) over every frame processed and
-    /// [skipped](Self::advance), and holds up to the next, so the output does not depend on where
-    /// the stream is cut into blocks. With a signal of zeros it is `process`, bit for bit.
-    /// Allocates nothing.
+    /// Like [`process`](Self::process), with the mix between the two vowels moved by `mix`.
+    ///
+    /// Frame `i` of the signal belongs to frame `i` of the block, and the sum is clamped to 0 to 1.
+    /// The offset is added to the mix and is not smoothed. It is read every
+    /// [`STRIDE`](Self::STRIDE) frames, counted from [`new`](Self::new) over every frame processed
+    /// or [skipped](Self::advance).
+    ///
+    /// So the output does not depend on how the stream is cut into blocks. With a signal of zeros
+    /// it is `process`, bit for bit. This never allocates.
     ///
     /// # Errors
     ///
-    /// [`BlockMismatch`] as `process`, and when the signal is shorter than the block. Nothing is
-    /// processed then.
+    /// Returns [`BlockMismatch`] as [`process`](Self::process) does, and if the signal is shorter
+    /// than the block. Nothing is processed then.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
+    /// use tutti_dsp_interpolation::{Modulation, Offset};
+    /// use tutti_dsp_synthesis::{FormantFilter, Formants, Voice, Vowel};
+    /// use tutti_units::SampleRate;
+    ///
+    /// let a = Formants::csound(Voice::Soprano, Vowel::A);
+    /// let mut filter = FormantFilter::<f32>::new(&a, ChannelCount::MONO, SampleRate::HZ_48000);
+    /// let input = [0.0f32; 16];
+    /// let mut output = [0.0f32; 16];
+    /// let mut block = Block::new(
+    ///     Planes::new(&input, ChannelCount::MONO).unwrap(),
+    ///     PlanesMut::new(&mut output, ChannelCount::MONO).unwrap(),
+    /// )
+    /// .unwrap();
+    /// let half = [0.5f32; 16];
+    /// let mix = Modulation { law: Offset::Linear, frames: &half };
+    /// filter.process_modulated(mix, &mut block).unwrap();
+    /// ```
     pub fn process_modulated(
         &mut self,
         mix: Modulation<'_, F>,

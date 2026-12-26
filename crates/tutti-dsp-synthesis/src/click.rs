@@ -1,23 +1,26 @@
 use tutti_dsp_oscillator::{Oscillator, OscillatorStep, OscillatorWave};
 use tutti_units::{Gain, Hz, Real, SampleRate, Samples, Seconds, Tail};
 
-/// The pitch and level of one kind of click.
+/// The pitch and loudness of one kind of click.
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ClickTone {
-    /// The frequency of the sine. One above half the sample rate is limited to it, and one that is
-    /// negative, NaN or infinite stops the sine, which is silence.
+    /// The frequency of the sine.
+    ///
+    /// Above half the sample rate it is limited to that. A negative, NaN or infinite value gives
+    /// silence.
     pub frequency: Hz,
-    /// The peak of the sine. A NaN or infinite gain is silence.
+    /// The peak of the sine, as a multiplier. NaN or infinite gives silence.
     pub level: Gain,
 }
 
-/// What a [`Click`] plays: a tone for each [`ClickKind`] and the envelope the two share.
+/// How a [`Click`] sounds: two tones, and the volume shape they share.
 ///
-/// The envelope rises in a straight line over `attack`, stays at 1, falls in a straight line over
-/// the last `release` of `length`, and is 0 from `length` on. An attack and a release that overlap
-/// meet where their lines cross. A time that is negative, NaN or infinite is none, and a `length`
-/// of none is no click.
+/// The volume rises in a straight line over `attack`, stays at 1, then falls in a straight line
+/// over the last `release` of `length`. From `length` on it is 0. If the rise and the fall overlap,
+/// they meet where the two lines cross.
+///
+/// A time that is negative, NaN or infinite counts as zero, and a `length` of zero is no click.
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ClickControls {
@@ -25,17 +28,18 @@ pub struct ClickControls {
     pub accent: ClickTone,
     /// The tone of [`ClickKind::Normal`].
     pub normal: ClickTone,
-    /// The time of the rise.
+    /// How long the volume takes to rise.
     pub attack: Seconds,
-    /// The time of the fall, the last part of `length`.
+    /// How long the fall takes. It is the last part of `length`.
     pub release: Seconds,
-    /// The time of the whole click.
+    /// How long the whole click lasts.
     pub length: Seconds,
 }
 
 impl ClickControls {
-    /// A 30 ms click with a 1 ms attack and a 10 ms release: the accent at 1200 Hz and unity, the
-    /// normal click at 1000 Hz and 0.7.
+    /// A 30 ms click that rises in 1 ms and falls in 10 ms.
+    ///
+    /// The accent is at 1200 Hz and full level, the normal click at 1000 Hz and 0.7.
     pub const DEFAULT: Self = Self {
         accent: ClickTone {
             frequency: Hz::new(1_200.0),
@@ -57,13 +61,13 @@ impl Default for ClickControls {
     }
 }
 
-/// Which of the two clicks of a metronome to sound.
+/// Which of a metronome's two clicks to play.
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ClickKind {
-    /// The click of a bar's first beat.
+    /// The click of the first beat of a bar.
     Accent,
-    /// The click of any other beat.
+    /// The click of every other beat.
     Normal,
 }
 
@@ -92,37 +96,41 @@ struct Sounding {
     position: usize,
 }
 
-/// A metronome's click: a short sine burst under a linear attack and release, in one of two tones,
-/// started by [`trigger`](Self::trigger).
+/// A metronome's click: a short beep, in an accented or a normal tone.
 ///
-/// The click starts at the first frame produced after the trigger. To start one at a frame offset
-/// within a block, process the frames before the offset, trigger, and process the rest. Its frame
-/// `n` is `level * env(n / rate) * sin(2π f n / rate)`, with the envelope of [`ClickControls`], so
-/// its first frame is 0 and it is exactly 0 from [`tail`](Self::tail) frames on.
+/// Call [`trigger`](Self::trigger) on a beat; the click starts at the next sample you ask for. To
+/// start it partway into a block, process up to that point, trigger, then process the rest.
 ///
-/// The voice plays one click at a time. A trigger while a click sounds **retriggers**: the new
-/// click replaces the old one from its first frame, and nothing of the old one is added to it.
+/// One click sounds at a time. Triggering while one sounds replaces it from the first frame, and
+/// nothing of the old one is mixed in.
 ///
-/// Nothing allocates.
+/// For a metronome that follows a transport inside an audio graph, see `tutti-nodes-metronome`.
 ///
 /// # Examples
+///
+/// An accent that starts at sample 100 of a block of 512:
 ///
 /// ```
 /// use tutti_dsp_synthesis::{Click, ClickControls, ClickKind};
 /// use tutti_units::{SampleRate, Samples, Tail};
 ///
 /// let mut click = Click::new(SampleRate::HZ_48000, ClickControls::DEFAULT);
+/// // 30 ms at 48 kHz.
 /// assert_eq!(click.tail(), Tail::Finite(Samples::new(1_440)));
 ///
-/// // An accent at frame 100 of a block of 512.
 /// let mut block = [0.0f32; 512];
 /// let (before, after) = block.split_at_mut(100);
 /// click.process(before);
 /// click.trigger(ClickKind::Accent);
 /// click.process(after);
-/// assert!(block[..=100].iter().all(|&y| y == 0.0));
+/// assert!(block[..=100].iter().all(|&y| y == 0.0)); // the beep's first sample is 0
 /// assert!(block[101] > 0.0);
 /// ```
+///
+/// # Algorithm
+///
+/// Frame `n` is `level * env(n / rate) * sin(2π f n / rate)`, with the shape of [`ClickControls`].
+/// It is exactly 0 from [`tail`](Self::tail) frames on. Nothing allocates.
 #[derive(Clone, Debug)]
 pub struct Click {
     rate: SampleRate,
@@ -131,7 +139,9 @@ pub struct Click {
 }
 
 impl Click {
-    /// A silent voice at `rate` that plays `controls`.
+    /// Creates a silent click player at `rate`.
+    ///
+    /// See [`Click`] for an example.
     #[must_use]
     pub const fn new(rate: SampleRate, controls: ClickControls) -> Self {
         Self {
@@ -141,13 +151,18 @@ impl Click {
         }
     }
 
-    /// Takes `controls` from the next [`trigger`](Self::trigger). A click that is sounding finishes
-    /// as it was triggered.
+    /// Sets the settings used from the next [`trigger`](Self::trigger).
+    ///
+    /// A click that is already sounding finishes as it started.
+    ///
+    /// See [`Click`] for an example of the settings in use.
     pub fn retarget(&mut self, controls: &ClickControls) {
         self.controls = *controls;
     }
 
-    /// Starts the click of `kind` at the next frame, replacing one that is sounding.
+    /// Starts a click of `kind` at the next frame, replacing one that is sounding.
+    ///
+    /// See [`Click`] for an example.
     pub fn trigger(&mut self, kind: ClickKind) {
         let tone = match kind {
             ClickKind::Accent => self.controls.accent,
@@ -172,8 +187,10 @@ impl Click {
         self.controls.length.to_samples_ceil(self.rate)
     }
 
-    /// How many frames a click sounds, counted from its trigger: the longer of the current
-    /// controls' length and that of a click still sounding. Every frame after them is exactly 0.
+    /// Returns how many frames a click sounds, counted from its trigger.
+    ///
+    /// It is the longer of the length in the current settings and that of a click still sounding.
+    /// Every frame after it is exactly 0.
     #[must_use]
     pub fn tail(&self) -> Tail {
         let sounding = self.sounding.map_or(Samples::ZERO, |click| click.frames);
@@ -185,7 +202,7 @@ impl Click {
         }
     }
 
-    /// The next frame: of the sounding click, or 0.
+    /// Returns the next sample: of the sounding click, or 0.
     #[inline]
     pub fn tick<F: Real>(&mut self) -> F {
         F::from_design(self.next())
@@ -215,15 +232,35 @@ impl Click {
         y
     }
 
-    /// Writes the next `out.len()` frames to `out`, over its former contents.
+    /// Fills `out` with the next samples, replacing what was in it.
+    ///
+    /// See [`Click`] for an example.
     pub fn process<F: Real>(&mut self, out: &mut [F]) {
         for frame in out {
             *frame = self.tick();
         }
     }
 
-    /// Passes `frames` frames without computing them, in constant time: what follows is what
-    /// follows `frames` calls of [`tick`](Self::tick).
+    /// Skips `frames` frames without computing them.
+    ///
+    /// What follows is what would follow that many calls of [`tick`](Self::tick). It takes the same
+    /// time for any count.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_synthesis::{Click, ClickControls, ClickKind};
+    /// use tutti_units::{SampleRate, Samples};
+    ///
+    /// let mut played = Click::new(SampleRate::HZ_48000, ClickControls::DEFAULT);
+    /// played.trigger(ClickKind::Normal);
+    /// let mut skipped = played.clone();
+    /// for _ in 0..100 {
+    ///     played.tick::<f32>();
+    /// }
+    /// skipped.advance(Samples::new(100));
+    /// assert_eq!(skipped.tick::<f32>(), played.tick::<f32>());
+    /// ```
     pub fn advance(&mut self, frames: Samples) {
         let Some(click) = &mut self.sounding else {
             return;
@@ -236,7 +273,7 @@ impl Click {
         }
     }
 
-    /// Silences a sounding click. The controls stay.
+    /// Silences a sounding click. The settings stay.
     pub fn reset(&mut self) {
         self.sounding = None;
     }

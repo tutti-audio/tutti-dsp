@@ -7,32 +7,46 @@ use tutti_units::{
     Amplitude, FrequencyRatio, Hz, OutOfRange, Phase, Real, SampleRate, Samples, Unit,
 };
 
-/// The most partials a bank has.
+/// The most partials a bank can have.
 pub const MAX_PARTIALS: usize = 256;
 
-/// How many partials a bank has: `1..=256`.
+/// A number of partials, from 1 to 256.
 ///
-/// `new` refuses a count outside the range and never clamps.
+/// A *partial* is one of the sine waves a tone is made of. `new` returns `None` outside the range.
+///
+/// # Examples
+///
+/// ```
+/// use tutti_dsp_synthesis::PartialCount;
+///
+/// assert_eq!(PartialCount::new(8).map(PartialCount::get), Some(8));
+/// assert_eq!(PartialCount::new(0), None);
+/// assert_eq!(PartialCount::new(257), None);
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Unit)]
 #[unit(range(min = 1, max = 256))]
 #[cfg_attr(feature = "serde", unit(Serde))]
 pub struct PartialCount(u16);
 
-/// One partial: a multiple of the played frequency at an amplitude and a starting phase.
+/// One sine wave of a tone: its pitch relative to the note, its loudness and where it starts.
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Partial {
-    /// The partial's frequency over the bank's.
+    /// The partial's frequency over the bank's: 2 is one octave up.
     pub ratio: FrequencyRatio,
-    /// The amplitude of its sine.
+    /// The peak of its sine.
     pub amplitude: Amplitude,
-    /// Where its sine starts, in cycles of the partial itself: 0 is `sin`, 0.5 is `-sin`, 0.25 is
-    /// `cos`.
+    /// Where in its cycle the sine starts.
+    ///
+    /// The unit is cycles of the partial itself. 0 is a sine (`sin`), 0.25 a cosine (`cos`) and 0.5
+    /// an upside-down sine (`-sin`).
     pub phase: Phase,
 }
 
 impl Partial {
-    /// A sine at `ratio` of the played frequency, at `amplitude`, starting at phase 0.
+    /// Returns a sine at `ratio` times the played frequency, at `amplitude`, starting at phase 0.
+    ///
+    /// See [`AdditiveBank`] for an example.
     #[must_use]
     pub const fn new(ratio: FrequencyRatio, amplitude: Amplitude) -> Self {
         Self {
@@ -42,31 +56,53 @@ impl Partial {
         }
     }
 
-    /// The partial starting at `phase` (in cycles of the partial itself).
+    /// Returns the partial starting at `phase`, in cycles of the partial itself.
+    ///
+    /// # Examples
+    ///
+    /// A quarter of a cycle turns a sine into a cosine:
+    ///
+    /// ```
+    /// use tutti_dsp_synthesis::Partial;
+    /// use tutti_units::{Amplitude, FrequencyRatio, Phase};
+    ///
+    /// let cosine = Partial::new(FrequencyRatio::UNISON, Amplitude::UNITY)
+    ///     .with_phase(Phase::new(0.25).unwrap());
+    /// assert_eq!(cosine.phase.get(), 0.25);
+    /// ```
     #[must_use]
     pub const fn with_phase(self, phase: Phase) -> Self {
         Self { phase, ..self }
     }
 }
 
-/// A waveform whose Fourier series [`Partials::harmonics`] builds.
+/// A classic waveform as a list of sine waves.
 ///
-/// Each series is the waveform of peak 1, so its partial amplitudes are the Fourier coefficients
-/// `b_n = (1/pi) integral_{-pi}^{pi} f(x) sin(n x) dx` of the sine series of `f`, and its mean
-/// square is the Parseval sum `sum b_n^2 / 2` that the waveform's own mean square bounds.
+/// *Harmonics* are sines at 1, 2, 3, ... times a frequency. [`Partials::harmonics`] picks their
+/// loudness so that they add up toward one of these shapes.
+///
+/// # Background
+///
+/// Each shape has a peak of 1. Its amplitudes are the Fourier sine coefficients
+/// `b_n = (1/pi) integral_{-pi}^{pi} f(x) sin(n x) dx`. The mean square of the partials,
+/// `sum b_n^2 / 2`, never passes the mean square of the shape.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub enum HarmonicSeries {
-    /// The falling ramp `f(x) = (pi - x) / pi` on `0 < x < 2 pi`: every harmonic `n` at
-    /// `2 / (pi n)`. Its mean square is 1/3. The rising ramp is its negative.
+    /// A falling ramp: every harmonic `n`, at `2 / (pi n)`. It sounds bright and buzzy.
+    ///
+    /// The shape is `f(x) = (pi - x) / pi` on `0 < x < 2 pi`, with a mean square of 1/3. The rising
+    /// ramp is its negative.
     Sawtooth,
-    /// The square wave `f = 1` on `0 < x < pi` and `-1` on `pi < x < 2 pi`: the odd harmonics `n`
-    /// at `4 / (pi n)`. Its mean square is 1.
+    /// A square wave: the odd harmonics `n`, at `4 / (pi n)`. It sounds hollow, like a clarinet.
+    ///
+    /// The shape is 1 on `0 < x < pi` and -1 on `pi < x < 2 pi`, with a mean square of 1.
     Square,
-    /// The triangle `f(x) = 2 x / pi` on `|x| <= pi/2`, peaking at `x = pi/2`: the odd harmonics
-    /// `n = 2 k + 1` at `8 / (pi^2 n^2)`, the ones with odd `k` negative (a phase of half a
-    /// cycle). Its mean square is 1/3.
+    /// A triangle wave: the odd harmonics, quietening fast, at `8 / (pi^2 n^2)`. It sounds soft.
+    ///
+    /// The shape is `f(x) = 2 x / pi` on `|x| <= pi/2`, peaking at `x = pi/2`, with a mean square
+    /// of 1/3. For `n = 2 k + 1` with odd `k` the sine is negative (it starts half a cycle in).
     Triangle,
 }
 
@@ -79,9 +115,27 @@ impl HarmonicSeries {
         }
     }
 
-    /// How many partials of the series lie below the Nyquist when its fundamental is `frequency`
-    /// at `rate`, at most [`MAX_PARTIALS`]; `None` when not even the fundamental does, or when
-    /// `frequency` is not finite and above zero.
+    /// Returns how many partials of the series fit under the Nyquist frequency.
+    ///
+    /// The *Nyquist frequency* is half the sample rate, the highest pitch samples can hold. The
+    /// count is for a fundamental of `frequency` at `rate`, and is at most [`MAX_PARTIALS`].
+    ///
+    /// Returns `None` when not even the fundamental fits, or when `frequency` is not finite and
+    /// above zero.
+    ///
+    /// # Examples
+    ///
+    /// At 48 kHz, a 440 Hz sawtooth has room for 54 harmonics (54 × 440 = 23 760 Hz):
+    ///
+    /// ```
+    /// use tutti_dsp_synthesis::{HarmonicSeries, PartialCount};
+    /// use tutti_units::{Hz, SampleRate};
+    ///
+    /// let rate = SampleRate::HZ_48000;
+    /// let count = HarmonicSeries::Sawtooth.count_below_nyquist(Hz::new(440.0), rate);
+    /// assert_eq!(count.map(PartialCount::get), Some(54));
+    /// assert_eq!(HarmonicSeries::Sawtooth.count_below_nyquist(Hz::new(30_000.0), rate), None);
+    /// ```
     #[must_use]
     pub fn count_below_nyquist(self, frequency: Hz, rate: SampleRate) -> Option<PartialCount> {
         let f = frequency.get();
@@ -104,12 +158,18 @@ const HALF_CYCLE: Phase = match Phase::new(0.5) {
     None => Phase::START,
 };
 
-/// The partials of an [`AdditiveBank`]: between 1 and [`MAX_PARTIALS`] of them.
+/// The list of sine waves an [`AdditiveBank`] plays, from 1 to [`MAX_PARTIALS`] of them.
+///
+/// Build it from a slice with `try_from`, or from a waveform with [`harmonics`](Self::harmonics).
+///
+/// # Errors
+///
+/// `try_from` returns an error when the slice is empty or longer than [`MAX_PARTIALS`].
 ///
 /// # Serde
 ///
-/// With the `serde` feature the partials save as a sequence and are read back through
-/// [`TryFrom`], so an empty sequence or one longer than [`MAX_PARTIALS`] is refused.
+/// With the `serde` feature the partials are saved as a sequence. Loading goes through [`TryFrom`],
+/// so it refuses the same lengths.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Partials(Box<[Partial]>);
 
@@ -144,8 +204,21 @@ impl<'de> serde::Deserialize<'de> for Partials {
 }
 
 impl Partials {
-    /// The first `count` partials of `series`, at the amplitudes of its Fourier series (see
-    /// [`HarmonicSeries`]), each starting at the phase the series gives it. Allocates.
+    /// Returns the first `count` partials of `series`.
+    ///
+    /// The amplitudes and starting phases are those of [`HarmonicSeries`]. This allocates.
+    ///
+    /// # Examples
+    ///
+    /// A square wave has only the odd harmonics:
+    ///
+    /// ```
+    /// use tutti_dsp_synthesis::{HarmonicSeries, PartialCount, Partials};
+    ///
+    /// let square = Partials::harmonics(HarmonicSeries::Square, PartialCount::new(3).unwrap());
+    /// let ratios: Vec<f64> = square.into_iter().map(|p| p.ratio.get()).collect();
+    /// assert_eq!(ratios, [1.0, 3.0, 5.0]);
+    /// ```
     #[must_use]
     pub fn harmonics(series: HarmonicSeries, count: PartialCount) -> Self {
         use core::f64::consts::PI;
@@ -173,14 +246,14 @@ impl Partials {
         Self(partials)
     }
 
-    /// How many partials there are.
+    /// Returns how many partials there are.
     #[must_use]
     pub fn count(&self) -> PartialCount {
         // The length was checked against the range when the partials were built.
         PartialCount::new(self.0.len() as u16).unwrap_or(PartialCount::MAX)
     }
 
-    /// The partials, in order.
+    /// Returns the partials, in order.
     #[must_use]
     pub fn as_slice(&self) -> &[Partial] {
         &self.0
@@ -202,18 +275,19 @@ impl<'a> IntoIterator for &'a Partials {
     }
 }
 
-/// The live controls of an [`AdditiveBank`].
+/// The settings of an [`AdditiveBank`] that you change while it plays.
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct AdditiveControls {
-    /// The frequency each partial's ratio multiplies; one that is not finite plays nothing.
+    /// The note's frequency, which each partial's ratio multiplies. If it is not finite the bank is
+    /// silent.
     pub frequency: Hz,
-    /// The output's gain: the bank moves to a new one in a line over its `steps`.
+    /// The output volume, as a multiplier. A new value arrives over the bank's `steps` frames.
     pub level: Amplitude,
 }
 
 impl AdditiveControls {
-    /// 440 Hz at unity level.
+    /// 440 Hz at full level.
     pub const DEFAULT: Self = Self {
         frequency: Hz::new(440.0),
         level: Amplitude::UNITY,
@@ -226,48 +300,57 @@ impl Default for AdditiveControls {
     }
 }
 
-/// Additive synthesis: a bank of sine partials at one rate, each a ratio of the played frequency at
-/// an amplitude, summed.
+/// A tone built by adding sine waves together.
 ///
-/// Julius O. Smith, *Spectral Audio Signal Processing*, "Additive Synthesis": a sound is a sum of
-/// sinusoids, each with its own frequency and amplitude. Each partial here is an exact
-/// [`Oscillator`] sine, so the output holds the partials and nothing else, and the spectrum of a
-/// block of whole periods has a line at each partial's frequency of exactly its amplitude. A
-/// partial at or above the Nyquist is not played, so no partial folds back.
+/// This is *additive synthesis*: each [`Partial`] is a sine at a multiple of the played frequency,
+/// with its own loudness. The output is their sum and nothing else.
 ///
-/// Built on the control side, where it allocates (so does a `clone`); nothing it holds grows. A
-/// partial that is dropped for being at or above the Nyquist keeps its phase while it is silent,
-/// so it resumes in phase when the frequency drops, and the phases run on across a
-/// [`retarget`](Self::retarget), so a change of frequency does not click; only
-/// [`restart`](Self::restart) returns the phases to where the partials start.
-///
-/// The bank owns the ramp of its [`level`](AdditiveControls::level), which moves in a line over
-/// the `steps` frames the bank was built with and reaches the new level on the last of them,
-/// whatever the blocks' cuts; do not smooth the level again outside. A change of the set of
-/// partials played (a partial crossing the Nyquist) takes effect at the start of the next block,
-/// all at once.
+/// A partial at or above the Nyquist frequency (half the sample rate) is not played. A sine that
+/// high would come out as a different, lower pitch, which is called *aliasing*.
 ///
 /// # Examples
+///
+/// A sine and its third harmonic at 1/3, the start of a square wave:
 ///
 /// ```
 /// use tutti_dsp_synthesis::{AdditiveBank, AdditiveControls, Partial, Partials};
 /// use tutti_units::{Amplitude, FrequencyRatio, Hz, SampleRate, Samples};
 ///
-/// // A square wave's first two partials: odd harmonics at 1/n.
 /// let partials = [
-///     Partial::new(FrequencyRatio::new(1.0).unwrap(), Amplitude::new(1.0).unwrap()),
+///     Partial::new(FrequencyRatio::UNISON, Amplitude::UNITY),
 ///     Partial::new(FrequencyRatio::new(3.0).unwrap(), Amplitude::new(1.0 / 3.0).unwrap()),
 /// ];
 /// let mut bank = AdditiveBank::<f32>::new(
 ///     Partials::try_from(&partials[..]).unwrap(),
 ///     SampleRate::HZ_48000,
-///     Samples::new(480),
+///     Samples::new(480), // a new level takes 10 ms to arrive
 /// );
 /// bank.retarget(&AdditiveControls { frequency: Hz::new(1_000.0), ..AdditiveControls::DEFAULT });
 /// let mut block = [0.0f32; 48];
 /// bank.process(&mut block);
-/// assert_eq!(block[0], 0.0);
+/// assert_eq!(block[0], 0.0); // every sine starts at phase 0
+/// // A quarter of a cycle in, the two sines are at opposite peaks: 1 - 1/3.
+/// assert!((block[12] - 2.0 / 3.0).abs() < 1e-6);
 /// ```
+///
+/// # Changing settings while playing
+///
+/// A new frequency takes effect at once and does not click, because every sine carries on from
+/// where it is. A partial that moves past the Nyquist frequency stops at the start of the next
+/// block. It keeps its *phase* (its place in the cycle) while silent, so it comes back in step.
+///
+/// The level moves in a straight line and reaches its new value on the last of the `steps` frames,
+/// however the stream is cut into blocks. Do not smooth it again yourself.
+///
+/// [`restart`](Self::restart) is the only call that moves the sines back to their starting phases.
+///
+/// # Memory
+///
+/// [`new`](Self::new) and `clone` allocate. Nothing else does.
+///
+/// # Background
+///
+/// Julius O. Smith, *Spectral Audio Signal Processing*, "Additive Synthesis".
 #[derive(Clone, Debug)]
 pub struct AdditiveBank<F: Real> {
     partials: Partials,
@@ -280,9 +363,13 @@ pub struct AdditiveBank<F: Real> {
 }
 
 impl<F: Real> AdditiveBank<F> {
-    /// A bank of `partials` at `rate`, at the default controls, every partial at its starting
-    /// phase. A new [`level`](AdditiveControls::level) takes `steps` frames to arrive; 0 steps is
-    /// at once. Allocates, so call it when setting up and not from a real-time audio callback.
+    /// Creates a bank of `partials` at `rate`, at the
+    /// [default settings](AdditiveControls::DEFAULT).
+    ///
+    /// `steps` is how many frames a new level takes to arrive; 0 means at once. This allocates, so
+    /// call it while setting up, not in an audio callback.
+    ///
+    /// See [`AdditiveBank`] for an example.
     #[must_use]
     pub fn new(partials: Partials, rate: SampleRate, steps: Samples) -> Self {
         let n = partials.0.len();
@@ -307,15 +394,15 @@ impl<F: Real> AdditiveBank<F> {
             .collect()
     }
 
-    /// The partials the bank plays.
+    /// Returns the partials the bank plays.
     #[must_use]
     pub fn partials(&self) -> &Partials {
         &self.partials
     }
 
-    /// Sets the controls the next block renders from: the level moves from where it is to the new
-    /// one over the bank's steps, and a partial at or above the Nyquist, or at a frequency that
-    /// is not finite, gets an amplitude of 0. Allocates nothing.
+    /// Sets the frequency and level for the next block.
+    ///
+    /// See [`AdditiveBank`] for an example.
     pub fn retarget(&mut self, controls: &AdditiveControls) {
         self.level.retarget(F::from_unit(controls.level));
         let nyquist = self.rate.get() / 2.0;
@@ -333,21 +420,25 @@ impl<F: Real> AdditiveBank<F> {
         }
     }
 
-    /// Moves the level to its target immediately, skipping the transition. Call it after the first
-    /// `retarget` so the bank starts at its settings and does not fade in.
+    /// Moves the level to its new value at once, skipping the glide.
+    ///
+    /// Call it after the first [`retarget`](Self::retarget), so that the bank does not fade in.
     pub fn jump_to_target(&mut self) {
         self.level.jump_to_target();
     }
 
-    /// Back to the start: every partial at the phase it starts at. Allocates nothing.
+    /// Moves every sine back to its starting phase.
     pub fn restart(&mut self) {
         for (oscillator, partial) in self.oscillators.iter_mut().zip(&*self.partials.0) {
             *oscillator = Oscillator::with_phase(OscillatorWave::Sine, partial.phase);
         }
     }
 
-    /// Renders `output.len()` frames, overwriting `output`: the partials' sum, at the level's
-    /// ramp. The samples do not depend on how a stream is cut into blocks. Allocates nothing.
+    /// Fills `output` with the next samples, replacing what was in it.
+    ///
+    /// The samples do not depend on how the stream is cut into blocks. This never allocates.
+    ///
+    /// See [`AdditiveBank`] for an example.
     pub fn process(&mut self, output: &mut [F]) {
         let level = self.level.block(Samples::new(output.len()));
         output.fill(F::ZERO);

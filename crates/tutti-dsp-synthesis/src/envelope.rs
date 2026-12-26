@@ -23,13 +23,15 @@ pub(crate) const GLIDE: Seconds = Seconds::new(0.005);
 /// A gate or a trigger frame at or above this is high, and one below it is low.
 const THRESHOLD: f64 = 0.5;
 
-/// The shape of a decay or a release: a [`Law`] in amplitude (a straight line, or a curve), or a
-/// straight line in decibels.
+/// The shape of the fall in a decay or a release.
+///
+/// It is either a [`Law`] applied to the volume (a straight line or a curve), or a straight line in
+/// *decibels*, the logarithmic scale of loudness.
 ///
 /// # Serde
 ///
-/// With the `serde` feature a curve saves as `{"Amplitude": law}` or `{"Db": depth}` and is read
-/// back through [`shaped`](Self::shaped) and [`db_linear`](Self::db_linear), so a depth that is not
+/// With the `serde` feature a curve is saved as `{"Amplitude": law}` or `{"Db": depth}`. Loading
+/// goes through [`shaped`](Self::shaped) and [`db_linear`](Self::db_linear), so a depth that is not
 /// finite and above zero is refused.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EnvelopeCurve {
@@ -49,13 +51,16 @@ impl EnvelopeCurve {
     /// A straight line in amplitude.
     pub const LINEAR: Self = Self::shaped(Law::Linear);
 
-    /// The level moves from the stage's start to its end along `law` in amplitude: the law shapes
-    /// the way, never the end level. [`Law::Linear`] is [`LINEAR`](Self::LINEAR).
+    /// Returns a curve that moves from the stage's start level to its end level along `law`.
     ///
-    /// At [`EnvelopePace::Stage`] the law runs whole between the two levels, over the stage's
-    /// time. At [`EnvelopePace::FullScale`] the law is that of the fall over the whole scale,
-    /// `1 - g(t / time)`, and a shorter fall is the part of it between its two levels, taking the
-    /// time of that part.
+    /// The law shapes the way there, never where it ends. [`Law::Linear`] is
+    /// [`LINEAR`](Self::LINEAR).
+    ///
+    /// At [`EnvelopePace::Stage`] the whole law runs between the two levels over the stage's time.
+    /// At [`EnvelopePace::FullScale`] the law describes a fall from full to silent,
+    /// `1 - g(t / time)`, and a shorter fall is the part of that curve between its two levels.
+    ///
+    /// See [`EnvelopeDesign`] for an example.
     #[must_use]
     pub const fn shaped(law: Law) -> Self {
         Self {
@@ -63,8 +68,21 @@ impl EnvelopeCurve {
         }
     }
 
-    /// A straight line in decibels: the level falls `depth` over the stage time. `None` for a
-    /// depth that is not finite and above zero, which is no fall.
+    /// Returns a fall that is a straight line in decibels, `depth` decibels over the stage time.
+    ///
+    /// A steady fall in decibels sounds even to the ear. It is an exponential decay in amplitude.
+    ///
+    /// Returns `None` for a depth that is not finite and above zero, which is no fall.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_synthesis::EnvelopeCurve;
+    /// use tutti_units::Db;
+    ///
+    /// assert!(EnvelopeCurve::db_linear(Db::new(60.0)).is_some());
+    /// assert!(EnvelopeCurve::db_linear(Db::new(0.0)).is_none());
+    /// ```
     #[must_use]
     pub const fn db_linear(depth: Db) -> Option<Self> {
         if depth.get().is_finite() && depth.get() > 0.0 {
@@ -113,21 +131,43 @@ impl<'de> serde::Deserialize<'de> for EnvelopeCurve {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum EnvelopePace {
-    /// The time of a fall over the whole scale; a shorter fall takes the time that fall spends
-    /// between its two levels, which for a straight line is proportionally less.
+    /// The time a fall from full volume to silence would take.
+    ///
+    /// A shorter fall takes the part of that time it spends between its two levels. For a straight
+    /// line that is proportionally less.
     FullScale,
-    /// The time the stage takes, from any start level to its end level.
+    /// The time the stage takes, whatever its start and end levels.
     Stage,
 }
 
-/// The stages of an envelope, in units: the control-side description
-/// [`EnvelopeDesign::new`] turns into frames.
+/// The times and levels of an [`Envelope`], in seconds.
+///
+/// A note goes through these stages. The *attack* rises from silence to full volume. The *decay*
+/// falls to the *sustain* level, which holds while the key is down. The *release* fades to silence
+/// after the key comes up. An optional *delay* comes first and a *hold* between attack and decay.
+///
+/// [`EnvelopeDesign::new`] turns the stages into frames at a sample rate.
+///
+/// # Examples
+///
+/// ```
+/// use tutti_dsp_synthesis::EnvelopeStages;
+/// use tutti_units::{Normalized, Seconds};
+///
+/// // A plucked sound: instant attack, a half-second fall to silence.
+/// let pluck = EnvelopeStages::new(
+///     Seconds::new(0.0),
+///     Seconds::new(0.5),
+///     Normalized::MIN,
+///     Seconds::new(0.1),
+/// );
+/// # let _ = pluck;
+/// ```
 ///
 /// # Serde
 ///
-/// With the `serde` feature the stages save as their times, levels, curves and paces. The
-/// [`EnvelopeDesign`] they turn into at a rate is not saved: it is made again with
-/// [`EnvelopeDesign::new`].
+/// With the `serde` feature the times, levels, curves and paces are saved. The
+/// [`EnvelopeDesign`] made from them at a rate is not: make it again with [`EnvelopeDesign::new`].
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EnvelopeStages {
@@ -146,12 +186,15 @@ pub struct EnvelopeStages {
 }
 
 impl EnvelopeStages {
-    /// Creates the stages of an ADSR envelope: the `attack` and `decay` times, the `sustain` level
-    /// (a fraction of the peak, 0 to 1) and the `release` time.
+    /// Creates the stages of an ADSR envelope: attack, decay, sustain level and release.
     ///
-    /// There is no delay and no hold, the attack starts from silence, the attack, decay and release
-    /// are straight lines in amplitude, and decay and release times measure a fall across the whole
-    /// scale ([`EnvelopePace::FullScale`]). The other methods change those.
+    /// `sustain` is a fraction of full volume, from 0 to 1. The other three are times.
+    ///
+    /// There is no delay and no hold, and the attack starts from silence. Attack, decay and release
+    /// are straight lines. Decay and release times measure a fall across the whole scale
+    /// ([`EnvelopePace::FullScale`]). The `with_` methods change all of that.
+    ///
+    /// See [`EnvelopeStages`] for an example.
     #[must_use]
     pub const fn new(
         attack: Seconds,
@@ -175,58 +218,92 @@ impl EnvelopeStages {
         }
     }
 
-    /// Silence for `delay` before the attack.
+    /// Keeps the envelope silent for `delay` before the attack.
+    ///
+    /// See [`EnvelopeDesign`] for an example.
     #[must_use]
     pub const fn with_delay(mut self, delay: Seconds) -> Self {
         self.delay = delay;
         self
     }
 
-    /// Unity for `hold` between the attack and the decay.
+    /// Stays at full volume for `hold` between the attack and the decay.
+    ///
+    /// See [`EnvelopeDesign`] for an example.
     #[must_use]
     pub const fn with_hold(mut self, hold: Seconds) -> Self {
         self.hold = hold;
         self
     }
 
-    /// The attack's [`Law`]: the level rises from where it starts to unity along it, in the
-    /// attack's time. A decibel line cannot rise from silence, so an attack takes a law only.
+    /// Sets the [`Law`] the attack rises along, over the attack's time.
+    ///
+    /// An attack takes a law only, since a straight line in decibels cannot start from silence.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_interpolation::Law;
+    /// use tutti_dsp_synthesis::EnvelopeStages;
+    /// use tutti_units::{Normalized, Seconds};
+    ///
+    /// let stages = EnvelopeStages::new(
+    ///     Seconds::new(0.01),
+    ///     Seconds::new(0.1),
+    ///     Normalized::MAX,
+    ///     Seconds::new(0.2),
+    /// )
+    /// .with_attack_curve(Law::Linear);
+    /// # let _ = stages;
+    /// ```
     #[must_use]
     pub const fn with_attack_curve(mut self, law: Law) -> Self {
         self.attack_curve = law;
         self
     }
 
-    /// The decay's curve.
+    /// Sets the shape of the decay.
+    ///
+    /// See [`EnvelopeDesign`] for an example.
     #[must_use]
     pub const fn with_decay_curve(mut self, curve: EnvelopeCurve) -> Self {
         self.decay_curve = curve;
         self
     }
 
-    /// The release's curve.
+    /// Sets the shape of the release.
+    ///
+    /// See [`EnvelopeDesign`] for an example.
     #[must_use]
     pub const fn with_release_curve(mut self, curve: EnvelopeCurve) -> Self {
         self.release_curve = curve;
         self
     }
 
-    /// The level an attack from silence starts at, a fraction of the peak. It rises from there to
-    /// unity over the whole attack time, so at 1 the level stays at unity for the attack time.
+    /// Sets the level an attack from silence starts at, as a fraction of full volume.
+    ///
+    /// The level rises from there to full over the whole attack time. At 1 it stays at full for
+    /// that time.
+    ///
+    /// See [`EnvelopeDesign`] for an example.
     #[must_use]
     pub const fn with_start(mut self, start: Normalized) -> Self {
         self.start = start;
         self
     }
 
-    /// What the decay time measures.
+    /// Sets what the decay time measures.
+    ///
+    /// See [`EnvelopeDesign`] for an example.
     #[must_use]
     pub const fn with_decay_pace(mut self, pace: EnvelopePace) -> Self {
         self.decay_pace = pace;
         self
     }
 
-    /// What the release time measures.
+    /// Sets what the release time measures.
+    ///
+    /// See [`EnvelopeDesign`] for an example.
     #[must_use]
     pub const fn with_release_pace(mut self, pace: EnvelopePace) -> Self {
         self.release_pace = pace;
@@ -234,16 +311,16 @@ impl EnvelopeStages {
     }
 }
 
-/// Where an envelope is.
+/// The stage an envelope is in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum EnvelopeStage {
     /// Silence before the attack.
     Delay,
-    /// The rise to unity.
+    /// The rise to full volume.
     Attack,
-    /// Unity, for the hold time.
+    /// Full volume, for the hold time.
     Hold,
-    /// The fall from unity to the sustain level.
+    /// The fall from full volume to the sustain level.
     Decay,
     /// The sustain level, until the release.
     Sustain,
@@ -254,8 +331,18 @@ pub enum EnvelopeStage {
 }
 
 impl EnvelopeStage {
-    /// The stage after this one when its leg ends; the sustain and the idle stage have none
-    /// and stay.
+    /// Returns the stage that follows this one when it ends.
+    ///
+    /// Sustain and idle have no next stage and return themselves.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_synthesis::EnvelopeStage;
+    ///
+    /// assert_eq!(EnvelopeStage::Attack.next(), EnvelopeStage::Hold);
+    /// assert_eq!(EnvelopeStage::Sustain.next(), EnvelopeStage::Sustain);
+    /// ```
     #[must_use]
     pub const fn next(self) -> Self {
         match self {
@@ -298,7 +385,9 @@ enum Motion {
     },
 }
 
-/// One frame's move of a leg's level in the float `F`.
+/// How a level moves from one frame to the next, for code that keeps levels itself.
+///
+/// Get one from [`EnvelopeLeg::step`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum EnvelopeStep<F> {
     /// The level stays.
@@ -329,8 +418,10 @@ pub enum EnvelopeStep<F> {
     },
 }
 
-/// What one stage does from its start: the level it starts at and ends at, how many frames it
-/// lasts, and the motion between.
+/// One stage of an envelope, worked out: its start and end level, its length and its motion.
+///
+/// [`EnvelopeDesign::enter`] returns it. It is for code that runs many voices at once and keeps
+/// their levels itself; [`Envelope`] does that for one voice.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EnvelopeLeg {
     stage: EnvelopeStage,
@@ -351,25 +442,29 @@ impl EnvelopeLeg {
         }
     }
 
-    /// The stage the leg is.
+    /// Returns which stage this is.
     #[must_use]
     pub const fn stage(&self) -> EnvelopeStage {
         self.stage
     }
 
-    /// The level the leg starts at.
+    /// Returns the level the stage starts at.
     #[must_use]
     pub fn start_level(&self) -> Amplitude {
         Amplitude::clamped(self.start)
     }
 
-    /// The level the leg ends at, and the next leg starts from.
+    /// Returns the level it ends at, where the next stage starts.
     #[must_use]
     pub fn end_level(&self) -> Amplitude {
         Amplitude::clamped(self.end)
     }
 
-    /// The time the leg lasts at `rate`; a sustain or an idle leg never ends.
+    /// Returns how long the stage lasts at `rate`.
+    ///
+    /// A sustain or an idle stage never ends, and gives an infinite time.
+    ///
+    /// See [`EnvelopeDesign::enter`] for an example.
     #[must_use]
     pub fn duration(&self, rate: SampleRate) -> Seconds {
         Seconds::new(self.frames / rate.get())
@@ -380,20 +475,23 @@ impl EnvelopeLeg {
         elapsed >= self.frames * (1.0 - END_TOLERANCE)
     }
 
-    /// Whether the level rises over the leg.
+    /// Returns `true` if the level rises over the stage.
     #[must_use]
     pub fn is_rising(&self) -> bool {
         self.end > self.start
     }
 
-    /// Whether the level falls over the leg.
+    /// Returns `true` if the level falls over the stage.
     #[must_use]
     pub fn is_falling(&self) -> bool {
         self.end < self.start
     }
 
-    /// The level `elapsed` frames into the leg, in closed form; the leg's end level from
-    /// its last frame on.
+    /// Returns the level `elapsed` frames into the stage.
+    ///
+    /// From the last frame on it is the end level.
+    ///
+    /// See [`EnvelopeDesign::enter`] for an example.
     #[must_use]
     pub fn level_at(&self, elapsed: Samples) -> Amplitude {
         Amplitude::clamped(self.level_after(elapsed.get() as f64))
@@ -430,7 +528,22 @@ impl EnvelopeLeg {
         self
     }
 
-    /// The law as one per-frame move in the float `F`, designed in `f64` and crossed once.
+    /// Returns the motion as one update per frame, in the float `F`.
+    ///
+    /// # Examples
+    ///
+    /// A straight line is one addition a frame:
+    ///
+    /// ```
+    /// use tutti_dsp_synthesis::{EnvelopeDesign, EnvelopeStage, EnvelopeStages, EnvelopeStep};
+    /// use tutti_units::{Amplitude, Normalized, SampleRate, Seconds};
+    ///
+    /// let stages = EnvelopeStages::new(Seconds::new(0.004), Seconds::new(0.0),
+    ///     Normalized::MAX, Seconds::new(0.0));
+    /// let design = EnvelopeDesign::new(&stages, SampleRate::new(1_000.0).unwrap());
+    /// let attack = design.enter(EnvelopeStage::Attack, Amplitude::SILENT);
+    /// assert_eq!(attack.step::<f32>(), EnvelopeStep::Add(0.25));
+    /// ```
     #[must_use]
     pub fn step<F: Real>(&self) -> EnvelopeStep<F> {
         match self.motion {
@@ -560,66 +673,96 @@ impl Fall {
     }
 }
 
-/// The stages of an envelope at a sample rate, in frames and `f64` levels: the one place the
-/// timing and the curves are decided.
+/// The stages of an envelope at one sample rate, ready to run.
 ///
-/// One design of stage timing and curves is read by a per-chunk runner ([`Envelope`]) and, as
-/// per-frame increments, by a bank of voices that keeps its own levels.
+/// An [`Envelope`] reads one. It is made once, so that the timing and curves are decided in one
+/// place for every voice.
 ///
-/// The envelope is a separate generator from the table it shapes, as in Julius O. Smith, *Spectral
-/// Audio Signal Processing*, "Wavetable Synthesis"; the stages are the delay, attack, hold, decay,
-/// sustain and release of a synthesizer's envelope generator.
+/// # Examples
 ///
-/// # Stages
+/// A delay, a hold and a falling shape in decibels:
 ///
-/// An envelope is delay, attack, hold, decay, sustain and release ([`EnvelopeStage`]), then
-/// idle. The delay holds silence, the attack rises to unity (from the start level of
-/// [`EnvelopeStages::with_start`], where it starts from silence), the hold stays at unity, the
-/// decay falls from unity to the sustain level, the sustain holds, and the release falls to
-/// silence from wherever the level is when the key goes up. A retrigger attacks from the
-/// current level.
+/// ```
+/// use tutti_dsp_interpolation::Law;
+/// use tutti_dsp_synthesis::{
+///     Envelope, EnvelopeCurve, EnvelopeDesign, EnvelopePace, EnvelopeStages,
+/// };
+/// use tutti_units::{Db, Normalized, SampleRate, Samples, Seconds};
 ///
-/// # Curves and time
+/// let stages = EnvelopeStages::new(
+///     Seconds::new(0.01),
+///     Seconds::new(0.1),
+///     Normalized::new(0.5).unwrap(),
+///     Seconds::new(0.2),
+/// )
+/// .with_delay(Seconds::new(0.005))
+/// .with_hold(Seconds::new(0.02))
+/// .with_start(Normalized::MIN)
+/// .with_decay_curve(EnvelopeCurve::db_linear(Db::new(60.0)).unwrap())
+/// .with_release_curve(EnvelopeCurve::shaped(Law::Linear))
+/// .with_decay_pace(EnvelopePace::Stage)
+/// .with_release_pace(EnvelopePace::Stage);
 ///
-/// The attack is a straight line in amplitude, or any [`Law`]
-/// ([`EnvelopeStages::with_attack_curve`]). A decay and a release are a [`Law`] in amplitude
+/// // 1000 frames a second, so one frame is 1 ms.
+/// let design = EnvelopeDesign::new(&stages, SampleRate::new(1_000.0).unwrap());
+/// let mut envelope = Envelope::new(design);
+/// envelope.start(design);
+/// envelope.advance(Samples::new(20)); // 5 ms delay, 10 ms attack, part of the hold
+/// assert_eq!(envelope.level().get(), 1.0);
+/// ```
+///
+/// # The stages
+///
+/// The delay is silent, the attack rises to full volume and the hold stays there. The decay falls
+/// to the sustain level, the sustain holds, and the release falls to silence from wherever the
+/// level is when the key comes up. A retrigger attacks from the current level.
+///
+/// # Curves
+///
+/// The attack is a straight line, or any [`Law`]. A decay or release is a [`Law`]
 /// ([`EnvelopeCurve::LINEAR`], [`EnvelopeCurve::shaped`]) or a straight line in decibels
-/// ([`EnvelopeCurve::db_linear`]), which falls a stated depth over the time and is the
-/// exponential of a constant rate. A law changes the way between a stage's levels, never its end
-/// levels. It changes a stage's frames only in a fall at the full-scale pace, where the law is
-/// that of the whole-scale fall (below). A dB-linear fall ends at its floor, `depth` below unity,
-/// and the level then goes to the stage's own level: silence after a release.
+/// ([`EnvelopeCurve::db_linear`]).
 ///
-/// [`EnvelopePace`] says what a decay or release time means, each with its own
-/// ([`EnvelopeStages::with_decay_pace`], [`EnvelopeStages::with_release_pace`]). At
-/// [`FullScale`](EnvelopePace::FullScale) the time is what a fall over the whole scale takes
-/// (unity to silence, or `depth` dB), so a fall from a lower level, or to a sustain level,
-/// takes less. For a straight line in amplitude or in decibels it takes proportionally less. For
-/// a curved [`Law`] `g` the fall over the whole scale is `1 - g(t / time)`, and a fall between
-/// two levels is the part of that curve between them: it begins where the curve reads its start
-/// level, ends where the curve reads its end level and takes that part's share of the time.
-/// Where the curve is flat or jumps ([`Law::Hold`]), the fall begins and ends at the first
-/// progress at or below each level. At [`Stage`](EnvelopePace::Stage) the stage takes the time,
-/// whatever level it starts from and ends at. An attack is at the full-scale pace of the way
-/// from the start level to unity, so a retrigger from above the start level takes less than the
-/// attack time; an attack from the start level or below it takes all of it.
+/// A law changes the way between a stage's levels, never where it ends. A decibel fall stops at
+/// `depth` below full volume, and the level then goes to the stage's own end level: silence after a
+/// release.
 ///
-/// A time is kept exactly, as a count of frames that may be fractional: a stage ends where its
-/// time ends, between two frames if need be, and the next begins from there. A stage of zero
-/// time takes none: the level goes to the stage's end at once, whatever the curve, and the next
-/// stage begins.
+/// # What a time measures
 ///
-/// # One law, two readers
+/// Decay and release each have an [`EnvelopePace`]. At [`FullScale`](EnvelopePace::FullScale) the
+/// time is that of a fall over the whole scale (full to silent, or `depth` dB). So a fall from a
+/// lower level, or to a sustain level, takes less.
 ///
-/// [`EnvelopeDesign`] is designed once, in `f64`. [`EnvelopeDesign::enter`] gives the
-/// [`EnvelopeLeg`] a stage runs: its start and end levels, its length in frames, and its motion.
-/// [`EnvelopeLeg::level_at`] is the closed form of the level at an elapsed frame count, and
-/// [`EnvelopeLeg::step`] is the same motion as one per-frame increment in the float `F`, crossed
-/// once; a straight line and a dB line keep their recurrences (an add, a multiply) and a
-/// curved [`Law`] is read at a progress that gains a step a frame. A recurrence accumulates the
-/// float's rounding, so its levels are the closed form's only within that. [`Envelope`] reads the
-/// closed form at a whole count of frames, so a caller that reads a chunk at a time and one that
-/// reads every frame see the same levels, bit for bit.
+/// For a straight line, in amplitude or decibels, it takes proportionally less. For a curved law
+/// `g` the whole fall is `1 - g(t / time)`. A shorter fall begins where that curve reads its start
+/// level, ends where it reads its end level, and takes that share of the time. Where the curve is
+/// flat or jumps ([`Law::Hold`]), it begins and ends at the first progress at or below each level.
+/// This is the one case where a law changes how long a stage takes.
+///
+/// At [`Stage`](EnvelopePace::Stage) the stage takes the stated time from any level to any level.
+///
+/// An attack is paced over the way from the start level to full volume. So a retrigger from above
+/// the start level takes less than the attack time, and one from the start level or below takes all
+/// of it.
+///
+/// A time is kept exactly, as a number of frames that may be fractional. A stage ends where its
+/// time ends, between two frames if need be. A stage of zero time takes none: the level goes
+/// straight to its end.
+///
+/// # Reading it yourself
+///
+/// [`enter`](Self::enter) gives the [`EnvelopeLeg`] of a stage. [`EnvelopeLeg::level_at`] computes
+/// the level at any frame directly, and [`EnvelopeLeg::step`] gives the same motion as one update
+/// per frame.
+///
+/// Updating frame by frame collects rounding errors, so it matches `level_at` only to within those.
+/// [`Envelope`] uses `level_at`, so reading it in chunks or frame by frame gives identical values.
+///
+/// # Background
+///
+/// The delay, attack, hold, decay, sustain and release stages are those of a synthesizer's envelope
+/// generator. The envelope is kept apart from the oscillator it shapes, as in Julius O. Smith,
+/// *Spectral Audio Signal Processing*, "Wavetable Synthesis".
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EnvelopeDesign {
     rate: SampleRate,
@@ -637,7 +780,11 @@ pub struct EnvelopeDesign {
 }
 
 impl EnvelopeDesign {
-    /// The stages at `rate`.
+    /// Creates the design of `stages` at `rate`.
+    ///
+    /// A negative or non-finite time counts as zero.
+    ///
+    /// See [`EnvelopeDesign`] for an example.
     #[must_use]
     pub fn new(stages: &EnvelopeStages, rate: SampleRate) -> Self {
         Self {
@@ -659,8 +806,11 @@ impl EnvelopeDesign {
         }
     }
 
-    /// This design with its release no longer than `time`: a release already shorter is
-    /// kept, so it never slows a fall.
+    /// Returns the design with its release no longer than `time`.
+    ///
+    /// A shorter release is kept, so this never slows a fall.
+    ///
+    /// See [`Envelope::release_within`] for an example.
     #[must_use]
     pub fn with_release_within(mut self, time: Seconds) -> Self {
         self.release_cap = self.release_cap.min(exact_frames(time, self.rate));
@@ -668,10 +818,27 @@ impl EnvelopeDesign {
         self
     }
 
-    /// The leg `stage` runs when entered at `level` (a level within `0..=1`): a stage that
-    /// lasts no frame is passed over, so the leg returned is the first that lasts one. The
-    /// level is read by the attack and the release, which start from it, and by no other
-    /// stage.
+    /// Returns the leg that runs when `stage` is entered at `level`.
+    ///
+    /// A stage that lasts no frame is passed over, so the leg returned is the first that lasts one.
+    /// Only the attack and the release read `level`; it is clamped to `0..=1`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_synthesis::{EnvelopeDesign, EnvelopeStage, EnvelopeStages};
+    /// use tutti_units::{Amplitude, Normalized, SampleRate, Samples, Seconds};
+    ///
+    /// let rate = SampleRate::HZ_48000;
+    /// let stages = EnvelopeStages::new(Seconds::new(0.01), Seconds::new(0.1),
+    ///     Normalized::MAX, Seconds::new(0.2));
+    /// let design = EnvelopeDesign::new(&stages, rate);
+    /// // No delay is set, so entering the delay gives the attack.
+    /// let leg = design.enter(EnvelopeStage::Delay, Amplitude::SILENT);
+    /// assert_eq!(leg.stage(), EnvelopeStage::Attack);
+    /// assert_eq!(leg.duration(rate).get(), 0.01);
+    /// assert_eq!(leg.level_at(Samples::new(240)).get(), 0.5);
+    /// ```
     #[must_use]
     pub fn enter(&self, mut stage: EnvelopeStage, level: Amplitude) -> EnvelopeLeg {
         let level = level.get().clamp(0.0, 1.0);
@@ -807,23 +974,27 @@ fn glide(stage: EnvelopeStage, from: f64, to: f64, frames: f64) -> EnvelopeLeg {
     }
 }
 
-/// The signals of [`Envelope::process`]: a gate, a trigger and an offset of each stage control,
-/// one value per frame. Every one is required; a signal of zeros is a gate that is low, a trigger
-/// that never fires and an offset that moves nothing.
+/// One value per frame of each input of [`Envelope::process`].
+///
+/// The *gate* is high while the key is down. A *trigger* pulse restarts the attack. The other four
+/// are offsets added to a stage's setting.
+///
+/// All six are required. A signal of zeros is a low gate, a trigger that never fires, or an offset
+/// that changes nothing.
 #[derive(Clone, Copy, Debug)]
 pub struct EnvelopeSignals<'a, F> {
-    /// High at 0.5 and above, low below it; a NaN keeps the state of the frame before. It is low
+    /// High at 0.5 and above, low below. A NaN keeps the state of the frame before, and it is low
     /// before the first frame.
     pub gate: &'a [F],
-    /// Read like the gate. Its rising edge while the gate is high retriggers.
+    /// Read like the gate. A rise from low to high while the gate is high retriggers.
     pub trigger: &'a [F],
     /// The offset of the attack time, in seconds ([`Offset::Linear`]) or in octaves of it.
     pub attack: Modulation<'a, F>,
-    /// The offset of the decay time, as the attack's.
+    /// The offset of the decay time, as for the attack.
     pub decay: Modulation<'a, F>,
-    /// The offset of the sustain level; the sum is clamped to 0 to 1.
+    /// The offset of the sustain level. The sum is clamped to 0 to 1.
     pub sustain: Modulation<'a, F>,
-    /// The offset of the release time, as the attack's.
+    /// The offset of the release time, as for the attack.
     pub release: Modulation<'a, F>,
 }
 
@@ -878,39 +1049,75 @@ fn is_high<F: Real>(x: F, high: bool) -> bool {
     if x.is_nan() { high } else { x >= THRESHOLD }
 }
 
-/// An envelope read a chunk at a time: the stage machine over an [`EnvelopeDesign`].
+/// The volume curve of one note: delay, attack, hold, decay, sustain and release.
 ///
-/// The level is the closed form of the frames elapsed in the current leg, and the frames are
-/// counted whole, so any chunking of the same frames reads the same stage and level, bit for bit.
+/// Multiply each sample of a tone by [`level`](Self::level) and the tone swells in, eases back and
+/// fades. Make the settings with [`EnvelopeStages`] and [`EnvelopeDesign`].
+///
+/// To draw any curve from points, use [`PointEnvelope`](crate::PointEnvelope).
+///
+/// # Examples
+///
+/// A key pressed and let go:
+///
+/// ```
+/// use tutti_dsp_synthesis::{
+///     Envelope, EnvelopeDesign, EnvelopeStage, EnvelopeStages,
+/// };
+/// use tutti_units::{Normalized, SampleRate, Samples, Seconds};
+///
+/// let stages = EnvelopeStages::new(
+///     Seconds::new(0.01),
+///     Seconds::new(0.1),
+///     Normalized::new(0.5).unwrap(),
+///     Seconds::new(0.2),
+/// );
+/// let design = EnvelopeDesign::new(&stages, SampleRate::HZ_48000);
+/// let mut envelope = Envelope::new(design);
+/// assert!(envelope.is_idle());
+///
+/// envelope.start(design); // the key goes down
+/// envelope.advance(Samples::new(48_000));
+/// assert_eq!(envelope.stage(), EnvelopeStage::Sustain);
+/// assert_eq!(envelope.level().get(), 0.5);
+///
+/// envelope.release(); // the key comes up
+/// // From half volume the 0.2 s release, paced over the whole scale, takes 0.1 s.
+/// envelope.advance(Samples::new(4_800));
+/// assert!(envelope.is_idle());
+/// ```
 ///
 /// # Two ways to run it
 ///
-/// [`process`](Self::process) renders one level per frame from a gate and a trigger signal and an
-/// offset signal for each stage control ([`EnvelopeSignals`]). A control side that keeps the gate
-/// itself calls [`start`](Self::start), [`retrigger`](Self::retrigger) and
-/// [`release`](Self::release) (and [`recapture`](Self::recapture), for a damper pedal) and reads
+/// [`process`](Self::process) writes one level per frame, driven by a gate signal and offset
+/// signals.
+///
+/// Code that knows when keys go down calls [`start`](Self::start), [`retrigger`](Self::retrigger),
+/// [`release`](Self::release) and, for a sustain pedal, [`recapture`](Self::recapture). It reads
 /// [`level`](Self::level) between calls of [`advance`](Self::advance).
+///
+/// The level is computed from the number of whole frames elapsed in the stage. So any way of
+/// splitting the same frames into calls gives the same values, bit for bit.
 ///
 /// # A design that changes while a stage runs
 ///
-/// [`retarget`](Self::retarget) takes a new design at any frame, and the level does not jump. The
-/// stage that runs is rewritten only when a value it reads changes; a stage yet to come takes the
-/// new values when it is entered, so a zero time there is still a stage that takes no frame.
+/// [`retarget`](Self::retarget) takes new settings at any frame, and the level does not jump. Only
+/// the running stage is rewritten, and only if a value it reads changed. Stages still to come take
+/// the new values when entered.
 ///
-/// - **Delay and hold** keep the frames already passed: the stage ends once the new time has.
-/// - **Attack, decay and release**, when only their time changes, keep the fraction of the way
-///   they are along. When the curve or the end level changes they run on from the current level:
-///   at the full-scale pace over the frames of the new slope, at the stage pace over the fraction
-///   of the new time that was left.
-/// - **Sustain** moves to a new level in a straight line over 5 ms, and so does a decay whose new
+/// - **Delay and hold** keep the frames already passed, and end once the new time has.
+/// - **Attack, decay and release**, when only the time changes, keep the fraction of the way they
+///   are along. When the curve or end level changes they carry on from the current level: at full
+///   scale pace over the frames of the new slope, at stage pace over the share of the new time that
+///   was left.
+/// - **Sustain** moves to a new level in a straight line over 5 ms. So does a decay whose new
 ///   sustain level is at or above the level it has reached.
-/// - A rewritten stage never moves faster than the whole scale in 5 ms, unless it was already on
-///   its way to end sooner.
+/// - A rewritten stage never moves faster than the whole scale in 5 ms, unless it was already due
+///   to end sooner.
 ///
-/// An offset signal of [`process`](Self::process) is read every frame and rewrites the stage the
-/// same way, except that the signal is not smoothed: in the sustain stage a level at rest is the
-/// design's plus the offset at once, and a glide or a decay keeps its start and the fraction of
-/// the way it is along while the offset moves its end.
+/// An offset signal of [`process`](Self::process) rewrites the stage the same way, every frame,
+/// except that the signal is not smoothed. A resting sustain follows the offset at once. A glide or
+/// a decay keeps its start and its fraction while the offset moves its end.
 #[derive(Clone, Debug)]
 pub struct Envelope {
     /// The design as last given.
@@ -929,7 +1136,9 @@ pub struct Envelope {
 }
 
 impl Envelope {
-    /// An idle envelope on `design`.
+    /// Creates an idle envelope on `design`.
+    ///
+    /// See [`Envelope`] for an example.
     #[must_use]
     pub fn new(design: EnvelopeDesign) -> Self {
         Self {
@@ -944,7 +1153,9 @@ impl Envelope {
         }
     }
 
-    /// Begins at silence in the delay stage, on `design`.
+    /// Starts a note from silence, at the delay stage, on `design`.
+    ///
+    /// See [`Envelope`] for an example.
     pub fn start(&mut self, design: EnvelopeDesign) {
         self.base = design;
         self.design = design;
@@ -952,36 +1163,56 @@ impl Envelope {
         self.enter(EnvelopeStage::Delay, Amplitude::SILENT);
     }
 
-    /// Attacks from the current level.
+    /// Restarts the attack from the current level.
     pub fn retrigger(&mut self) {
         self.enter(EnvelopeStage::Attack, self.level());
     }
 
-    /// Releases from the current level. An idle envelope stays idle.
+    /// Starts the release from the current level. An idle envelope stays idle.
     pub fn release(&mut self) {
         self.enter(EnvelopeStage::Release, self.level());
     }
 
-    /// Takes a releasing envelope back to its decay and sustain, as a damper pedal pressed after
-    /// the key is up catches a piano's string (General MIDI 2, section 3.3.7).
+    /// Catches a releasing note again, as a sustain pedal pressed after the key is up does.
     ///
-    /// It acts only in the [release](EnvelopeStage::Release) and only while the level is above the
-    /// sustain level. The envelope then decays from the level it is at, at the decay's curve and
-    /// [pace](EnvelopePace), and holds at the sustain level; the level does not jump. Where a
-    /// decibel decay ends above the sustain level (its floor) and the level is at or below that
-    /// floor, there is no decay left to run, and the level moves to the sustain level over 5 ms.
+    /// The envelope goes back to decaying from where it is and then holds at the sustain level. The
+    /// level does not jump.
     ///
-    /// Otherwise it does nothing. A release at or below the sustain level falls on: the section
-    /// says to ignore the pedal there, so an organ's note, released from its sustain, is not
-    /// caught, and a piano's, whose sustain level is zero, is. In the delay, attack, hold, decay
-    /// or sustain the note has not been released, and the section leaves a sounding note as it
-    /// is; an idle envelope's level, zero, is not above any sustain level.
+    /// It acts only during the [release](EnvelopeStage::Release) and only while the level is above
+    /// the sustain level. Otherwise it does nothing. So an organ note released from its sustain
+    /// level is not caught, and a piano note, whose sustain level is zero, is.
     ///
-    /// The caught note sustains until [`release`](Self::release) releases it again, from the level
-    /// it is then at. It reads the gate of [`process`](Self::process) as before: a gate already
-    /// low gives no further release edge. A limit set by [`release_within`](Self::release_within)
-    /// still holds for that release. Which notes the pedal reaches (not a rhythm channel's) is
-    /// the caller's. Allocates nothing.
+    /// The note then holds until [`release`](Self::release). This does not change the gate seen by
+    /// [`process`](Self::process): a gate already low gives no further release. A limit set by
+    /// [`release_within`](Self::release_within) still holds. Deciding which notes the pedal reaches
+    /// is the caller's job. This never allocates.
+    ///
+    /// # Examples
+    ///
+    /// A piano-like note, caught while it fades:
+    ///
+    /// ```
+    /// use tutti_dsp_synthesis::{Envelope, EnvelopeDesign, EnvelopeStage, EnvelopeStages};
+    /// use tutti_units::{Normalized, SampleRate, Samples, Seconds};
+    ///
+    /// // Sustain is zero: the note dies away while the key is down.
+    /// let stages = EnvelopeStages::new(Seconds::new(0.0), Seconds::new(1.0),
+    ///     Normalized::MIN, Seconds::new(0.1));
+    /// let design = EnvelopeDesign::new(&stages, SampleRate::new(1_000.0).unwrap());
+    /// let mut note = Envelope::new(design);
+    /// note.start(design);
+    /// note.advance(Samples::new(500));
+    /// note.release();
+    /// note.recapture(); // the pedal goes down
+    /// assert_eq!(note.stage(), EnvelopeStage::Decay);
+    /// ```
+    ///
+    /// # Background
+    ///
+    /// General MIDI 2, section 3.3.7. Where a decibel decay ends above the sustain level (its
+    /// floor) and the level is at or below that floor, there is no decay left, and the level moves
+    /// to the sustain level over 5 ms. The section says to ignore the pedal for a release at or
+    /// below the sustain level, and to leave a note that has not been released as it is.
     pub fn recapture(&mut self) {
         let level = self.level().get();
         if self.leg.stage() != EnvelopeStage::Release || level <= self.design.sustain {
@@ -994,9 +1225,26 @@ impl Envelope {
         }
     }
 
-    /// Releases within `time` at the longest: the release to come, or the one running, is
-    /// made no longer than `time`. A release running continues from its level and never
-    /// slows.
+    /// Makes the release, running or to come, last at most `time`.
+    ///
+    /// A running release carries on from its level and never slows.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_synthesis::{Envelope, EnvelopeDesign, EnvelopeStages};
+    /// use tutti_units::{Normalized, SampleRate, Samples, Seconds};
+    ///
+    /// let stages = EnvelopeStages::new(Seconds::new(0.0), Seconds::new(0.0),
+    ///     Normalized::MAX, Seconds::new(10.0));
+    /// let design = EnvelopeDesign::new(&stages, SampleRate::new(1_000.0).unwrap());
+    /// let mut envelope = Envelope::new(design);
+    /// envelope.start(design);
+    /// envelope.release_within(Seconds::new(0.01)); // voice stealing: be quick
+    /// envelope.release();
+    /// envelope.advance(Samples::new(10));
+    /// assert!(envelope.is_idle());
+    /// ```
     pub fn release_within(&mut self, time: Seconds) {
         self.base = self.base.with_release_within(time);
         self.design = self.design.with_release_within(time);
@@ -1005,27 +1253,81 @@ impl Envelope {
         }
     }
 
-    /// Takes `design` from this frame on, with the stage and the level where they are: see
-    /// [the rules](Self#a-design-that-changes-while-a-stage-runs). A design equal to the one it
-    /// has changes nothing, so one sent every block does not stretch a stage. It replaces what
-    /// [`release_within`](Self::release_within) made of the one before. Allocates nothing.
+    /// Takes new settings from this frame on, keeping the stage and level.
+    ///
+    /// The rules are under
+    /// [changing while a stage runs](Self#a-design-that-changes-while-a-stage-runs). A design equal
+    /// to the current one changes nothing, so sending it every block is harmless. It replaces what
+    /// [`release_within`](Self::release_within) did to the old one. This never allocates.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_synthesis::{Envelope, EnvelopeDesign, EnvelopeStages};
+    /// use tutti_units::{Normalized, SampleRate, Samples, Seconds};
+    ///
+    /// let rate = SampleRate::new(1_000.0).unwrap();
+    /// let at = |sustain| {
+    ///     let stages = EnvelopeStages::new(Seconds::new(0.0), Seconds::new(0.0),
+    ///         Normalized::new(sustain).unwrap(), Seconds::new(0.1));
+    ///     EnvelopeDesign::new(&stages, rate)
+    /// };
+    /// let mut envelope = Envelope::new(at(1.0));
+    /// envelope.start(at(1.0));
+    /// envelope.retarget(at(0.5));
+    /// assert_eq!(envelope.level().get(), 1.0); // no jump
+    /// envelope.advance(Samples::new(5));
+    /// assert_eq!(envelope.level().get(), 0.5);
+    /// ```
     pub fn retarget(&mut self, design: EnvelopeDesign) {
         self.base = design;
         self.run_on(design.offset_by(&self.offsets), Change::Retarget);
     }
 
-    /// Runs one frame per value of `level`, writing the level of each. Frame `i` takes the
-    /// offsets of frame `i`, then the edges of its gate and trigger, then gives the level and
-    /// moves one frame on. So the output does not depend on how the frames are cut into calls.
+    /// Writes one level for each frame of `level`, driven by the signals.
     ///
-    /// A rising gate starts the envelope from silence, delay included, when it is idle, and
-    /// otherwise attacks from the current level; a falling gate releases at its first low frame. A
-    /// rising trigger while the gate is high, on a frame the gate does not rise, attacks from the
-    /// current level. Allocates nothing.
+    /// A rising gate starts the envelope from silence, delay included, if it is idle, and otherwise
+    /// attacks from the current level. A falling gate releases at its first low frame. A rising
+    /// trigger while the gate is high retriggers, unless the gate rose on that frame.
+    ///
+    /// Each frame takes its offsets first, then the gate and trigger, then writes the level. The
+    /// output does not depend on how the frames are split into calls. This never allocates.
     ///
     /// # Errors
     ///
-    /// [`BlockMismatch`] when a signal is shorter than `level`; nothing is run then.
+    /// Returns [`BlockMismatch`] if a signal is shorter than `level`. Nothing runs then.
+    ///
+    /// # Examples
+    ///
+    /// A gate that is high for the first three frames:
+    ///
+    /// ```
+    /// use tutti_dsp_interpolation::{Modulation, Offset};
+    /// use tutti_dsp_synthesis::{
+    ///     Envelope, EnvelopeDesign, EnvelopeSignals, EnvelopeStages,
+    /// };
+    /// use tutti_units::{Normalized, SampleRate, Seconds};
+    ///
+    /// let stages = EnvelopeStages::new(Seconds::new(0.002), Seconds::new(0.0),
+    ///     Normalized::MAX, Seconds::new(0.0));
+    /// let design = EnvelopeDesign::new(&stages, SampleRate::new(1_000.0).unwrap());
+    /// let mut envelope = Envelope::new(design);
+    ///
+    /// let gate = [1.0f32, 1.0, 1.0, 0.0];
+    /// let zeros = [0.0f32; 4];
+    /// let none = Modulation { law: Offset::Linear, frames: &zeros };
+    /// let signals = EnvelopeSignals {
+    ///     gate: &gate,
+    ///     trigger: &zeros,
+    ///     attack: none,
+    ///     decay: none,
+    ///     sustain: none,
+    ///     release: none,
+    /// };
+    /// let mut level = [0.0f32; 4];
+    /// envelope.process(signals, &mut level).unwrap();
+    /// assert_eq!(level, [0.0, 0.5, 1.0, 0.0]);
+    /// ```
     pub fn process<F: Real>(
         &mut self,
         signals: EnvelopeSignals<'_, F>,
@@ -1223,16 +1525,16 @@ impl Envelope {
         self.lead + count as f64
     }
 
-    /// Moves on by `frames`, through every stage whose leg ends in them, as
-    /// [`process`](Self::process) does with the gate, the trigger and the offsets left as its last
-    /// frame had them. It leaves the envelope as that many calls of one frame would, bit for bit.
+    /// Moves on by `frames`, as [`process`](Self::process) would with the inputs left as they were.
     ///
-    /// An idle or sustaining envelope is only counted on, in constant time. While a stage moves
-    /// (a glide to a new sustain level included) the cost is bounded by the number of stages, not
-    /// by `frames`: each end of a stage is found by bisection.
+    /// The result is that of the same number of one-frame calls, bit for bit. An idle or sustaining
+    /// envelope takes constant time. A moving one costs at most a bounded amount per stage, not per
+    /// frame.
     ///
-    /// A caller that skips blocks calls it for the frames skipped. A node skips only while the
-    /// gate is low and the envelope idle, so the next high gate is a rising edge.
+    /// Call it for the frames a voice skips. Skip only while the gate is low and the envelope idle,
+    /// so that the next high gate is still a rising edge.
+    ///
+    /// See [`Envelope`] for an example.
     pub fn advance(&mut self, frames: Samples) {
         let mut left = frames.get() as u64;
         loop {
@@ -1260,19 +1562,19 @@ impl Envelope {
         }
     }
 
-    /// The level now.
+    /// Returns the level now, from 0 (silent) to 1 (full).
     #[must_use]
     pub fn level(&self) -> Amplitude {
         Amplitude::clamped(self.leg.level_after(self.elapsed_at(self.count)))
     }
 
-    /// The stage now.
+    /// Returns the stage the envelope is in.
     #[must_use]
     pub const fn stage(&self) -> EnvelopeStage {
         self.leg.stage
     }
 
-    /// Whether the release has ended.
+    /// Returns `true` once the release has ended.
     #[must_use]
     pub const fn is_idle(&self) -> bool {
         matches!(self.leg.stage, EnvelopeStage::Idle)

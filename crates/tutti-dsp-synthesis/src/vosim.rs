@@ -1,26 +1,36 @@
 use tutti_units::{Hz, Normalized, Real, SampleRate, Unit};
 
-/// How many pulses a [`Vosim`] event holds: `1..=64`.
+/// How many pulses a [`Vosim`] burst holds, from 1 to 64.
 ///
-/// `new` refuses a count outside the range and never clamps.
+/// `new` returns `None` outside the range and never clamps.
+///
+/// # Examples
+///
+/// ```
+/// use tutti_dsp_synthesis::PulseCount;
+///
+/// assert!(PulseCount::new(3).is_some());
+/// assert!(PulseCount::new(65).is_none());
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Unit)]
 #[unit(range(min = 1, max = 64))]
 #[cfg_attr(feature = "serde", unit(Serde))]
 pub struct PulseCount(u8);
 
-/// The formant of a [`Vosim`]: where its spectral envelope peaks, how many pulses an event holds
-/// and how fast they fall.
+/// The colour of a [`Vosim`] tone: its formant, and the pulses that make it.
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct VosimControls {
-    /// The formant frequency, the inverse of the pulse width `T`. One that is not finite, not above
-    /// 0 Hz or not below the Nyquist frequency is refused by [`Vosim::retarget`], which keeps the
-    /// formant it had.
+    /// The *formant* frequency, the band that comes out loudest. It is one over the pulse width
+    /// `T`.
+    ///
+    /// One that is not finite, not above 0 Hz or not below the Nyquist frequency is refused by
+    /// [`Vosim::retarget`], which keeps the formant it had.
     pub formant: Hz,
-    /// The pulses in an event.
+    /// The pulses in a burst.
     pub pulses: PulseCount,
-    /// The factor `b` each pulse's amplitude is of the one before: 1 keeps them level, 0 leaves only
-    /// the first.
+    /// Each pulse's height as a fraction of the one before: 1 keeps them level, 0 leaves only the
+    /// first.
     pub decay: Normalized,
 }
 
@@ -33,53 +43,61 @@ struct Design {
     decay: f64,
 }
 
-/// A VOSIM oscillator: a formant as a burst of squared-sine pulses, repeated at the fundamental,
-/// the formant synthesis of Kaegi and Tempelaars (1978), run a sample at a time.
+/// A vowel-like tone made of short bursts of rounded pulses.
 ///
-/// Each event is `N` pulses of width `T` frames followed by silence until the event's period
-/// `rate / fundamental` ends. Pulse `k` (counted from 0) is
-///
-/// ```text
-/// y(t) = b^k sin^2(pi (t - k T) / T),   k T <= t < (k + 1) T
-/// ```
-///
-/// so every pulse is non-negative, peaks at `b^k` and has the energy `3 T b^(2k) / 8` (the integral
-/// of `sin^4` over a period is `3 T / 8`). The spectrum of an event has its envelope peak near
-/// `1 / T`, the formant, and the events repeat at the fundamental, so the output is harmonic at it.
-/// With one pulse and a fundamental equal to the formant the output is the train `sin^2(pi t / T)`.
-/// An event whose burst is longer than its period is cut where the next event starts.
-///
-/// The fundamental is an argument of each [`tick`](Self::tick), so it can glide; the formant is a
-/// block control. A pulse already started keeps the width it began with, and a change of the
-/// fundamental changes only when the current event ends. The pulses carry a direct component (they
-/// are `sin^2`), which a caller that wants the formant alone removes.
-///
-/// This is a description of the algorithm from its parts as the Csound manual's `vosim` opcode
-/// documents them (a burst of squared sine pulses, then silence; the pulse length is the inverse of
-/// the formant). The pulse-to-pulse factor here is geometric, where Csound subtracts a decay from the
-/// amplitude.
-///
-/// Nothing allocates. A fundamental that is not finite, not above 0 Hz or above the sample rate
-/// gives silence and restarts the event, and no state keeps a non-finite value.
+/// The *fundamental* sets how often a burst starts, so it is the pitch you hear. The *formant* sets
+/// the width of the pulses, so it colours the tone. This is VOSIM, the method of Kaegi and
+/// Tempelaars.
 ///
 /// # Examples
+///
+/// A 100 Hz tone with a formant at 1 kHz:
 ///
 /// ```
 /// use tutti_dsp_synthesis::{PulseCount, Vosim, VosimControls};
 /// use tutti_units::{Hz, Normalized, SampleRate};
 ///
-/// let rate = SampleRate::HZ_48000;
-/// let mut vosim = Vosim::new(
-///     rate,
-///     &VosimControls {
-///         formant: Hz::new(1_000.0),
-///         pulses: PulseCount::new(3).unwrap(),
-///         decay: Normalized::new(0.7).unwrap(),
-///     },
-/// );
+/// let controls = VosimControls {
+///     formant: Hz::new(1_000.0),
+///     pulses: PulseCount::new(3).unwrap(),
+///     decay: Normalized::new(0.7).unwrap(),
+/// };
+/// let mut vosim = Vosim::new(SampleRate::HZ_48000, &controls);
 /// let block: Vec<f32> = (0..480).map(|_| vosim.tick(Hz::new(100.0))).collect();
+/// // Pulses are never negative.
 /// assert!(block.iter().all(|&y| (0.0..=1.0).contains(&y)));
 /// ```
+///
+/// # The pulses
+///
+/// A burst is `N` pulses of width `T` frames, then silence until the period `rate / fundamental`
+/// ends. Pulse `k`, counted from 0, is
+///
+/// ```text
+/// y(t) = b^k sin^2(pi (t - k T) / T),   k T <= t < (k + 1) T
+/// ```
+///
+/// So each pulse is never negative, peaks at `b^k` and has the energy `3 T b^(2k) / 8`. The
+/// spectrum of a burst peaks near `1 / T`. With one pulse and a fundamental equal to the formant,
+/// the output is the train `sin^2(pi t / T)`.
+///
+/// A burst longer than its period is cut where the next one starts. The pulses have a constant
+/// (DC) part; remove it if you want the formant alone.
+///
+/// # Changing the pitch
+///
+/// The fundamental is given to each [`tick`](Self::tick), so it can glide. A change of it only
+/// moves when the current burst ends. A pulse already started keeps its width.
+///
+/// A fundamental that is not finite, not above 0 Hz or above the sample rate gives silence and
+/// restarts the burst. Nothing allocates.
+///
+/// # Background
+///
+/// W. Kaegi and S. Tempelaars (1978). This follows the parts as the Csound manual's `vosim` opcode
+/// describes them: a burst of squared sine pulses, then silence, the pulse length being the inverse
+/// of the formant. Here each pulse is a fraction of the one before, where Csound subtracts a decay
+/// from the height.
 #[derive(Clone, Debug)]
 pub struct Vosim {
     rate: SampleRate,
@@ -95,8 +113,11 @@ pub struct Vosim {
 }
 
 impl Vosim {
-    /// An oscillator at `rate` with the formant `controls` name, at the start of an event. Controls
-    /// [`retarget`](Self::retarget) refuses leave it silent.
+    /// Creates an oscillator at `rate` with `controls`, at the start of a burst.
+    ///
+    /// Controls that [`retarget`](Self::retarget) refuses leave it silent.
+    ///
+    /// See [`Vosim`] for an example.
     #[must_use]
     pub fn new(rate: SampleRate, controls: &VosimControls) -> Self {
         let mut vosim = Self {
@@ -111,8 +132,26 @@ impl Vosim {
         vosim
     }
 
-    /// Moves the formant to `controls`, from the next sample. Controls whose formant is refused (see
-    /// [`VosimControls::formant`]) leave the oscillator as it was. Allocates nothing.
+    /// Changes the formant from the next sample. This never allocates.
+    ///
+    /// Controls whose [`formant`](VosimControls::formant) is refused leave the oscillator as it
+    /// was.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_synthesis::{PulseCount, Vosim, VosimControls};
+    /// use tutti_units::{Hz, Normalized, SampleRate};
+    ///
+    /// let mut controls = VosimControls {
+    ///     formant: Hz::new(800.0),
+    ///     pulses: PulseCount::new(1).unwrap(),
+    ///     decay: Normalized::MAX,
+    /// };
+    /// let mut vosim = Vosim::new(SampleRate::HZ_48000, &controls);
+    /// controls.formant = Hz::new(1_200.0);
+    /// vosim.retarget(&controls);
+    /// ```
     pub fn retarget(&mut self, controls: &VosimControls) {
         let formant = controls.formant.get();
         if formant.is_finite() && formant > 0.0 && formant < self.rate.get() / 2.0 {
@@ -124,7 +163,7 @@ impl Vosim {
         }
     }
 
-    /// Back to the start of an event. Allocates nothing.
+    /// Returns to the start of a burst.
     pub fn restart(&mut self) {
         self.clock = 0.0;
         self.pulse = 0;
@@ -132,7 +171,10 @@ impl Vosim {
         self.amplitude = 1.0;
     }
 
-    /// The next sample, with events `rate / fundamental` frames long. Allocates nothing.
+    /// Returns the next sample, with a burst every `rate / fundamental` frames. This never
+    /// allocates.
+    ///
+    /// See [`Vosim`] for an example.
     #[inline]
     pub fn tick<F: Real>(&mut self, fundamental: Hz) -> F {
         F::from_design(self.next(fundamental.get()))

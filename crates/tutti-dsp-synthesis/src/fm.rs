@@ -7,29 +7,50 @@ use tutti_units::{
     SampleRate, SampleSpan, Samples, Unit,
 };
 
-/// The most operators an algorithm has.
+/// The most operators an algorithm can have.
 pub const MAX_OPERATORS: usize = 6;
 
-/// How many operators an [`Algorithm`] has: `1..=6`.
+/// A number of operators, from 1 to 6.
+///
+/// # Examples
+///
+/// ```
+/// use tutti_dsp_synthesis::OperatorCount;
+///
+/// assert_eq!(OperatorCount::new(2).map(OperatorCount::get), Some(2));
+/// assert_eq!(OperatorCount::new(7), None);
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Unit)]
 #[unit(range(min = 1, max = 6))]
 #[cfg_attr(feature = "serde", unit(Serde))]
 pub struct OperatorCount(u8);
 
-/// An operator's place in an [`Algorithm`]: `0..=5`. Operators are evaluated in this order.
+/// The number of an operator in an [`Algorithm`], from 0 to 5.
+///
+/// Operators are computed in this order.
+///
+/// # Examples
+///
+/// ```
+/// use tutti_dsp_synthesis::Operator;
+///
+/// assert!(Operator::new(5).is_some());
+/// assert!(Operator::new(6).is_none());
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Unit)]
 #[unit(range(min = 0, max = 5))]
 #[cfg_attr(feature = "serde", unit(Serde))]
 pub struct Operator(u8);
 
-/// One operator modulating another: the output of `modulator` moves the phase of `target`. A
-/// route from an operator to itself is its feedback.
+/// A connection: the output of `modulator` moves the phase of `target`.
+///
+/// A route from an operator to itself is its *feedback*.
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Route {
     /// The operator whose output modulates.
     pub modulator: Operator,
-    /// The operator whose phase it moves; not below the modulator.
+    /// The operator whose phase it moves. It is not numbered below the modulator.
     pub target: Operator,
 }
 
@@ -56,17 +77,41 @@ pub enum AlgorithmError {
     NoCarrier,
 }
 
-/// Which operator modulates which, and which are carriers.
+/// The wiring of an FM voice: which operator modulates which, and which you hear.
 ///
-/// A modulator reaches only operators at its own index or above (the same index is feedback), so
-/// evaluating the operators in index order evaluates every modulator before its target.
+/// An *operator* is one sine oscillator. A *modulator* bends the phase of another, which adds
+/// harmonics to it. A *carrier* is an operator whose output is part of the sound.
+///
+/// A modulator reaches only operators numbered at or above its own (its own number is feedback). So
+/// computing them in order computes each modulator before its target.
+///
+/// # Examples
+///
+/// Two common wirings, and a custom one:
+///
+/// ```
+/// use tutti_dsp_synthesis::{Algorithm, Operator, OperatorCount, Route};
+///
+/// let two = OperatorCount::new(2).unwrap();
+/// let (first, second) = (Operator::new(0).unwrap(), Operator::new(1).unwrap());
+/// assert!(Algorithm::chain(two).has_route(first, second));
+/// assert!(Algorithm::parallel(two).is_carrier(first));
+///
+/// let routes = [Route { modulator: first, target: second }];
+/// let custom = Algorithm::try_from((two, &routes[..], &[second][..])).unwrap();
+/// assert_eq!(custom, Algorithm::chain(two));
+/// ```
+///
+/// # Errors
+///
+/// `try_from` takes the operator count, the routes and the carriers. It returns an
+/// [`AlgorithmError`] if one of them names an operator at or past the count, if a route runs to a
+/// lower-numbered operator, or if there is no carrier.
 ///
 /// # Serde
 ///
-/// With the `serde` feature an algorithm saves as its `count`, its `routes` (by target, then
-/// modulator) and its `carriers`, and is read back through the [`TryFrom`] of those, so a route or
-/// carrier past the count, a route running backwards and an algorithm with no carrier are refused
-/// with their [`AlgorithmError`].
+/// With the `serde` feature an algorithm is saved as its `count`, its `routes` (by target, then
+/// modulator) and its `carriers`. Loading goes through `try_from`, so the same things are refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Algorithm {
     count: OperatorCount,
@@ -77,7 +122,10 @@ pub struct Algorithm {
 }
 
 impl Algorithm {
-    /// Operator 0 modulates 1, which modulates 2, and so on; the last is the only carrier.
+    /// Returns a chain: operator 0 modulates 1, which modulates 2, and so on. The last is the only
+    /// carrier.
+    ///
+    /// See [`Algorithm`] for an example.
     #[must_use]
     pub fn chain(count: OperatorCount) -> Self {
         let mut modulated_by = [0u8; MAX_OPERATORS];
@@ -96,7 +144,10 @@ impl Algorithm {
         }
     }
 
-    /// No operator modulates another and every one is a carrier: an additive sum of sines.
+    /// Returns a wiring with no modulation, where every operator is a carrier. It is a sum of
+    /// sines.
+    ///
+    /// See [`Algorithm`] for an example.
     #[must_use]
     pub fn parallel(count: OperatorCount) -> Self {
         Self {
@@ -106,20 +157,24 @@ impl Algorithm {
         }
     }
 
-    /// How many operators it has.
+    /// Returns how many operators it has.
     #[must_use]
     pub const fn count(&self) -> OperatorCount {
         self.count
     }
 
-    /// Whether `modulator` modulates `target` (the same operator is its feedback).
+    /// Returns `true` if `modulator` modulates `target`. The same operator twice asks about
+    /// feedback.
+    ///
+    /// See [`Algorithm`] for an example.
     #[must_use]
     pub fn has_route(&self, modulator: Operator, target: Operator) -> bool {
         self.modulated_by[usize::from(target.get())] >> modulator.get() & 1 == 1
     }
 
-    /// Returns whether `operator` is a carrier: its output goes to the voice's output and does not
-    /// only modulate others.
+    /// Returns `true` if `operator` is a carrier: you hear its output.
+    ///
+    /// See [`Algorithm`] for an example.
     #[must_use]
     pub fn is_carrier(&self, operator: Operator) -> bool {
         self.carriers >> operator.get() & 1 == 1
@@ -218,13 +273,13 @@ impl<'de> serde::Deserialize<'de> for Algorithm {
     }
 }
 
-/// How an operator's frequency follows the voice's.
+/// How an operator's frequency follows the note.
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum OperatorFrequency {
     /// A multiple of the voice's frequency.
     Ratio(FrequencyRatio),
-    /// A frequency of its own, whatever the voice plays.
+    /// A frequency of its own, whatever note the voice plays.
     Fixed(Hz),
 }
 
@@ -234,13 +289,15 @@ pub enum OperatorFrequency {
 pub struct OperatorSpec {
     /// How the operator's frequency follows the voice's.
     pub frequency: OperatorFrequency,
-    /// A carrier's gain in the output, and a modulator's share of the index.
-    /// As a modulator's share of the index, one past `1e6` is taken as `1e6`.
+    /// For a carrier, its volume in the output. For a modulator, how strongly it modulates, as a
+    /// share of the index; a share past `1e6` is taken as `1e6`.
     pub level: Amplitude,
 }
 
 impl OperatorSpec {
-    /// An operator at `frequency`, unity level.
+    /// Returns an operator at `frequency` and full level.
+    ///
+    /// See [`FmVoice`] for an example.
     #[must_use]
     pub const fn new(frequency: OperatorFrequency) -> Self {
         Self {
@@ -250,13 +307,14 @@ impl OperatorSpec {
     }
 }
 
-/// An [`Algorithm`] and each of its operators' [`OperatorSpec`]: what a voice is made from.
+/// The sound of an FM voice: an [`Algorithm`] and the settings of each of its operators.
+///
+/// [`voice`](Self::voice) makes a playable [`FmVoice`] from it. See that type for an example.
 ///
 /// # Serde
 ///
-/// With the `serde` feature a patch saves as its `algorithm` and the specs of its operators, one
-/// for each the algorithm has, and is read back refusing any other number of specs: the specs past
-/// the count are not part of the patch.
+/// With the `serde` feature a patch is saved as its `algorithm` and one [`OperatorSpec`] for each
+/// operator it has. Loading refuses any other number of them.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FmPatch {
     algorithm: Algorithm,
@@ -301,8 +359,9 @@ impl<'de> serde::Deserialize<'de> for FmPatch {
 }
 
 impl FmPatch {
-    /// A patch of `algorithm`, every operator at the voice's frequency (a ratio of 1) and unity
-    /// level.
+    /// Creates a patch with every operator at the voice's frequency and full level.
+    ///
+    /// See [`FmVoice`] for an example.
     #[must_use]
     pub const fn new(algorithm: Algorithm) -> Self {
         Self {
@@ -312,8 +371,12 @@ impl FmPatch {
         }
     }
 
-    /// The first operators' specs, in order: `operators[k]` is operator `k`'s. Specs past the
-    /// algorithm's count are not used, and an operator without one keeps its default.
+    /// Returns the patch with `operators[k]` as operator `k`'s settings.
+    ///
+    /// Settings past the algorithm's count are not used, and an operator without one keeps its
+    /// default.
+    ///
+    /// See [`FmVoice`] for an example.
     #[must_use]
     pub fn with_operators(mut self, operators: &[OperatorSpec]) -> Self {
         let count = usize::from(self.algorithm.count.get());
@@ -323,21 +386,24 @@ impl FmPatch {
         self
     }
 
-    /// The algorithm.
+    /// Returns the algorithm.
     #[must_use]
     pub const fn algorithm(&self) -> Algorithm {
         self.algorithm
     }
 
-    /// A voice of this patch at `rate`, oversampled as `oversampling` says, for blocks of at most
-    /// `max_block` frames, at the default controls with every phase at 0. A new
-    /// [`level`](FmControls::level), [`index`](FmControls::index) or
-    /// [`feedback`](FmControls::feedback) takes `steps` base-rate frames to arrive; 0 steps is at
-    /// once.
+    /// Creates a voice of this patch, ready to play.
+    ///
+    /// It runs at `rate`, computes internally at the multiple of it that `oversampling` asks for,
+    /// and takes blocks of at most `max_block` frames. It starts at the
+    /// [default settings](FmControls::DEFAULT) with every phase at 0. A new level, index or
+    /// feedback takes `steps` frames to arrive; 0 means at once.
     ///
     /// # Errors
     ///
-    /// When no half-band filter fits the rate ([`Oversampling::plan`]).
+    /// Returns an error if no filter for the oversampling fits the rate ([`Oversampling::plan`]).
+    ///
+    /// See [`FmVoice`] for an example.
     pub fn voice<F: Float>(
         &self,
         oversampling: Oversampling,
@@ -354,26 +420,30 @@ impl FmPatch {
 /// every sum of modulations finite in `f32`.
 const MAX_DEPTH: f64 = 1e6;
 
-/// The live controls of an [`FmVoice`].
+/// The settings of an [`FmVoice`] that you change while it plays.
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FmControls {
-    /// The voice's frequency, which an operator's [`Ratio`](OperatorFrequency::Ratio) multiplies.
-    /// One that is not finite plays at 0 Hz; one past the oversampled Nyquist runs the phase at
-    /// the Nyquist.
+    /// The note's frequency, which an operator's [`Ratio`](OperatorFrequency::Ratio) multiplies.
+    ///
+    /// One that is not finite plays at 0 Hz. One past the Nyquist frequency of the internal rate
+    /// runs at that frequency.
     pub frequency: Hz,
-    /// The output's gain; the voice moves to a new one in a line over its `steps`.
+    /// The output volume. A new value arrives over the voice's `steps`.
     pub level: Amplitude,
-    /// The index of modulation `I`, in radians, of a modulator at unity level; it moves like
-    /// [`level`](Self::level). One past `1e6` rad plays as `1e6`.
+    /// The *modulation index* `I`: how far, in radians, a modulator at full level swings the phase
+    /// it moves. The higher it is, the brighter the sound.
+    ///
+    /// It glides like [`level`](Self::level). Past `1e6` it plays as `1e6`.
     pub index: ModulationIndex,
-    /// The feedback `beta`, in radians, of every operator the algorithm routes to itself; it moves
-    /// like [`level`](Self::level). One past `1e6` rad plays as `1e6`.
+    /// How far, in radians, an operator routed to itself bends its own phase.
+    ///
+    /// It glides like [`level`](Self::level). Past `1e6` it plays as `1e6`.
     pub feedback: ModulationIndex,
 }
 
 impl FmControls {
-    /// 440 Hz at unity level, with no modulation and no feedback.
+    /// 440 Hz at full level, with no modulation and no feedback.
     pub const DEFAULT: Self = Self {
         frequency: Hz::new(440.0),
         level: Amplitude::UNITY,
@@ -388,20 +458,20 @@ impl Default for FmControls {
     }
 }
 
-/// The signals of [`FmVoice::process_modulated`]: an offset of the voice's frequency and one of
-/// the index, one value per frame of the output's rate. Both are required; a signal of zeros moves
-/// nothing.
+/// Per-frame changes for [`FmVoice::process_modulated`], at the output's rate.
+///
+/// Both are required. A signal of zeros changes nothing.
 #[derive(Clone, Copy, Debug)]
 pub struct FmSignals<'a, F> {
-    /// The offset of [`FmControls::frequency`], in Hz ([`Offset::Linear`]) or octaves
-    /// ([`Offset::Octaves`]). An operator at a [`Fixed`](OperatorFrequency::Fixed) frequency does
-    /// not follow it.
+    /// Added to [`FmControls::frequency`], in hertz ([`Offset::Linear`]) or octaves
+    /// ([`Offset::Octaves`]). Operators at a [`Fixed`](OperatorFrequency::Fixed) frequency ignore
+    /// it.
     pub frequency: Modulation<'a, F>,
-    /// The offset of [`FmControls::index`], in radians; the sum is taken between 0 and `1e6`.
+    /// Added to [`FmControls::index`], in radians. The sum is kept between 0 and `1e6`.
     pub index: Modulation<'a, F>,
 }
 
-/// Why [`FmVoice::process_modulated`] rendered nothing.
+/// Why [`FmVoice::process_modulated`] produced nothing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, thiserror::Error)]
 #[non_exhaustive]
 pub enum FmProcessError {
@@ -542,52 +612,29 @@ impl<F: Real> Stack<F> {
     }
 }
 
-/// A phase-modulation (FM) voice: operators that modulate one another's phase, an [`FmPatch`] run
-/// at a multiple of the rate through an [`Oversampler`] and brought back to the base rate.
+/// A voice made by *frequency modulation*: sine waves that bend each other's phase.
 ///
-/// J. Chowning, "The Synthesis of Complex Audio Spectra by Means of Frequency Modulation" (1973),
-/// and Julius O. Smith, *Spectral Audio Signal Processing*, "Frequency Modulation (FM) Synthesis".
-/// An operator is a sine at a frequency whose phase a modulation `m`, in radians, moves:
-/// `y = sin(2 pi phi + m)`, the form of the DX7's operators. A modulator `j` of an operator `k`
-/// adds `I level_j y_j` to `m_k`, for the index of modulation `I` ([`FmControls::index`]) and the
-/// modulator's `level` ([`OperatorSpec::level`]); an operator that modulates itself adds its
-/// feedback `beta (y[n-1] + y[n-2]) / 2`, the average of its last two outputs
-/// ([`FmControls::feedback`]), which damps the period-2 oscillation a one-sample feedback falls
-/// into. The output is the sum of the carriers, each at `level y`, scaled by the voice's own level.
-///
-/// A two-operator voice with a carrier at `fc` and a sine modulator at `fm` of unit level has the
-/// line spectrum `sum_k J_k(I) sin(2 pi (fc + k fm) t)`, where `J_k` is the Bessel function of the
-/// first kind of order `k` (Chowning): the index is the modulation depth in radians and the
-/// width of the sidebands follows it. The sidebands reach well past the carrier, so the voice runs at a
-/// multiple of the rate through an [`Oversampler`] and comes back to the base rate through its
-/// half-band filters, which leave what folds back at the level of their stopband.
-///
-/// The [`Algorithm`] fixes which operator modulates which and which are carriers. Operators are
-/// evaluated in index order and an operator is modulated only by those below it (or by itself), so
-/// a loop between operators cannot be written.
-///
-/// Built on the control side for one rate and block size, where it allocates (so does a
-/// `clone`); nothing it holds grows. The block it renders is delayed by
-/// [`delay`](Self::delay) base frames, the half-band filters' linear-phase delay. The phases run on
-/// across a [`retarget`](Self::retarget), so a change of frequency does not click on the phase.
-/// The voice owns the ramps of its [`level`](FmControls::level), [`index`](FmControls::index) and
-/// [`feedback`](FmControls::feedback): each moves in a line, one step per oversampled frame, and
-/// reaches a new value on the last of the `steps` base-rate frames the voice was built with,
-/// whatever the blocks' cuts; do not smooth them again outside.
+/// This is the sound of electric pianos and bells from 1980s synthesizers. Two sines are enough for
+/// a rich tone, and the [`index`](FmControls::index) says how rich.
 ///
 /// # Examples
+///
+/// A modulator at the note's frequency into a carrier ten times higher:
 ///
 /// ```
 /// use tutti_buffers::MaxBlock;
 /// use tutti_dsp_fir::{Oversampling, OversamplingFactor};
-/// use tutti_dsp_synthesis::{Algorithm, FmControls, FmPatch, OperatorCount, OperatorFrequency,
-///     OperatorSpec};
+/// use tutti_dsp_synthesis::{
+///     Algorithm, FmControls, FmPatch, OperatorCount, OperatorFrequency, OperatorSpec,
+/// };
 /// use tutti_units::{FrequencyRatio, Hz, ModulationIndex, SampleRate, Samples};
 ///
-/// // A modulator at the voice's frequency into a carrier at ten times it.
+/// // 1. The patch: which operators there are and how they connect.
 /// let ratio = |r| OperatorFrequency::Ratio(FrequencyRatio::new(r).unwrap());
 /// let patch = FmPatch::new(Algorithm::chain(OperatorCount::new(2).unwrap()))
 ///     .with_operators(&[OperatorSpec::new(ratio(1.0)), OperatorSpec::new(ratio(10.0))]);
+///
+/// // 2. A voice of it, computing at twice the sample rate.
 /// let mut voice = patch
 ///     .voice::<f32>(
 ///         Oversampling::new(OversamplingFactor::X2),
@@ -596,14 +643,54 @@ impl<F: Real> Stack<F> {
 ///         Samples::new(480),
 ///     )
 ///     .unwrap();
+///
+/// // 3. The note, and play.
 /// voice.retarget(&FmControls {
-///     frequency: Hz::new(1_000.0),
+///     frequency: Hz::new(440.0),
 ///     index: ModulationIndex::new(2.0).unwrap(),
 ///     ..FmControls::DEFAULT
 /// });
+/// voice.jump_to_target();
 /// let mut block = [0.0f32; 64];
 /// voice.process(&mut block).unwrap();
+/// assert!(block.iter().any(|&y| y != 0.0));
 /// ```
+///
+/// # Aliasing and latency
+///
+/// Modulation makes many harmonics, some above half the sample rate, where they would come out as
+/// wrong pitches (aliasing). So the voice computes at a multiple of the rate and filters on the way
+/// down, through an [`Oversampler`]. What still folds back is at the level of the filter's
+/// stopband.
+///
+/// The filter delays the output by [`delay`](Self::delay) frames.
+///
+/// # Changing settings while playing
+///
+/// A new frequency does not click, because every operator carries on from its phase. Level, index
+/// and feedback move in a straight line and arrive on the last of the `steps` frames given at
+/// creation, however the stream is cut into blocks. Do not smooth them again yourself.
+///
+/// # Memory
+///
+/// Creating and cloning a voice allocate. Nothing else does.
+///
+/// # Algorithm
+///
+/// An operator is `y = sin(2 pi phi + m)`, the form of the DX7's operators, for its phase `phi` and
+/// a modulation `m` in radians. A modulator `j` of operator `k` adds `I level_j y_j` to `m_k`.
+///
+/// An operator that modulates itself adds `beta (y[n-1] + y[n-2]) / 2`, the average of its last two
+/// outputs, which damps the oscillation a one-sample feedback falls into. The output is the sum of
+/// `level y` over the carriers, times the voice's level.
+///
+/// With a carrier at `fc` and a modulator at `fm` of full level, the spectrum is
+/// `sum_k J_k(I) sin(2 pi (fc + k fm) t)`, where `J_k` is the Bessel function of the first kind.
+///
+/// # Background
+///
+/// J. Chowning, "The Synthesis of Complex Audio Spectra by Means of Frequency Modulation" (1973),
+/// and Julius O. Smith, *Spectral Audio Signal Processing*, "Frequency Modulation (FM) Synthesis".
 #[derive(Clone, Debug)]
 pub struct FmVoice<F: Float> {
     stack: Stack<F>,
@@ -631,57 +718,89 @@ impl<F: Float> FmVoice<F> {
         Ok(voice)
     }
 
-    /// The delay of the output behind the operators' own phase, in base frames: the half-band
-    /// filters' linear-phase delay ([`OversamplingPlan::down_delay`]).
+    /// Returns how many frames the output lags behind: the delay of the half-band filters
+    /// ([`OversamplingPlan::down_delay`]).
     #[must_use]
     pub fn delay(&self) -> SampleSpan {
         self.oversampler.plan().down_delay()
     }
 
-    /// Sets the controls the next block renders from: the level, the index and the feedback move
-    /// from where they are to the new ones over the voice's steps. Allocates nothing.
+    /// Sets the frequency, level, index and feedback for the next block. This never allocates.
+    ///
+    /// See [`FmVoice`] for an example.
     pub fn retarget(&mut self, controls: &FmControls) {
         self.stack.retarget(controls, self.high_rate);
     }
 
-    /// Moves the level, the index and the feedback to their targets immediately, skipping the
-    /// transition. Call it after the first `retarget` so the voice starts at its settings and does
-    /// not fade in.
+    /// Moves level, index and feedback to their new values at once.
+    ///
+    /// Call it after the first [`retarget`](Self::retarget), so that the voice does not fade in.
     pub fn jump_to_target(&mut self) {
         self.stack.jump_to_target();
     }
 
-    /// Back to the start: every phase at 0 and every history silent. Allocates nothing.
+    /// Returns every phase to 0 and empties the filters.
     pub fn restart(&mut self) {
         self.stack.restart();
         self.oversampler.reset();
     }
 
-    /// Renders `output.len()` frames, overwriting `output`, and silences the recursion (the
-    /// operators' feedback and the half-band filters, not the phases) if a NaN or an infinity
-    /// reached it: the block that wrote one is passed on and the next starts from silence. No
-    /// allocation.
+    /// Fills `output` with the next samples, replacing what was in it.
+    ///
+    /// If a NaN or an infinity gets into the feedback or the filters, the block that has it is
+    /// passed on and the next one starts from silence. The phases run on. This never allocates.
     ///
     /// # Errors
     ///
-    /// [`BlockTooLong`] when `output` is longer than the block the voice was built for; nothing
-    /// is rendered.
+    /// Returns [`BlockTooLong`] if `output` is longer than the voice's `max_block`. Nothing is
+    /// produced then.
+    ///
+    /// See [`FmVoice`] for an example.
     pub fn process(&mut self, output: &mut [F]) -> Result<(), BlockTooLong> {
         self.render(output, |_| (None, None))
     }
 
-    /// [`process`](Self::process) with the frequency and the index moved by `signals`, frame `i` of
-    /// a signal at frame `i` of `output` (before the [`delay`](Self::delay), as a note's onset is).
-    /// The offsets are added to the controls every frame and are not ramped: the frequency's to the
-    /// frequency last set, the index's to the index as it ramps. The phases run on, so a moving
-    /// frequency does not click. An offset is kept for the oversampled frames of its frame, and
-    /// the output does not depend on where the stream is cut into blocks. With signals of zeros it
-    /// is `process`, bit for bit. Allocates nothing.
+    /// Like [`process`](Self::process), with the frequency and index moved frame by frame.
+    ///
+    /// Frame `i` of a signal belongs to frame `i` of `output` before the [`delay`](Self::delay), as
+    /// a note's onset does. The offsets are added to the settings and are not smoothed.
+    ///
+    /// The output does not depend on how the stream is cut into blocks. With signals of zeros it is
+    /// `process`, bit for bit. This never allocates.
     ///
     /// # Errors
     ///
-    /// [`FmProcessError::TooLong`] as `process`, and [`FmProcessError::Signal`] when a signal is
-    /// shorter than `output`; nothing is rendered then.
+    /// Returns [`FmProcessError::TooLong`] as `process` does, and [`FmProcessError::Signal`] if a
+    /// signal is shorter than `output`. Nothing is produced then.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_buffers::MaxBlock;
+    /// use tutti_dsp_fir::{Oversampling, OversamplingFactor};
+    /// use tutti_dsp_interpolation::{Modulation, Offset};
+    /// use tutti_dsp_synthesis::{Algorithm, FmPatch, FmSignals, OperatorCount};
+    /// use tutti_units::{SampleRate, Samples};
+    ///
+    /// let patch = FmPatch::new(Algorithm::chain(OperatorCount::new(2).unwrap()));
+    /// let mut voice = patch
+    ///     .voice::<f32>(
+    ///         Oversampling::new(OversamplingFactor::X2),
+    ///         SampleRate::HZ_48000,
+    ///         MaxBlock::new(Samples::new(64)).unwrap(),
+    ///         Samples::new(0),
+    ///     )
+    ///     .unwrap();
+    /// // One octave up for the whole block.
+    /// let octave = [1.0f32; 64];
+    /// let zeros = [0.0f32; 64];
+    /// let signals = FmSignals {
+    ///     frequency: Modulation { law: Offset::Octaves, frames: &octave },
+    ///     index: Modulation { law: Offset::Linear, frames: &zeros },
+    /// };
+    /// let mut block = [0.0f32; 64];
+    /// voice.process_modulated(signals, &mut block).unwrap();
+    /// ```
     pub fn process_modulated(
         &mut self,
         signals: FmSignals<'_, F>,

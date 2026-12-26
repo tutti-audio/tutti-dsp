@@ -10,33 +10,47 @@ use tutti_units::{
 use crate::driven::{Body, Driven};
 use crate::rotor::{Rotor, Rotors};
 
-/// The most modes a bank has.
+/// The most modes a bank can have.
 pub const MAX_MODES: usize = 64;
 
-/// How many modes a bank has: `1..=64`.
+/// A number of modes, from 1 to 64.
 ///
-/// `new` refuses a count outside the range and never clamps.
+/// `new` returns `None` outside the range and never clamps.
+///
+/// # Examples
+///
+/// ```
+/// use tutti_dsp_synthesis::ModeCount;
+///
+/// assert!(ModeCount::new(64).is_some());
+/// assert!(ModeCount::new(65).is_none());
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Unit)]
 #[unit(range(min = 1, max = 64))]
 #[cfg_attr(feature = "serde", unit(Serde))]
 pub struct ModeCount(u8);
 
-/// One mode of a body.
+/// One way a struck object vibrates: a single ringing tone that dies away.
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Mode {
-    /// The frequency it rings at. One that is not above 0 Hz, is not finite or is at or above the
-    /// Nyquist frequency is a mode that is not played.
+    /// The pitch it rings at.
+    ///
+    /// A mode is not played if this is not above 0 Hz, not finite, or at or above the Nyquist
+    /// frequency (half the sample rate).
     pub frequency: Hz,
-    /// The time its amplitude takes to fall 60 dB (its T60). One that is not above zero or is not
-    /// finite is a mode that does not ring.
+    /// The time it takes to fall 60 dB, to a thousandth of its height (its *T60*).
+    ///
+    /// A mode whose decay is not above zero or not finite does not ring.
     pub decay: Seconds,
-    /// The amplitude of its impulse response's sinusoid; negative inverts it.
+    /// The height of its ringing. A negative value turns it upside down.
     pub gain: Gain,
 }
 
 impl Mode {
-    /// A mode at `frequency` that falls 60 dB in `decay`, at `gain`.
+    /// Returns a mode at `frequency` that falls 60 dB in `decay`, at `gain`.
+    ///
+    /// See [`ModalBank`] for an example.
     #[must_use]
     pub const fn new(frequency: Hz, decay: Seconds, gain: Gain) -> Self {
         Self {
@@ -47,17 +61,20 @@ impl Mode {
     }
 }
 
-/// The modes of a [`ModalBank`]: between 1 and [`MAX_MODES`] of them, the first the one the live
-/// controls name.
+/// What a struck object sounds like: its list of [`Mode`]s, from 1 to [`MAX_MODES`].
 ///
-/// [`circular_membrane`](Self::circular_membrane) and
-/// [`rectangular_membrane`](Self::rectangular_membrane) design the modes of a drum head from the
-/// physics of a membrane.
+/// The first mode is the one that [`ModalControls`] name. Build a list with `try_from`, or let
+/// [`circular_membrane`](Self::circular_membrane) or
+/// [`rectangular_membrane`](Self::rectangular_membrane) work out a drum head.
+///
+/// # Errors
+///
+/// `try_from` returns an error if the slice is empty or longer than [`MAX_MODES`].
 ///
 /// # Serde
 ///
-/// With the `serde` feature the modes save as a sequence and are read back through [`TryFrom`], so
-/// an empty sequence or one longer than [`MAX_MODES`] is refused.
+/// With the `serde` feature the modes are saved as a sequence. Loading goes through [`TryFrom`], so
+/// it refuses the same lengths.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Modes(Box<[Mode]>);
 
@@ -92,20 +109,20 @@ impl<'de> serde::Deserialize<'de> for Modes {
 }
 
 impl Modes {
-    /// How many modes there are.
+    /// Returns how many modes there are.
     #[must_use]
     pub fn count(&self) -> ModeCount {
         // The length was checked against the range when the modes were built.
         ModeCount::new(self.0.len() as u8).unwrap_or(ModeCount::MAX)
     }
 
-    /// The modes, in order.
+    /// Returns the modes, in order.
     #[must_use]
     pub fn as_slice(&self) -> &[Mode] {
         &self.0
     }
 
-    /// The first mode, which the controls name.
+    /// Returns the first mode, which the controls name.
     #[must_use]
     pub fn first(&self) -> Mode {
         // There is at least one: the length was checked when the modes were built.
@@ -128,10 +145,11 @@ impl<'a> IntoIterator for &'a Modes {
     }
 }
 
-/// The live controls of a [`ModalBank`]: the first mode now.
+/// The settings of a [`ModalBank`] that you change while it plays: the pitch and damping of the
+/// whole object.
 ///
-/// Every other mode keeps its configured ratio to the first one's frequency and to its decay, so
-/// the controls move the whole body: a pitch, and a damping.
+/// Both are given for the first mode. Every other mode keeps its ratio to the first one's frequency
+/// and decay.
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ModalControls {
@@ -144,7 +162,19 @@ pub struct ModalControls {
 }
 
 impl ModalControls {
-    /// The controls that play `modes` as configured: the first mode's own frequency and decay.
+    /// Returns the settings that play `modes` as they are: the first mode's own frequency and
+    /// decay.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_synthesis::{Mode, ModalControls, Modes};
+    /// use tutti_units::{Gain, Hz, Seconds};
+    ///
+    /// let bar = [Mode::new(Hz::new(440.0), Seconds::new(1.0), Gain::UNITY)];
+    /// let controls = ModalControls::from_first_mode(&Modes::try_from(&bar[..]).unwrap());
+    /// assert_eq!(controls.frequency, Hz::new(440.0));
+    /// ```
     #[must_use]
     pub fn from_first_mode(modes: &Modes) -> Self {
         let first = modes.first();
@@ -169,17 +199,18 @@ impl Lerp for ModalControls {
     }
 }
 
-/// The signals of [`ModalBank::process_modulated`]: an offset of each control, one value per
-/// frame. Both are required; a signal of zeros moves nothing.
+/// Per-frame changes for [`ModalBank::process_modulated`].
+///
+/// Both are required. A signal of zeros changes nothing.
 #[derive(Clone, Copy, Debug)]
 pub struct ModalSignals<'a, F> {
-    /// The offset of the first mode's frequency, in Hz ([`Offset::Linear`]) or octaves
+    /// Added to the first mode's frequency, in hertz ([`Offset::Linear`]) or octaves
     /// ([`Offset::Octaves`]).
     ///
     /// [`Offset::Linear`]: tutti_dsp_interpolation::Offset::Linear
     /// [`Offset::Octaves`]: tutti_dsp_interpolation::Offset::Octaves
     pub frequency: Modulation<'a, F>,
-    /// The offset of the first mode's T60, in seconds or octaves of it.
+    /// Added to the first mode's T60, in seconds or in octaves of it.
     pub decay: Modulation<'a, F>,
 }
 
@@ -189,57 +220,31 @@ const RETARGET_SECONDS: Seconds = Seconds::new(0.005);
 /// The modes of a bank as the sections of a parallel sum.
 type Sections<F> = Rotors<F, MAX_MODES>;
 
-/// Modal synthesis: a bank of damped two-pole resonators, one per mode, on every channel: the modal
-/// expansion of a struck body.
+/// A struck object: bars, bells and drum heads.
 ///
-/// Julius O. Smith, *Physical Audio Signal Processing*, "Modal Expansion": the response of a
-/// body is a sum of modes, each a damped sinusoid, so its transfer function is a sum of
-/// two-pole sections (*Introduction to Digital Filters*, "Parallel Second-Order Sections"). Mode
-/// `k` of frequency `f`, decay (the time to fall 60 dB) `T60` and gain `g` is the impulse-invariant
-/// section whose impulse response is the sampled damped sinusoid
+/// Send it a click and it rings. Each [`Mode`] is one tone that dies away, and the output is their
+/// sum. This is *modal synthesis*.
 ///
-/// ```text
-/// h[n] = g r^n sin(w n),   w = 2 pi f / fs,   r = 10^(-3 / (T60 fs)),
-/// H(z) = g r sin(w) z^-1 / (1 - 2 r cos(w) z^-1 + r^2 z^-2)
-/// ```
-///
-/// so a unit impulse in rings the bank with the sum over the modes of
-/// `g e^(-t ln(1000) / T60) sin(2 pi f t)` at `t = n / fs`, and the output has no direct term. The
-/// sections are summed by [`Parallel`]. The input is the excitation. A mode that is not played (see
-/// [`Mode`]) is silent.
-///
-/// # Controls that move
-///
-/// A [`retarget`](Self::retarget) moves the coefficients in a straight line over 5 ms and the
-/// state is kept. [`process_modulated`](Self::process_modulated) moves the controls by a signal
-/// per frame, read every [`STRIDE`](Self::STRIDE) frames. Either may happen at any rate: each mode
-/// is kept as a state that turns and shrinks (`s[n] = r R(w) s[n-1] + (g x[n], 0)`, the output its
-/// second component), which never grows without input under any sequence of radii below 1, the
-/// blends of two designs included. A direct-form section diverges when its coefficients jump every
-/// few frames.
-///
-/// Built on the control side, where it allocates (so does a `clone`); nothing after that does. The
-/// bank holds `MAX_MODES` places of state per channel whatever its count, so the cost of a frame is
-/// the count and the cost of clearing the places that are not run.
+/// The input is what strikes the object: one click, a burst of noise, or any sound.
 ///
 /// # Examples
 ///
+/// A bar with two modes, struck once:
+///
 /// ```
 /// use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
-/// use tutti_dsp_synthesis::{Mode, ModalBank, ModalControls, Modes};
+/// use tutti_dsp_synthesis::{Mode, ModalBank, Modes};
 /// use tutti_units::{Gain, Hz, SampleRate, Seconds};
 ///
-/// let rate = SampleRate::HZ_48000;
 /// let modes = [
 ///     Mode::new(Hz::new(440.0), Seconds::new(1.0), Gain::UNITY),
 ///     Mode::new(Hz::new(1_100.0), Seconds::new(0.5), Gain::UNITY),
 /// ];
 /// let modes = Modes::try_from(&modes[..]).unwrap();
-/// let mut bank = ModalBank::<f32>::new(&modes, ChannelCount::MONO, rate);
+/// let mut bank = ModalBank::<f32>::new(&modes, ChannelCount::MONO, SampleRate::HZ_48000);
 ///
-/// // Strike it: an impulse in rings every mode.
 /// let mut input = [0.0f32; 64];
-/// input[0] = 1.0;
+/// input[0] = 1.0; // the strike
 /// let mut output = [0.0f32; 64];
 /// let mut block = Block::new(
 ///     Planes::new(&input, ChannelCount::MONO).unwrap(),
@@ -247,9 +252,41 @@ type Sections<F> = Rotors<F, MAX_MODES>;
 /// )
 /// .unwrap();
 /// bank.process(&mut block).unwrap();
-/// assert_eq!(output[0], 0.0);
+/// assert_eq!(output[0], 0.0); // ringing starts from zero
 /// assert!(output[1..].iter().any(|&y| y != 0.0));
 /// ```
+///
+/// # Changing settings while playing
+///
+/// [`retarget`](Self::retarget) moves to new settings over 5 ms and the ringing carries on.
+/// [`process_modulated`](Self::process_modulated) moves them by a signal, read every
+/// [`STRIDE`](Self::STRIDE) frames. Neither, however often, can make a ringing mode grow.
+///
+/// # Memory
+///
+/// Creating and cloning allocate. Nothing else does. The bank keeps state for [`MAX_MODES`] modes
+/// on each channel, whatever its number of modes.
+///
+/// # Algorithm
+///
+/// A mode of frequency `f`, decay `T60` and gain `g` has the impulse response
+///
+/// ```text
+/// h[n] = g r^n sin(w n),   w = 2 pi f / fs,   r = 10^(-3 / (T60 fs))
+/// ```
+///
+/// so a click of height 1 rings the bank with the sum of `g e^(-t ln(1000) / T60) sin(2 pi f t)`,
+/// and nothing of the input passes straight through. The sections are summed by [`Parallel`].
+///
+/// Each mode is kept as a state that turns and shrinks, `s[n] = r R(w) s[n-1] + (g x[n], 0)`, the
+/// output being its second part. Such a state never grows without input, whatever radii below 1 it
+/// is given, blends of two designs included. A direct-form filter can blow up when its coefficients
+/// jump every few frames.
+///
+/// # Background
+///
+/// Julius O. Smith, *Physical Audio Signal Processing*, "Modal Expansion", and *Introduction to
+/// Digital Filters*, "Parallel Second-Order Sections".
 #[derive(Clone, Debug)]
 pub struct ModalBank<F: Float> {
     bank: Driven<Struck<F>>,
@@ -329,11 +366,15 @@ fn section<F: Real>(mode: &Mode, f_ratio: f64, t_ratio: f64, rate: SampleRate) -
 }
 
 impl<F: Float> ModalBank<F> {
-    /// The frames between two designs of a bank a signal drives.
+    /// How many frames pass between two updates of a bank that a signal drives.
     pub const STRIDE: Samples = Samples::new(crate::driven::STRIDE as usize);
 
-    /// A silent bank of `modes` on `width` channels at `rate`, at the controls
-    /// [`ModalControls::from_first_mode`] of `modes`. Allocates; call it on the control side.
+    /// Creates a silent bank of `modes` on `width` channels at `rate`.
+    ///
+    /// It starts at [`ModalControls::from_first_mode`] of `modes`. This allocates, so call it while
+    /// setting up.
+    ///
+    /// See [`ModalBank`] for an example.
     #[must_use]
     pub fn new(modes: &Modes, width: ChannelCount, rate: SampleRate) -> Self {
         let steps = RETARGET_SECONDS.to_samples(rate).max(Samples::new(1));
@@ -347,21 +388,38 @@ impl<F: Float> ModalBank<F> {
         }
     }
 
-    /// The modes as configured.
+    /// Returns the modes as configured.
     #[must_use]
     pub fn modes(&self) -> &Modes {
         &self.bank.body.modes
     }
 
-    /// The number of channels.
+    /// Returns the number of channels.
     #[must_use]
     pub fn width(&self) -> ChannelCount {
         self.bank.width()
     }
 
-    /// Aims every mode at `controls`: the coefficients move there over 5 ms and the state is kept.
-    /// A frequency or a decay that is not finite and above 0 leaves that of the modes as
-    /// configured. Allocates nothing.
+    /// Moves every mode towards `controls` over 5 ms, keeping the ringing.
+    ///
+    /// A frequency or decay that is not finite and above 0 leaves that of the modes as configured.
+    /// This never allocates.
+    ///
+    /// # Examples
+    ///
+    /// A bank tuned an octave up:
+    ///
+    /// ```
+    /// use tutti_buffers::ChannelCount;
+    /// use tutti_dsp_synthesis::{Mode, ModalBank, ModalControls, Modes};
+    /// use tutti_units::{Gain, Hz, SampleRate, Seconds};
+    ///
+    /// let bar = [Mode::new(Hz::new(440.0), Seconds::new(1.0), Gain::UNITY)];
+    /// let modes = Modes::try_from(&bar[..]).unwrap();
+    /// let mut bank = ModalBank::<f32>::new(&modes, ChannelCount::MONO, SampleRate::HZ_48000);
+    /// bank.retarget(&ModalControls { frequency: Hz::new(880.0), decay: Seconds::new(1.0) });
+    /// bank.jump_to_target(); // no glide
+    /// ```
     pub fn retarget(&mut self, controls: &ModalControls) {
         let first = self.modes().first();
         self.bank.retarget(ModalControls {
@@ -370,77 +428,139 @@ impl<F: Float> ModalBank<F> {
         });
     }
 
-    /// Moves the coefficients to the controls at once, skipping the ramp. Allocates nothing.
+    /// Moves to the new settings at once, skipping the glide.
     pub fn jump_to_target(&mut self) {
         self.bank.jump_to_target();
     }
 
-    /// Back to silence: every mode's state is zero, the coefficients keep their target. No
-    /// allocation.
+    /// Silences the ringing. The settings keep their target.
     pub fn reset(&mut self) {
         self.bank.reset();
     }
 
-    /// Moves the ramp and the count of frames of the stride on as `frames` frames of silence with
-    /// signals of zeros would, without touching the state. Call it for the frames a node skips,
-    /// while the bank [is at rest](Self::is_at_rest) or has just been reset. Allocates nothing.
+    /// Moves the bank's clock on by `frames` silent frames without computing them.
+    ///
+    /// Call it for frames you skip, while the bank is [at rest](Self::is_at_rest) or just reset.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_buffers::ChannelCount;
+    /// use tutti_dsp_synthesis::{Mode, ModalBank, Modes};
+    /// use tutti_units::{Gain, Hz, SampleRate, Samples, Seconds};
+    ///
+    /// let bar = [Mode::new(Hz::new(440.0), Seconds::new(1.0), Gain::UNITY)];
+    /// let modes = Modes::try_from(&bar[..]).unwrap();
+    /// let mut bank = ModalBank::<f32>::new(&modes, ChannelCount::MONO, SampleRate::HZ_48000);
+    /// assert!(bank.is_at_rest());
+    /// bank.advance(Samples::new(48_000));
+    /// ```
     pub fn advance(&mut self, frames: Samples) {
         self.bank.advance(frames);
     }
 
-    /// The processing latency: none, the bank answers from its first frame.
+    /// Returns the processing delay: none.
     #[must_use]
     pub fn latency(&self) -> Latency {
         Latency::ZERO
     }
 
-    /// How long the bank rings after its input stops: the frame past which the output stays under
-    /// `floor` of the input's peak for every input of that peak, one of a single sign included, for
-    /// the controls it is aimed at. [`Tail::Unknown`] while the controls move, and after a signal
-    /// has moved them, up to the end of its stride.
+    /// Returns how long the bank keeps ringing after its input stops.
     ///
-    /// The frames past `T` of the output are at most the peak times `sum_(k > T) |h[k]|`, `h` the
-    /// bank's impulse response, which is at most the sum of the modes' own remainders. Each mode's
+    /// The *tail* is the frame after which the output stays under `floor` relative to the input's
+    /// peak, for any input of that peak. It is [`Tail::Unknown`] while the settings move, and after
+    /// a signal has moved them, until the end of that stride.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_buffers::ChannelCount;
+    /// use tutti_dsp_synthesis::{Mode, ModalBank, Modes};
+    /// use tutti_units::{Db, Gain, Hz, SampleRate, Seconds, Tail};
+    ///
+    /// let bar = [Mode::new(Hz::new(440.0), Seconds::new(1.0), Gain::UNITY)];
+    /// let modes = Modes::try_from(&bar[..]).unwrap();
+    /// let bank = ModalBank::<f32>::new(&modes, ChannelCount::MONO, SampleRate::HZ_48000);
+    /// assert!(matches!(bank.tail(Db::new(-60.0)), Tail::Finite(_)));
+    /// ```
+    ///
+    /// # Algorithm
+    ///
+    /// The output after frame `T` is at most the peak times `sum_(k > T) |h[k]|`, for the bank's
+    /// impulse response `h`. That is at most the sum of what each mode has left. Each mode's
     /// remainder, gain included, is bounded in closed form from its poles (the residue and secant
-    /// forms of [`Decay`](tutti_dsp_section::Decay)), and each is taken to `floor` over the count of
-    /// modes ([`Parallel`]), so a bank of many modes or of large gains rings longer than its slowest
-    /// mode alone, by the share of the floor. The last answer is kept, so asking once a block with
-    /// the same floor is a comparison.
+    /// forms of [`Decay`](tutti_dsp_section::Decay)), and taken to `floor` divided by the number of
+    /// modes ([`Parallel`]). So a bank of many modes, or of large gains, rings longer than its
+    /// slowest mode alone.
+    ///
+    /// The last answer is kept, so asking once per block with the same floor is cheap.
     #[must_use]
     pub fn tail(&self, floor: Db) -> Tail {
         self.bank.tail(floor)
     }
 
-    /// Whether the coefficients are still and every mode's state is exactly 0, so silent input
-    /// gives exactly 0 out and changes nothing.
+    /// Returns `true` if silent input would give exactly silent output, and change nothing.
     #[must_use]
     pub fn is_at_rest(&self) -> bool {
         self.bank.is_at_rest()
     }
 
-    /// Runs the block's input through the modes into its output, channel by channel; the output
-    /// replaces what was in it. A channel whose state is not finite after the block is reset after
-    /// it (the block that wrote the NaN is passed on). Allocates nothing.
+    /// Filters the block's input through the modes into its output, replacing what was there.
+    ///
+    /// A channel whose state is not finite after the block is reset. The block that has the NaN is
+    /// passed on. This never allocates.
     ///
     /// # Errors
     ///
-    /// [`BlockMismatch`] when the block's input or output is not the bank's width in channels.
+    /// Returns [`BlockMismatch`] if the block's input or output does not have the bank's number of
+    /// channels.
+    ///
+    /// See [`ModalBank`] for an example.
     pub fn process(&mut self, block: &mut Block<'_, F>) -> Result<(), BlockMismatch> {
         self.bank.process(true, |_| None, block)
     }
 
-    /// [`process`](Self::process) with the controls moved by `signals`, frame `i` of a signal at
-    /// frame `i` of the block. The offsets are added to the controls as they ramp and are not
-    /// ramped themselves. They are read at the frames that are a multiple of
-    /// [`STRIDE`](Self::STRIDE), counted from [`new`](Self::new) over every frame processed and
-    /// [skipped](Self::advance), and hold up to the next, so the output does not depend on where
-    /// the stream is cut into blocks. With signals of zeros it is `process`, bit for bit.
-    /// Allocates nothing.
+    /// Like [`process`](Self::process), with the settings moved by `signals`.
+    ///
+    /// Frame `i` of a signal belongs to frame `i` of the block. The offsets are added to the
+    /// settings and are not smoothed. They are read every [`STRIDE`](Self::STRIDE) frames, counted
+    /// from [`new`](Self::new) over every frame processed or [skipped](Self::advance), and hold
+    /// until the next read.
+    ///
+    /// So the output does not depend on how the stream is cut into blocks. With signals of zeros it
+    /// is `process`, bit for bit. This never allocates.
     ///
     /// # Errors
     ///
-    /// [`BlockMismatch`] as `process`, and when a signal is shorter than the block. Nothing is
-    /// processed then.
+    /// Returns [`BlockMismatch`] as [`process`](Self::process) does, and if a signal is shorter
+    /// than the block. Nothing is processed then.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
+    /// use tutti_dsp_interpolation::{Modulation, Offset};
+    /// use tutti_dsp_synthesis::{Mode, ModalBank, ModalSignals, Modes};
+    /// use tutti_units::{Gain, Hz, SampleRate, Seconds};
+    ///
+    /// let bar = [Mode::new(Hz::new(440.0), Seconds::new(1.0), Gain::UNITY)];
+    /// let modes = Modes::try_from(&bar[..]).unwrap();
+    /// let mut bank = ModalBank::<f32>::new(&modes, ChannelCount::MONO, SampleRate::HZ_48000);
+    /// let input = [0.0f32; 16];
+    /// let mut output = [0.0f32; 16];
+    /// let mut block = Block::new(
+    ///     Planes::new(&input, ChannelCount::MONO).unwrap(),
+    ///     PlanesMut::new(&mut output, ChannelCount::MONO).unwrap(),
+    /// )
+    /// .unwrap();
+    /// let octave = [1.0f32; 16]; // one octave up
+    /// let zeros = [0.0f32; 16];
+    /// let signals = ModalSignals {
+    ///     frequency: Modulation { law: Offset::Octaves, frames: &octave },
+    ///     decay: Modulation { law: Offset::Linear, frames: &zeros },
+    /// };
+    /// bank.process_modulated(signals, &mut block).unwrap();
+    /// ```
     pub fn process_modulated(
         &mut self,
         signals: ModalSignals<'_, F>,

@@ -23,8 +23,8 @@ use tutti_units::{Db, Real, Tail};
 /// # `f64` for every audio type
 ///
 /// The coefficients and the state are `f64`. A mode with a `T60` of minutes has a radius within
-/// `1e-7` of 1, which `f32` does not tell from 1: the narrowed pair lands outside the circle and the
-/// ring grows, or inside by the wrong amount and it decays at the wrong rate.
+/// `1e-7` of 1, which `f32` does not tell from 1: the narrowed pair lands outside the circle and
+/// the ring grows, or inside by the wrong amount and it decays at the wrong rate.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Rotor<F> {
     /// `r cos w`.

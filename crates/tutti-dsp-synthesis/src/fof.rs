@@ -5,25 +5,29 @@ use tutti_units::{Hz, Losses, Real, SampleRate, Seconds};
 
 use crate::granular::MaxGrains;
 
-/// The formant of a [`Fof`]: the grain each period starts.
+/// The formant of a [`Fof`]: the little ringing burst, or *grain*, that each period starts.
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FofControls {
-    /// The formant's centre frequency, the grain's sinusoid. One that is not finite, not above 0 Hz
-    /// or not below the Nyquist frequency is refused by [`Fof::retarget`], which keeps the design it
-    /// had.
+    /// The pitch the grain rings at.
+    ///
+    /// One that is not finite, not above 0 Hz or not below the Nyquist frequency is refused by
+    /// [`Fof::retarget`], which keeps the design it had.
     pub formant: Hz,
-    /// The formant's width: the distance between its half-power (-3 dB) points, which sets the
-    /// grain's exponential decay `alpha = pi bandwidth`; a decay past 1000 per frame, silent from a
-    /// grain's first frame, is taken as 1000. One that is not finite and above 0 Hz is
-    /// refused like the formant.
+    /// The width of the formant between its half-power (-3 dB) points. It sets how fast the grain
+    /// dies: `alpha = pi bandwidth`.
+    ///
+    /// A decay past 1000 per frame, silent from a grain's first frame, is taken as 1000. A
+    /// bandwidth that is not finite and above 0 Hz is refused like the formant.
     pub bandwidth: Hz,
-    /// The time `beta` the raised-cosine onset takes. One that is not finite and above zero is
-    /// refused like the formant.
+    /// How long the grain takes to fade in, `beta`, along a raised cosine.
+    ///
+    /// One that is not finite and above zero is refused like the formant.
     pub rise: Seconds,
-    /// How long a grain lasts: it is cut off when its age reaches it. One that is not finite and
-    /// above zero is refused like the formant. A grain that has fallen 60 dB, `ln(1000) / alpha`
-    /// seconds, is cut off with nothing audible lost.
+    /// How long a grain lasts before it is cut off.
+    ///
+    /// One that is not finite and above zero is refused like the formant. A grain that has fallen
+    /// 60 dB, after `ln(1000) / alpha` seconds, loses nothing you can hear.
     pub duration: Seconds,
 }
 
@@ -64,14 +68,49 @@ impl Grain {
     }
 }
 
-/// A formant-wave-function (FOF) oscillator: a formant as a train of overlapping sinusoidal grains
-/// (Rodet), a sample at a time.
+/// A vowel-like tone made of overlapping ringing grains.
 ///
-/// A grain starts every period `rate / fundamental` frames and is the formant's impulse response,
-/// a damped sinusoid with a raised-cosine onset (Xavier Rodet, "Time-domain formant-wave-function
-/// synthesis", *Computer Music Journal* 8(3), 1984; the grain follows the description in the
-/// Csound manual's `fof` opcode and Julius O. Smith, *Physical Audio Signal Processing*, "Formant
-/// Synthesis Models"), at age `t` seconds:
+/// Every period of the fundamental a grain starts, rings at the formant frequency and dies away.
+/// The fundamental is the pitch you hear and the formant its colour. This is FOF, Rodet's
+/// formant-wave-function synthesis.
+///
+/// # Examples
+///
+/// A 110 Hz voice with a formant at 800 Hz:
+///
+/// ```
+/// use tutti_dsp_synthesis::{Fof, FofControls, MaxGrains};
+/// use tutti_units::{Hz, Losses, SampleRate, Seconds};
+///
+/// let controls = FofControls {
+///     formant: Hz::new(800.0),
+///     bandwidth: Hz::new(80.0),
+///     rise: Seconds::new(0.002),
+///     duration: Seconds::new(0.02),
+/// };
+/// let mut fof = Fof::new(SampleRate::HZ_48000, MaxGrains::new(8).unwrap(), &controls);
+/// let block: Vec<f32> = (0..480).map(|_| fof.tick(Hz::new(110.0))).collect();
+/// assert!(block.iter().any(|&y| y != 0.0));
+/// assert_eq!(fof.losses(), Losses::ZERO); // eight slots were enough
+/// ```
+///
+/// # Settings and limits
+///
+/// A grain keeps the design it started with, so [`retarget`](Self::retarget) takes effect from the
+/// next grain. The fundamental is given to each [`tick`](Self::tick) and can glide.
+///
+/// At most as many grains are alive as the [`MaxGrains`] given to [`new`](Self::new). A grain that
+/// finds no free slot is not started and is counted in [`losses`](Self::losses).
+///
+/// The output is not normalised. One grain peaks below 1, and at a low fundamental the sum of
+/// grains is larger.
+///
+/// A fundamental that is not finite, not above 0 Hz or above the sample rate gives silence, ends
+/// every grain and restarts the period. Nothing after `new` allocates.
+///
+/// # Algorithm
+///
+/// At age `t` seconds a grain is
 ///
 /// ```text
 /// g(t) = (1 - cos(pi t / beta)) / 2 * e^(-alpha t) * sin(omega t)   for t < beta
@@ -79,43 +118,15 @@ impl Grain {
 /// ```
 ///
 /// with `omega = 2 pi formant`, `alpha = pi bandwidth` and `beta` the rise. The transform of the
-/// decaying sinusoid `e^(-alpha t) sin(omega t)` peaks at `omega` and falls to half-power
-/// (-3 dB) at `omega +- alpha`, so the formant's -3 dB bandwidth is `alpha / pi` Hz (the -6 dB
-/// width is `sqrt(3)` times it); the onset widens the skirts of the formant, a shorter one more.
-/// The grains overlap and add: the output is their sum, the formant filter's response to a pulse
-/// train at the fundamental.
+/// decaying sinusoid peaks at `omega` and falls to half power at `omega +- alpha`, so the -3 dB
+/// bandwidth is `alpha / pi` Hz. The -6 dB width is `sqrt(3)` times it. The onset widens the skirts
+/// of the formant, a shorter one more.
 ///
-/// A grain keeps the design it started with, so a [`retarget`](Self::retarget) takes effect from
-/// the next grain; the fundamental is an argument of each [`tick`](Self::tick) and can glide. The
-/// grains alive at once are at most the [`MaxGrains`] given to [`new`](Self::new), which allocates
-/// their slots; a grain that finds none free is not started and is counted in
-/// [`losses`](Self::losses). The output is not normalised: the grain's peak is below 1 and the
-/// sum of the grains of a low fundamental is larger.
+/// # Background
 ///
-/// A fundamental that is not finite, not above 0 Hz or above the sample rate gives silence, ends
-/// every grain and restarts the period. Nothing after `new` allocates.
-///
-/// # Examples
-///
-/// ```
-/// use tutti_dsp_synthesis::{Fof, FofControls, MaxGrains};
-/// use tutti_units::{Hz, Losses, SampleRate, Seconds};
-///
-/// let rate = SampleRate::HZ_48000;
-/// let mut fof = Fof::new(
-///     rate,
-///     MaxGrains::new(8).unwrap(),
-///     &FofControls {
-///         formant: Hz::new(800.0),
-///         bandwidth: Hz::new(80.0),
-///         rise: Seconds::new(0.002),
-///         duration: Seconds::new(0.02),
-///     },
-/// );
-/// let block: Vec<f32> = (0..480).map(|_| fof.tick(Hz::new(110.0))).collect();
-/// assert!(block.iter().any(|&y| y != 0.0));
-/// assert_eq!(fof.losses(), Losses::ZERO);
-/// ```
+/// Xavier Rodet, "Time-domain formant-wave-function synthesis", *Computer Music Journal* 8(3),
+/// 1984. The grain follows the description in the Csound manual's `fof` opcode and Julius O. Smith,
+/// *Physical Audio Signal Processing*, "Formant Synthesis Models".
 #[derive(Clone, Debug)]
 pub struct Fof {
     rate: SampleRate,
@@ -127,8 +138,12 @@ pub struct Fof {
 }
 
 impl Fof {
-    /// An oscillator at `rate` with at most `max` grains alive, designed by `controls`. Controls
-    /// [`retarget`](Self::retarget) refuses leave it silent. Allocates the slots.
+    /// Creates an oscillator at `rate` with at most `max` grains alive, shaped by `controls`.
+    ///
+    /// Controls that [`retarget`](Self::retarget) refuses leave it silent. This allocates the grain
+    /// slots.
+    ///
+    /// See [`Fof`] for an example.
     #[must_use]
     pub fn new(rate: SampleRate, max: MaxGrains, controls: &FofControls) -> Self {
         let mut fof = Self {
@@ -142,9 +157,27 @@ impl Fof {
         fof
     }
 
-    /// The grains of the next periods follow `controls`; a grain sounding finishes as it began. See
-    /// the fields of [`FofControls`] for what is refused, which leaves the design as it was. No
-    /// allocation.
+    /// Changes the grains started from now on. A grain already sounding finishes as it began.
+    ///
+    /// The fields of [`FofControls`] say what is refused, which leaves the design as it was. This
+    /// never allocates.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_synthesis::{Fof, FofControls, MaxGrains};
+    /// use tutti_units::{Hz, SampleRate, Seconds};
+    ///
+    /// let mut controls = FofControls {
+    ///     formant: Hz::new(800.0),
+    ///     bandwidth: Hz::new(80.0),
+    ///     rise: Seconds::new(0.002),
+    ///     duration: Seconds::new(0.02),
+    /// };
+    /// let mut fof = Fof::new(SampleRate::HZ_48000, MaxGrains::new(8).unwrap(), &controls);
+    /// controls.formant = Hz::new(1_100.0);
+    /// fof.retarget(&controls);
+    /// ```
     pub fn retarget(&mut self, controls: &FofControls) {
         let positive = |x: f64| x.is_finite() && x > 0.0;
         let rate = self.rate.get();
@@ -166,28 +199,31 @@ impl Fof {
         }
     }
 
-    /// Returns the grains that found every slot busy and were not started, as refused events, since the
-    /// start or the last [`restart`](Self::restart), which clears the count.
+    /// Returns how many grains found every slot busy and were not started.
+    ///
+    /// The count is since the start or the last [`restart`](Self::restart), which clears it.
     #[must_use]
     pub const fn losses(&self) -> Losses {
         self.losses
     }
 
-    /// The grains sounding now.
+    /// Returns how many grains are sounding now.
     #[must_use]
     pub fn active(&self) -> usize {
         self.slots.iter().flatten().count()
     }
 
-    /// Back to the start: no grain sounding, the period restarted, the count cleared. No
-    /// allocation.
+    /// Returns to the start: no grain sounding, the period restarted, the count cleared.
     pub fn restart(&mut self) {
         self.slots.fill(None);
         self.clock = None;
         self.losses = Losses::ZERO;
     }
 
-    /// The next sample, with a grain every `rate / fundamental` frames. Allocates nothing.
+    /// Returns the next sample, with a grain every `rate / fundamental` frames. This never
+    /// allocates.
+    ///
+    /// See [`Fof`] for an example.
     #[inline]
     pub fn tick<F: Real>(&mut self, fundamental: Hz) -> F {
         F::from_design(self.next(fundamental.get()))

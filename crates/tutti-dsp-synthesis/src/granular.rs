@@ -11,9 +11,18 @@ use tutti_units::{
     SampleSpan, Samples, Seconds, Unit,
 };
 
-/// The most grains a [`Granular`] sounds at once: `1..=1024`.
+/// The most grains that sound at once, from 1 to 1024.
 ///
-/// `new` refuses a count outside the range and never clamps.
+/// `new` returns `None` outside the range and never clamps.
+///
+/// # Examples
+///
+/// ```
+/// use tutti_dsp_synthesis::MaxGrains;
+///
+/// assert!(MaxGrains::new(32).is_some());
+/// assert!(MaxGrains::new(0).is_none());
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Unit)]
 #[unit(range(min = 1, max = 1024))]
 #[cfg_attr(feature = "serde", unit(Serde))]
@@ -22,9 +31,10 @@ pub struct MaxGrains(u16);
 /// The points of the window a grain reads: a power of two, so the read wraps with a mask.
 const WINDOW_POINTS: usize = 4096;
 
-/// How a cloud of grains is made: density, length, source position, pitch and jitter.
+/// How a cloud of grains is made: how often, how long, from where, at what pitch and how randomly.
 ///
-/// Read when a grain starts, so a change takes effect from the next grain.
+/// A *grain* is a very short piece of a recording with a soft start and end. The settings are read
+/// when a grain starts, so a change applies from the next grain.
 ///
 /// # Examples
 ///
@@ -33,8 +43,8 @@ const WINDOW_POINTS: usize = 4096;
 /// use tutti_units::{Cents, Hz, Normalized, Seconds};
 ///
 /// let settings = GrainSettings {
-///     position: Normalized::new(0.3).unwrap(),
-///     pitch: Cents::new(700.0),
+///     position: Normalized::new(0.3).unwrap(), // 30 % into the recording
+///     pitch: Cents::new(700.0),                // a fifth up
 ///     position_jitter: Normalized::new(0.05).unwrap(),
 ///     timing_jitter: Normalized::new(0.25).unwrap(),
 ///     ..GrainSettings::new(Hz::new(20.0), Seconds::new(0.08))
@@ -44,27 +54,33 @@ const WINDOW_POINTS: usize = 4096;
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GrainSettings {
-    /// Grains started a second; one that is not above zero or not finite starts none, and one
-    /// above the sample rate is limited to it: at most one grain starts a frame.
+    /// Grains started per second.
+    ///
+    /// One that is not above zero or not finite starts none. At most one grain starts per frame, so
+    /// a density above the sample rate is limited to it.
     pub density: Hz,
     /// How long a grain lasts, at least one frame.
     pub length: Seconds,
-    /// Where in the source a grain starts, before jitter: `0` its first frame and `1` its end.
+    /// Where in the recording a grain starts, before jitter: 0 is its first frame and 1 its end.
     pub position: Normalized,
-    /// The pitch a grain is read at, against the source's own; within `+-2400` cents (a
-    /// [`PlaybackRate`] of `0.25..=4`), beyond which it is limited.
+    /// The pitch a grain is read at, against the recording's own, in cents (100 to a semitone).
+    ///
+    /// Limited to `+-2400` cents, a [`PlaybackRate`] of 0.25 to 4.
     pub pitch: Cents,
-    /// How far a grain's start may move from its position, to either side, as a fraction of the
-    /// source: uniform in `+-spread`, then kept within the source.
+    /// How far a grain's start may stray from `position`, uniformly to either side, as a fraction
+    /// of the recording. The result stays within the recording.
     pub position_jitter: Normalized,
-    /// How far each onset may move from its nominal time, as a fraction of the interval between
-    /// onsets: uniform in `+-fraction`, so the mean density is unchanged.
+    /// How far each grain may start from its regular time, as a fraction of the time between
+    /// grains. The average density does not change.
     pub timing_jitter: Normalized,
 }
 
 impl GrainSettings {
-    /// Grains of `length` started `density` times a second, from the start of the source, at the
-    /// source's own pitch, with no jitter.
+    /// Returns settings for grains of `length` started `density` times a second.
+    ///
+    /// They read from the start of the recording, at its own pitch, with no jitter.
+    ///
+    /// See [`GrainSettings`] for an example.
     #[must_use]
     pub const fn new(density: Hz, length: Seconds) -> Self {
         Self {
@@ -78,27 +94,48 @@ impl GrainSettings {
     }
 }
 
-/// One grain's start: the output frame it begins at and where in the source it reads from.
+/// When a grain starts and where it reads from.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GrainStart {
-    /// The output frame the grain's first sample is at.
+    /// The output frame of the grain's first sample.
     pub frame: Samples,
-    /// Where the grain's first sample is in the source: `0` its first frame, `1` its end.
+    /// Where its first sample is in the recording: 0 is the first frame, 1 the end.
     pub position: Normalized,
 }
 
-/// The places and times of grains: seeded, so the same seed and settings give the same
-/// [`GrainStart`]s.
+/// Decides when grains start and where they read from.
 ///
-/// Onset `k` of a run is at the whole frame of `k * rate / density` after the run's first, computed
-/// from the index, never summed: it is exact however long the run, and an onset whose time is a
-/// whole number of frames is at that frame (`7 * 48000 / 7` is 48000, not a frame short). The
-/// timing jitter moves each onset by `+-fraction` of an interval from its own nominal time, not
-/// from the last onset, so the mean density is unchanged and the jitter does not accumulate. A
-/// change of density starts a new run from the last onset's nominal time.
+/// The same seed and settings give the same [`GrainStart`]s every time. [`Granular`] uses one; use
+/// it yourself if you play grains your own way.
 ///
-/// Each onset draws two words, one for its timing and one for its position, whatever the
-/// settings' values.
+/// # Examples
+///
+/// Ten grains a second at 1 kHz start every 100 frames:
+///
+/// ```
+/// use tutti_dsp_synthesis::{GrainScheduler, GrainSettings};
+/// use tutti_units::{Hz, SampleRate, Samples, Seconds};
+///
+/// let rate = SampleRate::new(1_000.0).unwrap();
+/// let settings = GrainSettings::new(Hz::new(10.0), Seconds::new(0.05));
+/// let mut scheduler = GrainScheduler::new(1);
+/// let first = scheduler.restart(Samples::new(0), &settings, rate).unwrap();
+/// let second = scheduler.next(&settings, rate).unwrap();
+/// assert_eq!((first.frame.get(), second.frame.get()), (0, 100));
+/// ```
+///
+/// # Timing
+///
+/// Onset `k` of a run is at the whole frame of `k * rate / density` after the run's first. It is
+/// computed from `k`, never added up, so it stays exact however long the run: `7 * 48000 / 7` is
+/// 48000, not one frame short.
+///
+/// Jitter moves each onset from its own regular time, not from the one before, so it does not build
+/// up and the average density is unchanged. A change of density starts a new run from the last
+/// onset's regular time.
+///
+/// Each onset draws two random numbers, one for its time and one for its position, whatever the
+/// settings.
 #[derive(Clone, Debug)]
 pub struct GrainScheduler {
     seed: u64,
@@ -113,7 +150,9 @@ pub struct GrainScheduler {
 }
 
 impl GrainScheduler {
-    /// A scheduler of the stream `seed` names.
+    /// Creates a scheduler with the random stream that `seed` names.
+    ///
+    /// See [`GrainScheduler`] for an example.
     #[must_use]
     pub fn new(seed: u64) -> Self {
         Self {
@@ -125,7 +164,7 @@ impl GrainScheduler {
         }
     }
 
-    /// Seeds the stream again and forgets the run: the scheduler is as new.
+    /// Starts the random stream again and forgets the run, as if new.
     pub fn reseed(&mut self) {
         *self = Self::new(self.seed);
     }
@@ -174,8 +213,11 @@ impl GrainScheduler {
         Hz::new(settings.density.get().min(rate.get()))
     }
 
-    /// Begins a run at frame `at` and returns its first onset; `None` when the density is not
-    /// above zero.
+    /// Begins a run at frame `at` and returns its first grain.
+    ///
+    /// Returns `None` when the density is not above zero.
+    ///
+    /// See [`GrainScheduler`] for an example.
     pub fn restart(
         &mut self,
         at: Samples,
@@ -191,8 +233,12 @@ impl GrainScheduler {
         Some(self.onset(settings, rate))
     }
 
-    /// The onset after the last one. A density that differs from the run's starts a new run from
-    /// the last onset's nominal time. `None` when the density is not above zero.
+    /// Returns the grain after the last one.
+    ///
+    /// A density different from the run's starts a new run. Returns `None` when the density is not
+    /// above zero.
+    ///
+    /// See [`GrainScheduler`] for an example.
     pub fn next(&mut self, settings: &GrainSettings, rate: SampleRate) -> Option<GrainStart> {
         if !Self::is_valid(settings) {
             return None;
@@ -208,8 +254,9 @@ impl GrainScheduler {
     }
 }
 
-/// The audio a cloud of grains reads: a set of planes and the rate it was recorded at, in an
-/// [`Arc`] so every voice of a cloud shares it.
+/// The recording that grains are cut from, with the sample rate it was recorded at.
+///
+/// The audio sits in an [`Arc`], so every voice can share it.
 #[derive(Clone, Debug)]
 pub struct GrainSource<F: Float> {
     audio: Arc<PlanesBuf<F>>,
@@ -217,7 +264,9 @@ pub struct GrainSource<F: Float> {
 }
 
 impl<F: Float> GrainSource<F> {
-    /// `audio`, recorded at `rate`.
+    /// Creates a source from `audio`, recorded at `rate`.
+    ///
+    /// See [`Granular`] for an example.
     #[must_use]
     pub fn new(audio: Arc<PlanesBuf<F>>, rate: SampleRate) -> Self {
         Self { audio, rate }
@@ -273,44 +322,14 @@ impl Grain {
     }
 }
 
-/// Granular synthesis: a cloud of windowed grains read from a shared [`GrainSource`] at fractional
-/// positions, started by a [`GrainScheduler`].
+/// A cloud of grains: many short, overlapping pieces of a recording.
 ///
-/// The construction is this crate's own; it follows no textbook. A grain is a short piece of the
-/// source under a window: its envelope is the window, sampled over the grain's length. The window
-/// is any [`Window`] ([`with_window`](Self::with_window)); [`new`](Self::new) takes Hann.
-///
-/// A grain plays `length` of the source from a start position, at a pitch ratio `2^(cents /
-/// 1200)` against the source's own rate (within [`PlaybackRate`]'s `0.25..=4`, so `+-2400`
-/// cents), under a window read from a table of 4096 points by cubic Hermite interpolation at
-/// `age / length` of its period. For the default Hann the table's own value is exact, and the
-/// read is within `0.5 E(1)` of the window with `E(1) = (4/81) w^3 + w^4 / 384` at `w = 2 pi /
-/// 4096`, under `1e-10`. The window peaks at 1 and a grain has no gain of its own, so a cloud of
-/// density `d` and length `L` sums to about `d L` times the source's level; periodic Hann grains
-/// started every `N / 2` frames sum to exactly 1.
-///
-/// A grain reads the source through [`cubic_hermite`] at a [`ReadPosition`] (whole frames and a
-/// fraction of `2^-32`), a step per output frame of `ratio * source rate / output rate`. The cubic
-/// costs four taps a channel, and its error on a tone of `omega` radians per source frame is within
-/// `omega^3 / 4`. It does not band-limit, so a grain read faster than the source's own rate (a
-/// positive pitch) folds the source's content above `Nyquist / ratio`. A tap before the first
-/// source frame or past the last is silence.
-///
-/// Grains start at integer output frames. The [`GrainScheduler`] places the onsets of a density as
-/// a running time in fractional frames, each grain starting at the whole frame of its onset, so
-/// the mean density is exact however the rate divides it. Position and timing jitter are drawn from
-/// a seeded white noise ([`Noise`]): the same seed and settings give the same onsets and positions.
-///
-/// The grain slots are allocated once, by [`Granular::new`] (so a `clone` allocates too). A grain
-/// whose onset finds every slot busy is not started and is counted ([`Granular::losses`]), never
-/// waited on.
-///
-/// A grain reads every source channel at the same position. A mono source feeds every output plane;
-/// a wider one feeds the plane of its own index, and an output plane past its channels is silent.
-/// A NaN in the source is passed on for as long as a grain reads it and does not outlast the
-/// grain.
+/// *Granular synthesis* turns a recording into textures: freeze a moment, stretch it, or scatter it
+/// in pitch and time.
 ///
 /// # Examples
+///
+/// A steady recording, cut into 10 ms grains 100 times a second:
 ///
 /// ```
 /// use std::sync::Arc;
@@ -326,6 +345,43 @@ impl Grain {
 /// cloud.process(&settings, &mut PlanesMut::mono(&mut out));
 /// assert!(out.iter().any(|&x| x > 0.4));
 /// ```
+///
+/// # How a grain sounds
+///
+/// Each grain is shaped by a *window*, a soft rise and fall over its length. [`new`](Self::new)
+/// uses the Hann window; [`with_window`](Self::with_window) takes another. A grain has no volume of
+/// its own, so a cloud of density `d` and length `L` sums to about `d L` times the recording's
+/// level. Hann grains of `N` frames started every `N / 2` sum to exactly 1.
+///
+/// A positive pitch reads the recording faster. Nothing filters it first, so content above
+/// `Nyquist / ratio` comes back as wrong pitches (aliasing).
+///
+/// # Channels and grain limit
+///
+/// A grain reads every channel at the same place. A mono recording feeds every output channel. A
+/// wider one feeds the channel of the same number, and further output channels are silent. A NaN in
+/// the recording is passed on while a grain reads it and no longer.
+///
+/// A grain that finds every slot busy is not started. It is counted in [`losses`](Self::losses).
+/// [`new`](Self::new) and `clone` allocate the slots; nothing else allocates.
+///
+/// # Algorithm
+///
+/// This construction is the crate's own and follows no textbook.
+///
+/// A grain plays at a ratio of `2^(cents / 1200)`, within [`PlaybackRate`]'s 0.25 to 4. It reads
+/// the recording by [`cubic_hermite`] at a [`ReadPosition`] (whole frames and a `2^-32` fraction),
+/// stepping `ratio * source rate / output rate` frames per output frame. A tap before the first
+/// frame or past the last is silence. The cubic costs four taps per channel, and its error on a
+/// tone of `omega` radians per source frame is within `omega^3 / 4`.
+///
+/// The window is a table of 4096 points read by cubic Hermite interpolation at `age / length`. It
+/// peaks at 1. For Hann the table values are exact and a read is within `0.5 E(1)` of the window,
+/// with `E(1) = (4/81) w^3 + w^4 / 384` at `w = 2 pi / 4096`, under `1e-10`.
+///
+/// Grains start on whole frames: each at the whole frame of its onset, which the [`GrainScheduler`]
+/// keeps in fractional frames, so the average density is exact. Jitter comes from seeded white
+/// noise ([`Noise`]).
 #[derive(Clone, Debug)]
 pub struct Granular<F: Float> {
     source: GrainSource<F>,
@@ -342,9 +398,11 @@ pub struct Granular<F: Float> {
 }
 
 impl<F: Float> Granular<F> {
-    /// A cloud of up to `max` grains over `source`, rendering at `rate`, drawing its jitter from
-    /// the stream `seed` names, under the Hann window. Allocates the grain slots; nothing after
-    /// does.
+    /// Creates a cloud of up to `max` grains over `source`, rendering at `rate`.
+    ///
+    /// `seed` picks the random jitter. The window is Hann. This allocates the grain slots.
+    ///
+    /// See [`Granular`] for an example.
     #[must_use]
     pub fn new(source: GrainSource<F>, rate: SampleRate, max: MaxGrains, seed: u64) -> Self {
         Self {
@@ -359,29 +417,45 @@ impl<F: Float> Granular<F> {
         }
     }
 
-    /// The cloud under `window` in place of Hann, from the grains started next. Allocates the
-    /// window's table.
+    /// Returns the cloud using `window` for grains started from now on. This allocates.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    /// use tutti_buffers::PlanesBuf;
+    /// use tutti_dsp_synthesis::{GrainSource, Granular, MaxGrains};
+    /// use tutti_dsp_window::CosineWindow;
+    /// use tutti_units::SampleRate;
+    ///
+    /// let rate = SampleRate::HZ_48000;
+    /// let source = GrainSource::new(Arc::new(PlanesBuf::<f32>::from_mono(&[0.0; 64])), rate);
+    /// let cloud = Granular::new(source, rate, MaxGrains::new(4).unwrap(), 1)
+    ///     .with_window(&CosineWindow::HANN);
+    /// # let _ = cloud;
+    /// ```
     #[must_use]
     pub fn with_window(mut self, window: &impl Window) -> Self {
         self.window = table_of(window);
         self
     }
 
-    /// Returns the onsets that found every slot busy and were not started, as refused events, since the
-    /// start or the last [`restart`](Self::restart), which clears the count.
+    /// Returns how many grains found every slot busy and were not started.
+    ///
+    /// The count is since the start or the last [`restart`](Self::restart), which clears it.
     #[must_use]
     pub const fn losses(&self) -> Losses {
         self.losses
     }
 
-    /// The grains sounding now.
+    /// Returns how many grains are sounding now.
     #[must_use]
     pub fn active(&self) -> usize {
         self.slots.iter().flatten().count()
     }
 
-    /// Back to the start: no grain sounding, the stream reseeded, the count cleared. No
-    /// allocation.
+    /// Returns to the start: no grain sounding, the random stream reseeded, the count cleared. This
+    /// never allocates.
     pub fn restart(&mut self) {
         self.scheduler.reseed();
         self.pending = None;
@@ -433,9 +507,11 @@ impl<F: Float> Granular<F> {
         }
     }
 
-    /// Renders the next frames of the cloud into `out`, overwriting it.
+    /// Fills `out` with the next frames of the cloud, replacing what was in it.
     ///
-    /// Grains start at the frames of their onsets whatever the block's size. Allocates nothing.
+    /// Grains start at their own frames whatever the block size. This never allocates.
+    ///
+    /// See [`Granular`] for an example.
     pub fn process(&mut self, settings: &GrainSettings, out: &mut PlanesMut<'_, F>) {
         out.silence();
         let frames = out.frames().get();

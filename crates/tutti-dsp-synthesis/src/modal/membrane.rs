@@ -94,23 +94,16 @@ fn modes_of(
 }
 
 impl Modes {
-    /// The modes of a circular membrane clamped at its rim: `count` of them from the lowest, at the
-    /// frequencies `fundamental * j(m, n) / j(0, 1)`, where `j(m, n)` is the `n`-th positive zero of
-    /// the Bessel function `J_m` (Fletcher and Rossing, *The Physics of Musical Instruments*, the
-    /// drum chapter: the frequency of the mode with `m` nodal diameters and `n` nodal circles is
-    /// proportional to the zero). The ratios are 1, 1.5934, 2.1355, 2.2954, 2.6531, 2.9173, ...
+    /// Returns the modes of a round drum head fixed at its rim.
     ///
-    /// Each zero is found at design time by bisection on `J_m` evaluated by Bessel's integral to the
-    /// round-off, so the ratios are exact to a few ulps; the design allocates. A mode with
-    /// `m > 0` is a pair of degenerate shapes (`cos` and `sin` of `m` times the angle) and is one
-    /// mode here. `decay` is the T60 of the fundamental; the T60 of a mode at ratio `r` is
-    /// `decay * r^-damping`, so `damping` 0 gives every mode the same decay and 1 a decay inversely
-    /// proportional to the frequency (a loss per cycle that does not change). Every gain is unity,
-    /// which a drum struck so that all modes are excited equally would give. A mode at or above
-    /// the Nyquist frequency of the bank's rate is silent, as for any mode.
+    /// `count` modes are given, from the lowest, at `fundamental` and above. Real drum heads do not
+    /// ring at whole multiples of the lowest pitch: the ratios here are 1, 1.5934, 2.1355, 2.2954,
+    /// 2.6531, 2.9173, ...
     ///
-    /// The zeros were checked against the four-decimal table of the first five zeros of `J_0` to
-    /// `J_3` that MathWorld prints.
+    /// `decay` is the T60 of the lowest mode. A mode at ratio `r` decays in `decay * r^-damping`.
+    /// So a `damping` of 0 gives every mode the same decay, and 1 a decay inversely proportional to
+    /// the frequency. Every mode has a gain of 1, as if the strike excited them all equally. A mode
+    /// at or above the Nyquist frequency of the bank's rate is silent. This allocates.
     ///
     /// # Examples
     ///
@@ -125,9 +118,20 @@ impl Modes {
     ///     Normalized::new(0.5).unwrap(),
     /// );
     /// let ratios: Vec<f64> = drum.as_slice().iter().map(|m| m.frequency.get() / 100.0).collect();
-    /// // J_1's first zero over J_0's first: 3.8317 / 2.4048.
-    /// assert!((ratios[1] - 1.5934).abs() < 1e-4);
+    /// assert!((ratios[1] - 1.5934).abs() < 1e-4); // 3.8317 / 2.4048
     /// ```
+    ///
+    /// # Background
+    ///
+    /// The frequencies are `fundamental * j(m, n) / j(0, 1)`, where `j(m, n)` is the `n`-th
+    /// positive zero of the Bessel function `J_m` (Fletcher and Rossing, *The Physics of Musical
+    /// Instruments*, the drum chapter: the mode with `m` nodal diameters and `n` nodal circles has
+    /// a frequency proportional to that zero). Each zero is found by bisection on `J_m`, computed
+    /// by Bessel's integral to the round-off, so the ratios are exact to a few ulps. They were
+    /// checked against MathWorld's four-decimal table of the first five zeros of `J_0` to `J_3`.
+    ///
+    /// A mode with `m > 0` is a pair of shapes of the same frequency (`cos` and `sin` of `m` times
+    /// the angle) and counts as one mode here.
     #[must_use]
     pub fn circular_membrane(
         fundamental: Hz,
@@ -149,11 +153,11 @@ impl Modes {
         modes_of(&lowest(table, count), fundamental, decay, damping)
     }
 
-    /// The modes of a rectangular membrane clamped at its edges, `count` of them from the lowest, at
-    /// the frequencies proportional to `sqrt((m / Lx)^2 + (n / Ly)^2)` for `m, n >= 1`, with `aspect`
-    /// the ratio `Ly / Lx` of its sides (the inverse gives the same modes, the sides swapped), the lowest (1, 1) at `fundamental`. A square has the
-    /// degenerate pairs `(m, n)` and `(n, m)` at the same frequency, both in the table. `decay` and
-    /// `damping` are as for [`circular_membrane`](Self::circular_membrane). Allocates.
+    /// Returns the modes of a rectangular drum head fixed at its edges.
+    ///
+    /// `count` modes are given, from the lowest, which is at `fundamental`. `aspect` is the ratio
+    /// of its sides, `Ly / Lx`; the inverse gives the same modes. `decay` and `damping` are as for
+    /// [`circular_membrane`](Self::circular_membrane). This allocates.
     ///
     /// # Examples
     ///
@@ -168,9 +172,14 @@ impl Modes {
     ///     ModeCount::new(3).unwrap(),
     ///     Normalized::new(0.0).unwrap(),
     /// );
-    /// // (1, 2) and (2, 1) ring at the same frequency, sqrt(5 / 2) times the fundamental.
+    /// // A square has two modes, (1, 2) and (2, 1), at one frequency. Both are listed.
     /// assert_eq!(square.as_slice()[1].frequency, square.as_slice()[2].frequency);
     /// ```
+    ///
+    /// # Background
+    ///
+    /// The frequencies are proportional to `sqrt((m / Lx)^2 + (n / Ly)^2)` for `m, n >= 1`, with
+    /// the lowest, `(1, 1)`, at `fundamental`.
     #[must_use]
     pub fn rectangular_membrane(
         fundamental: Hz,
