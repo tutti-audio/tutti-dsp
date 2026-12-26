@@ -72,8 +72,10 @@ impl<F: Float, S: Shape<F>> Shaped<F, S> {
         controls: &WaveshaperControls,
     ) -> Result<(), NonFiniteControl> {
         NonFiniteControl::check("drive", controls.drive.get())?;
+        let max = WaveshaperControls::MAX_DRIVE.get();
+        let drive = Drive::new(controls.drive.get().clamp(-max, max));
         self.drive
-            .retarget_by(F::from_unit(controls.drive), Steps::Fixed(self.steps));
+            .retarget_by(F::from_unit(drive), Steps::Fixed(self.steps));
         Ok(())
     }
 
@@ -108,6 +110,7 @@ impl<F: Float, S: Shape<F>> Shaped<F, S> {
         let frames = frames.get();
         // An argument past `sqrt(MAX) / 4` reads as its end, so a square of it is finite.
         let reach = F::MAX.sqrt() / F::lit(4.0);
+        let max_drive = F::from_unit(WaveshaperControls::MAX_DRIVE);
         let mut gain = [F::ZERO; CHUNK];
         let mut start = 0;
         while start < frames {
@@ -118,7 +121,7 @@ impl<F: Float, S: Shape<F>> Shaped<F, S> {
                     .map(|signal| signal[i])
                     .filter(|d| d.is_finite())
                     .unwrap_or_else(|| ramp.value_at(i))
-                    .max(F::ZERO);
+                    .clamp(F::ZERO, max_drive);
             }
             let gain = &gain[..end - start];
             for (c, history) in self.history.iter_mut().enumerate() {

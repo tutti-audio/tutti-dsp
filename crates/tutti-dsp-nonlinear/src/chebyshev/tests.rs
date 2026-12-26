@@ -336,3 +336,28 @@ fn a_non_finite_input_does_not_latch() {
     let good = vec![0.3; 8];
     assert_eq!(run(&mut s, &good), run(&mut shaper::<f64>(c, true), &good));
 }
+
+/// A finite drive past `MAX_DRIVE` is read as `MAX_DRIVE`, as `Waveshaper` reads it: an input small
+/// enough to tell the two apart comes out the same under both.
+#[test]
+fn a_drive_past_the_bound_is_the_bound() {
+    let input = [0.0f64, 1e-38, -1e-38];
+    let out = [1e300, WaveshaperControls::MAX_DRIVE.get()].map(|drive| {
+        let mut shaper = ChebyshevShaper::<f64>::new(ChannelCount::MONO, only(3), Samples::new(0));
+        shaper
+            .retarget(&WaveshaperControls {
+                drive: tutti_units::Drive::new(drive),
+            })
+            .unwrap();
+        shaper.jump_to_target();
+        let mut output = [0.0f64; 3];
+        let mut block = Block::new(Planes::mono(&input), PlanesMut::mono(&mut output)).unwrap();
+        shaper.process(None, &mut block).unwrap();
+        // The same drive as a signal.
+        let mut signalled = [0.0f64; 3];
+        let mut block = Block::new(Planes::mono(&input), PlanesMut::mono(&mut signalled)).unwrap();
+        shaper.process(Some(&[drive; 3]), &mut block).unwrap();
+        (output, signalled)
+    });
+    assert_eq!(out[0], out[1]);
+}

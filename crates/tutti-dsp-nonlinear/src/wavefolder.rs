@@ -280,6 +280,9 @@ impl<F: Float> Wavefolder<F> {
     ///
     /// Returns [`NonFiniteControl`] if the drive is NaN or infinite, and nothing changes.
     ///
+    /// A finite drive past [`MAX_DRIVE`](WaveshaperControls::MAX_DRIVE) in size is cut to that,
+    /// as is a drive signal in [`process`](Self::process).
+    ///
     /// # Examples
     ///
     /// ```
