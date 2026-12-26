@@ -5,52 +5,59 @@ use tutti_units::{Db, Hz, Real, SampleRate, Tail};
 use crate::design::{DesignError, half_gain, prewarp};
 use crate::{Decay, FirstOrder, Section, negligible};
 
-/// The first-order section in topology-preserving form: one trapezoidal integrator and a mix of
-/// the input with its lowpass output (after Vadim Zavalishin, *The Art of VA Filter Design*,
-/// sections 3.6 to 3.10). It is the first-order section for coefficients that move every frame.
+/// A gentle filter whose cutoff may change at every sample without blowing up.
 ///
-/// With `g = tan(pi fc / fs)`, `G = g / (1 + g)` and the state `s`, one frame is
-///
-/// ```text
-/// v  = G (x - s)
-/// lp = v + s
-/// s' = lp + v = (1 - 2 G) s + 2 G x
-/// y  = m0 x + m1 lp
-/// ```
-///
-/// The responses are constructors, each with the transfer function of the [`FirstOrder`] of the
-/// same name ([`From`] converts to it): lowpass, highpass, allpass and the two shelves.
-///
-/// # Stability while the coefficients move
-///
-/// Every design has `0 < G < 1`, so `|1 - 2 G| < 1`: with no input the state shrinks at every
-/// frame, whatever `G` was the frame before, and a blend of two designs ([`Lerp`]) keeps `G` in
-/// that range. With an input of peak `X`, the state and the lowpass output of a section at rest
-/// stay within `max(1, g) X`, where `g` is the largest integrator gain the sweep takes. For
-/// `G <= 1/2`, `s'` is a weighted mean of `s` and `x`. For `G > 1/2`, `|s| <= g X` gives
-/// `|s'| <= (2 G - 1) g X + 2 G X = g X`. So a sweep that stays at or below a quarter of the
-/// sample rate (`g <= 1`) never gives a lowpass output above the input's peak, and the other
-/// responses are within `(|m0| + |m1|) X`. The direct form [`FirstOrder`] has no such bound: its
-/// state is scaled by the coefficient that wrote it, so a jump of the coefficient rescales it.
+/// It has the same low-pass, high-pass, all-pass and shelf responses as [`FirstOrder`], built
+/// differently inside. Take [`FirstOrder`] when the cutoff holds still.
 ///
 /// # Examples
 ///
+/// A new cutoff at every sample stays well behaved:
+///
 /// ```
-/// use tutti_dsp_section::{FirstOrderState, TptFirstOrder, TptFirstOrderState};
+/// use tutti_dsp_section::{TptFirstOrder, TptFirstOrderState};
 /// use tutti_units::{Hz, SampleRate};
 ///
 /// let rate = SampleRate::HZ_48000;
 /// let mut state = TptFirstOrderState::default();
-/// // A new cutoff at every frame.
-/// let out: Vec<f64> = (1..200)
-///     .map(|n| {
-///         let cutoff = Hz::new(if n % 2 == 0 { 20.0 } else { 12_000.0 });
-///         let lowpass = TptFirstOrder::<f64>::lowpass(cutoff, rate).unwrap();
-///         lowpass.tick(&mut state, 1.0)
-///     })
-///     .collect();
-/// assert!(out.iter().all(|y| (0.0..=1.0).contains(y)));
+/// for n in 0..200 {
+///     let cutoff = if n % 2 == 0 { 20.0 } else { 12_000.0 };
+///     let lowpass = TptFirstOrder::<f64>::lowpass(Hz::new(cutoff), rate)?;
+///     let y = lowpass.tick(&mut state, 1.0);
+///     // Never above the input.
+///     assert!((0.0..=1.0).contains(&y));
+/// }
+/// # Ok::<(), tutti_dsp_section::DesignError>(())
 /// ```
+///
+/// # How loud it can get
+///
+/// Take an input of peak `X`, and let `g = tan(pi cutoff / rate)` be the largest value the sweep
+/// reaches. The low-pass output of a filter that started silent stays within `max(1, g) X`.
+///
+/// So a sweep that stays at or below a quarter of the sample rate never exceeds the input's peak.
+/// The other responses stay within `(|m0| + |m1|) X`, the sum of their mix weights.
+///
+/// With no input, the state shrinks at every sample, whatever the cutoff was the sample before.
+///
+/// A [`FirstOrder`] has no such bound: its state is scaled by the coefficient that wrote it, so a
+/// jump of the coefficient rescales it.
+///
+/// # Algorithm
+///
+/// One trapezoidal integrator and a mix of the input with its low-pass output (Zavalishin, *The Art
+/// of VA Filter Design*, sections 3.6 to 3.10). With `g = tan(pi fc / fs)`, `G = g / (1 + g)` and
+/// the state `s`:
+///
+/// ```text
+/// v  = G (x - s)
+/// lp = v + s
+/// s' = lp + v
+/// y  = m0 x + m1 lp
+/// ```
+// Why the bound holds: for `G <= 1/2`, `s'` is a weighted mean of `s` and `x`. For `G > 1/2`,
+// `|s| <= g X` gives `|s'| <= (2 G - 1) g X + 2 G X = g X`. Every design has `0 < G < 1`, so
+// `|1 - 2 G| < 1`, and a blend of two designs keeps `G` in that range.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TptFirstOrder<F> {
     /// The integrator's `G = g / (1 + g)`.
@@ -59,8 +66,9 @@ pub struct TptFirstOrder<F> {
     m1: F,
 }
 
-/// The integrator state of a [`TptFirstOrder`] for one channel. `Default` is the zero state: the
-/// filter has seen only zeros.
+/// What a [`TptFirstOrder`] remembers for one channel.
+///
+/// The default is silence.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TptFirstOrderState<F>(F);
 
@@ -71,7 +79,7 @@ impl<F: Real> Default for TptFirstOrderState<F> {
 }
 
 impl<F: Real> TptFirstOrderState<F> {
-    /// Returns the integrator's state.
+    /// Returns the stored value.
     #[must_use]
     pub fn get(&self) -> F {
         self.0
@@ -95,61 +103,72 @@ impl<F: Real> TptFirstOrder<F> {
         }
     }
 
-    /// The lowpass of corner `cutoff`, as [`FirstOrder::lowpass`].
+    /// Creates a low-pass, as [`FirstOrder::lowpass`].
     ///
     /// # Errors
     ///
-    /// [`DesignError::Cutoff`] for a cutoff that is not above 0 Hz and below the Nyquist
-    /// frequency.
+    /// Returns [`DesignError::Cutoff`] unless `cutoff` is above 0 Hz and below *Nyquist*, half the
+    /// sample rate.
+    ///
+    /// See [`TptFirstOrder`] for an example.
     pub fn lowpass(cutoff: Hz, rate: SampleRate) -> Result<Self, DesignError> {
         Ok(Self::solved(prewarp(cutoff, rate)?, 0.0, 1.0))
     }
 
-    /// The highpass of corner `cutoff`, the input less the lowpass, as [`FirstOrder::highpass`].
+    /// Creates a high-pass, as [`FirstOrder::highpass`].
     ///
     /// # Errors
     ///
-    /// The errors of [`lowpass`](Self::lowpass).
+    /// As for [`lowpass`](Self::lowpass).
+    ///
+    /// See [`FirstOrder::highpass`] for an example of the response.
     pub fn highpass(cutoff: Hz, rate: SampleRate) -> Result<Self, DesignError> {
         Ok(Self::solved(prewarp(cutoff, rate)?, 1.0, -1.0))
     }
 
-    /// The allpass of break frequency `break_frequency`, twice the lowpass less the input, as
-    /// [`FirstOrder::allpass`].
+    /// Creates an all-pass, as [`FirstOrder::allpass`].
     ///
     /// # Errors
     ///
-    /// The errors of [`lowpass`](Self::lowpass).
+    /// As for [`lowpass`](Self::lowpass).
+    ///
+    /// See [`FirstOrder::allpass`] for an example of the response.
     pub fn allpass(break_frequency: Hz, rate: SampleRate) -> Result<Self, DesignError> {
         Ok(Self::solved(prewarp(break_frequency, rate)?, -1.0, 2.0))
     }
 
-    /// The low shelf of `gain` below `cutoff`, as [`FirstOrder::low_shelf`].
+    /// Creates a low shelf, as [`FirstOrder::low_shelf`].
     ///
     /// # Errors
     ///
-    /// The errors of [`FirstOrder::low_shelf`].
+    /// As for [`FirstOrder::low_shelf`].
+    ///
+    /// See [`FirstOrder::low_shelf`] for an example of the response.
     pub fn low_shelf(cutoff: Hz, gain: Db, rate: SampleRate) -> Result<Self, DesignError> {
         let g = prewarp(cutoff, rate)?;
         let a = half_gain(gain)?;
         Ok(Self::solved(g / a, 1.0, a * a - 1.0))
     }
 
-    /// The high shelf of `gain` above `cutoff`, as [`FirstOrder::high_shelf`].
+    /// Creates a high shelf, as [`FirstOrder::high_shelf`].
     ///
     /// # Errors
     ///
-    /// The errors of [`FirstOrder::low_shelf`].
+    /// As for [`FirstOrder::low_shelf`].
+    ///
+    /// See [`FirstOrder::low_shelf`] for an example of both shelves.
     pub fn high_shelf(cutoff: Hz, gain: Db, rate: SampleRate) -> Result<Self, DesignError> {
         let g = prewarp(cutoff, rate)?;
         let a = half_gain(gain)?;
         Ok(Self::solved(g * a, a * a, 1.0 - a * a))
     }
 
-    /// Runs one frame and returns the output.
+    /// Filters one sample and returns the output.
     ///
-    /// A state under [`negligible()`] is set to 0, so a ring ends at exactly 0 under
-    /// flush-to-zero.
+    /// A stored value under [`negligible()`] is set to zero, so a fading filter ends at exactly
+    /// zero.
+    ///
+    /// See [`TptFirstOrder`] for an example.
     #[inline]
     pub fn tick(&self, state: &mut TptFirstOrderState<F>, x: F) -> F {
         let v = self.gain * (x - state.0);
@@ -163,20 +182,34 @@ impl<F: Real> TptFirstOrder<F> {
         self.m0 * x + self.m1 * lowpass
     }
 
-    /// The bound of the impulse response: see [`Decay`].
+    /// Returns a bound on how the response to a click dies away: see [`Decay`].
     #[must_use]
     pub fn decay(&self) -> Decay {
         let direct = FirstOrder::from(*self);
         Decay::first_order(direct.b0.into(), direct.b1.into(), direct.a1.into())
     }
 
-    /// `H(e^jw)` at `frequency`.
+    /// Returns the gain and phase at `frequency`, as the complex number `H(e^jw)`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_section::TptFirstOrder;
+    /// use tutti_units::{Hz, SampleRate};
+    ///
+    /// let rate = SampleRate::HZ_48000;
+    /// let lowpass = TptFirstOrder::<f64>::lowpass(Hz::new(1_000.0), rate)?;
+    /// let h = lowpass.response(Hz::new(1_000.0), rate);
+    /// assert!((h.re.hypot(h.im) - 0.5f64.sqrt()).abs() < 1e-12);
+    /// # Ok::<(), tutti_dsp_section::DesignError>(())
+    /// ```
     #[must_use]
     pub fn response(&self, frequency: Hz, rate: SampleRate) -> Complex64 {
         FirstOrder::from(*self).response(frequency, rate)
     }
 }
 
+/// The same filter in the direct form, for a cutoff that holds still.
 impl<F: Real> From<TptFirstOrder<F>> for FirstOrder<F> {
     /// The direct form of the same transfer function, for a coefficient that holds still.
     fn from(section: TptFirstOrder<F>) -> Self {
@@ -191,8 +224,9 @@ impl<F: Real> From<TptFirstOrder<F>> for FirstOrder<F> {
     }
 }
 
+/// Blends `G` and the mix.
 impl<F: Real> Lerp for TptFirstOrder<F> {
-    /// `G` and the mix blended linearly.
+    /// Blends `G` and the mix.
     #[inline]
     fn lerp(&self, to: &Self, k: u32, n: u32) -> Self {
         Self {

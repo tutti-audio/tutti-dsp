@@ -6,20 +6,17 @@ use tutti_units::{Db, Real, Tail};
 use crate::cascade::{largest_radius, product_head, product_weight};
 use crate::{Section, SectionStates, cascade_tail};
 
-/// Sections run one after another, as many as the series has room for: the output of each is the
-/// input of the next (after Julius O. Smith, *Introduction to Digital Filters*). The transfer
-/// function is the product of the sections'. A series of none passes its input unchanged.
+/// Filters run one after another, up to a number chosen at run time.
 ///
-/// The room is chosen when the series is built ([`with_capacity`](Self::with_capacity)) and is
-/// allocated then, so one type holds a cascade of any order. Nothing after that allocates:
-/// [`push`](Self::push) past the room refuses, and [`clear`](Self::clear) keeps it.
+/// The output of each is the input of the next, so their effects multiply. Two low-passes in a row
+/// fall twice as steeply. A series of none passes its input unchanged.
 ///
-/// A [`SeriesFilter`](crate::SeriesFilter) runs a series over a block of audio and carries it from
-/// one design to the next. A cascade whose count the theory fixes is a [`Cascade`](crate::Cascade).
+/// Use [`Cascade`](crate::Cascade) if the number is known when you write the code. Use a
+/// [`SeriesFilter`](crate::SeriesFilter) to run a series over blocks.
 ///
 /// # Examples
 ///
-/// A highpass and a lowpass in series pass a band:
+/// A high-pass and a low-pass in series keep a band:
 ///
 /// ```
 /// use tutti_dsp_section::{FirstOrder, Series};
@@ -27,17 +24,23 @@ use crate::{Section, SectionStates, cascade_tail};
 ///
 /// let rate = SampleRate::HZ_48000;
 /// let mut band = Series::<FirstOrder<f64>>::with_capacity(2);
-/// band.push(FirstOrder::highpass(Hz::new(200.0), rate).unwrap()).unwrap();
-/// band.push(FirstOrder::lowpass(Hz::new(2_000.0), rate).unwrap()).unwrap();
+/// assert!(band.push(FirstOrder::highpass(Hz::new(200.0), rate)?).is_ok());
+/// assert!(band.push(FirstOrder::lowpass(Hz::new(2_000.0), rate)?).is_ok());
 /// assert_eq!(band.len(), 2);
-/// // A third section does not fit; it comes back.
-/// assert!(band.push(FirstOrder::IDENTITY).is_err());
+/// // There is no room for a third: it comes back.
+/// assert_eq!(band.push(FirstOrder::IDENTITY), Err(FirstOrder::IDENTITY));
+/// # Ok::<(), tutti_dsp_section::DesignError>(())
 /// ```
+///
+/// # Memory
+///
+/// [`with_capacity`](Self::with_capacity) allocates the room. Nothing after that allocates:
+/// [`push`](Self::push) past the room is refused, and [`clear`](Self::clear) keeps it.
 ///
 /// # Serde
 ///
-/// With the `serde` feature a series saves as the sequence of its sections, first to last, and is read
-/// back with room for exactly those. Each section is read through its own checks.
+/// With the `serde` feature a series saves as the list of its sections, first to last. It loads
+/// with room for exactly those, each through its own checks.
 #[derive(Clone, Debug)]
 pub struct Series<S> {
     /// The room. The places from `len` on hold [`Section::IDENTITY`].
@@ -46,11 +49,11 @@ pub struct Series<S> {
 }
 
 impl<S: Section> Series<S> {
-    /// A series of no sections with room for `capacity`.
+    /// Creates a series of no sections with room for `capacity`.
     ///
-    /// # Real-time
+    /// This allocates, so call it during setup and not in an audio callback.
     ///
-    /// Allocates the room. Call it during setup, not from a real-time audio callback.
+    /// See [`Series`] for an example.
     #[must_use]
     pub fn with_capacity(capacity: usize) -> Self {
         Self {
@@ -59,17 +62,19 @@ impl<S: Section> Series<S> {
         }
     }
 
-    /// The number of sections the series has room for.
+    /// Returns the number of sections there is room for.
     #[must_use]
     pub fn capacity(&self) -> usize {
         self.sections.len()
     }
 
-    /// Appends `section` after the others.
+    /// Adds `section` after the others.
     ///
     /// # Errors
     ///
-    /// Returns the section back as `Err(section)` if the series is full.
+    /// Returns the section back if the series is full.
+    ///
+    /// See [`Series`] for an example.
     pub fn push(&mut self, section: S) -> Result<(), S> {
         match self.sections.get_mut(self.len) {
             Some(place) => {
@@ -82,6 +87,17 @@ impl<S: Section> Series<S> {
     }
 
     /// Removes every section and keeps the room.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_section::{FirstOrder, Series};
+    ///
+    /// let mut series = Series::with_capacity(3);
+    /// assert!(series.push(FirstOrder::<f64>::IDENTITY).is_ok());
+    /// series.clear();
+    /// assert_eq!((series.len(), series.capacity()), (0, 3));
+    /// ```
     pub fn clear(&mut self) {
         self.sections.fill(S::IDENTITY);
         self.len = 0;
@@ -110,13 +126,27 @@ impl<S: Section> Series<S> {
         self.sections.get(place).copied().unwrap_or(S::IDENTITY)
     }
 
-    /// Runs one frame through the sections, with one state per section from the front of
-    /// `states`, and returns the output. The states past the last section are zeroed, so a series
-    /// that grows again brings its new sections in from silence.
+    /// Filters one sample through every section, with one state per section from the front of
+    /// `states`.
+    ///
+    /// States past the last section are set to zero, so a series that grows again starts its new
+    /// sections from silence.
     ///
     /// # Panics
     ///
-    /// If `states` is shorter than the series.
+    /// Panics if `states` is shorter than the series.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_section::{FirstOrder, FirstOrderState, Series};
+    ///
+    /// let mut twice = Series::with_capacity(2);
+    /// let half = FirstOrder { b0: 0.5, b1: 0.0, a1: 0.0 };
+    /// assert!(twice.push(half).is_ok() && twice.push(half).is_ok());
+    /// let mut states = [FirstOrderState::<f64>::default(); 2];
+    /// assert_eq!(twice.tick(&mut states, 1.0), 0.25);
+    /// ```
     #[inline]
     pub fn tick(&self, states: &mut [S::State], x: S::Sample) -> S::Sample {
         let (run, rest) = states.split_at_mut(self.len);
@@ -124,29 +154,34 @@ impl<S: Section> Series<S> {
         tick_through::<S, S::Sample>(self.as_slice(), run, x)
     }
 
-    /// How long the cascade rings after its input stops: [`cascade_tail`] of its sections.
+    /// Returns how long the series keeps sounding after its input stops: [`cascade_tail`] of its
+    /// sections.
     ///
-    /// The figure is a product of the sections' weights, and it is loose: up to 3 times the
-    /// ring-out of the worst input for a Butterworth cascade up to order 16, and 9 times for 31
-    /// third-octave peaking bands of 12 dB.
+    /// The result is safe but generous: up to 3 times the real ring-out for a Butterworth cascade
+    /// up to order 16, and 9 times for 31 third-octave bells of 12 dB.
+    ///
+    /// See [`cascade_tail`] for an example.
     #[must_use]
     pub fn tail(&self, floor: Db) -> Tail {
         cascade_tail(self.as_slice(), floor)
     }
 
-    /// The largest pole modulus of the sections, not a number if one's is.
+    /// Returns the largest pole magnitude of the sections, or NaN if one of them is NaN.
     #[must_use]
     pub fn radius(&self) -> f64 {
         largest_radius(self.as_slice())
     }
 
-    /// The product of the sections' [`weight`](Section::weight)s, which bounds the cascade's.
+    /// Returns the product of the sections' [`weight`](Section::weight)s, which bounds that of the
+    /// series.
+    ///
+    /// See [`Decay::rational`](crate::Decay::rational) for an example of a weight.
     #[must_use]
     pub fn weight(&self, s: f64) -> f64 {
         product_weight(self.as_slice(), s)
     }
 
-    /// The product of the sections' [`head`](Section::head)s, a lower bound of `|h[0]|`.
+    /// Returns the product of the sections' [`head`](Section::head)s.
     #[must_use]
     pub fn head(&self) -> f64 {
         product_head(self.as_slice())
@@ -168,19 +203,19 @@ pub(crate) fn tick_through<S: Section, A: Real>(
 }
 
 impl<S> Series<S> {
-    /// The sections in order, first to last.
+    /// Returns the sections in order, first to last.
     #[must_use]
     pub fn as_slice(&self) -> &[S] {
         &self.sections[..self.len]
     }
 
-    /// The number of sections.
+    /// Returns the number of sections.
     #[must_use]
     pub const fn len(&self) -> usize {
         self.len
     }
 
-    /// Whether there are no sections.
+    /// Returns `true` if there are no sections.
     #[must_use]
     pub const fn is_empty(&self) -> bool {
         self.len == 0
@@ -209,36 +244,44 @@ impl<'a, S> IntoIterator for &'a Series<S> {
     }
 }
 
-/// Up to `MAX` sections fed the same input, their outputs summed (after Julius O. Smith, *Introduction
-/// to Digital Filters*; the modal expansion is after his *Physical Audio Signal Processing*). The transfer function is the sum of the sections', and the tail is
-/// the longest. A parallel of none outputs silence.
+/// Filters fed the same input, with their outputs added together, up to `MAX` of them.
 ///
-/// The sections are stored inline, so a `Parallel` is `Copy` and a [`Ramp`] can carry it. Blending
-/// two parallels of the same number of sections blends each pair; two of different numbers do not
-/// blend, and the new number takes effect when the ramp ends. A section past the length keeps no
-/// state: a frame silences the states of the places it does not run.
+/// Several resonators side by side give the ringing tones of a bell or a bar. A parallel of none
+/// outputs silence.
 ///
-/// [`Ramp`]: tutti_dsp_interpolation::Ramp
+/// It is `Copy` and a [`Section`], so a [`Filter`](crate::Filter) can run it. A [`Ramp`] can glide
+/// between two parallels of the same size. Two of different sizes do not blend: the new one takes
+/// over when the glide ends.
+///
+/// A place with no section keeps no state: processing a sample clears it.
 ///
 /// # Examples
 ///
-/// Two resonators summed:
+/// Two ringing tones at once:
 ///
 /// ```
 /// use tutti_dsp_section::{Parallel, SecondOrder};
 /// use tutti_units::{Hz, SampleRate};
 ///
 /// let rate = SampleRate::HZ_48000;
-/// let mut modes = Parallel::<SecondOrder, 4>::new();
-/// modes.push(SecondOrder::resonator(Hz::new(220.0), 0.999, rate).unwrap()).unwrap();
-/// modes.push(SecondOrder::resonator(Hz::new(331.0), 0.998, rate).unwrap()).unwrap();
-/// assert_eq!(modes.len(), 2);
+/// let mut bell = Parallel::<SecondOrder, 4>::new();
+/// assert!(bell.push(SecondOrder::resonator(Hz::new(220.0), 0.999, rate)?).is_ok());
+/// assert!(bell.push(SecondOrder::resonator(Hz::new(331.0), 0.998, rate)?).is_ok());
+/// assert_eq!(bell.len(), 2);
+/// # Ok::<(), tutti_dsp_section::DesignError>(())
 /// ```
 ///
 /// # Serde
 ///
-/// With the `serde` feature a parallel saves as the sequence of its sections, first to last, and is read
-/// back refusing a sequence longer than `MAX`. Each section is read through its own checks.
+/// With the `serde` feature it saves as the list of its sections. Loading refuses a list longer
+/// than `MAX`.
+///
+/// # Background
+///
+/// Julius O. Smith, *Introduction to Digital Filters*; the split into one section per tone follows
+/// his *Physical Audio Signal Processing*.
+///
+/// [`Ramp`]: tutti_dsp_interpolation::Ramp
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Parallel<S, const MAX: usize> {
     sections: [S; MAX],
@@ -250,14 +293,16 @@ impl<S: Section, const MAX: usize> Parallel<S, MAX> {
     /// building one does not compile.
     const NOT_EMPTY: () = assert!(MAX > 0, "a Parallel needs room for at least one section");
 
-    /// A parallel of no sections.
+    /// Creates a parallel of no sections.
     ///
-    /// `MAX` is 1 or more: a parallel of `MAX = 0` is refused when it is built, at compile time.
+    /// `MAX` must be at least 1. Zero does not compile:
     ///
     /// ```compile_fail
     /// use tutti_dsp_section::{FirstOrder, Parallel};
     /// let _ = Parallel::<FirstOrder<f32>, 0>::new();
     /// ```
+    ///
+    /// See [`Parallel`] for an example.
     #[must_use]
     pub const fn new() -> Self {
         let () = Self::NOT_EMPTY;
@@ -271,7 +316,21 @@ impl<S: Section, const MAX: usize> Parallel<S, MAX> {
     ///
     /// # Errors
     ///
-    /// Returns the section back as `Err(section)` if the parallel already holds `MAX` sections.
+    /// Returns the section back if there are already `MAX`.
+    ///
+    /// # Examples
+    ///
+    /// The outputs of two halves add up:
+    ///
+    /// ```
+    /// use tutti_dsp_section::{FirstOrder, Parallel, Section};
+    ///
+    /// let half = FirstOrder { b0: 0.5_f64, b1: 0.0, a1: 0.0 };
+    /// let mut both = Parallel::<_, 2>::new();
+    /// assert!(both.push(half).is_ok() && both.push(half).is_ok());
+    /// assert_eq!(both.push(half), Err(half));
+    /// assert_eq!(both.tick(&mut Default::default(), 3.0), 3.0);
+    /// ```
     pub fn push(&mut self, section: S) -> Result<(), S> {
         match self.sections.get_mut(self.len) {
             Some(place) => {
@@ -283,19 +342,19 @@ impl<S: Section, const MAX: usize> Parallel<S, MAX> {
         }
     }
 
-    /// The sections, in the order they were added.
+    /// Returns the sections, in the order they were added.
     #[must_use]
     pub fn as_slice(&self) -> &[S] {
         &self.sections[..self.len]
     }
 
-    /// The number of sections.
+    /// Returns the number of sections.
     #[must_use]
     pub const fn len(&self) -> usize {
         self.len
     }
 
-    /// Whether there are no sections.
+    /// Returns `true` if there are no sections.
     #[must_use]
     pub const fn is_empty(&self) -> bool {
         self.len == 0
@@ -390,8 +449,9 @@ impl<S: Section, const MAX: usize> Section for Parallel<S, MAX> {
         state.0.iter().all(S::is_finite)
     }
 
-    /// The longest of the sections' tails at a share of `floor`: the sections' responses add, so each
-    /// takes `floor` over their count and what is left past the longest is under `floor` in all.
+    /// The longest of the sections' tails at a share of `floor`: the sections' responses add, so
+    /// each takes `floor` over their count and what is left past the longest is under `floor` in
+    /// all.
     fn tail(&self, floor: Db) -> Tail {
         let count = self.len.max(1) as f64;
         let share =

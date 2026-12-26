@@ -1,17 +1,13 @@
 use crate::negligible;
 use tutti_units::{Hz, Real, SampleRate, Seconds};
 
-/// A value being smoothed by a [`OnePole`], together with the rounding error left over from earlier
-/// steps.
+/// The value a [`OnePole`] is smoothing.
 ///
-/// When a step is smaller than half a unit in the last place of the value (a coefficient below
-/// `2^-24` of the remaining distance in `f32`), `s + c (t - s)` leaves `s` unchanged and the value
-/// would stop moving. A `OnePoleState` keeps the lost remainder and adds it to the next step, as Kahan
-/// summation does, so the value follows the ideal one-pole to within the rounding of the value
-/// itself at any time constant.
+/// It also keeps the small remainder that each step rounds away. Without it, a very slow smoother
+/// in `f32` would stop moving.
 ///
-/// A target that is not finite (NaN or an infinity) is ignored by [`OnePole::step`], so the value
-/// keeps the last finite one.
+/// This is Kahan summation. It matters when a step covers less than `2^-24` of the distance, and
+/// keeps the value on the ideal curve at any time constant.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct OnePoleState<F> {
     value: F,
@@ -19,10 +15,12 @@ pub struct OnePoleState<F> {
 }
 
 impl<F: Real> OnePoleState<F> {
-    /// A value at 0 with no remainder.
+    /// A value at 0.
     pub const ZERO: Self = Self::new(F::ZERO);
 
-    /// A value at `value` with no remainder.
+    /// Creates a state at `value`.
+    ///
+    /// See [`OnePole::step`] for an example.
     #[must_use]
     pub const fn new(value: F) -> Self {
         Self {
@@ -46,30 +44,23 @@ impl<F: Real> Default for OnePoleState<F> {
     }
 }
 
-/// A one-pole smoother: each step moves a value a fixed fraction `c` of the way to a target,
-/// `y += c (x - y)`. The step acts on a [`OnePoleState`].
+/// A smoother that moves a value a fixed fraction of the way to a target at each step.
 ///
-/// A pole is stored as `c` when `c` is at most one half ([`Coefficient`](Self::Coefficient)), and
-/// as `r = 1 - c`, the fraction of the distance that is left ([`Decay`](Self::Decay)), when `c` is
-/// larger. For a short time constant `1 - c` computed afterwards would lose precision, and for a
-/// long one `c` itself is the precise number.
+/// Use it so that a volume knob or other control does not jump: `y += c (x - y)`. It never
+/// overshoots. It is also the simplest low-pass.
 ///
-/// A small `c` is applied as `s + (c (t - s) + remainder)`: the correction and the remainder of
-/// earlier steps are summed first and added to the value once, and what that addition rounds away
-/// is kept for the next step. A `Decay` is applied as `t + r (s - t)`, which has no small term to
-/// lose.
-///
-/// The variants are two ways to store the same pole: [`Coefficient`](Self::Coefficient) holds
-/// `c`, and [`Decay`](Self::Decay) holds `r = 1 - c`, which for a time constant `tau` is
-/// `exp(-1 / (tau * rate))`.
+/// It is not a [`FirstOrder`](crate::FirstOrder): that type, built from the same pole, loses
+/// accuracy at long time constants. In `f32` at 60 s and 48 kHz its gain for a constant is 0.973.
 ///
 /// # Examples
+///
+/// A *time constant* is the time to cover about 63 % of the way:
 ///
 /// ```
 /// use tutti_dsp_section::{OnePole, OnePoleState};
 /// use tutti_units::{SampleRate, Seconds};
 ///
-/// // A time constant of 0.1 s at 100 Hz is ten frames.
+/// // 0.1 s at 100 steps a second is ten steps.
 /// let rate = SampleRate::new(100.0).unwrap();
 /// let pole = OnePole::<f64>::from_time_constant(Some(Seconds::new(0.1)), rate);
 /// let mut state = OnePoleState::ZERO;
@@ -77,15 +68,21 @@ impl<F: Real> Default for OnePoleState<F> {
 /// for _ in 0..10 {
 ///     y = pole.step(&mut state, 1.0);
 /// }
-/// // After one time constant the value has covered `1 - 1/e` of the way.
 /// assert!((y - (1.0 - (-1.0f64).exp())).abs() < 1e-12);
 /// ```
 ///
 /// # Serde
 ///
-/// With the `serde` feature a pole saves as its variant and value, and is read back refusing a value
-/// that is not finite or is outside the variant's range (`0..=1/2` for a coefficient, and for a
-/// decay): a smoother that no constructor returns.
+/// With the `serde` feature a pole saves as its variant and value. Loading refuses a value that is
+/// not finite or is outside `0..=1/2`, which no constructor returns.
+///
+/// # Which variant holds what
+///
+/// [`Coefficient`](Self::Coefficient) holds `c` when `c` is at most one half.
+/// [`Decay`](Self::Decay) holds `r = 1 - c` when `c` is larger.
+///
+/// Each keeps the number that is precise in that case. For a time constant `tau`,
+/// `r = exp(-1 / (tau * rate))`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum OnePole<F> {
     /// `c`, the fraction of the remaining distance one step covers, at most one half.
@@ -95,34 +92,44 @@ pub enum OnePole<F> {
 }
 
 impl<F: Real> OnePole<F> {
-    /// A pole that never moves the value: every step leaves it where it is (`c = 0`). A time
-    /// constant of `None`, no limit, gives this pole.
+    /// A pole that never moves the value. A time constant with no limit gives this.
     pub const HOLD: Self = Self::Coefficient(F::ZERO);
 
-    /// A pole that moves the value to the target in one step (`c = 1`). A time constant of zero
-    /// gives this pole.
+    /// A pole that reaches the target in one step. A time constant of zero gives this.
     pub const INSTANT: Self = Self::Decay(F::ZERO);
 
-    /// Returns the pole of a smoother with time constant `tau`, stepped once per frame at `rate`.
-    /// After `tau` seconds the value has covered `1 - 1/e` (about 63%) of the distance to a
-    /// constant target.
+    /// Returns the smoother with time constant `tau`, stepped once per sample at `rate`.
     ///
-    /// A `tau` that is zero, negative or NaN gives [`INSTANT`](Self::INSTANT); a `tau` of `None`, a
-    /// time constant with no limit, gives [`HOLD`](Self::HOLD).
+    /// After `tau` the value has covered about 63 % (`1 - 1/e`) of the way to a constant target.
     ///
-    /// The coefficient is computed as `-expm1(-1 / (tau * rate))`, so a time constant of minutes
-    /// keeps its relative precision where `1 - exp(..)` would lose it.
+    /// A `tau` of `None`, meaning no limit, gives [`HOLD`](Self::HOLD). A `tau` that is zero,
+    /// negative or NaN gives [`INSTANT`](Self::INSTANT). Time constants of minutes keep their
+    /// precision.
+    ///
+    /// See [`OnePole`] for an example.
     #[must_use]
     pub fn from_time_constant(tau: Option<Seconds>, rate: SampleRate) -> Self {
         tau.map_or(Self::HOLD, |tau| Self::from_frames(tau.get() * rate.get()))
     }
 
-    /// Returns the pole of a smoother with time constant `tau` that is stepped every `step`
-    /// seconds, rather than once per frame: a meter that updates once per video frame, say.
+    /// As [`from_time_constant`](Self::from_time_constant), for a smoother stepped every `step`
+    /// seconds.
     ///
-    /// A `tau` that is zero, negative or NaN gives [`INSTANT`](Self::INSTANT); a `tau` of `None`, no
-    /// limit, gives [`HOLD`](Self::HOLD). A `step` that is zero, negative or NaN, with a positive
-    /// `tau`, gives [`HOLD`](Self::HOLD).
+    /// Use it when you step less often than once per sample, such as a meter redrawn once per video
+    /// frame.
+    ///
+    /// A `step` that is zero, negative or NaN, with a positive `tau`, gives [`HOLD`](Self::HOLD).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_section::OnePole;
+    /// use tutti_units::Seconds;
+    ///
+    /// // A step as long as the time constant leaves 1/e of the way.
+    /// let pole = OnePole::<f64>::from_time_constant_over(Some(Seconds::new(0.5)), Seconds::new(0.5));
+    /// assert!((pole.decay() - (-1.0f64).exp()).abs() < 1e-12);
+    /// ```
     #[must_use]
     pub fn from_time_constant_over(tau: Option<Seconds>, step: Seconds) -> Self {
         let Some(tau) = tau else {
@@ -139,11 +146,21 @@ impl<F: Real> OnePole<F> {
         }
     }
 
-    /// Returns the pole of the one-pole low-pass filter whose corner is `cutoff`, stepped once per
-    /// frame at `rate`. Its time constant is `1 / (2 pi fc)`: the decay is `exp(-2 pi fc / fs)`.
+    /// Returns the one-pole low-pass with its corner at `cutoff`, stepped once per sample.
     ///
-    /// A cutoff that is zero, negative or NaN gives [`HOLD`](Self::HOLD). The pole is meant for a
-    /// cutoff up to Nyquist.
+    /// The decay is `exp(-2 pi cutoff / rate)`. A `cutoff` that is zero, negative or NaN gives
+    /// [`HOLD`](Self::HOLD). It is meant for a cutoff up to half the sample rate.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_section::OnePole;
+    /// use tutti_units::{Hz, SampleRate};
+    ///
+    /// let pole = OnePole::<f64>::from_cutoff(Hz::new(1_000.0), SampleRate::HZ_48000);
+    /// let expected = (-2.0 * std::f64::consts::PI * 1_000.0 / 48_000.0).exp();
+    /// assert!((pole.decay() - expected).abs() < 1e-12);
+    /// ```
     #[must_use]
     pub fn from_cutoff(cutoff: Hz, rate: SampleRate) -> Self {
         let x = cutoff.to_radians_per_frame(rate).get();
@@ -154,13 +171,23 @@ impl<F: Real> OnePole<F> {
         }
     }
 
-    /// Returns the pole that covers the fraction `c` of the remaining distance each step, for a
-    /// coefficient you have already computed. `c` should be in `0..=1`: 0 never moves and 1 jumps
-    /// to the target. Values outside that range are not checked, and a `c` outside it is not a
-    /// smoother: the step no longer stays between the value and the target.
+    /// Returns the smoother that covers the fraction `c` of the way at each step.
     ///
-    /// Prefer the constructors from a time constant or a cutoff: for `c` near 1, `1 - c` has
-    /// already lost precision here.
+    /// `c` should be in `0..=1`: 0 never moves and 1 jumps. It is not checked, and outside that
+    /// range the value no longer stays between where it was and the target.
+    ///
+    /// For `c` near 1, `1 - c` has already lost precision. Prefer a time constant or a cutoff.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_section::{OnePole, OnePoleState};
+    ///
+    /// let halfway = OnePole::from_coefficient(0.5);
+    /// let mut state = OnePoleState::ZERO;
+    /// assert_eq!(halfway.step(&mut state, 8.0_f64), 4.0);
+    /// assert_eq!(halfway.step(&mut state, 8.0), 6.0);
+    /// ```
     #[must_use]
     pub fn from_coefficient(c: f64) -> Self {
         if c > 0.5 {
@@ -190,8 +217,18 @@ impl<F: Real> OnePole<F> {
         }
     }
 
-    /// Returns the coefficient `c`. For a pole stored as its decay this is `1 - r`, which has lost
-    /// the precision that `r` kept.
+    /// Returns `c`.
+    ///
+    /// For a [`Decay`](Self::Decay) pole this is `1 - r`, which is less precise than `r`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_section::OnePole;
+    ///
+    /// let pole = OnePole::<f64>::from_coefficient(0.75);
+    /// assert_eq!((pole.coefficient(), pole.decay()), (0.75, 0.25));
+    /// ```
     #[must_use]
     pub fn coefficient(self) -> F {
         match self {
@@ -200,9 +237,9 @@ impl<F: Real> OnePole<F> {
         }
     }
 
-    /// Returns the decay `r = 1 - c`: the fraction of the remaining distance a step leaves. For a
-    /// pole stored as its coefficient this is `1 - c`, which has lost the precision that `c`
-    /// kept.
+    /// Returns `r = 1 - c`, the fraction of the distance a step leaves.
+    ///
+    /// See [`coefficient`](Self::coefficient) for an example.
     #[must_use]
     pub fn decay(self) -> F {
         match self {
@@ -213,13 +250,20 @@ impl<F: Real> OnePole<F> {
 
     /// Moves `state` one step toward `target` and returns the new value.
     ///
-    /// A `target` that is NaN or infinite is ignored: the value stays where it was, so it keeps
-    /// the last finite value. A target that is not finite would otherwise make the value, and every
-    /// step after it, NaN or infinite.
+    /// A `target` that is NaN or infinite is ignored, and the value stays where it was.
     ///
-    /// A value and a target both under [`negligible()`] end the move: the value is the target, so a
-    /// smoother whose target is 0 ends at exactly 0 under flush-to-zero, where its steps would stop
-    /// at `MIN_POSITIVE / c`.
+    /// When value and target are both under [`negligible()`], the value becomes the target. So a
+    /// smoother headed for 0 ends at exactly 0.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_section::{OnePole, OnePoleState};
+    ///
+    /// let mut state = OnePoleState::new(1.0_f64);
+    /// assert_eq!(OnePole::INSTANT.step(&mut state, 3.0), 3.0);
+    /// assert_eq!(OnePole::INSTANT.step(&mut state, f64::NAN), 3.0);
+    /// ```
     #[inline]
     pub fn step(self, state: &mut OnePoleState<F>, target: F) -> F {
         if !target.is_finite() {

@@ -26,27 +26,28 @@ pub(crate) fn product_head<S: Section>(sections: &[S]) -> f64 {
     sections.iter().map(Section::head).product()
 }
 
-/// How long the cascade of `sections`, one after another, rings after its input stops: what
-/// [`Section::tail`] states for one section, for the product of their transfer functions. It is what
-/// a [`Cascade`] and a [`Series`](crate::Series) report, for sections a caller keeps in a slice of
-/// its own. No sections have [`Tail::None`], and one section its own tail.
+// Cost: 42 evaluations of every section's weight, about 1.3 us a section in release (41 us for
+// 31 sections).
+/// Returns how long filters run one after another keep sounding after their input stops.
 ///
-/// The figure is the least of the circles' figures of the weight `W(s) = prod W_k(s)` (see
-/// [`Decay`](crate::Decay)): `s^-(N + 1) W(s) <= floor` for every `s >= 1` below `1 / radius` bounds
-/// `sum_{n > N} |h[n]|`. The weight is taken less the cascade's [`head`](Section::head): the sum
-/// from frame 1 on is the weighted sum less `|h[0]|`, so a cascade of sections that cancel to a flat
-/// response has no tail.
+/// It is what [`Cascade`] and [`Series`](crate::Series) report, for sections you keep in a slice of
+/// your own. No sections give [`Tail::None`], and one section its own tail.
 ///
-/// The figure is longer than the cascade's ring-out by the weight's slack: the product of the
-/// sections' sums of `|h|` (the cascade's own sum is at most that), and about `ln(e N)` time constants
-/// for each pole of the slowest cluster. A cascade of sections that boost (the 31 bands of a graphic
-/// equalizer at +12 dB) has a figure far past its ring-out, because the product of their sums of
-/// `|h|` is far past the sum of the cascade.
+/// It is closed form, with no loop over samples and no allocation.
 ///
-/// # Real-time
+/// # How generous it is
 ///
-/// Closed form with no loop over frames and no allocation: 42 evaluations of every section's weight,
-/// about 1.3 microseconds a section in release (41 microseconds for 31 sections).
+/// The result is never too short, and can be far too long. Sections that boost, such as the 31
+/// bands of a graphic equalizer at +12 dB, give a tail far past the real ring-out.
+///
+/// It runs past the real ring-out by the product of the sections' sums of `|h|`, and by about
+/// `ln(e N)` time constants for each pole of the slowest group.
+///
+/// # Algorithm
+///
+/// With `W(s) = prod W_k(s)` over the sections (see [`Decay`](crate::Decay)),
+/// `s^-(N+1) (W(s) - |h[0]|) <= floor` bounds what follows sample `N`, for `s` from 1 to
+/// `1 / radius`. The shortest result over several `s` is taken.
 ///
 /// # Examples
 ///
@@ -54,10 +55,11 @@ pub(crate) fn product_head<S: Section>(sections: &[S]) -> f64 {
 /// use tutti_dsp_section::{FirstOrder, Section, cascade_tail};
 /// use tutti_units::{Db, Hz, SampleRate, Tail};
 ///
-/// let lowpass = FirstOrder::<f64>::lowpass(Hz::new(100.0), SampleRate::HZ_48000).unwrap();
+/// let lowpass = FirstOrder::<f64>::lowpass(Hz::new(100.0), SampleRate::HZ_48000)?;
 /// let floor = Db::new(-60.0);
 /// assert_eq!(cascade_tail(&[lowpass], floor), lowpass.tail(floor));
 /// assert_eq!(cascade_tail::<FirstOrder<f64>>(&[], floor), Tail::None);
+/// # Ok::<(), tutti_dsp_section::DesignError>(())
 /// ```
 #[must_use]
 pub fn cascade_tail<S: Section>(sections: &[S], floor: Db) -> Tail {
@@ -82,15 +84,16 @@ pub fn cascade_tail<S: Section>(sections: &[S], floor: Db) -> Tail {
     }
 }
 
-/// Exactly `N` sections run one after another: the output of each is the input of the next (after
-/// Julius O. Smith, *Introduction to Digital Filters*). It is the cascade whose count the theory
-/// fixes (the two stages of a weighting filter, the chains of a phase network): it is `Copy`, a
-/// [`Section`] a [`Filter`](crate::Filter) runs, and every section always runs. A cascade whose count
-/// is chosen at run time is a [`Series`](crate::Series).
+/// Exactly `N` filters run one after another, the output of each feeding the next.
+///
+/// Use it when the count is fixed by the design, such as the two stages of a weighting filter. It
+/// is `Copy` and a [`Section`], so a [`Filter`](crate::Filter) can run it.
+///
+/// Use [`Series`](crate::Series) if the number is chosen at run time.
 ///
 /// # Examples
 ///
-/// A highpass and a lowpass in series pass a band:
+/// A high-pass and a low-pass in series keep a band:
 ///
 /// ```
 /// use tutti_dsp_section::{Cascade, FirstOrder};
@@ -98,22 +101,35 @@ pub fn cascade_tail<S: Section>(sections: &[S], floor: Db) -> Tail {
 ///
 /// let rate = SampleRate::HZ_48000;
 /// let band = Cascade::new([
-///     FirstOrder::<f64>::highpass(Hz::new(200.0), rate).unwrap(),
-///     FirstOrder::lowpass(Hz::new(2_000.0), rate).unwrap(),
+///     FirstOrder::<f64>::highpass(Hz::new(200.0), rate)?,
+///     FirstOrder::lowpass(Hz::new(2_000.0), rate)?,
 /// ]);
 /// assert_eq!(band.as_slice().len(), 2);
+/// # Ok::<(), tutti_dsp_section::DesignError>(())
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Cascade<S, const N: usize>([S; N]);
 
 impl<S, const N: usize> Cascade<S, N> {
-    /// The cascade of `sections`, first to last.
+    /// Creates the cascade of `sections`, first to last.
+    ///
+    /// # Examples
+    ///
+    /// The gains of the sections multiply:
+    ///
+    /// ```
+    /// use tutti_dsp_section::{Cascade, FirstOrder, Section};
+    ///
+    /// let half = FirstOrder { b0: 0.5_f64, b1: 0.0, a1: 0.0 };
+    /// let quarter = Cascade::new([half, half]);
+    /// assert_eq!(quarter.tick(&mut Default::default(), 1.0), 0.25);
+    /// ```
     #[must_use]
     pub const fn new(sections: [S; N]) -> Self {
         Self(sections)
     }
 
-    /// The sections in order, first to last.
+    /// Returns the sections in order, first to last.
     #[must_use]
     pub const fn as_slice(&self) -> &[S] {
         &self.0

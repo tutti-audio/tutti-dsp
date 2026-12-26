@@ -7,7 +7,8 @@ const TERMS: usize = 4;
 const HEAD: usize = 2;
 /// The most poles a [`Decay::rational`] holds, and one more numerator coefficient than that.
 const POLES: usize = 4;
-/// A figure within this fraction of a frame is rounded up past, for the float rounding of the search.
+/// A figure within this fraction of a frame is rounded up past, for the float rounding of the
+/// search.
 const SLACK: f64 = 1e-9;
 /// The refinements of the fixed point that solves one term; each divides the distance to its
 /// root by the term's own contraction, about `1 / (time constants to the floor)`.
@@ -16,42 +17,43 @@ const REFINE: usize = 8;
 /// `j` in `1..=CIRCLES`, and the half steps beside the best.
 const CIRCLES: i32 = 40;
 
-/// An upper bound on the absolute values of an impulse response `h`, from the poles and the
-/// numerator of a transfer function, and the figures it gives: how many frames until what is left
-/// of `sum |h|` is under a floor, and the weighted sum `sum |h[n]| s^n` of that response.
+// What a section's bound rests on:
+//
+// A second-order section is `H(w) = b0 + (beta1 w + beta2 w^2) / ((1 - p1 w)(1 - p2 w))` with
+// `w = z^-1`; its response is `h[0] = b0` and, for `n >= 1`, `g[n] = (f(p1) - f(p2)) / (p1 - p2)`
+// with `f(p) = p^(n-1) (beta1 p + beta2)`. Two bounds follow, and the shorter of the two figures
+// is the answer:
+//
+// - **Residues.** `g[n] = r1 p1^n + r2 p2^n` with `r_k = (beta1 p_k + beta2) / (p_k (p_k - p_j))`,
+//   so `sum_{n > N} |g| <= sum_k |r_k| |p_k|^(N+1) / (1 - |p_k|)`. It is within a few percent of
+//   the true figure for a complex pair or two poles that are apart, and it grows without limit
+//   as the poles meet.
+// - **The secant.** `f` is a polynomial in `p`, so `|f(p1) - f(p2)| <= |p1 - p2| sup |f'|` over the
+//   segment between the poles, where `|p| <= rho = max |p_k|` and `|beta1 p + beta2|` is at most
+//   its larger end `M` (a convex function peaks at an end). With `f'(p) = p^(n-2) (n (beta1 p +
+//   beta2) - beta2)` this gives `|g[n]| <= rho^(n-2) (n M + |beta2|)` for `n >= 2`: the form
+//   `n rho^n` of repeated poles (a Q of 0.5, a Butterworth pair), with no division by `p1 - p2`.
+//
+// A first-order section is the single residue `(b1 + b0 p) p^(n-1)`.
+//
+// A cascade has no such sum of its own poles in closed form that holds when poles repeat, so it is
+// bounded by a weight (Chernoff's bound): for every `s >= 1`, `sum_{n > N} |h[n]| <= s^-(N+1) sum_n
+// |h[n]| s^n`, the weight `W(s) = sum |h[n]| s^n` is finite while `s` times the largest pole modulus
+// is under 1, and `W` of a cascade is at most the product of the sections' weights and `W` of a
+// parallel is the sum of them (`|h1 * h2|` is under `|h1| * |h2|`, a convolution of
+// non-negative sequences, and the weight is the sum of a convolution's factors' terms times `s^n`).
+// `weight` is a section's `W`, and `cascade_tail` searches the circle for the
+// `s` whose figure is shortest.
+
+/// A bound on how a filter's response to a click dies away, used to work out tails.
 ///
-/// A tail to a floor says the frame after which the output stays under `floor` of the input's
-/// peak for every input of that peak, which is the most an input of one sign can add: an input of
-/// peak 1 leaves at most `sum_{k > T} |h[k]|` in the frames from `T` on. So the figure is read
-/// from `|h|` itself and not from the response to one input. Every bound is closed form.
+/// You need this only to work out the tail of a filter of your own, or to combine filters. For the
+/// filters here, call [`Section::tail`](crate::Section::tail).
 ///
-/// # What a section's bound rests on
-///
-/// A second-order section is `H(w) = b0 + (beta1 w + beta2 w^2) / ((1 - p1 w)(1 - p2 w))` with
-/// `w = z^-1`; its response is `h[0] = b0` and, for `n >= 1`, `g[n] = (f(p1) - f(p2)) / (p1 - p2)`
-/// with `f(p) = p^(n-1) (beta1 p + beta2)`. Two bounds follow, and the shorter of the two figures
-/// is the answer:
-///
-/// - **Residues.** `g[n] = r1 p1^n + r2 p2^n` with `r_k = (beta1 p_k + beta2) / (p_k (p_k - p_j))`,
-///   so `sum_{n > N} |g| <= sum_k |r_k| |p_k|^(N+1) / (1 - |p_k|)`. It is within a few percent of
-///   the true figure for a complex pair or two poles that are apart, and it grows without limit
-///   as the poles meet.
-/// - **The secant.** `f` is a polynomial in `p`, so `|f(p1) - f(p2)| <= |p1 - p2| sup |f'|` over the
-///   segment between the poles, where `|p| <= rho = max |p_k|` and `|beta1 p + beta2|` is at most
-///   its larger end `M` (a convex function peaks at an end). With `f'(p) = p^(n-2) (n (beta1 p +
-///   beta2) - beta2)` this gives `|g[n]| <= rho^(n-2) (n M + |beta2|)` for `n >= 2`: the form
-///   `n rho^n` of repeated poles (a Q of 0.5, a Butterworth pair), with no division by `p1 - p2`.
-///
-/// A first-order section is the single residue `(b1 + b0 p) p^(n-1)`.
-///
-/// A cascade has no such sum of its own poles in closed form that holds when poles repeat, so it is
-/// bounded by a weight (Chernoff's bound): for every `s >= 1`, `sum_{n > N} |h[n]| <= s^-(N+1) sum_n
-/// |h[n]| s^n`, the weight `W(s) = sum |h[n]| s^n` is finite while `s` times the largest pole modulus
-/// is under 1, and `W` of a cascade is at most the product of the sections' weights and `W` of a
-/// parallel is the sum of them (`|h1 * h2|` is under `|h1| * |h2|`, a convolution of
-/// non-negative sequences, and the weight is the sum of a convolution's factors' terms times `s^n`).
-/// [`weight`](Self::weight) is a section's `W`, and [`cascade_tail`](crate::cascade_tail) searches the circle for the
-/// `s` whose figure is shortest.
+/// It bounds `|h|`, the response to a single click, from the poles (the feedback factors) and the
+/// numerator of the filter. The *tail* to a floor is the number of samples after which what is left
+/// of `sum |h|` is under it. Then no input of peak 1 can leave more than the floor behind. Every
+/// bound is closed form.
 ///
 /// # Examples
 ///
@@ -77,8 +79,8 @@ enum Form {
     Absent,
     Terms(Terms),
     Rational(Rational),
-    /// The `n`-fold cascade of one section times a gain: its weight is the gain times the section's to the
-    /// `n`th.
+    /// The `n`-fold cascade of one section times a gain: its weight is the gain times the section's
+    /// to the `n`th.
     Power(Base, u32, f64),
 }
 
@@ -98,8 +100,8 @@ impl Base {
     }
 }
 
-/// `|h[n]| <= head[n]` for `n < start` and, for `n >= start`, `|h[n]| <= sum_t (c + d m) rho^m` with
-/// `m = n - start`.
+/// `|h[n]| <= head[n]` for `n < start` and, for `n >= start`, `|h[n]| <= sum_t (c + d m) rho^m`
+/// with `m = n - start`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Terms {
     head: [f64; HEAD],
@@ -116,7 +118,8 @@ struct Term {
 }
 
 /// `H(w) = (sum c_m w^m) / prod (1 - p_i w)`, kept as the moduli: `|h|` is under the response of
-/// `sum |c_m| w^m / prod (1 - |p_i| w)`, whose weight is `W(s) = sum |c_m| s^m / prod (1 - |p_i| s)`.
+/// `sum |c_m| w^m / prod (1 - |p_i| w)`, whose weight is
+/// `W(s) = sum |c_m| s^m / prod (1 - |p_i| s)`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Rational {
     numerator: [f64; POLES + 1],
@@ -147,17 +150,17 @@ pub(crate) fn quadratic_poles(a1: f64, a2: f64) -> [Complex64; 2] {
 }
 
 impl Decay {
-    /// A response that is 0 from the first frame: no tail, a weight of 0.
+    /// A response that is silent from the first sample: no tail.
     pub const NONE: Self = Self {
         radius: 0.0,
         forms: [Form::Absent; 3],
     };
 
-    /// The bound of `H(w) = (b0 + b1 w) / (1 + a1 w)`: the single pole `-a1` and the response
-    /// `h[0] = b0`, `h[n] = (b1 - a1 b0) (-a1)^(n-1)`.
+    /// Returns the bound for `(b0 + b1 w) / (1 + a1 w)`, where `w` is a delay of one sample.
     ///
-    /// The coefficients are those of the section as it runs. A `NaN` among them, or a pole of
-    /// modulus 1 or more, makes every figure [`Tail::Unbounded`].
+    /// A pole (`-a1`) of magnitude 1 or more, or a NaN, makes every result [`Tail::Unbounded`].
+    ///
+    /// See [`Decay`] for an example.
     #[must_use]
     pub fn first_order(b0: f64, b1: f64, a1: f64) -> Self {
         let pole = -a1;
@@ -188,18 +191,40 @@ impl Decay {
         }
     }
 
-    /// The bound of `H(w) = (b0 + b1 w + b2 w^2) / (1 + a1 w + a2 w^2)`, the direct form a
-    /// second-order section runs.
+    /// Returns the bound for `(b0 + b1 w + b2 w^2) / (1 + a1 w + a2 w^2)`, a biquad.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_section::Decay;
+    /// use tutti_units::{Db, Samples, Tail};
+    ///
+    /// // A quarter of the level, every second sample.
+    /// let decay = Decay::second_order(1.0, 0.0, 0.0, 0.0, -0.25);
+    /// assert!(matches!(decay.tail(Db::new(-60.0)), Tail::Finite(n) if n >= Samples::new(10)));
+    /// ```
     #[must_use]
     pub fn second_order(b0: f64, b1: f64, b2: f64, a1: f64, a2: f64) -> Self {
         let poles = quadratic_poles(a1, a2);
         Self::biquad(b0, [b1 - b0 * a1, b2 - b0 * a2], poles)
     }
 
-    /// The bound of `H(w) = direct + (beta[0] w + beta[1] w^2) / ((1 - p1 w)(1 - p2 w))`: a section
-    /// given by its direct term, the numerator of its strictly proper part and its two poles. A pair
-    /// of poles that are not conjugates or both real is not a section's: the bound still holds for
-    /// the complex response it describes, as the response of the complex numerator.
+    /// Returns the bound for a section given by its direct term, its two poles and the rest.
+    ///
+    /// The response is `direct + (beta[0] w + beta[1] w^2) / ((1 - p1 w)(1 - p2 w))`. The bound
+    /// also holds for poles that are neither conjugates nor both real.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use num_complex::Complex64;
+    /// use tutti_dsp_section::Decay;
+    /// use tutti_units::{Db, Tail};
+    ///
+    /// // No feedback part: only the first sample.
+    /// let poles = [Complex64::new(0.5, 0.0); 2];
+    /// assert_eq!(Decay::biquad(1.0, [0.0, 0.0], poles).tail(Db::new(-60.0)), Tail::None);
+    /// ```
     #[must_use]
     pub fn biquad(direct: f64, beta: [f64; 2], poles: [Complex64; 2]) -> Self {
         let [beta1, beta2] = beta;
@@ -280,11 +305,22 @@ impl Decay {
         }
     }
 
-    /// The bound of `H(w) = (n0 + n1 w + n2 w^2) / (d0 + d1 w + d2 w^2)` with the two poles the
-    /// denominator has (`d0` is not 0): the section [`biquad`](Self::biquad) bounds, given as the
-    /// polynomials a design makes. The strictly proper part is `(beta1 w + beta2 w^2) / D` with
-    /// `beta1 = (n1 d0 - n0 d1) / d0^2` and `beta2 = (n2 d0 - n0 d2) / d0^2`, and the direct term is
-    /// `n0 / d0`.
+    /// Returns the bound of [`biquad`](Self::biquad) from the polynomials a design makes.
+    ///
+    /// The response is `(n0 + n1 w + n2 w^2) / (d0 + d1 w + d2 w^2)`, with `d0` not 0, and `poles`
+    /// those of the denominator.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use num_complex::Complex64;
+    /// use tutti_dsp_section::Decay;
+    /// use tutti_units::{Db, Tail};
+    ///
+    /// let zero = Complex64::new(0.0, 0.0);
+    /// let gain = Decay::from_polynomials([2.0, 0.0, 0.0], [1.0, 0.0, 0.0], [zero; 2]);
+    /// assert_eq!(gain.tail(Db::new(-60.0)), Tail::None);
+    /// ```
     #[must_use]
     pub fn from_polynomials(
         numerator: [f64; 3],
@@ -303,17 +339,29 @@ impl Decay {
         )
     }
 
-    /// The bound of a proper transfer function `(sum c_m w^m) / prod (1 - p_i w)` of up to four
-    /// poles and a numerator of up to degree four (`c_0` is the first frame of the response), for the
-    /// responses of more poles than a section has. Coefficients past the fourth pole or the fifth
-    /// numerator coefficient are not read.
+    /// Returns the bound for a filter of up to four poles and a numerator of up to degree four.
     ///
-    /// The weight is `sum |c_m| s^m / prod (1 - |p_i| s)`, which bounds the figure by Chernoff's
-    /// bound, longer than the true ring-out by about `ln(e N)` time constants for a pole whose ring-out
-    /// is `N` frames. Where the poles are nonzero and apart the response is also `h[n] = sum_k R_k
-    /// p_k^n` from frame 1, with `R_k = N(1 / p_k) / prod_{j != k} (1 - p_j / p_k)`, and the sum of
-    /// `|R_k| |p_k|^(n+1) / (1 - |p_k|)` past the frame bounds the rest: the shorter figure of the
-    /// two is the answer.
+    /// `numerator[0]` is the first sample of the response. Poles past the fourth and coefficients
+    /// past the fifth are not read.
+    ///
+    /// The result is longer than the true ring-out. Where the poles are nonzero and apart, a
+    /// second, often shorter, bound is used as well.
+    ///
+    /// # Algorithm
+    ///
+    /// The weight is `sum |c_m| s^m / prod (1 - |p_i| s)` (Chernoff's bound). The second form sums
+    /// the residues `R_k = N(1 / p_k) / prod_{j != k} (1 - p_j / p_k)`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use num_complex::Complex64;
+    /// use tutti_dsp_section::Decay;
+    ///
+    /// // `1 / (1 - 0.5 w)`: the response sums to 2.
+    /// let decay = Decay::rational(&[1.0], &[Complex64::new(0.5, 0.0)]);
+    /// assert!((decay.weight(1.0) - 2.0).abs() < 1e-9);
+    /// ```
     #[must_use]
     pub fn rational(numerator: &[f64], poles: &[Complex64]) -> Self {
         let mut c = [0.0; POLES + 1];
@@ -340,10 +388,10 @@ impl Decay {
         }
     }
 
-    /// The bound of what a section of the poles `poles` gives with no input, from its first
-    /// samples `y`, one for each pole: the response whose denominator is the section's,
-    /// `prod (1 - p w)`, and whose numerator is that denominator times `y`, cut after the last pole's
-    /// term. Up to four poles are read; a shorter `y` counts the missing samples as 0.
+    /// Returns the bound of what a filter still gives with no input, from its next samples.
+    ///
+    /// Pass its poles and as many samples `y` as it has poles. Up to four are read, and a missing
+    /// sample counts as 0.
     ///
     /// # Examples
     ///
@@ -352,7 +400,7 @@ impl Decay {
     /// use tutti_dsp_section::Decay;
     /// use tutti_units::{Samples, Tail};
     ///
-    /// // One pole of 0.5 whose next sample is 1: 1, 0.5, 0.25, ..., under 0.1 from frame 4 on.
+    /// // 1, 0.5, 0.25, ...: under 0.1 from sample 4 on.
     /// let decay = Decay::zero_input(&[Complex64::new(0.5, 0.0)], &[1.0]);
     /// assert_eq!(decay.peak_tail(0.1), Tail::Finite(Samples::new(4)));
     /// ```
@@ -386,11 +434,14 @@ impl Decay {
         }
     }
 
-    /// The frames from which every sample of the response is at most `level`: the figure for one
-    /// response already under way, such as [`zero_input`](Self::zero_input)'s, where
-    /// [`tail`](Self::tail) counts the sum of `|h|` that an input can add up.
+    /// Returns the number of samples after which every sample is at most `level`.
     ///
-    /// [`Tail::Unbounded`] as [`tail`](Self::tail), for a `level` in place of the floor.
+    /// Use it for a response already under way. [`tail`](Self::tail) counts what an input can pile
+    /// up.
+    ///
+    /// It is [`Tail::Unbounded`] as for [`tail`](Self::tail), with `level` as the floor.
+    ///
+    /// See [`zero_input`](Self::zero_input) for an example.
     #[must_use]
     pub fn peak_tail(&self, level: f64) -> Tail {
         if level.is_nan() || level <= 0.0 || self.radius.is_nan() || self.radius >= 1.0 {
@@ -412,10 +463,17 @@ impl Decay {
         frames_to_tail(best.unwrap_or(0.0))
     }
 
-    /// The bound of `n` copies of the section `self` bounds, in cascade: the weight is the section's
-    /// to the `n`th (see [`cascade_tail`](crate::cascade_tail)), which keeps the cancellations inside each
-    /// section (a high-pass is a difference of two terms that a sum of moduli over all four poles
-    /// would lose). A power of 0 is the gain 1.
+    /// Returns the bound for `n` copies of this filter in a row. A power of 0 is a gain of 1.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_section::Decay;
+    ///
+    /// // The weight of two in a row is the square.
+    /// let one = Decay::first_order(1.0, 0.0, -0.5);
+    /// assert!((one.power(2).weight(1.0) - 4.0).abs() < 1e-9);
+    /// ```
     #[must_use]
     pub fn power(self, n: u32) -> Self {
         if n == 0 {
@@ -438,7 +496,16 @@ impl Decay {
         }
     }
 
-    /// The bound of `gain` times the response `self` bounds: every term and weight scales by `|gain|`.
+    /// Returns the bound for this filter followed by a `gain`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_section::Decay;
+    ///
+    /// let one = Decay::first_order(1.0, 0.0, -0.5);
+    /// assert!((one.scaled(-3.0).weight(1.0) - 6.0).abs() < 1e-9);
+    /// ```
     #[must_use]
     pub fn scaled(mut self, gain: f64) -> Self {
         let gain = gain.abs();
@@ -453,15 +520,13 @@ impl Decay {
         self
     }
 
-    /// The largest pole modulus. A response whose radius is 1 or more (or not a number) has no
-    /// finite tail.
+    /// Returns the largest pole magnitude. At 1 or more, or NaN, there is no finite tail.
     #[must_use]
     pub fn radius(&self) -> f64 {
         self.radius
     }
 
-    /// `|h[0]|`, the response's first frame, which is its direct term: exact, and a lower bound for
-    /// a cascade or a sum of sections (see [`Section::head`](crate::Section::head)).
+    /// Returns `|h[0]|`, the size of the first sample.
     #[must_use]
     pub fn head(&self) -> f64 {
         let mut least: Option<f64> = None;
@@ -487,8 +552,11 @@ impl Decay {
         least.unwrap_or(0.0)
     }
 
-    /// The bound of `sum_n |h[n]| s^n` for `s >= 1`: finite while `s` times [`radius`](Self::radius) is
-    /// under 1, and infinite from there on.
+    /// Returns a bound on `sum |h[n]| s^n`, for `s` of 1 or more.
+    ///
+    /// It is infinite unless `s` times [`radius`](Self::radius) is under 1.
+    ///
+    /// See [`rational`](Self::rational) for an example.
     #[must_use]
     pub fn weight(&self, s: f64) -> f64 {
         let reach = self.radius * s;
@@ -508,16 +576,16 @@ impl Decay {
         best.unwrap_or(0.0)
     }
 
-    /// The frames until the response past them sums to no more than `floor` of the input's peak: the
-    /// least `N` for which the bound of `sum_{k > N} |h[k]|` is at most `floor`.
+    // Cost: about 90 ns for a first-order section and 260 ns for a second-order one in release.
+    /// Returns the number of samples after which what is left of `sum |h|` is at most `floor`.
     ///
-    /// [`Tail::Unbounded`] for a pole of modulus 1 or more or a `NaN`, and for a `floor` that is `NaN`
-    /// or `-inf` dB. [`Tail::None`] when the response past the first frame is already under the floor.
+    /// It is [`Tail::Unbounded`] for a pole of magnitude 1 or more, for a NaN, and for a floor that
+    /// is NaN or `-inf` dB. It is [`Tail::None`] when everything after the first sample is already
+    /// under the floor.
     ///
-    /// # Real-time
+    /// It does not loop over samples.
     ///
-    /// Closed form, with no loop over frames: about 90 nanoseconds for a first-order section and 260
-    /// for a second-order one in release, from the coefficients.
+    /// See [`Decay`] for an example.
     #[must_use]
     pub fn tail(&self, floor: Db) -> Tail {
         let amplitude = floor.to_amplitude().get();
@@ -554,25 +622,32 @@ pub(crate) fn frames_to_tail(frames: f64) -> Tail {
     }
 }
 
-/// The tail of an output whose samples `y` satisfy `sum_n |y[n]| s^n <= weight(s)` for every `s`
-/// from 1 up to `1 / radius`, `radius` that of the largest pole: the frame past which each is at
-/// most `level`, from the best circle of a few tried. [`Tail::Unbounded`] for a `radius` of 1 or
-/// more or a `level` of 0 or less; [`Tail::None`] where the whole sum is under `level`;
-/// [`Tail::Unknown`] where `weight` is a NaN, which says that no bound is known.
+/// Returns a tail from a bound on the weight of an output, for your own combinations of filters.
 ///
-/// A structure of sections states its weight by [`Section::weight`](crate::Section::weight) and
-/// [`Section::state_weight`](crate::Section::state_weight): after a section `S` in series a bound `w`
-/// becomes `w * S.weight(s) + S.state_weight(state, s)`, and the bounds of branches that sum add.
+/// `weight(s)` must bound `sum |y[n]| s^n` for every `s` from 1 up to `1 / radius`, where `radius`
+/// is the largest pole magnitude. The result is the number of samples after which each sample is at
+/// most `level`.
+///
+/// It is [`Tail::Unbounded`] for a `radius` of 1 or more or a `level` of 0 or less. It is
+/// [`Tail::None`] where the whole sum is under `level`, and [`Tail::Unknown`] where `weight`
+/// returns NaN.
+///
+/// # Combining filters
+///
+/// A filter states its weight by [`Section::weight`](crate::Section::weight) and
+/// [`Section::state_weight`](crate::Section::state_weight). After a section `S` in series, a bound
+/// `w` becomes `w * S.weight(s) + S.state_weight(state, s)`. Branches that are summed add their
+/// bounds.
 ///
 /// # Examples
 ///
 /// ```
 /// use tutti_dsp_section::bound_tail;
-/// use tutti_units::{Samples, Tail};
+/// use tutti_units::Tail;
 ///
 /// // `0.5^n`: the sum of `|y[n]| s^n` is `1 / (1 - 0.5 s)`.
 /// let tail = bound_tail(0.5, 1e-3, |s| 1.0 / (1.0 - 0.5 * s));
-/// assert!(tail.samples().unwrap().get() >= 10);
+/// assert!(tail.samples().is_some_and(|n| n.get() >= 10));
 /// assert_eq!(bound_tail(0.5, 4.0, |_| 3.0), Tail::None);
 /// // No bound is known.
 /// assert_eq!(bound_tail(0.5, 1e-3, |_| f64::NAN), Tail::Unknown);
@@ -622,8 +697,8 @@ pub(crate) fn chernoff(radius: f64, floor: f64, weight: impl Fn(f64) -> f64) -> 
 }
 
 /// The residues of `N(w) / prod (1 - p w)` over the poles `poles` when they are nonzero, apart and
-/// at least as many as the degree of `N`: the form `h[0] = c_0`, `|h[n]| <= sum_k |R_k p_k| |p_k|^(n-1)`
-/// for `n >= 1`. Absent when they are not.
+/// at least as many as the degree of `N`: the form `h[0] = c_0`,
+/// `|h[n]| <= sum_k |R_k p_k| |p_k|^(n-1)` for `n >= 1`. Absent when they are not.
 fn modal(numerator: &[f64; POLES + 1], poles: &[Complex64], radius: f64) -> Form {
     if poles.is_empty()
         || poles.len() > TERMS
@@ -766,9 +841,10 @@ impl Term {
         self.c / one_minus + self.d * self.rho / (one_minus * one_minus)
     }
 
-    /// The steps `m` from which `sum_{k >= m} (c + d k) rho^k` is at most `share`, rounded up (and by
-    /// a part in a billion more, for the rounding of the search): the right-most root of `psi(x) = x ln rho + ln(A + B x) - ln share`, with `A = c / (1 - rho) + d rho /
-    /// (1 - rho)^2` and `B = d / (1 - rho)`.
+    /// The steps `m` from which `sum_{k >= m} (c + d k) rho^k` is at most `share`, rounded up (and
+    /// by a part in a billion more, for the rounding of the search): the right-most root of
+    /// `psi(x) = x ln rho + ln(A + B x) - ln share`, with `A = c / (1 - rho) + d rho / (1 - rho)^2`
+    /// and `B = d / (1 - rho)`.
     ///
     /// `psi` is concave, and the fixed point `x = g(x) = (ln(A + B x) - ln share) / -ln rho` is
     /// increasing and concave with `psi(x) = -ln rho (g(x) - x)`. Started above the root (the

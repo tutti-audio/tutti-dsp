@@ -6,60 +6,66 @@ use crate::Decay;
 use crate::Section;
 use crate::design::{DesignError, clamp_cutoff, half_gain, prewarp, unit_delay};
 
-/// The first-order section `H(z) = (b0 + b1 z^-1) / (1 + a1 z^-1)`, in transposed direct form II
-/// (after Julius O. Smith, *Introduction to Digital Filters*), with a constructor for each
-/// first-order response: the lowpass, highpass, allpass, DC blocker and shelves.
+/// A gentle filter: low-pass, high-pass, all-pass, DC blocker and shelves.
 ///
-/// The coefficients are plain data: a response is a constructor, and every constructor returns
-/// this type. A design is solved in `f64` and narrowed to `F` once. The lowpass, the highpass,
-/// the allpass and the shelves are the bilinear transform of the analog prototype with its
-/// corner prewarped to the cutoff (after Zavalishin, *The Art of VA Filter Design*, sections 3.6 to
-/// 3.8), so the response passes through the analog prototype's gain at the cutoff exactly. The pole of a
-/// design is `-a1` and is inside the unit circle for every design here, so every blend of two
-/// designs ([`Lerp`]) is stable as a frozen filter. A section whose coefficients move every few
-/// frames is not guaranteed stable in the direct form: a modulated filter uses
-/// [`TptFirstOrder`](crate::TptFirstOrder), or [`SvfCoefficients`](crate::SvfCoefficients).
-///
-/// # Accuracy in `f32`
-///
-/// The error of an `f32` section grows as `rate / frequency`, as its one pole nears `z = 1` (the
-/// two poles of a second-order direct form make it grow as the square, so [`SecondOrder`](crate::SecondOrder)
-/// computes in `f64`). From 5 Hz up, the
-/// gain of a design at DC is within 5e-4 of its own (0.005 dB) at 48 kHz and within 2.5e-3 (0.022
-/// dB) at 192 kHz, and what a highpass or a DC blocker lets through at DC is under 5e-5 and 2e-4.
-/// A `FirstOrder<f64>` over `f64` audio is for an application that needs less.
+/// A first-order section falls or rises 6 dB per octave, half as steeply as a
+/// [`SecondOrder`](crate::SecondOrder). It has no `Q`.
 ///
 /// # Examples
 ///
-/// A lowpass at 1 kHz passes a constant and is 3 dB down at its cutoff:
+/// A low-pass passes a constant, and is 3 dB down at its cutoff:
 ///
 /// ```
 /// use tutti_dsp_section::FirstOrder;
 /// use tutti_units::{Hz, SampleRate};
 ///
 /// let rate = SampleRate::HZ_48000;
-/// let lowpass = FirstOrder::<f64>::lowpass(Hz::new(1_000.0), rate).unwrap();
+/// let lowpass = FirstOrder::<f64>::lowpass(Hz::new(1_000.0), rate)?;
 /// let gain = |f: f64| {
 ///     let h = lowpass.response(Hz::new(f), rate);
 ///     h.re.hypot(h.im)
 /// };
-/// let (at_dc, at_cutoff) = (gain(0.0), gain(1_000.0));
-/// assert!((at_dc - 1.0).abs() < 1e-12);
-/// assert!((at_cutoff - 0.5f64.sqrt()).abs() < 1e-12);
+/// assert!((gain(0.0) - 1.0).abs() < 1e-12);
+/// assert!((gain(1_000.0) - 0.5f64.sqrt()).abs() < 1e-12);
+/// # Ok::<(), tutti_dsp_section::DesignError>(())
 /// ```
+///
+/// # Moving the cutoff
+///
+/// Do not redesign this type every few samples. Use [`TptFirstOrder`](crate::TptFirstOrder) there.
+///
+/// # Accuracy in `f32`
+///
+/// An `f32` filter loses accuracy as the cutoff gets low compared with the sample rate.
+///
+/// From 5 Hz up, the gain at 0 Hz is within 5e-4 of the design (0.005 dB) at 48 kHz, and within
+/// 2.5e-3 (0.022 dB) at 192 kHz.
+///
+/// What a high-pass or DC blocker lets through at 0 Hz is under 5e-5 and 2e-4. Use
+/// `FirstOrder<f64>` over `f64` audio if you need less.
+///
+/// # Algorithm
+///
+/// `H(z) = (b0 + b1 z^-1) / (1 + a1 z^-1)`, in transposed direct form II (Julius O. Smith,
+/// *Introduction to Digital Filters*).
+///
+/// The designs are solved in `f64` and narrowed to `F` once. All but the DC blocker are the
+/// bilinear transform of an analog filter, adjusted so the cutoff lands exactly (Zavalishin,
+/// sections 3.6 to 3.8).
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FirstOrder<F> {
-    /// The numerator at `z^0`.
+    /// The coefficient of the current input.
     pub b0: F,
-    /// The numerator at `z^-1`.
+    /// The coefficient of the input one sample back.
     pub b1: F,
-    /// The denominator at `z^-1`.
+    /// The feedback coefficient of the output one sample back.
     pub a1: F,
 }
 
-/// The one stored value (state variable) of a [`FirstOrder`] section for one channel. `Default`
-/// is the zero state: the filter has seen only zeros.
+/// What a [`FirstOrder`] remembers for one channel.
+///
+/// The default is silence.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FirstOrderState<F>(F);
 
@@ -70,7 +76,7 @@ impl<F: Real> Default for FirstOrderState<F> {
 }
 
 impl<F: Real> FirstOrderState<F> {
-    /// Returns the stored value `s`; the next output for input `x` is `b0 * x + s`.
+    /// Returns the stored value `s`. The next output for input `x` is `b0 * x + s`.
     #[must_use]
     pub fn get(&self) -> F {
         self.0
@@ -78,7 +84,7 @@ impl<F: Real> FirstOrderState<F> {
 }
 
 impl<F: Real> FirstOrder<F> {
-    /// The section that passes its input unchanged: `H(z) = 1`.
+    /// The section that passes its input unchanged.
     pub const IDENTITY: Self = Self {
         b0: F::ONE,
         b1: F::ZERO,
@@ -94,7 +100,19 @@ impl<F: Real> FirstOrder<F> {
         }
     }
 
-    /// Runs one frame: `y = b0 x + s`, then `s = b1 x - a1 y`.
+    /// Filters one sample: `y = b0 x + s`, then `s = b1 x - a1 y`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_section::{FirstOrder, FirstOrderState};
+    ///
+    /// let half = FirstOrder { b0: 0.5, b1: 0.5, a1: 0.0 };
+    /// let mut state = FirstOrderState::default();
+    /// // The average of each sample and the one before.
+    /// assert_eq!(half.tick(&mut state, 1.0), 0.5);
+    /// assert_eq!(half.tick(&mut state, 1.0), 1.0);
+    /// ```
     #[inline]
     pub fn tick(&self, state: &mut FirstOrderState<F>, x: F) -> F {
         let y = self.b0 * x + state.0;
@@ -102,66 +120,118 @@ impl<F: Real> FirstOrder<F> {
         y
     }
 
-    /// The lowpass of corner `cutoff`: `H(z) = g (1 + z^-1) / ((1 + g) + (g - 1) z^-1)` with `g =
-    /// tan(pi fc / fs)`. Its gain is 1 at DC, 0 at Nyquist and `1 / sqrt 2` at the cutoff.
+    /// Creates a low-pass: it makes a sound darker.
+    ///
+    /// The gain is 1 at 0 Hz, 0.707 (-3 dB) at the cutoff and 0 at *Nyquist*, half the sample rate.
     ///
     /// # Errors
     ///
-    /// [`DesignError::Cutoff`] for a cutoff that is not above 0 Hz and below the Nyquist
-    /// frequency.
+    /// Returns [`DesignError::Cutoff`] unless `cutoff` is above 0 Hz and below Nyquist.
+    ///
+    /// See [`FirstOrder`] for an example.
     pub fn lowpass(cutoff: Hz, rate: SampleRate) -> Result<Self, DesignError> {
         let g = prewarp(cutoff, rate)?;
         let b0 = g / (1.0 + g);
         Ok(Self::solved(b0, b0, (g - 1.0) / (1.0 + g)))
     }
 
-    /// The highpass of corner `cutoff`: `H(z) = (1 - z^-1) / ((1 + g) + (g - 1) z^-1)`. Its gain
-    /// is 0 at DC, 1 at Nyquist and `1 / sqrt 2` at the cutoff.
+    /// Creates a high-pass: it makes a sound thinner by removing the lows.
+    ///
+    /// The gain is 0 at 0 Hz, 0.707 (-3 dB) at the cutoff and 1 at Nyquist.
     ///
     /// # Errors
     ///
-    /// [`DesignError::Cutoff`] as for [`lowpass`](Self::lowpass).
+    /// As for [`lowpass`](Self::lowpass).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_section::FirstOrder;
+    /// use tutti_units::{Hz, SampleRate};
+    ///
+    /// let rate = SampleRate::HZ_48000;
+    /// let filter = FirstOrder::<f64>::highpass(Hz::new(1_000.0), rate)?;
+    /// let h = filter.response(Hz::new(0.0), rate);
+    /// assert!(h.re.hypot(h.im) < 1e-12);
+    /// # Ok::<(), tutti_dsp_section::DesignError>(())
+    /// ```
     pub fn highpass(cutoff: Hz, rate: SampleRate) -> Result<Self, DesignError> {
         let g = prewarp(cutoff, rate)?;
         let b0 = 1.0 / (1.0 + g);
         Ok(Self::solved(b0, -b0, (g - 1.0) / (1.0 + g)))
     }
 
-    /// The allpass section `H(z) = (c + z^-1) / (1 + c z^-1)` whose phase is a quarter turn
-    /// behind at `break_frequency`, with `c = (g - 1) / (g + 1)` and `g = tan(pi fb / fs)`. Its
-    /// gain is 1 at every frequency; its phase is 0 at DC and a half turn behind at Nyquist.
+    /// Creates an all-pass: every frequency keeps its level, and only the phase changes.
+    ///
+    /// The output is a quarter cycle behind at `break_frequency` and half a cycle behind at
+    /// Nyquist.
+    ///
+    /// For an all-pass whose frequency sweeps, take
+    /// [`OrthogonalAllPass`](crate::OrthogonalAllPass).
     ///
     /// # Errors
     ///
-    /// [`DesignError::Cutoff`] for a break frequency that is not above 0 Hz and below the
-    /// Nyquist frequency.
+    /// As for [`lowpass`](Self::lowpass), for `break_frequency`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_section::FirstOrder;
+    /// use tutti_units::{Hz, SampleRate};
+    ///
+    /// let rate = SampleRate::HZ_48000;
+    /// let filter = FirstOrder::<f64>::allpass(Hz::new(1_000.0), rate)?;
+    /// // A quarter cycle behind, at full level.
+    /// let h = filter.response(Hz::new(1_000.0), rate);
+    /// assert!(h.re.abs() < 1e-12 && (h.im + 1.0).abs() < 1e-12);
+    /// # Ok::<(), tutti_dsp_section::DesignError>(())
+    /// ```
     pub fn allpass(break_frequency: Hz, rate: SampleRate) -> Result<Self, DesignError> {
         let g = prewarp(break_frequency, rate)?;
         let c = (g - 1.0) / (g + 1.0);
         Ok(Self::solved(c, 1.0, c))
     }
 
-    /// The DC blocker `H(z) = (1 - z^-1) / (1 - R z^-1)`: a zero at DC and a pole at `R =
-    /// exp(-2 pi fc / fs)` just inside the unit circle, so that a constant input decays as `R^n`
-    /// with the time constant `1 / (2 pi fc)`. Its gain is 0 at DC and `2 / (1 + R)` at Nyquist,
-    /// and close to `1 / sqrt 2` at `corner` for a corner far under the rate.
+    /// Creates a DC blocker: a high-pass that removes a constant offset from a signal.
     ///
-    /// The pole is stored in `F`: for a corner of a few hertz at a high rate in `f32`, `R` is
-    /// within the rounding of 1 and the realized corner moves by that rounding.
+    /// A constant input fades with the time constant `1 / (2 pi corner)`. At `corner` the gain is
+    /// close to 0.707 when the corner is far below the sample rate.
     ///
     /// # Errors
     ///
-    /// [`DesignError::Cutoff`] for a corner that is not above 0 Hz and below the Nyquist
-    /// frequency.
+    /// Returns [`DesignError::Cutoff`] unless `corner` is above 0 Hz and below Nyquist.
+    ///
+    /// # Algorithm
+    ///
+    /// `H(z) = (1 - z^-1) / (1 - R z^-1)` with `R = exp(-2 pi corner / rate)`. The gain at Nyquist
+    /// is `2 / (1 + R)`.
+    ///
+    /// `R` is stored in `F`. For a corner of a few hertz at a high rate in `f32`, the rounding of
+    /// `R` moves the corner.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_section::{FirstOrder, FirstOrderState};
+    /// use tutti_units::{Hz, SampleRate};
+    ///
+    /// let blocker = FirstOrder::<f64>::dc_blocker(Hz::new(20.0), SampleRate::HZ_48000)?;
+    /// let mut state = FirstOrderState::default();
+    /// // A constant offset jumps through at first and then fades away.
+    /// let out: Vec<f64> = (0..48_000).map(|_| blocker.tick(&mut state, 1.0)).collect();
+    /// assert_eq!(out[0], 1.0);
+    /// assert!(out[47_999].abs() < 1e-9);
+    /// # Ok::<(), tutti_dsp_section::DesignError>(())
+    /// ```
     pub fn dc_blocker(corner: Hz, rate: SampleRate) -> Result<Self, DesignError> {
         prewarp(corner, rate)?;
         let pole = <f64 as Real>::exp(-corner.to_radians_per_frame(rate).get());
         Ok(Self::solved(1.0, -1.0, -pole))
     }
 
-    /// As [`dc_blocker`](Self::dc_blocker) with `corner` moved into [`cutoff_range`](crate::cutoff_range) (NaN gives the
-    /// lower edge), so no corner is refused. Inside the range it is the filter `dc_blocker`
-    /// designs, bit for bit.
+    /// As [`dc_blocker`](Self::dc_blocker), but never fails: `corner` is moved into range.
+    ///
+    /// The range is [`cutoff_range`](crate::cutoff_range), and NaN gives its lower edge.
     ///
     /// # Examples
     ///
@@ -173,8 +243,9 @@ impl<F: Real> FirstOrder<F> {
     /// let top = *cutoff_range(rate).end();
     /// assert_eq!(
     ///     FirstOrder::<f64>::dc_blocker_clamped(Hz::new(1e9), rate),
-    ///     FirstOrder::<f64>::dc_blocker(top, rate).unwrap(),
+    ///     FirstOrder::<f64>::dc_blocker(top, rate)?,
     /// );
+    /// # Ok::<(), tutti_dsp_section::DesignError>(())
     /// ```
     #[must_use]
     pub fn dc_blocker_clamped(corner: Hz, rate: SampleRate) -> Self {
@@ -183,19 +254,39 @@ impl<F: Real> FirstOrder<F> {
         Self::solved(1.0, -1.0, -pole)
     }
 
-    /// Creates a first-order low shelf: it boosts or cuts the frequencies below `cutoff` by `gain`
-    /// and leaves those above it alone. The gain at the cutoff is half of `gain`, in decibels.
+    /// Creates a gentle bass control: it boosts or cuts everything below `cutoff` by `gain`.
     ///
-    /// The analog prototype is `(s + A w) / (s + w / A)` with `A = 10^(gain / 40)`, whose gain at
-    /// the cutoff is `A`. Its gain is `A^2` at DC and 1 at Nyquist. This puts the cutoff in the
-    /// middle of the slope, the shelf of Zavalishin, *The Art of VA Filter Design*, section 10.2
-    /// (after); the first-order shelf of Smith, *Introduction to Digital Filters*, "Low and High
-    /// Shelf Filters", puts its transition frequency at the pole instead.
+    /// The gain is `gain` at 0 Hz, 1 at Nyquist, and half of `gain` in decibels at the cutoff.
     ///
     /// # Errors
     ///
-    /// [`DesignError::Cutoff`] as for [`lowpass`](Self::lowpass), and [`DesignError::Gain`] for a
-    /// gain that is not finite or is beyond [`MAX_GAIN`](crate::MAX_GAIN) either way.
+    /// Returns [`DesignError::Cutoff`] as for [`lowpass`](Self::lowpass), and [`DesignError::Gain`]
+    /// if `gain` is not finite or is beyond [`MAX_GAIN`](crate::MAX_GAIN) either way.
+    ///
+    /// # Algorithm
+    ///
+    /// The analog prototype is `(s + A w) / (s + w / A)` with `A = 10^(gain / 40)`, the shelf of
+    /// Zavalishin, section 10.2. The first-order shelf of Smith, "Low and High Shelf Filters", puts
+    /// its transition at the pole instead.
+    ///
+    /// # Examples
+    ///
+    /// A fuller bass, and a brighter treble with [`high_shelf`](Self::high_shelf):
+    ///
+    /// ```
+    /// use tutti_dsp_section::FirstOrder;
+    /// use tutti_units::{Db, Hz, SampleRate};
+    ///
+    /// let rate = SampleRate::HZ_48000;
+    /// let bass = FirstOrder::<f64>::low_shelf(Hz::new(200.0), Db::new(6.0), rate)?;
+    /// let treble = FirstOrder::<f64>::high_shelf(Hz::new(4_000.0), Db::new(6.0), rate)?;
+    /// let six_db = 10f64.powf(6.0 / 20.0);
+    /// // The bass shelf lifts 0 Hz; the treble shelf lifts Nyquist.
+    /// assert!((bass.response(Hz::new(0.0), rate).re - six_db).abs() < 1e-9);
+    /// assert!((treble.response(Hz::new(24_000.0), rate).re - six_db).abs() < 1e-9);
+    /// assert!((treble.response(Hz::new(0.0), rate).re - 1.0).abs() < 1e-9);
+    /// # Ok::<(), tutti_dsp_section::DesignError>(())
+    /// ```
     pub fn low_shelf(cutoff: Hz, gain: Db, rate: SampleRate) -> Result<Self, DesignError> {
         let k = prewarp(cutoff, rate)?;
         let a = half_gain(gain)?;
@@ -207,16 +298,15 @@ impl<F: Real> FirstOrder<F> {
         ))
     }
 
-    /// Creates a first-order high shelf: it leaves the frequencies below `cutoff` alone and
-    /// boosts or cuts those above it by `gain`. The gain at the cutoff is half of `gain`, in
-    /// decibels.
+    /// Creates a gentle treble control: it boosts or cuts everything above `cutoff` by `gain`.
     ///
-    /// The analog prototype is `(A s + w) / (s + A w)`, the low shelf mirrored. Its gain is 1 at
-    /// DC, `A^2` at Nyquist and `A` at the cutoff.
+    /// The gain is 1 at 0 Hz, `gain` at Nyquist, and half of `gain` in decibels at the cutoff.
     ///
     /// # Errors
     ///
-    /// The errors of [`low_shelf`](Self::low_shelf).
+    /// As for [`low_shelf`](Self::low_shelf).
+    ///
+    /// See [`low_shelf`](Self::low_shelf) for an example of both.
     pub fn high_shelf(cutoff: Hz, gain: Db, rate: SampleRate) -> Result<Self, DesignError> {
         let k = prewarp(cutoff, rate)?;
         let a = half_gain(gain)?;
@@ -224,27 +314,30 @@ impl<F: Real> FirstOrder<F> {
         Ok(Self::solved((k + a) / d, (k - a) / d, (k - 1.0 / a) / d))
     }
 
-    /// The bound of the impulse response, from the coefficients as the section runs them: see
-    /// [`Decay`].
+    /// Returns a bound on how the response to a click dies away: see [`Decay`].
+    ///
+    /// See [`Decay`] for an example.
     #[must_use]
     pub fn decay(&self) -> Decay {
         Decay::first_order(self.b0.into(), self.b1.into(), self.a1.into())
     }
 
-    /// The pole `-a1`, real.
+    /// Returns the pole, `-a1`.
     #[must_use]
     pub fn pole(&self) -> F {
         -self.a1
     }
 
-    /// The modulus of the pole: the slowest decay per frame. The section is stable below 1.
+    /// Returns the magnitude of the pole. The filter is stable below 1.
     #[must_use]
     pub fn spectral_radius(&self) -> f64 {
         let a1: f64 = self.a1.into();
         a1.abs()
     }
 
-    /// `H(e^jw)` at `frequency`, evaluated from the coefficients in `f64`.
+    /// Returns the gain and phase of the filter at `frequency`, as the complex number `H(e^jw)`.
+    ///
+    /// See [`FirstOrder`] for an example.
     #[must_use]
     pub fn response(&self, frequency: Hz, rate: SampleRate) -> Complex64 {
         let z1 = unit_delay(frequency, rate);
@@ -253,10 +346,9 @@ impl<F: Real> FirstOrder<F> {
     }
 }
 
+/// Blends each coefficient. A blend of two stable designs is stable while it holds still.
 impl<F: Real> Lerp for FirstOrder<F> {
-    /// Each coefficient blended linearly. The poles of two stable sections are in `-1..1` and
-    /// so is every point between them: every blend is stable as a frozen filter. A section whose
-    /// coefficients move every few frames is not guaranteed stable in the direct form.
+    /// Blends each coefficient.
     #[inline]
     fn lerp(&self, to: &Self, k: u32, n: u32) -> Self {
         Self {

@@ -5,18 +5,20 @@ use tutti_units::{Db, Hz, Latency, Real, SampleRate, Samples, Tail};
 use crate::svf::Tone;
 use crate::{Filter, SvfCoefficients, SvfControls, SvfState};
 
-/// The per-frame offsets a [`ModulatedSvf`] adds to its controls, in the audio's float. Both are
-/// required: a control that nothing drives takes a signal of zeros, which leaves the control's value
-/// as it is, bit for bit. A signal is at least as long as the frames a call renders:
-/// [`process`](ModulatedSvf::process) refuses a shorter one and renders nothing.
+/// The signals that move a [`ModulatedSvf`], one value per sample each.
+///
+/// Each value is an offset added to the setting. Give a signal of zeros to leave a setting alone.
+///
+/// Both must be at least as long as the block, or [`process`](ModulatedSvf::process) refuses it.
 #[derive(Clone, Copy, Debug)]
 pub struct ModulatedSvfSignals<'a, F> {
-    /// The offset of the cutoff, added by its law to the ramped cutoff in Hz
-    /// ([`Octaves`](tutti_dsp_interpolation::Offset::Octaves) for a cutoff in octaves). The sum is
-    /// clamped into [`cutoff_range`](crate::cutoff_range).
+    /// The offset of the cutoff. Its `law` says how it is added: in hertz, or in
+    /// [`Octaves`](tutti_dsp_interpolation::Offset::Octaves).
+    ///
+    /// The result is kept inside [`cutoff_range`](crate::cutoff_range).
     pub cutoff: Modulation<'a, F>,
-    /// The offset of `Q`, added by its law to the ramped `Q`. The sum is clamped into
-    /// [`MIN_Q`](crate::MIN_Q) up to [`MAX_Q`](crate::MAX_Q).
+    /// The offset of `Q`. The result is kept within [`MIN_Q`](crate::MIN_Q) up to
+    /// [`MAX_Q`](crate::MAX_Q).
     pub q: Modulation<'a, F>,
 }
 
@@ -114,37 +116,14 @@ impl<F: Real> Memo<F> {
     }
 }
 
-/// A state-variable filter whose cutoff and `Q` a signal drives: a [`Filter`] over an
-/// [`SvfCoefficients`] response, with a per-frame offset of each ([`ModulatedSvfSignals`]).
+/// A filter whose cutoff and `Q` follow a signal, for sweeps, wobbles and envelopes.
 ///
-/// **The controls** ([`SvfControls`]) move as a [`Filter`]'s design does: [`retarget`] reaches the
-/// new response in the `steps` the filter was built with. A frame whose offsets move nothing runs
-/// the coefficients that [`Filter`] would run at that frame, bit for bit: with signals of zeros the
-/// output is that of a `Filter` over [`SvfControls::design`] with the same retargets.
-///
-/// **A modulated frame** is designed from the cutoff, the `Q` and the gain as they ramp, beside the
-/// coefficients and over the same steps, plus the offsets, which are not ramped themselves. A
-/// response that changes under modulation ramps its mix and tuning the same way. While a ramp is in
-/// flight this differs from the blend of coefficients an unmodulated frame runs; the two agree from
-/// the frame the ramp arrives.
-///
-/// **The stride.** The offsets are read every [`STRIDE`](Self::STRIDE) frames: at the frames that
-/// are a multiple of it, counted from [`new`](Self::new) over everything
-/// [`process`](Self::process) renders and [`advance`](Self::advance) skips, so the output does not
-/// depend on where the stream is cut into blocks. The offsets of that frame hold for the frames up
-/// to the next one, and the offsets of the frames between are not read. A design (a `tan` and a
-/// division, several times the cost of a frame of the filter) is made once a stride, and every
-/// frame while a ramp is in flight, so a control that jumps moves a frame at a time under
-/// modulation too. An offset that repeats costs a compare and no design.
-///
-/// A NaN or an infinity in the input reaches the state: the channel is reset after the block that
-/// wrote it, as [`Filter`] does, and a ring ends at exactly 0 (see [`SvfCoefficients::tick`]).
-///
-/// [`retarget`]: Self::retarget
+/// It is a state-variable filter ([`Svf`](crate::Svf)) on any number of channels. You set the
+/// response with [`SvfControls`] and move it with [`ModulatedSvfSignals`].
 ///
 /// # Examples
 ///
-/// A lowpass at 500 Hz driven an octave up:
+/// A low-pass at 500 Hz, driven an octave up:
 ///
 /// ```
 /// use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
@@ -160,16 +139,47 @@ impl<F: Real> Memo<F> {
 /// let mut filter =
 ///     ModulatedSvf::<f32>::new(ChannelCount::MONO, controls, SampleRate::HZ_48000, Samples::new(16));
 ///
+/// // In a synthesizer these come from an oscillator or an envelope.
 /// let (octaves, still) = ([1.0f32; 64], [0.0f32; 64]);
 /// let signals = ModulatedSvfSignals {
 ///     cutoff: Modulation { law: Offset::Octaves, frames: &octaves },
 ///     q: Modulation { law: Offset::Linear, frames: &still },
 /// };
 /// let (input, mut output) = ([1.0f32; 64], [0.0f32; 64]);
-/// let mut block = Block::new(Planes::mono(&input), PlanesMut::mono(&mut output)).unwrap();
-/// filter.process(signals, &mut block).unwrap();
+/// let mut block = Block::new(Planes::mono(&input), PlanesMut::mono(&mut output))?;
+/// filter.process(signals, &mut block)?;
 /// assert!((output[63] - 1.0).abs() < 1e-2);
+/// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
+///
+/// # How often the signal is read
+///
+/// The signals are read every [`STRIDE`](Self::STRIDE) samples (8), and that value holds until the
+/// next read. The values in between are not used.
+///
+/// Reads are counted from [`new`](Self::new), across [`process`](Self::process) and
+/// [`advance`](Self::advance). So the output does not depend on how the audio is cut into blocks.
+///
+/// # Changing the settings
+///
+/// [`retarget`](Self::retarget) glides to new settings over the filter's `steps` samples. The
+/// signals themselves are not smoothed.
+///
+/// With signals of zeros, the output is that of a [`Filter`] over [`SvfControls::design`] given the
+/// same changes.
+///
+/// A moved sample is designed from the cutoff, `Q` and gain as they glide, plus the offsets. During
+/// a glide this differs slightly from what an unmoved sample runs.
+///
+/// # Cost
+///
+/// Designing takes several times the work of filtering one sample. It happens once per stride while
+/// the signal changes, and at every sample while a glide is under way. A repeated offset is not
+/// designed again.
+///
+/// # Bad input
+///
+/// A NaN or an infinity in the input resets that channel after the block, as in [`Filter`].
 #[derive(Clone, Debug)]
 pub struct ModulatedSvf<F: Real> {
     filter: Filter<SvfCoefficients<F>>,
@@ -190,16 +200,17 @@ pub struct ModulatedSvf<F: Real> {
 const STRIDE: u64 = 8;
 
 impl<F: Float> ModulatedSvf<F> {
-    /// The frames between two designs of a modulated filter.
+    /// How many samples pass between two reads of the signals: 8.
     pub const STRIDE: Samples = Samples::new(STRIDE as usize);
 
-    /// Creates a filter for `width` channels at the response of `initial`, moved into the ranges of
-    /// the clamped designs, with a zero state. A later [`retarget`](Self::retarget) takes `steps`
-    /// frames.
+    /// Creates a filter for `width` channels with the settings `initial`.
     ///
-    /// # Real-time
+    /// The settings are moved into range, as in
+    /// [`Svf::lowpass_clamped`](crate::Svf::lowpass_clamped). Later changes take `steps` samples.
     ///
-    /// Allocates the states. Call it during setup, not from a real-time audio callback.
+    /// This allocates, so call it during setup and not in an audio callback.
+    ///
+    /// See [`ModulatedSvf`] for an example.
     #[must_use]
     pub fn new(
         width: ChannelCount,
@@ -220,27 +231,46 @@ impl<F: Float> ModulatedSvf<F> {
         }
     }
 
-    /// The number of channels.
+    /// Returns the number of channels.
     #[must_use]
     pub fn width(&self) -> ChannelCount {
         self.filter.width()
     }
 
-    /// The processing latency: none.
+    /// Returns the delay the filter adds: none.
     #[must_use]
     pub fn latency(&self) -> Latency {
         self.filter.latency()
     }
 
-    /// The controls aimed at, as the clamped designs read them.
+    /// Returns the settings the filter is moving to, after they were brought into range.
     #[must_use]
     pub fn target(&self) -> SvfControls {
         self.target
     }
 
-    /// Moves the filter smoothly to the response of `to` over its `steps` frames, keeping the
-    /// state. Every value is moved into the range of the clamped designs, so none is refused; the
-    /// controls already aimed at leave the ramps as they are. Allocates nothing.
+    /// Glides to the settings `to`.
+    ///
+    /// Values out of range are moved into range. Settings equal to the current target change
+    /// nothing. It does not allocate.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_buffers::ChannelCount;
+    /// use tutti_dsp_section::{ModulatedSvf, SvfControls, SvfShape};
+    /// use tutti_units::{Hz, Q, SampleRate, Samples};
+    ///
+    /// let rate = SampleRate::HZ_48000;
+    /// let mut controls =
+    ///     SvfControls { shape: SvfShape::LowPass, cutoff: Hz::new(500.0), q: Q::BUTTERWORTH };
+    /// let mut filter = ModulatedSvf::<f32>::new(ChannelCount::MONO, controls, rate, Samples::new(16));
+    /// controls.cutoff = Hz::new(1e9);
+    /// filter.retarget(controls);
+    /// // Too high a cutoff is brought down to the top of the range.
+    /// assert_eq!(filter.target().cutoff, Hz::new(0.499 * 48_000.0));
+    /// filter.jump_to_target();
+    /// ```
     pub fn retarget(&mut self, to: SvfControls) {
         self.target = to.clamped(self.rate);
         self.filter
@@ -248,20 +278,40 @@ impl<F: Float> ModulatedSvf<F> {
         self.base.retarget(Base::from_controls(&self.target));
     }
 
-    /// Arrives at the response aimed at without a ramp.
+    /// Skips any glide and takes the target settings at once.
+    ///
+    /// A new filter already starts at its initial settings.
+    ///
+    /// See [`retarget`](Self::retarget) for an example.
     pub fn jump_to_target(&mut self) {
         self.filter.jump_to_target();
         self.base.jump_to_target();
     }
 
-    /// Returns every channel to the zero state, as if the input had always been silent. The
-    /// controls, the ramps and the count of frames keep their values.
+    /// Returns every channel to silence. The settings are kept.
     pub fn reset(&mut self) {
         self.filter.reset();
     }
 
-    /// Moves the ramps and the count of frames on as running `frames` frames of silence with
-    /// offsets of 0 would, without touching the state. Call it for the frames a node skips.
+    /// Moves any glide on by `frames` samples without processing audio.
+    ///
+    /// Call it for the samples you skip, so the filter stays in step with the stream. It acts as
+    /// silence with offsets of 0 would, except that the stored values are left as they are.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_buffers::ChannelCount;
+    /// use tutti_dsp_section::{ModulatedSvf, SvfControls, SvfShape};
+    /// use tutti_units::{Hz, Q, SampleRate, Samples};
+    ///
+    /// let controls =
+    ///     SvfControls { shape: SvfShape::HighPass, cutoff: Hz::new(500.0), q: Q::BUTTERWORTH };
+    /// let mut filter =
+    ///     ModulatedSvf::<f32>::new(ChannelCount::MONO, controls, SampleRate::HZ_48000, Samples::new(16));
+    /// filter.advance(Samples::new(1_000));
+    /// assert!(filter.is_at_rest());
+    /// ```
     pub fn advance(&mut self, frames: Samples) {
         if frames.get() == 0 {
             return;
@@ -277,7 +327,9 @@ impl<F: Float> ModulatedSvf<F> {
         self.modulated = self.offsets.is_some();
     }
 
-    /// Whether every state is exactly 0, so silent input gives exactly 0 out, whatever the offsets.
+    /// Returns `true` if silent input would give exactly silent output, whatever the signals.
+    ///
+    /// See [`advance`](Self::advance) for an example.
     #[must_use]
     pub fn is_at_rest(&self) -> bool {
         self.filter
@@ -286,14 +338,31 @@ impl<F: Float> ModulatedSvf<F> {
             .all(|state| *state == SvfState::default())
     }
 
-    /// How long the filter rings after its input stops, as [`Filter::tail`]: the frame past which
-    /// the output stays under `floor` of the input's peak for every input of that peak, for the
-    /// response aimed at.
+    /// Returns how long the filter keeps sounding after its input stops, as [`Filter::tail`].
     ///
-    /// [`Tail::Unknown`] while a ramp is in flight, and after a call that rendered with an offset
-    /// that was not 0 (or with the design of one, up to the end of its stride): a frozen design's
-    /// bound does not cover coefficients that move. What the states carry from them afterwards is
-    /// counted, as [`Filter::tail`] says.
+    /// It is [`Tail::Unknown`] while a glide is under way, and after a block that was moved by a
+    /// signal. No bound is known while the coefficients move.
+    ///
+    /// Afterwards the ring those coefficients left in the states is counted, as in
+    /// [`Filter::tail`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_buffers::ChannelCount;
+    /// use tutti_dsp_section::{ModulatedSvf, SvfControls, SvfShape};
+    /// use tutti_units::{Db, Hz, Q, SampleRate, Samples, Tail};
+    ///
+    /// let mut controls =
+    ///     SvfControls { shape: SvfShape::LowPass, cutoff: Hz::new(500.0), q: Q::BUTTERWORTH };
+    /// let mut filter =
+    ///     ModulatedSvf::<f32>::new(ChannelCount::MONO, controls, SampleRate::HZ_48000, Samples::new(16));
+    /// let floor = Db::new(-60.0);
+    /// assert!(matches!(filter.tail(floor), Tail::Finite(_)));
+    /// controls.cutoff = Hz::new(100.0);
+    /// filter.retarget(controls);
+    /// assert_eq!(filter.tail(floor), Tail::Unknown);
+    /// ```
     #[must_use]
     pub fn tail(&self, floor: Db) -> Tail {
         if self.modulated || self.base.is_moving() {
@@ -302,13 +371,16 @@ impl<F: Float> ModulatedSvf<F> {
         self.filter.tail(floor)
     }
 
-    /// Filters one block with the offsets of `signals`, frame `i` of a signal at frame `i` of the
-    /// block. Allocates nothing.
+    /// Filters one block, with the offsets of `signals` for the same samples.
+    ///
+    /// It does not allocate.
     ///
     /// # Errors
     ///
-    /// [`BlockMismatch`] when the block's input or output is not the filter's width, or a signal is
+    /// Returns [`BlockMismatch`] if the block's channels are not the filter's width, or a signal is
     /// shorter than the block. Nothing is processed then.
+    ///
+    /// See [`ModulatedSvf`] for an example.
     pub fn process(
         &mut self,
         signals: ModulatedSvfSignals<'_, F>,

@@ -7,56 +7,65 @@ use tutti_units::{Db, Hz, Q, Real, SampleRate};
 use super::{Solved, Svf};
 use crate::design::{clamp_cutoff, clamp_gain, prewarp_clamped};
 
-/// A response of the state-variable filter, with its gain where it has one. Each is the
-/// constructor of [`Svf`] of the same name.
+/// Which response a state-variable filter has, with its gain where it has one.
+///
+/// Each variant is the [`Svf`] constructor of the same name.
+///
+/// See [`SvfControls::design`] for an example.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum SvfShape {
-    /// [`Svf::lowpass`].
+    /// Keeps what is below the cutoff.
     LowPass,
-    /// [`Svf::highpass`].
+    /// Keeps what is above the cutoff.
     HighPass,
-    /// [`Svf::bandpass`], of gain 1 at the centre.
+    /// Keeps a band, with a gain of 1 at its centre.
     BandPass,
-    /// [`Svf::bandpass_constant_skirt_gain`], of gain `Q` at the centre.
+    /// Keeps a band, with a gain of `Q` at its centre.
     BandPassConstantSkirtGain,
-    /// [`Svf::notch`].
+    /// Removes a narrow band.
     Notch,
-    /// [`Svf::allpass`].
+    /// Changes only the phase.
     AllPass,
-    /// [`Svf::peaking`].
+    /// An EQ bell.
     Peaking {
         /// The gain at the centre.
         gain: Db,
     },
-    /// [`Svf::low_shelf`].
+    /// Boosts or cuts the lows.
     LowShelf {
         /// The gain below the cutoff.
         gain: Db,
     },
-    /// [`Svf::high_shelf`].
+    /// Boosts or cuts the highs.
     HighShelf {
         /// The gain above the cutoff.
         gain: Db,
     },
 }
 
-/// What a state-variable response is designed from: the shape, the cutoff (the centre of a
-/// bandpass, a notch, an allpass or a peaking filter) and `Q`.
+/// The settings of a state-variable filter: response, cutoff and `Q`.
+///
+/// This is what [`ModulatedSvf`](crate::ModulatedSvf) is driven by.
+///
+/// See [`design`](Self::design) for an example.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct SvfControls {
     /// The response, with its gain where it has one.
     pub shape: SvfShape,
-    /// The cutoff or centre frequency.
+    /// The cutoff, or the centre of a band-pass, notch, all-pass or bell.
     pub cutoff: Hz,
-    /// The quality factor.
+    /// How sharp or narrow the response is.
     pub q: Q,
 }
 
 impl SvfControls {
-    /// The design of the controls at `rate`, the clamped constructor of [`Svf`] for the shape
-    /// ([`Svf::lowpass_clamped`] and the others): no value is refused.
+    /// Returns the [`Svf`] for these settings at `rate`.
+    ///
+    /// No value is refused: each is moved into range, as in [`Svf::lowpass_clamped`].
+    ///
+    /// # Examples
     ///
     /// ```
     /// use tutti_dsp_section::{Svf, SvfControls, SvfShape};

@@ -6,58 +6,60 @@ use crate::Decay;
 use crate::design::{DesignError, prewarp};
 use crate::{FirstOrder, Section};
 
-/// A first-order all-pass filter that keeps its energy even while its coefficient changes every
-/// sample: `H(z) = (c + z^-1) / (1 + c z^-1)` as a rotation of its input and its state,
-/// `y = c x + r s` and `s' = r x - c s`, with `r = sqrt(1 - c^2)`.
+/// An all-pass stage that never gains energy, even while its frequency sweeps.
 ///
-/// It has the transfer function of [`FirstOrder::allpass`] (after Julius O. Smith, *Introduction to
-/// Digital Filters*; the form is not his), and a state of its own: the matrix `[[c, r], [r, -c]]` is orthogonal, so each
-/// frame keeps `y^2 + s'^2 = x^2 + s^2` **whatever `c` is at that frame**. The direct form
-/// [`FirstOrder::tick`] is an all-pass only while its coefficient holds still. With the coefficient
-/// designed again every frame, an all-pass swept at an audio rate in a feedback loop (a phaser)
-/// leaves any bound and reaches an infinity within a block; this form is lossless at every frame,
-/// so a loop of gain `g` around a chain of them has an output whose norm (the root of its energy)
-/// is at most `1 / (1 - g)` of the input's.
+/// A phaser is a chain of swept all-passes with feedback. With [`FirstOrder`] stages designed anew
+/// every sample, such a loop can grow to infinity within a block. This form cannot.
 ///
-/// The two coefficients are one design, a pair on the unit circle with `r >= 0`: the only way to
-/// make one is [`new`](Self::new) (and [`IDENTITY`](Self::IDENTITY)), so the pair stays on the unit
-/// circle and the filter stays lossless.
-/// Blending two sections ([`Lerp`]) is a blend of the pairs taken back to the circle, so a
-/// [`Ramp`](tutti_dsp_interpolation::Ramp) between two designs is lossless too.
-///
-/// `FirstOrder::from(section)` is the same all-pass in the direct form, for a frozen coefficient.
+/// It has the same response as [`FirstOrder::allpass`]. `FirstOrder::from(stage)` gives that form,
+/// for a frequency that holds still.
 ///
 /// # Examples
 ///
-/// A stage is an all-pass: its energy over a long impulse response is the input's.
+/// All the energy that goes in comes out:
 ///
 /// ```
 /// use tutti_dsp_section::{OrthogonalAllPass, OrthogonalAllPassState};
 /// use tutti_units::{Hz, SampleRate};
 ///
-/// let stage = OrthogonalAllPass::<f64>::new(Hz::new(1_000.0), SampleRate::HZ_48000).unwrap();
+/// let stage = OrthogonalAllPass::<f64>::new(Hz::new(1_000.0), SampleRate::HZ_48000)?;
 /// let mut state = OrthogonalAllPassState::default();
 /// let mut energy = 0.0;
 /// for n in 0..4_000 {
+///     // One click in.
 ///     let y = stage.tick(&mut state, if n == 0 { 1.0 } else { 0.0 });
 ///     energy += y * y;
 /// }
 /// assert!((energy - 1.0).abs() < 1e-12);
+/// # Ok::<(), tutti_dsp_section::DesignError>(())
 /// ```
+///
+/// # Feedback loops
+///
+/// Each sample keeps `y^2 + s'^2 = x^2 + s^2`, whatever the coefficient is at that sample.
+///
+/// So a loop of gain `g` below 1 around a chain of these stages has an output whose energy stays
+/// bounded. Its root is at most `1 / (1 - g)` times that of the input's.
 ///
 /// # Serde
 ///
-/// With the `serde` feature a stage saves as its `c` and `r`, and is read back refusing a pair that
-/// is not finite, has a negative `r` or is off the unit circle (`c^2 + r^2` more
-/// than `1e-6` from 1, the width that holds an `f32` pair): a stage that no design returns.
+/// With the `serde` feature a stage saves as its `c` and `r`. Loading refuses a pair that is not
+/// finite, has a negative `r`, or has `c^2 + r^2` more than `1e-6` from 1.
+///
+/// # Algorithm
+///
+/// `H(z) = (c + z^-1) / (1 + c z^-1)`, computed as a rotation: `y = c x + r s` and
+/// `s' = r x - c s`, with `r = sqrt(1 - c^2)`. The response is that of the all-pass in Smith,
+/// *Introduction to Digital Filters*; this form is not from that book.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct OrthogonalAllPass<F> {
     c: F,
     r: F,
 }
 
-/// The stored value `s` of an [`OrthogonalAllPass`] for one channel. `Default` is the zero state:
-/// the filter has seen only zeros.
+/// What an [`OrthogonalAllPass`] remembers for one channel.
+///
+/// The default is silence.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct OrthogonalAllPassState<F>(F);
 
@@ -68,7 +70,7 @@ impl<F: Real> Default for OrthogonalAllPassState<F> {
 }
 
 impl<F: Real> OrthogonalAllPassState<F> {
-    /// Returns the stored value `s`; the next output for input `x` is `c * x + r * s`.
+    /// Returns the stored value `s`. The next output for input `x` is `c * x + r * s`.
     #[must_use]
     pub fn get(&self) -> F {
         self.0
@@ -76,22 +78,20 @@ impl<F: Real> OrthogonalAllPassState<F> {
 }
 
 impl<F: Real> OrthogonalAllPass<F> {
-    /// The section that passes its input unchanged: `c = 1` and `r = 0`, so `H(z) = 1` and the state
-    /// is never read.
+    /// The section that passes its input unchanged.
     pub const IDENTITY: Self = Self {
         c: F::ONE,
         r: F::ZERO,
     };
 
-    /// The all-pass whose phase is a quarter turn behind at `break_frequency`: `c = (g - 1) / (g +
-    /// 1)` with `g = tan(pi fb / fs)`, the design of [`FirstOrder::allpass`], and `r = 2 sqrt(g) /
-    /// (1 + g)`. `r` is not the root of `1 - c^2`: that difference cancels at a low `g`. The pair is
-    /// solved in `f64` and narrowed once.
+    /// Creates the all-pass whose phase is a quarter cycle behind at `break_frequency`.
     ///
     /// # Errors
     ///
-    /// [`DesignError::Cutoff`] for a break frequency that is not above 0 Hz and below the Nyquist
-    /// frequency.
+    /// Returns [`DesignError::Cutoff`] unless `break_frequency` is above 0 Hz and below *Nyquist*,
+    /// half the sample rate.
+    ///
+    /// See [`OrthogonalAllPass`] for an example.
     pub fn new(break_frequency: Hz, rate: SampleRate) -> Result<Self, DesignError> {
         let g = prewarp(break_frequency, rate)?;
         Ok(Self {
@@ -100,7 +100,9 @@ impl<F: Real> OrthogonalAllPass<F> {
         })
     }
 
-    /// Runs one frame: `y = c x + r s`, then `s = r x - c s`.
+    /// Filters one sample: `y = c x + r s`, then `s = r x - c s`.
+    ///
+    /// See [`OrthogonalAllPass`] for an example.
     #[inline]
     pub fn tick(&self, state: &mut OrthogonalAllPassState<F>, x: F) -> F {
         let y = self.c * x + self.r * state.0;
@@ -108,16 +110,14 @@ impl<F: Real> OrthogonalAllPass<F> {
         y
     }
 
-    /// The bound of the impulse response: the section is `(c + (c^2 + r^2) w) / (1 + c w)`, from
-    /// `y = c x + r s` and `s = r x - c s`. With `r = 0` the state is never read, the pole cancels
-    /// the zero exactly and the section is the gain `c`. See [`Decay`].
+    /// Returns a bound on how the response to a click dies away: see [`Decay`].
     #[must_use]
     pub fn decay(&self) -> Decay {
         let (c, r): (f64, f64) = (self.c.into(), self.r.into());
         Decay::first_order(c, c * c + r * r, c)
     }
 
-    /// The modulus of the pole, `|c|`.
+    /// Returns the magnitude of the pole, `|c|`.
     #[must_use]
     pub fn spectral_radius(&self) -> f64 {
         let c: f64 = self.c.into();
@@ -161,6 +161,7 @@ impl<'de, F: Real + serde::Deserialize<'de>> serde::Deserialize<'de> for Orthogo
     }
 }
 
+/// The same all-pass in the direct form.
 impl<F: Real> From<OrthogonalAllPass<F>> for FirstOrder<F> {
     /// The same all-pass in the direct form: `b0 = a1 = c` and `b1 = 1`.
     fn from(section: OrthogonalAllPass<F>) -> Self {
@@ -172,12 +173,12 @@ impl<F: Real> From<OrthogonalAllPass<F>> for FirstOrder<F> {
     }
 }
 
+/// Blends two stages and keeps the result lossless.
 impl<F: Real> Lerp for OrthogonalAllPass<F> {
-    /// Each coefficient blended linearly, then divided by the length of the pair, so the blend is
-    /// on the unit circle again; the ends are the sections themselves.
+    /// Blends the coefficients and scales the pair back onto the unit circle.
     ///
-    /// A blend of two sections that are opposite on the circle (`c = 1` and `c = -1`, with
-    /// `r = 0`) passes through the origin, where no direction exists; the result is then `to`.
+    /// The two ends are exact. Halfway between `c = 1` and `c = -1` there is no direction to scale,
+    /// and the result is `to`.
     #[inline]
     fn lerp(&self, to: &Self, k: u32, n: u32) -> Self {
         // The ends are the designs, to the bit; the division would round them.

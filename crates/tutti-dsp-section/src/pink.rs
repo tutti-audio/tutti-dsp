@@ -3,30 +3,39 @@ use tutti_units::{Hz, Real, SampleRate};
 use crate::design::{DesignError, prewarp};
 use crate::{Cascade, FirstOrder};
 
-/// The sections of a [`pinking`] filter.
+/// The number of sections in a [`pinking`] filter.
 pub const PINKING_SECTIONS: usize = 11;
 
 /// The share of the sample rate the pole-zero pairs of a [`pinking`] filter reach up to.
 const TOP_OF_RATE: f64 = 0.35;
 
-/// A pinking filter: white noise in gives pink noise out, a gain that falls 3 dB with every
-/// doubling of the frequency (10 dB a decade) above `corner`, and 1 at DC.
+/// Creates the filter that turns white noise into pink noise.
 ///
-/// A slope of half a pole is no rational function, so it is approximated by first-order sections
-/// whose poles and zeros alternate along a logarithmic frequency axis (after Julius O. Smith,
-/// *Spectral Audio Signal Processing*, "Example: Synthesis of 1/F Noise (Pink Noise)"): with `N =
-/// PINKING_SECTIONS` and `r = (0.35 fs / corner)^(1 / N)`, section `k` has its pole at `corner
-/// r^k` and its zero at `corner r^(k + 1/2)`, each placed by the bilinear transform with its
-/// frequency prewarped, and is scaled to a gain of 1 at DC. From `4 corner` up to 20 kHz (or
-/// `0.45 fs` where that is lower) the response is within 0.3 dB of a straight line of that slope,
-/// for a `corner` from 20 Hz to 1 kHz at rates from 44.1 to 192 kHz. A `corner` at or above `0.35 fs` leaves no room for a
-/// slope: every section passes its input.
+/// *White noise* has equal strength at every frequency. *Pink noise* falls 3 dB with every doubling
+/// of the frequency, and sounds more balanced to the ear.
 ///
-/// The sections are direct form, for a corner that holds still.
+/// The gain is 1 at 0 Hz and falls above `corner`. A `corner` of 35 % of the sample rate or higher
+/// leaves no room to fall, and the input passes unchanged.
 ///
 /// # Errors
 ///
-/// [`DesignError::Cutoff`] for a corner that is not above 0 Hz and below the Nyquist frequency.
+/// Returns [`DesignError::Cutoff`] unless `corner` is above 0 Hz and below *Nyquist*, half the
+/// sample rate.
+///
+/// # Accuracy
+///
+/// From `4 corner` up to 20 kHz (or 0.45 of the sample rate if lower), the response is within 0.3
+/// dB of the ideal slope. That holds for a `corner` of 20 Hz to 1 kHz at sample rates of 44.1 to
+/// 192 kHz.
+///
+/// # Algorithm
+///
+/// First-order sections whose poles and zeros alternate on a logarithmic frequency axis (Julius O.
+/// Smith, *Spectral Audio Signal Processing*, "Example: Synthesis of 1/F Noise (Pink Noise)").
+///
+/// With `N = PINKING_SECTIONS` and `r = (0.35 rate / corner)^(1 / N)`, section `k` has its pole at
+/// `corner r^k` and its zero at `corner r^(k + 1/2)`. The sections are direct form, so keep
+/// `corner` still.
 ///
 /// # Examples
 ///
@@ -34,14 +43,15 @@ const TOP_OF_RATE: f64 = 0.35;
 /// use tutti_dsp_section::{Section, pinking};
 /// use tutti_units::{Hz, SampleRate};
 ///
-/// let filter = pinking::<f64>(Hz::new(20.0), SampleRate::HZ_48000).unwrap();
+/// let filter = pinking::<f64>(Hz::new(20.0), SampleRate::HZ_48000)?;
 /// let mut state = Default::default();
 /// let mut last = 0.0;
 /// for _ in 0..48_000 {
 ///     last = filter.tick(&mut state, 1.0);
 /// }
-/// // DC passes.
+/// // A constant passes unchanged.
 /// assert!((last - 1.0).abs() < 1e-6);
+/// # Ok::<(), tutti_dsp_section::DesignError>(())
 /// ```
 pub fn pinking<F: Real>(
     corner: Hz,

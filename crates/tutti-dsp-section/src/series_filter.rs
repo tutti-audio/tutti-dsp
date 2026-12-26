@@ -11,45 +11,47 @@ use crate::filter::{all_at_rest, copy};
 use crate::groups::{Group, in_groups};
 use crate::{DesignError, Section, Series};
 
-/// Applies a [`Series`] to every channel of a block, with smooth changes of its sections: the
-/// [`Filter`](crate::Filter) of a cascade whose count is chosen at run time.
+/// Runs several filters in a row over blocks of audio, with their number chosen at run time.
 ///
-/// The filter has room for the sections its first series has room for
-/// ([`Series::capacity`]), and allocates it in [`new`](Self::new) with a state per section and
-/// channel; nothing after that allocates. A [`retarget`](Self::retarget) reaches its design in the
-/// `steps` the filter was built with, step `k` of `n` blending each section with its counterpart,
-/// and a section one of the two series lacks is [`Section::IDENTITY`], so a design of more or fewer
-/// sections comes in without a click. It moves the same way however the stream is cut into blocks,
-/// and behaves as a `Filter` over sections of one count, bit for bit. A section past the series'
-/// count keeps no state.
+/// It is the [`Filter`](crate::Filter) of a [`Series`]. Use it for a steep slope, where the count
+/// of sections depends on a setting.
 ///
-/// A channel whose state is not finite after a block is reset after that block, as a `Filter`'s is.
+/// It has room for as many sections as the first series has ([`Series::capacity`]). A design with
+/// more or fewer sections glides in without a click.
 ///
 /// # Examples
 ///
 /// ```
-/// use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
+/// use tutti_buffers::{ChannelCount, PlanesMut};
 /// use tutti_dsp_section::{FirstOrder, Series, SeriesFilter};
 /// use tutti_units::{Hz, SampleRate, Samples};
 ///
-/// let lowpass = FirstOrder::<f32>::lowpass(Hz::new(1_000.0), SampleRate::HZ_48000).unwrap();
+/// let lowpass = FirstOrder::<f32>::lowpass(Hz::new(1_000.0), SampleRate::HZ_48000)?;
 /// let mut design = Series::with_capacity(4);
-/// design.push(lowpass).unwrap();
+/// assert!(design.push(lowpass).is_ok());
 /// let mut filter = SeriesFilter::new(ChannelCount::MONO, &design, Samples::new(16));
-/// // Two sections take the place of one; the room is for four.
-/// design.push(lowpass).unwrap();
-/// filter.retarget(&design).unwrap();
 ///
-/// let input = [1.0f32; 64];
-/// let mut output = [0.0f32; 64];
-/// let mut block = Block::new(
-///     Planes::new(&input, ChannelCount::MONO).unwrap(),
-///     PlanesMut::new(&mut output, ChannelCount::MONO).unwrap(),
-/// )
-/// .unwrap();
-/// filter.process(&mut block).unwrap();
-/// assert!(output[63] > 0.9);
+/// // Make it steeper: two sections in place of one.
+/// assert!(design.push(lowpass).is_ok());
+/// filter.retarget(&design)?;
+///
+/// let mut audio = [1.0f32; 64];
+/// filter.process_in_place(&mut PlanesMut::mono(&mut audio))?;
+/// assert!(audio[63] > 0.9);
+/// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
+///
+/// # Changing the design while playing
+///
+/// Over `steps` samples, each section is blended with its counterpart. A section that one of the
+/// two series lacks counts as [`Section::IDENTITY`].
+///
+/// The output does not depend on how the audio is cut into blocks. With a fixed count it is that of
+/// a [`Filter`](crate::Filter) over the same sections.
+///
+/// A channel whose state is not finite after a block is reset after that block.
+///
+/// A section past the design's count keeps no state.
 #[derive(Clone, Debug)]
 pub struct SeriesFilter<S: Section> {
     width: ChannelCount,
@@ -63,20 +65,21 @@ pub struct SeriesFilter<S: Section> {
     /// `stride` states for each channel, one per place of the room.
     states: Box<[S::State]>,
     stride: usize,
-    /// The floor and the answer of the last [`tail`](Self::tail), for the target it is still aimed at.
+    /// The floor and the answer of the last [`tail`](Self::tail), for the target it is still aimed
+    /// at.
     tail: Cell<Option<(Db, Tail)>>,
     carried: Carried,
 }
 
 impl<S: Section> SeriesFilter<S> {
-    /// Creates a filter for `width` channels with the sections of `initial`, room for as many as
-    /// `initial` has room for, and a zero state. A later [`retarget`](Self::retarget) takes `steps`
-    /// frames to reach its design.
+    /// Creates a filter for `width` channels with the sections of `initial`, starting from silence.
     ///
-    /// # Real-time
+    /// It has room for [`initial.capacity()`](Series::capacity) sections. A later
+    /// [`retarget`](Self::retarget) takes `steps` samples.
     ///
-    /// Allocates the sections and the states. Call it during setup, not from a real-time audio
-    /// callback.
+    /// This allocates, so call it during setup and not in an audio callback.
+    ///
+    /// See [`SeriesFilter`] for an example.
     #[must_use]
     pub fn new(width: ChannelCount, initial: &Series<S>, steps: Samples) -> Self {
         // A series of no room still has a place in the states, so that they split by channel.
@@ -95,26 +98,29 @@ impl<S: Section> SeriesFilter<S> {
         }
     }
 
-    /// The number of channels.
+    /// Returns the number of channels.
     #[must_use]
     pub fn width(&self) -> ChannelCount {
         self.width
     }
 
-    /// The number of sections the filter has room for.
+    /// Returns the number of sections there is room for.
     #[must_use]
     pub fn capacity(&self) -> usize {
         self.target.capacity()
     }
 
-    /// Moves the filter smoothly to the design `to`, keeping the state. A `to` that is already the
-    /// target leaves the ramp as it is, and a `to` whose coefficients are not finite is ignored.
-    /// Allocates nothing.
+    /// Glides to the design `to`, keeping the state.
+    ///
+    /// The design already aimed at changes nothing. A design with a coefficient that is not finite
+    /// is ignored. It does not allocate.
     ///
     /// # Errors
     ///
-    /// [`DesignError::Sections`] when `to` has more sections than the filter has room for. The
+    /// Returns [`DesignError::Sections`] if `to` has more sections than there is room for. The
     /// filter is left as it was.
+    ///
+    /// See [`SeriesFilter`] for an example.
     pub fn retarget(&mut self, to: &Series<S>) -> Result<(), DesignError> {
         if to.len() > self.capacity() {
             return Err(DesignError::Sections {
@@ -169,20 +175,21 @@ impl<S: Section> SeriesFilter<S> {
         Ok(())
     }
 
-    /// Moves the sections to the target design at once, skipping the ramp.
+    /// Skips any glide and takes the target design at once.
     pub fn jump_to_target(&mut self) {
         self.from.assign(&self.target);
         self.k = self.n;
     }
 
-    /// Returns every channel to the zero state. The design keeps its target.
+    /// Returns every channel to silence. The design is kept.
     pub fn reset(&mut self) {
         self.states.fill(S::State::default());
         self.carried.forget();
     }
 
-    /// Moves the ramp on by `frames` frames without touching the states, as
-    /// [`Filter::advance`](crate::Filter::advance) does.
+    /// Moves any glide on by `frames` samples without processing audio.
+    ///
+    /// See [`Filter::advance`](crate::Filter::advance) for an example.
     pub fn advance(&mut self, frames: Samples) {
         if frames == Samples::ZERO {
             return;
@@ -195,13 +202,13 @@ impl<S: Section> SeriesFilter<S> {
         };
     }
 
-    /// Whether the sections are still moving to the [`target`](Self::target).
+    /// Returns `true` while a glide is under way.
     #[must_use]
     pub fn is_ramping(&self) -> bool {
         self.k < self.n
     }
 
-    /// Whether the filter has come to rest: no ramp is in flight and every state is zero.
+    /// Returns `true` if no glide is under way and every state is zero.
     #[must_use]
     pub fn is_at_rest(&self) -> bool
     where
@@ -214,25 +221,35 @@ impl<S: Section> SeriesFilter<S> {
                 .all(|state| *state == S::State::default())
     }
 
-    /// The design the sections are moving to.
+    /// Returns the design the filter is moving to.
     #[must_use]
     pub fn target(&self) -> &Series<S> {
         &self.target
     }
 
-    /// The processing latency: none.
+    /// Returns the delay the filter adds: none.
     #[must_use]
     pub fn latency(&self) -> Latency {
         Latency::ZERO
     }
 
-    /// How long the filter rings after its input stops, for the design it is aimed at
-    /// ([`Series::tail`]), and [`Tail::Unknown`] while the sections are moving. The answer is kept
-    /// until the target or the floor changes. Allocates nothing.
+    /// Returns how long the filter keeps sounding after its input stops, as
+    /// [`Filter::tail`](crate::Filter::tail).
     ///
-    /// After the sections have changed, the states made by the earlier ones are counted as
-    /// [`Filter::tail`](crate::Filter::tail) says, through the sections after each, until every
-    /// state is 0 or [`reset`](Self::reset).
+    /// It is [`Tail::Unknown`] while a glide is under way.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_buffers::ChannelCount;
+    /// use tutti_dsp_section::{FirstOrder, Series, SeriesFilter};
+    /// use tutti_units::{Db, Samples, Tail};
+    ///
+    /// let empty = Series::<FirstOrder<f64>>::with_capacity(2);
+    /// let filter = SeriesFilter::new(ChannelCount::MONO, &empty, Samples::new(16));
+    /// // No sections, no tail.
+    /// assert_eq!(filter.tail(Db::new(-60.0)), Tail::None);
+    /// ```
     #[must_use]
     pub fn tail(&self, floor: Db) -> Tail {
         if self.is_ramping() {
@@ -355,13 +372,14 @@ fn clear_from<S: Section, const N: usize>(states: &mut [&mut [S::State]; N], len
 }
 
 impl<S: Section> SeriesFilter<S> {
-    /// Filters one block: channel `c` of the input goes through the series into channel `c` of the
-    /// output. The output does not depend on how the stream is cut into blocks. Allocates nothing.
+    /// Filters one block: each input channel into the same output channel. It does not allocate.
     ///
     /// # Errors
     ///
-    /// [`BlockMismatch`] when the block's input or output is not the filter's width. Nothing is
+    /// Returns [`BlockMismatch`] if the input or output is not the filter's width. Nothing is
     /// processed then.
+    ///
+    /// See [`SeriesFilter`] for an example.
     pub fn process<A: Float>(&mut self, block: &mut Block<'_, A>) -> Result<(), BlockMismatch>
     where
         S::Sample: From<A>,
@@ -373,13 +391,14 @@ impl<S: Section> SeriesFilter<S> {
         self.process_in_place(&mut output)
     }
 
-    /// [`process`](Self::process) over a buffer that is both input and output, bit for bit.
-    /// Allocates nothing.
+    /// Filters a buffer in place, with the same result as [`process`](Self::process).
     ///
     /// # Errors
     ///
-    /// [`BlockMismatch::Output`] when the buffer is not the filter's width. Nothing is processed
-    /// then.
+    /// Returns [`BlockMismatch::Output`] if the buffer is not the filter's width. Nothing is
+    /// processed then.
+    ///
+    /// See [`SeriesFilter`] for an example.
     pub fn process_in_place<A: Float>(
         &mut self,
         signal: &mut PlanesMut<'_, A>,

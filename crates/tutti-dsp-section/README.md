@@ -3,43 +3,59 @@
 [![license](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
 [![rust 1.100+](https://img.shields.io/badge/rust-1.100%2B-orange.svg)](https://github.com/tutti-audio/tutti-dsp/blob/main/Cargo.toml)
 
-Filter sections (Julius O. Smith, *Introduction to Digital Filters*; Vadim Zavalishin, *The Art of VA Filter Design*).
+Make a sound darker, brighter or fuller with low-pass, high-pass and EQ filters.
 
-A section is plain coefficient data, one small state per channel and a `tick`; a response is a constructor on the section it is a special case of. `FirstOrder` has the lowpass, highpass, allpass, DC blocker and shelves; `TptFirstOrder` the same but the DC blocker in topology-preserving form, bounded while its coefficients move every frame; `SecondOrder` the Audio EQ Cookbook's lowpass, highpass, bandpass, notch, allpass, peaking and shelving filters and the two-pole resonator, in `f64` for `f32` audio and `f64` audio alike; `Svf` the trapezoidal state-variable filter with the same responses, for a low cutoff and a fast sweep. `pinking` is a cascade of first-order sections that falls 3 dB an octave, and `q_from_bandwidth` and `q_from_cutoff_gain` give a design its `Q`. `OnePole` is the exponential smoother, with a state that carries the rounding of each step so that even a time constant of minutes reaches `1 - 1/e` of the way after one time constant in `f32`.
+- Low-pass, high-pass, band-pass, notch, bass and treble shelves and EQ bells.
+- A filter whose cutoff an oscillator or an envelope can sweep.
+- Changes that glide, so a turned knob does not click.
+- Any number of channels, and no allocation while processing.
 
-`Filter` applies a section to the channels of a `tutti-buffers` block, owns the `Ramp` that carries the coefficients from one design to the next (the render does not depend on where the blocks are cut), and resets a channel whose state a NaN or an infinity has reached. `ModulatedSvf` is such a filter over a state-variable response whose cutoff and `Q` also take a per-frame offset signal, read every 8 frames. `Cascade` (a fixed count) and `Parallel` are sections made of sections; a `Series` is a cascade whose room is chosen when it is built, and `SeriesFilter` runs it over a block. A design that cannot exist is a `DesignError`.
+## Example
 
-```rust
-use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
-use tutti_dsp_section::{Filter, SecondOrder};
-use tutti_units::{Db, Hz, Q, SampleRate, Samples};
-
-let rate = SampleRate::HZ_48000;
-let design = |gain: f64| {
-    SecondOrder::peaking(Hz::new(1_000.0), Q::BUTTERWORTH, Db::new(gain), rate).unwrap()
-};
-let mut eq = Filter::new(ChannelCount::STEREO, design(0.0), Samples::new(16));
-eq.retarget(design(6.0));
-
-let input = [0.5f32; 2 * 64];
-let mut output = [0.0f32; 2 * 64];
-let mut block = Block::new(
-    Planes::new(&input, ChannelCount::STEREO).unwrap(),
-    PlanesMut::new(&mut output, ChannelCount::STEREO).unwrap(),
-)
-.unwrap();
-eq.process(&mut block).unwrap();
+```toml
+[dependencies]
+tutti-dsp-section = { git = "https://github.com/tutti-audio/tutti-dsp" }
+tutti-buffers = { git = "https://github.com/tutti-audio/tutti-buffers", rev = "c7a169b9d93cc75959d4bd389025eefb3ce7f18a" }
+tutti-units = { git = "https://github.com/tutti-audio/tutti-units", rev = "3c1b1b05e59207b4966eac702d26c956ed9b8d39" }
 ```
 
-The crate is `no_std`, has no `unsafe`, builds for `wasm32-unknown-unknown`, and depends on [`tutti-units`](https://github.com/tutti-audio/tutti-units), [`tutti-buffers`](https://github.com/tutti-audio/tutti-buffers) (the block), `tutti-dsp-interpolation` (the ramp), `num-complex` and `thiserror`. Both tutti crates are git dependencies pinned by revision until they are on crates.io.
+Each `rev` must be the one in tutti-dsp's [`Cargo.toml`](https://github.com/tutti-audio/tutti-dsp/blob/main/Cargo.toml), or the types do not match.
 
-## Features
+A low-pass that dulls a bright tone:
 
-- `serde` (off by default): `Serialize` and `Deserialize` of the section designs, the integrator gain and the pole, and of a `Series` and a `Parallel` of them. It enables no `std`.
+```rust
+use tutti_buffers::{ChannelCount, PlanesMut};
+use tutti_dsp_section::{Filter, SecondOrder};
+use tutti_units::{Hz, Q, SampleRate, Samples};
 
-## Minimum Rust version
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let rate = SampleRate::HZ_48000;
+    // `Q` says how sharp the corner is. `BUTTERWORTH` is the flattest one.
+    let dull = SecondOrder::lowpass(Hz::new(1_000.0), Q::BUTTERWORTH, rate)?;
+    let mut filter = Filter::new(ChannelCount::MONO, dull, Samples::new(64));
 
-Requires Rust 1.100 or later. The minimum is raised only in a minor release.
+    // A bright 12 kHz tone: four samples a cycle.
+    let mut audio: Vec<f32> = [0.0, 1.0, 0.0, -1.0].repeat(120);
+    filter.process_in_place(&mut PlanesMut::mono(&mut audio))?;
+
+    // Far above the cutoff, less than 1 % of the tone is left.
+    assert!(audio[240..].iter().all(|y| y.abs() < 0.01));
+    Ok(())
+}
+```
+
+## Which filter?
+
+| Looking for | Use |
+|---|---|
+| Bass, treble and EQ controls | `SecondOrder` in a `Filter` |
+| A cutoff swept by an oscillator or envelope | `ModulatedSvf` |
+| A cutoff turned by a knob | `Svf` in a `Filter` |
+| The sound of an analog synthesizer | [`tutti-dsp-analog-filter`](https://github.com/tutti-audio/tutti-dsp/tree/main/crates/tutti-dsp-analog-filter) |
+
+The [documentation of the crate](https://github.com/tutti-audio/tutti-dsp/blob/main/crates/tutti-dsp-section/src/lib.rs) says more. Build it with `cargo doc --open -p tutti-dsp-section`.
+
+The crate is `no_std` (with `alloc`). The optional `serde` feature saves and loads filter designs. It needs Rust 1.100 or later; that minimum is raised only in a minor release.
 
 ## License
 

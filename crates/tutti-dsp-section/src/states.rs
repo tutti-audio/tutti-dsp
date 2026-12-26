@@ -1,7 +1,6 @@
-/// The state of `MAX` sections for one channel: one state of the section type per section. You do
-/// not create one; `Default` is the zero state, as for every section's `State`. A
-/// [`Cascade`](crate::Cascade) or a [`Parallel`](crate::Parallel) with fewer than `MAX` sections
-/// leaves the rest at zero.
+/// The state of a [`Cascade`](crate::Cascade) or a [`Parallel`](crate::Parallel) for one channel.
+///
+/// It holds one state per section. You only need its `Default`, which is silence.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SectionStates<T, const MAX: usize>(pub(crate) [T; MAX]);
 

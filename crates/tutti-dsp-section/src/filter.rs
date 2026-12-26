@@ -10,79 +10,91 @@ use crate::Section;
 use crate::carried::Carried;
 use crate::groups::{Group, in_groups};
 
-/// Applies a [`Section`] to every channel of a block, with smooth changes of its coefficients.
+/// Runs a filter over blocks of audio, and glides smoothly when you change its design.
 ///
-/// One set of coefficients, one state per channel, and the [`Ramp`] that carries the coefficients
-/// from one design to the next. The filter owns the ramp, so the caller must not smooth the same
-/// coefficients a second time. [`retarget`] aims the coefficients at a new design; they reach it
-/// in the `steps` the filter was built with and move the same way however the stream is cut into
-/// blocks, because step `k` of `n` is read in closed form from the two ends.
-///
-/// Everything is allocated in [`new`](Self::new); [`process`](Self::process) allocates nothing.
-/// A buffer that is both input and output goes through [`process_in_place`](Self::process_in_place);
-/// a part of a block goes through `block.slice_mut(range)` into either.
-/// A channel whose state is not finite after a block (a NaN or an infinity in its input reached
-/// the recursion) is reset after that block: the block that wrote it is passed on, so every frame
-/// from the first bad one to the end of that block can be not finite, and the next block starts
-/// from the zero state.
-///
-/// [`retarget`]: Self::retarget
+/// You give it a design (a [`Section`], such as a [`SecondOrder`](crate::SecondOrder)) and a number
+/// of channels. It keeps the state of each channel for you.
 ///
 /// # Examples
 ///
-/// A first-order lowpass over one channel:
+/// A low-pass over one channel:
 ///
 /// ```
 /// use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
 /// use tutti_dsp_section::{FirstOrder, Filter};
 /// use tutti_units::{Hz, SampleRate, Samples};
 ///
-/// let rate = SampleRate::HZ_48000;
-/// let lowpass = FirstOrder::<f32>::lowpass(Hz::new(1_000.0), rate).unwrap();
+/// let lowpass = FirstOrder::<f32>::lowpass(Hz::new(1_000.0), SampleRate::HZ_48000)?;
 /// let mut filter = Filter::new(ChannelCount::MONO, lowpass, Samples::new(16));
 ///
 /// let input = [1.0f32; 64];
 /// let mut output = [0.0f32; 64];
 /// let mut block = Block::new(
-///     Planes::new(&input, ChannelCount::MONO).unwrap(),
-///     PlanesMut::new(&mut output, ChannelCount::MONO).unwrap(),
-/// )
-/// .unwrap();
-/// filter.process(&mut block).unwrap();
-/// // A step through a lowpass converges to its DC gain, 1.
+///     Planes::new(&input, ChannelCount::MONO)?,
+///     PlanesMut::new(&mut output, ChannelCount::MONO)?,
+/// )?;
+/// filter.process(&mut block)?;
+/// // A constant passes a low-pass.
 /// assert!((output[63] - 1.0).abs() < 1e-3);
+/// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 ///
-/// # Numerical behaviour
+/// # Changing the design while playing
 ///
-/// A coefficient set that moves every few frames is not stable because each frozen set is: a
-/// direct-form section ([`FirstOrder`](crate::FirstOrder), [`SecondOrder`](crate::SecondOrder))
-/// can diverge under a fast retarget, so a modulated or high-`Q` filter runs
-/// [`SvfCoefficients`](crate::SvfCoefficients).
+/// [`retarget`](Self::retarget) moves the coefficients to a new design over `steps` samples, the
+/// number given to [`new`](Self::new). Do not smooth them a second time yourself.
 ///
-/// An `f32` section left without flush-to-zero ends in a subnormal limit cycle, and subnormal
-/// arithmetic is slow on many CPUs. The filter relies on the caller's flush-to-zero (the
-/// `flush_denormals` crate's `with_no_denormals`, in a real-time audio callback) to keep it fast,
-/// and under it the ring of every section ends at exactly 0 (see the crate documentation).
-/// A low cutoff at a high rate wants `f64` or an SVF, as the crate documentation says.
+/// The output does not depend on how the audio is cut into blocks.
+///
+/// # Moving coefficients
+///
+/// A design that holds still is stable. Coefficients that move every few samples need not be, even
+/// if each set alone is.
+///
+/// A [`FirstOrder`](crate::FirstOrder) or [`SecondOrder`](crate::SecondOrder) retargeted quickly
+/// can grow without limit. For a moving or high-`Q` filter, use
+/// [`SvfCoefficients`](crate::SvfCoefficients), or [`TptFirstOrder`](crate::TptFirstOrder) for a
+/// gentle slope.
+///
+/// A sudden jump can also be far louder than either design. The new coefficients read a state the
+/// old ones built. Jumps repeated against the signal can raise the peak hundreds of times over.
+///
+/// While the coefficients hold still, the output is at most the input's peak times the sum of
+/// `|h|`, the response to a click. For a sharp resonance that sum is about `4 Q / pi`.
+///
+/// # Bad input
+///
+/// A NaN or an infinity in the input gets into the state. Such a channel is reset after the block,
+/// and the next block starts from silence. The rest of the bad block may not be finite.
+///
+/// # Memory
+///
+/// [`new`](Self::new) allocates. Processing does not.
+///
+/// # Tiny numbers
+///
+/// Run it with flush-to-zero on, for instance inside `flush_denormals::with_no_denormals`. Without
+/// it an `f32` filter fed silence may never reach zero, and tiny numbers are slow on many
+/// processors.
 #[derive(Clone, Debug)]
 pub struct Filter<S: Section> {
     width: ChannelCount,
     coefficients: Ramp<S>,
     states: Box<[S::State]>,
-    /// The floor and the answer of the last [`tail`](Self::tail), for the target it is still aimed at.
+    /// The floor and the answer of the last [`tail`](Self::tail), for the target it is still aimed
+    /// at.
     tail: Cell<Option<(Db, Tail)>>,
     carried: Carried,
 }
 
 impl<S: Section> Filter<S> {
-    /// Creates a filter for `width` channels with the coefficients of `initial` and a zero state:
-    /// the filter has seen only zeros. A later [`retarget`](Self::retarget) takes `steps` frames
-    /// to reach its design.
+    /// Creates a filter for `width` channels with the design `initial`, starting from silence.
     ///
-    /// # Real-time
+    /// A later [`retarget`](Self::retarget) takes `steps` samples to arrive.
     ///
-    /// Allocates the states. Call it during setup, not from a real-time audio callback.
+    /// This allocates, so call it during setup and not in an audio callback.
+    ///
+    /// See [`Filter`] for an example.
     #[must_use]
     pub fn new(width: ChannelCount, initial: S, steps: Samples) -> Self {
         Self {
@@ -94,16 +106,17 @@ impl<S: Section> Filter<S> {
         }
     }
 
-    /// The number of channels.
+    /// Returns the number of channels.
     #[must_use]
     pub fn width(&self) -> ChannelCount {
         self.width
     }
 
-    /// Moves the filter smoothly to the design `to`: the coefficients change in a straight line
-    /// over the filter's `steps` frames, and the state is kept. A `to` that is already the target
-    /// leaves the ramp as it is, so a design sent again every block does not stretch it, and a
-    /// `to` whose coefficients are not finite is ignored. Allocates nothing.
+    /// Glides to the design `to`, keeping the state.
+    ///
+    /// Each coefficient moves in a straight line over `steps` samples. The design already aimed at
+    /// changes nothing, so you can send it every block. A design with a coefficient that is not
+    /// finite is ignored. It does not allocate.
     ///
     /// # Examples
     ///
@@ -113,14 +126,15 @@ impl<S: Section> Filter<S> {
     /// use tutti_units::{Hz, SampleRate, Samples};
     ///
     /// let rate = SampleRate::HZ_48000;
-    /// let low = FirstOrder::<f64>::lowpass(Hz::new(100.0), rate).unwrap();
-    /// let high = FirstOrder::<f64>::lowpass(Hz::new(5_000.0), rate).unwrap();
+    /// let low = FirstOrder::<f64>::lowpass(Hz::new(100.0), rate)?;
+    /// let high = FirstOrder::<f64>::lowpass(Hz::new(5_000.0), rate)?;
     /// let mut filter = Filter::new(ChannelCount::MONO, low, Samples::new(16));
     /// filter.retarget(high);
     /// assert_eq!(filter.target(), high);
-    /// // A coefficient that is not a number leaves the target as it was.
+    /// // A coefficient that is not a number is ignored.
     /// filter.retarget(FirstOrder { b0: f64::NAN, ..high });
     /// assert_eq!(filter.target(), high);
+    /// # Ok::<(), tutti_dsp_section::DesignError>(())
     /// ```
     pub fn retarget(&mut self, to: S) {
         if to != self.coefficients.target() {
@@ -130,24 +144,26 @@ impl<S: Section> Filter<S> {
         self.coefficients.retarget(to);
     }
 
-    /// Moves the coefficients to the target design at once, skipping the ramp. Call it after
-    /// building a filter whose first design should apply from the first frame.
+    /// Skips any glide and takes the target design at once.
+    ///
+    /// A new filter already starts at its initial design.
+    ///
+    /// See [`tail`](Self::tail) for an example.
     pub fn jump_to_target(&mut self) {
         self.coefficients.jump_to_target();
     }
 
-    /// Returns every channel to the zero state, as if the input had always been silent. The
-    /// coefficients keep their target.
+    /// Returns every channel to silence. The design is kept.
     pub fn reset(&mut self) {
         self.states.fill(S::State::default());
         self.carried.forget();
     }
 
-    /// Moves the ramp on by `frames` frames, as processing that many does, without touching the
-    /// states, in constant time. Where every state is the zero state, silence leaves it so, and
-    /// this is a run of `frames` frames of silence, bit for bit: a node that skips a filter it has
-    /// [reset](Self::reset) calls it with the frames it skipped, and a ramp in flight is where the
-    /// run leaves it. A filter still ringing is not moved on by this.
+    /// Moves any glide on by `frames` samples without processing audio.
+    ///
+    /// A node that skips a silent filter calls this for the samples it skipped. After a
+    /// [`reset`](Self::reset), it matches processing that much silence. It does not move on a
+    /// filter that is still ringing.
     ///
     /// # Examples
     ///
@@ -157,27 +173,50 @@ impl<S: Section> Filter<S> {
     /// use tutti_units::{Hz, SampleRate, Samples};
     ///
     /// let rate = SampleRate::HZ_48000;
-    /// let low = FirstOrder::<f64>::lowpass(Hz::new(100.0), rate).unwrap();
-    /// let high = FirstOrder::<f64>::lowpass(Hz::new(5_000.0), rate).unwrap();
+    /// let low = FirstOrder::<f64>::lowpass(Hz::new(100.0), rate)?;
+    /// let high = FirstOrder::<f64>::lowpass(Hz::new(5_000.0), rate)?;
     /// let mut filter = Filter::new(ChannelCount::MONO, low, Samples::new(16));
     /// filter.retarget(high);
     /// filter.advance(Samples::new(15));
     /// assert!(filter.is_ramping());
     /// filter.advance(Samples::new(1));
     /// assert!(!filter.is_ramping());
+    /// # Ok::<(), tutti_dsp_section::DesignError>(())
     /// ```
     pub fn advance(&mut self, frames: Samples) {
         self.coefficients.advance(frames);
     }
 
-    /// Whether the coefficients are still moving to the [`target`](Self::target).
+    /// Returns `true` while a glide is under way.
+    ///
+    /// See [`advance`](Self::advance) for an example.
     #[must_use]
     pub fn is_ramping(&self) -> bool {
         self.coefficients.is_moving()
     }
 
-    /// Whether the filter has come to rest: no ramp is in flight and every state is the zero
-    /// state, so silent input gives silence out and leaves the filter as it is.
+    /// Returns `true` if silent input would give silent output and change nothing.
+    ///
+    /// That is: no glide is under way and every channel's state is zero. You can skip such a filter
+    /// while its input is silent.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_buffers::{ChannelCount, PlanesMut};
+    /// use tutti_dsp_section::{Filter, FirstOrder};
+    /// use tutti_units::{Hz, SampleRate, Samples};
+    ///
+    /// let lowpass = FirstOrder::<f32>::lowpass(Hz::new(1_000.0), SampleRate::HZ_48000)?;
+    /// let mut filter = Filter::new(ChannelCount::MONO, lowpass, Samples::new(16));
+    /// assert!(filter.is_at_rest());
+    /// filter.process_in_place(&mut PlanesMut::mono(&mut [1.0]))?;
+    /// // The filter now remembers that sample.
+    /// assert!(!filter.is_at_rest());
+    /// filter.reset();
+    /// assert!(filter.is_at_rest());
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
     #[must_use]
     pub fn is_at_rest(&self) -> bool
     where
@@ -195,40 +234,39 @@ impl<S: Section> Filter<S> {
         &self.states
     }
 
-    /// The design the coefficients are moving to.
+    /// Returns the design the filter is moving to.
     #[must_use]
     pub fn target(&self) -> S {
         self.coefficients.target()
     }
 
-    /// The processing latency: none, a section answers from its first frame.
+    /// Returns the delay the filter adds: none.
     #[must_use]
     pub fn latency(&self) -> Latency {
         Latency::ZERO
     }
 
-    /// How long the filter rings after its input stops: the frame past which the output stays under
-    /// `floor` of the input's peak for every input of that peak, for the design it is aimed at: the
-    /// [`Section::tail`] of [`target`](Self::target). A deeper `floor` (`Db::new(-120.0)`) rings longer.
+    // A section's tail costs 100 to 300 ns in release and a `Cascade` about 1.3 us a section, so
+    // the last answer is kept until the target or the floor changes.
+    /// Returns how long the filter keeps sounding after its input stops.
     ///
-    /// While the coefficients are moving to the target the answer is [`Tail::Unknown`]: a section
-    /// whose coefficients change from frame to frame is a different system at each frame, and the
-    /// bound of a frozen design does not cover the response between two of them. Once the ramp
-    /// has arrived it is the target's figure.
+    /// The result is the number of samples after which the output stays under `floor` of the
+    /// input's peak. A deeper `floor`, such as -120 dB, gives a longer one.
     ///
-    /// States made by other coefficients, a resonance left in them when the design is made milder,
-    /// can ring past the target's figure. After the coefficients have changed, by a
-    /// [`retarget`](Self::retarget) or by [`process_choosing`](Self::process_choosing), and until
-    /// every state is 0 or [`reset`](Self::reset), the figure is the longer of the target's and of
-    /// what is left of [`Section::state_tail`] of the states, both at half the floor, so that what
-    /// the states give and what later input adds stay under the floor together. It is for output
-    /// under `floor` of the largest input since the states were last 0. The figure from the states is
-    /// worked out at the first ask after a change and counted down as frames run.
+    /// While a glide is under way it is [`Tail::Unknown`], because no bound is known for moving
+    /// coefficients. After the glide it is that of the new design.
     ///
-    /// To learn the tail a design would have, without retargeting, ask the design:
-    /// `design.tail(floor)`. Allocates nothing. A section's tail costs 100 to 300 nanoseconds in
-    /// release and a [`Cascade`](crate::Cascade) of them about 1.3 microseconds a section, so the filter
-    /// keeps the last answer until the target or the floor changes: asking once a block is a comparison.
+    /// To ask about a design without changing the filter, use [`tail_at`](Self::tail_at). It does
+    /// not allocate, and the last answer is kept, so you can ask every block.
+    ///
+    /// # Ringing left from an earlier design
+    ///
+    /// A state built by a sharper design can ring on after a change to a milder one. So after a
+    /// [`retarget`](Self::retarget) or [`process_choosing`](Self::process_choosing), the result
+    /// also covers that leftover ring.
+    ///
+    /// This lasts until every state is zero or [`reset`](Self::reset). It refers to `floor` of the
+    /// largest input since the states were last zero.
     ///
     /// # Examples
     ///
@@ -238,18 +276,19 @@ impl<S: Section> Filter<S> {
     /// use tutti_units::{Db, Hz, SampleRate, Samples, Tail};
     ///
     /// let rate = SampleRate::HZ_48000;
-    /// let low = FirstOrder::<f64>::lowpass(Hz::new(50.0), rate).unwrap();
-    /// let high = FirstOrder::<f64>::lowpass(Hz::new(5_000.0), rate).unwrap();
+    /// let low = FirstOrder::<f64>::lowpass(Hz::new(50.0), rate)?;
+    /// let high = FirstOrder::<f64>::lowpass(Hz::new(5_000.0), rate)?;
     /// let mut filter = Filter::new(ChannelCount::MONO, high, Samples::new(16));
     /// let floor = Db::new(-60.0);
-    /// let asked = low.tail(floor);
+    ///
     /// filter.retarget(low);
-    /// // The coefficients are moving: the answer is not known yet.
+    /// // Gliding: not known yet.
     /// assert_eq!(filter.tail(floor), Tail::Unknown);
     /// filter.jump_to_target();
-    /// assert_eq!(filter.tail(floor), asked);
-    /// // A deeper floor rings longer.
-    /// assert_ne!(filter.tail(Db::new(-120.0)), asked);
+    /// assert_eq!(filter.tail(floor), low.tail(floor));
+    /// // A deeper floor takes longer to reach.
+    /// assert_ne!(filter.tail(Db::new(-120.0)), low.tail(floor));
+    /// # Ok::<(), tutti_dsp_section::DesignError>(())
     /// ```
     #[must_use]
     pub fn tail(&self, floor: Db) -> Tail {
@@ -259,13 +298,11 @@ impl<S: Section> Filter<S> {
         self.tail_at_target(floor)
     }
 
-    /// Returns the tail [`tail`](Self::tail) reports once the filter has taken `design` and the
-    /// coefficients have arrived, without changing the filter: `design`'s own figure, or, over
-    /// states that are not 0 and were made by other coefficients, the longer of that and of what
-    /// the states give through `design`, as [`tail`](Self::tail) counts them.
+    /// Returns the tail the filter would have once it had taken `design`, without changing it.
     ///
-    /// Allocates nothing. For the design the filter is aimed at it costs what [`tail`](Self::tail)
-    /// does; any other design is worked out on every call, the states and all.
+    /// It counts what the present states would still give through `design`, as [`tail`](Self::tail)
+    /// does. For any design but the current target it is worked out anew on every call. It does not
+    /// allocate.
     ///
     /// # Examples
     ///
@@ -275,14 +312,15 @@ impl<S: Section> Filter<S> {
     /// use tutti_units::{Db, Hz, SampleRate, Samples};
     ///
     /// let rate = SampleRate::HZ_48000;
-    /// let low = FirstOrder::<f64>::lowpass(Hz::new(50.0), rate).unwrap();
-    /// let high = FirstOrder::<f64>::lowpass(Hz::new(5_000.0), rate).unwrap();
+    /// let low = FirstOrder::<f64>::lowpass(Hz::new(50.0), rate)?;
+    /// let high = FirstOrder::<f64>::lowpass(Hz::new(5_000.0), rate)?;
     /// let mut filter = Filter::new(ChannelCount::MONO, high, Samples::new(16));
     /// let floor = Db::new(-60.0);
     /// let asked = filter.tail_at(&low, floor);
     /// filter.retarget(low);
     /// filter.jump_to_target();
     /// assert_eq!(filter.tail(floor), asked);
+    /// # Ok::<(), tutti_dsp_section::DesignError>(())
     /// ```
     #[must_use]
     pub fn tail_at(&self, design: &S, floor: Db) -> Tail {
@@ -325,21 +363,16 @@ impl<S: Section> Filter<S> {
 }
 
 impl<S: Section> Filter<S> {
-    /// Filters one block: channel `c` of the input goes through the section into channel `c` of the
-    /// output. While a retarget is in progress the coefficients advance one step per frame, so the
-    /// output does not depend on how the stream is cut into blocks. Allocates nothing.
+    /// Filters one block: each input channel into the same output channel.
     ///
-    /// Part of a block is filtered by narrowing it first: a filter retargeted every 16 frames runs
-    /// `process` over `block.slice_mut(start..end)` for each 16-frame range, and the frames outside
-    /// the range are left alone. A buffer that is both input and output goes through
-    /// [`process_in_place`](Self::process_in_place), which takes no second buffer.
-    ///
-    /// See the example on [`Filter`].
+    /// To filter part of a block, pass `block.slice_mut(start..end)`. It does not allocate.
     ///
     /// # Errors
     ///
-    /// [`BlockMismatch`] when the block's input or output is not the filter's width. Nothing is
+    /// Returns [`BlockMismatch`] if the input or output is not the filter's width. Nothing is
     /// processed then.
+    ///
+    /// See [`Filter`] for an example.
     pub fn process<A: Float>(&mut self, block: &mut Block<'_, A>) -> Result<(), BlockMismatch>
     where
         S::Sample: From<A>,
@@ -351,15 +384,33 @@ impl<S: Section> Filter<S> {
         self.process_in_place(&mut output)
     }
 
-    /// [`process`](Self::process) with the coefficients of each frame chosen by `choose`, which is
-    /// called once for every frame, in order, with the frame and the ramped coefficients of it.
-    /// Returning the ramped set at every frame is `process`, bit for bit. A runner that designs
-    /// some of its frames itself, as [`ModulatedSvf`](crate::ModulatedSvf) does, returns its own
-    /// design for those. Allocates nothing.
+    /// As [`process`](Self::process), with the coefficients of each sample chosen by `choose`.
+    ///
+    /// `choose` is called once per sample, in order, with the sample's index and the coefficients
+    /// the glide would use. Returning those unchanged is `process`.
+    /// [`ModulatedSvf`](crate::ModulatedSvf) is built on this. It does not allocate.
     ///
     /// # Errors
     ///
-    /// [`BlockMismatch`] as [`process`](Self::process). `choose` is not called then.
+    /// As for [`process`](Self::process). `choose` is not called then.
+    ///
+    /// # Examples
+    ///
+    /// Muting every other sample by choosing a design of gain 0:
+    ///
+    /// ```
+    /// use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
+    /// use tutti_dsp_section::{Filter, FirstOrder};
+    /// use tutti_units::Samples;
+    ///
+    /// let mute = FirstOrder { b0: 0.0, b1: 0.0, a1: 0.0 };
+    /// let mut filter = Filter::new(ChannelCount::MONO, FirstOrder::<f32>::IDENTITY, Samples::new(16));
+    /// let (input, mut output) = ([1.0f32; 4], [0.0f32; 4]);
+    /// let mut block = Block::new(Planes::mono(&input), PlanesMut::mono(&mut output))?;
+    /// filter.process_choosing(&mut block, |i, ramped| if i % 2 == 0 { ramped } else { mute })?;
+    /// assert_eq!(output, [1.0, 0.0, 1.0, 0.0]);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
     pub fn process_choosing<A: Float>(
         &mut self,
         block: &mut Block<'_, A>,
@@ -405,19 +456,14 @@ impl<S: Section> Filter<S> {
         Ok(())
     }
 
-    /// Filters a buffer in place: channel `c` goes through the section and back into channel `c`.
-    /// It is [`process`](Self::process) for a port that is both input and output, with the same
-    /// ramp, the same reset of a channel a NaN or an infinity reached and the same values, bit for
-    /// bit, without a copy. Allocates nothing.
+    /// Filters a buffer in place, with the same result as [`process`](Self::process).
     ///
-    /// A part of a buffer is filtered by narrowing it first: `filter.process_in_place(&mut
-    /// planes.slice_mut(start..end))` leaves the frames outside the range alone, and a filter
-    /// retargeted every 16 frames runs it over each 16-frame range in turn.
+    /// To filter part of a buffer, pass `planes.slice_mut(start..end)`. It does not allocate.
     ///
     /// # Errors
     ///
-    /// [`BlockMismatch::Output`] when the buffer is not the filter's width. Nothing is processed
-    /// then.
+    /// Returns [`BlockMismatch::Output`] if the buffer is not the filter's width. Nothing is
+    /// processed then.
     ///
     /// # Examples
     ///
@@ -426,13 +472,12 @@ impl<S: Section> Filter<S> {
     /// use tutti_dsp_section::{Filter, FirstOrder};
     /// use tutti_units::{Hz, SampleRate, Samples};
     ///
-    /// let lowpass = FirstOrder::<f32>::lowpass(Hz::new(1_000.0), SampleRate::HZ_48000).unwrap();
+    /// let lowpass = FirstOrder::<f32>::lowpass(Hz::new(1_000.0), SampleRate::HZ_48000)?;
     /// let mut filter = Filter::new(ChannelCount::MONO, lowpass, Samples::new(16));
     /// let mut buffer = [1.0f32; 64];
-    /// let mut planes = PlanesMut::new(&mut buffer, ChannelCount::MONO).unwrap();
-    /// filter.process_in_place(&mut planes).unwrap();
-    /// // A step through a lowpass converges to its DC gain, 1.
+    /// filter.process_in_place(&mut PlanesMut::new(&mut buffer, ChannelCount::MONO)?)?;
     /// assert!((buffer[63] - 1.0).abs() < 1e-3);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     pub fn process_in_place<A: Float>(
         &mut self,

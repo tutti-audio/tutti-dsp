@@ -1,22 +1,21 @@
 use tutti_dsp_interpolation::Lerp;
 use tutti_units::{Db, Real, Tail};
 
-/// A digital filter stage that processes one sample at a time: a small set of coefficients plus a
-/// state that remembers the previous samples (after Julius O. Smith, *Introduction to Digital
-/// Filters*).
+/// One small filter: coefficients that are run against a state, one sample at a time.
 ///
-/// A section is pure data. Its [`State`](Self::State) is one value per channel, made during setup,
-/// and [`tick`](Self::tick) is a pure function of the coefficients, the state and the input
-/// frame: it allocates nothing and has no dynamic dispatch. The coefficients are [`Lerp`], so a
-/// [`Ramp`](tutti_dsp_interpolation::Ramp) can carry a section from one design to the next. Every
-/// section over a float `F` is `Lerp` and `Section` for any `F: Real`: code generic over `F` needs
-/// no `Lerp` bound on it.
+/// You need this trait to write code that works with any filter of this crate, or to add a filter
+/// of your own to a [`Filter`](crate::Filter). Code that names one filter type calls that type's
+/// `tick`.
 ///
-/// The trait exists only because [`Filter`](crate::Filter), [`Cascade`](crate::Cascade), [`Series`](crate::Series)
-/// and [`Parallel`](crate::Parallel) are generic over the sections. Code that names one section
-/// calls its own `tick`.
+/// A section is plain data. Its [`State`](Self::State) is one value per channel, and
+/// [`tick`](Self::tick) does not allocate.
+///
+/// Sections are [`Lerp`], so a [`Ramp`](tutti_dsp_interpolation::Ramp) can glide from one design to
+/// the next. Every section over a float `F` is one for any `F: Real`.
 ///
 /// # Examples
+///
+/// A function that filters with any section:
 ///
 /// ```
 /// use tutti_dsp_section::{FirstOrder, Section};
@@ -27,85 +26,116 @@ use tutti_units::{Db, Real, Tail};
 ///     input.iter().map(|&x| section.tick(&mut state, x)).collect()
 /// }
 ///
-/// let lowpass = FirstOrder::<f64>::lowpass(Hz::new(1_000.0), SampleRate::HZ_48000).unwrap();
+/// let lowpass = FirstOrder::<f64>::lowpass(Hz::new(1_000.0), SampleRate::HZ_48000)?;
 /// let out = run(&lowpass, &[1.0; 8]);
-/// // A step through a lowpass rises toward its DC gain, 1.
+/// // A step rises toward 1, the gain of a low-pass for a constant.
 /// assert!(out[0] > 0.0 && out[7] > out[0] && out[7] < 1.0);
+/// # Ok::<(), tutti_dsp_section::DesignError>(())
 /// ```
 pub trait Section: Copy + Lerp {
     /// The float the section computes in.
     type Sample: Real;
 
-    /// The memory of one channel: the values the recurrence carries from one frame to the next.
+    /// What one channel remembers between samples.
     type State: Copy + Default + PartialEq + core::fmt::Debug;
 
-    /// The section that passes its input unchanged (`H(z) = 1`). It fills the unused places of a
-    /// [`Series`](crate::Series), which lets a [`SeriesFilter`](crate::SeriesFilter) blend two of
-    /// different lengths.
+    /// The section that passes its input unchanged.
+    ///
+    /// It fills the unused places of a [`Series`](crate::Series), so that a
+    /// [`SeriesFilter`](crate::SeriesFilter) can blend two of different lengths.
     const IDENTITY: Self;
 
-    /// Runs one frame: returns the output for the input `x` and moves `state` on by one frame.
+    /// Filters one sample: returns the output for `x` and updates `state`.
+    ///
+    /// See [`Section`] for an example.
     fn tick(&self, state: &mut Self::State, x: Self::Sample) -> Self::Sample;
 
-    /// [`tick`](Self::tick) for audio of `A`, which is what a [`Filter`](crate::Filter) and a
-    /// [`SeriesFilter`](crate::SeriesFilter) call.
+    /// Filters one sample of audio of type `A`.
     ///
-    /// A section that ends a ring by setting a decayed state to 0, and computes in a type wider
-    /// than its audio, ends it at the level of `A`: it is at rest when its audio is, not when its
-    /// own type has nothing left. An implementor keeps the output of `tick`; only the level of
-    /// rest differs. A section made of sections passes `A` on to each. The default is `tick`.
+    /// A [`Filter`](crate::Filter) and a [`SeriesFilter`](crate::SeriesFilter) call this instead of
+    /// [`tick`](Self::tick).
+    ///
+    /// A section that computes in a wider type than its audio can use `A` to decide when a fading
+    /// state counts as zero. The output must be that of `tick`.
+    ///
+    /// A section made of sections passes `A` on to each. The default is `tick`.
+    ///
+    /// See [`Section`] for an example.
     #[inline]
     fn tick_for<A: Real>(&self, state: &mut Self::State, x: Self::Sample) -> Self::Sample {
         self.tick(state, x)
     }
 
-    /// Whether every value of `state` is a finite number. A [`Filter`](crate::Filter) resets a
-    /// channel whose state is not, after the block that wrote it.
+    /// Returns `false` if `state` holds a NaN or an infinity.
+    ///
+    /// A [`Filter`](crate::Filter) resets such a channel after the block that wrote it.
+    ///
+    /// See [`Section`] for an example of using a state.
     fn is_finite(state: &Self::State) -> bool;
 
-    /// How long the section rings after its input stops: the frame past which the output stays
-    /// under `floor` of the input's peak for every input of that peak, so that the sum of `|h|` past
-    /// it is under `floor`. [`Tail::Unbounded`] when its slowest pole is on or outside the unit
-    /// circle, and [`Tail::Unknown`] where the section has no figure, as one that saturates may not.
+    /// Returns how long the section keeps sounding after its input stops.
+    ///
+    /// The result is the number of samples after which the output stays under `floor` of the
+    /// input's peak, whatever the input was.
+    ///
+    /// It is [`Tail::Unbounded`] if the section never dies away (a pole on or outside the unit
+    /// circle). It is [`Tail::Unknown`] where no bound can be given, as for some saturating
+    /// filters.
+    ///
+    /// See [`Filter::tail`](crate::Filter::tail) for an example.
     fn tail(&self, floor: Db) -> Tail;
 
-    /// The largest pole modulus, the figure every [`weight`](Self::weight) is finite below: `1 / radius`.
-    /// A section with no pole is 0, and one that is not stable is 1 or more.
+    /// Returns how slowly the section forgets: the largest magnitude of its poles.
+    ///
+    /// A *pole* is a feedback factor of the filter. Below 1 the section dies away, and it is 0 for
+    /// a section with no feedback.
+    ///
+    /// See [`SecondOrder::spectral_radius`](crate::SecondOrder::spectral_radius) for an example.
     fn radius(&self) -> f64;
 
-    /// A bound of `sum_n |h[n]| s^n` over the impulse response `h`, for `s >= 1` with `s *
-    /// radius` under 1 (infinite otherwise). The weight of a [`Cascade`](crate::Cascade) is at most
-    /// the product of its sections' and the weight of a [`Parallel`](crate::Parallel) the sum: see
-    /// [`Decay`](crate::Decay).
+    /// Returns a bound on `sum |h[n]| s^n`, where `h` is the response to a single click.
     ///
-    /// A NaN says that no bound is known: the tails of a cascade with the section in it are then
-    /// [`Tail::Unknown`]. Such a section answers a NaN here and from
-    /// [`state_weight`](Self::state_weight) and `Unknown` from its own tails.
+    /// `s` is at least 1. The result is infinite unless `s` times [`radius`](Self::radius) is under 1. It is used to bound the tail of several sections together: see [`Decay`](crate::Decay).
+    ///
+    /// The weight of a [`Cascade`](crate::Cascade) is at most the product of its sections' weights,
+    /// and that of a [`Parallel`](crate::Parallel) their sum.
+    ///
+    /// A NaN means that no bound is known. The tail of a cascade containing such a section is
+    /// [`Tail::Unknown`]. The section should then also answer NaN from
+    /// [`state_weight`](Self::state_weight), and `Unknown` from its own tails.
+    ///
+    /// See [`Decay::weight`](crate::Decay::weight) for an example.
     fn weight(&self, s: f64) -> f64;
 
-    /// A lower bound of `|h[0]|`, the response's first frame: a cascade has the product of its
-    /// sections' and a [`Parallel`](crate::Parallel), whose terms may cancel, has none. The tail of a
-    /// cascade takes it off the weight, since the sum of the response from frame 1 on is the sum
-    /// less `|h[0]|`: a cascade of sections that cancel to a flat response has no tail. Zero, the
-    /// default, is always a lower bound.
+    /// Returns a lower bound on `|h[0]|`, the first sample of the response to a click.
+    ///
+    /// A cascade multiplies these. Zero, the default, is always correct.
+    ///
+    /// A [`Parallel`](crate::Parallel), whose terms may cancel, gives zero. A cascade of sections
+    /// that cancel to a flat response therefore has no tail.
+    ///
+    /// See [`Decay::head`](crate::Decay::head).
     fn head(&self) -> f64 {
         0.0
     }
 
-    /// A bound of `sum_n |y[n]| s^n` over what the section gives from `state` with no input, for
-    /// `s >= 1` with `s * radius` under 1, as [`weight`](Self::weight) is for the impulse response.
-    /// A section that saturates answers as its [`tail`](Self::tail) does: for its linear regime
-    /// where that covers it, and a NaN where it has no figure.
+    /// As [`weight`](Self::weight), for what the section still gives from `state` with no input.
+    ///
+    /// A saturating section answers as its [`tail`](Self::tail) does: for its unsaturated behaviour
+    /// where that covers it, and NaN where it has no bound.
+    ///
+    /// See [`bound_tail`](crate::bound_tail) for an example.
     fn state_weight(&self, state: &Self::State, s: f64) -> f64;
 
-    /// The frame from which what the section gives from `state` with no input stays at most
-    /// `level`. A [`Filter`](crate::Filter) asks it after its coefficients changed, since a state
-    /// an earlier design left can ring past [`tail`](Self::tail), which is a figure for states
-    /// the present design makes.
+    /// Returns the number of samples after which the output from `state` stays at most `level`.
     ///
-    /// The default reads [`state_weight`](Self::state_weight) on circles inside the pole of
-    /// [`radius`](Self::radius). A section of one response states a shorter figure with
+    /// A [`Filter`](crate::Filter) asks this after its coefficients change. A state left by an
+    /// earlier design can ring longer than [`tail`](Self::tail) says.
+    ///
+    /// The default uses [`state_weight`](Self::state_weight). A section with a shorter way can use
     /// [`Decay::zero_input`](crate::Decay::zero_input).
+    ///
+    /// See [`bound_tail`](crate::bound_tail) for an example.
     fn state_tail(&self, state: &Self::State, level: f64) -> Tail {
         crate::bound_tail(self.radius(), level, |s| self.state_weight(state, s))
     }

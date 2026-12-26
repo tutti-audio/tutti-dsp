@@ -1,133 +1,134 @@
-//! Digital filters built from small sections: first- and second-order (biquad) sections with the
-//! Audio EQ Cookbook designs, a state-variable filter, a one-pole smoother, and a [`Filter`] that
-//! runs a section over a block of audio. After Julius O. Smith, *Introduction to Digital
-//! Filters*, and Vadim Zavalishin, *The Art of VA Filter Design* (chapters 3 and 4).
+//! Filters that make a sound darker, brighter or fuller: low-pass, high-pass, EQ and more.
 //!
-//! A section is plain coefficient data, one small state per channel and a `tick` method that
-//! filters one sample frame. A response is a constructor on the section it is a special case of:
+//! A *filter* makes some frequencies louder or quieter than others. The *cutoff* is the frequency
+//! where it starts to act, in hertz.
 //!
-//! - [`FirstOrder`]: the lowpass, highpass, allpass, DC blocker and shelves.
-//! - [`TptFirstOrder`]: the lowpass, highpass, allpass and shelves in topology-preserving form,
-//!   bounded while its coefficients move every frame.
-//! - [`SecondOrder`]: the Cookbook's lowpass, highpass, bandpass, notch, allpass, peaking and
-//!   shelving filters, and the two-pole resonator.
-//! - [`Svf`] and [`SvfCoefficients`]: the trapezoidal state-variable filter, with the same
-//!   responses, for a low cutoff and a fast sweep.
-//! - [`OrthogonalAllPass`] and [`OrthogonalAllPassState`]: the first-order all-pass in its normalized
-//!   (orthogonal) form, lossless at every frame, so a swept all-pass chain cannot gain energy.
-//! - [`pinking`]: the filter that makes white noise pink, 3 dB down an octave, from first-order
-//!   sections.
-//! - [`q_from_bandwidth`] and [`q_from_cutoff_gain`]: the `Q` of a design from its bandwidth in
-//!   octaves, and from the gain it has at its cutoff.
-//! - [`OnePole`] and [`OnePoleState`]: the smoother. It is its own type, not a [`FirstOrder`]: its
-//!   coefficient is `0 <= c <= 1`, so it is monotone and never overshoots, its state carries the
-//!   rounding of each step, its step ignores a NaN target, and it stores `1 - c` at the precision
-//!   of `c`. A `FirstOrder` built from the same pole loses all of that (in `f32` at 60 s and 48
-//!   kHz its DC gain is 0.973).
-//! - [`ring()`] returns how many frames a one-pole decay takes to fall to a given level, for
-//!   sizing a smoothing time; [`ring_summed()`] is the same for a loop whose echoes an input can all
-//!   add (a feedback loop's tail).
+//! You design a filter from a cutoff and the *sample rate* (samples per second). Then you run audio
+//! through it, `f32` or `f64`, on any number of channels.
 //!
-//! A [`Filter`] reports its [`Tail`](tutti_units::Tail), how long a processor keeps producing output
-//! after its input has gone silent: `Tail::Finite(n)` is `n` frames, `Tail::Unbounded` is forever and
-//! `Tail::None` is none. A tail to a floor is the frame past which the output stays under the floor of
-//! the input's peak for every input of that peak, the input of one sign that adds every echo included:
-//! the sum of `|h|` past it is under the floor. It may be longer than the true ring-out but never
-//! shorter, and [`Decay`] is the bound that gives it.
+//! # Quick start
 //!
-//! A filter whose coefficients are modulated (a retarget every few frames) or whose `Q` is high
-//! uses [`SvfCoefficients`]: every blend of two stable sets ([`Lerp`](tutti_dsp_interpolation::Lerp))
-//! is stable as a frozen filter, but a direct-form [`FirstOrder`] or [`SecondOrder`] whose
-//! coefficients move every few frames can still diverge. The first-order section that may move every
-//! frame is [`TptFirstOrder`].
-//!
-//! # Coefficient jumps
-//!
-//! With its coefficients still, a filter's output is at most the input's peak times the sum of
-//! `|h|` of its impulse response (about `4 Q / pi` for a resonance of high `Q`), and while they move
-//! slowly against its ring it stays near that. A jump of the coefficients is not bounded by it: the
-//! new set reads the state the old one built, and jumps repeated against the signal can take the
-//! peak hundreds of times past that figure, though each set alone is stable.
-//!
-//! A cutoff or `Q` driven by a signal is [`ModulatedSvf`]: a [`Filter`] over a state-variable
-//! response with a per-frame offset of each, read every [`ModulatedSvf::STRIDE`] frames.
-//!
-//! A cutoff that has to be designed at every sample skips [`Filter`] and its ramp: take the integrator gain
-//! ([`IntegratorGain::from_cutoff`] is a `tan`; a table or an approximation of it does as well as its accuracy),
-//! put it (an [`IntegratorGain`]) into the design with [`Svf::with_integrator_gain`], convert to [`SvfCoefficients`]
-//! (one division) and call [`SvfCoefficients::tick`] on a state of your own. At a constant gain
-//! this is the output of a [`Filter`] over the same design, bit for bit.
-//!
-//! [`Section`] is the one trait that generic code needs. [`Filter`] applies a section to the
-//! channels of a [`Block`](tutti_buffers::Block), carries the coefficients from one design to the
-//! next on a [`Ramp`](tutti_dsp_interpolation::Ramp) it owns, and resets a channel whose state a
-//! NaN or an infinity has reached. [`Cascade`] and [`Parallel`] are sections made of sections; a
-//! [`Series`] is a cascade whose count is chosen at run time, and [`SeriesFilter`] runs it. A
-//! design that cannot exist (a cutoff at or above Nyquist, a gain that is not finite) is a
-//! [`DesignError`].
-//! The state-variable designs also have a clamped form ([`Svf::lowpass_clamped`] and the others) that
-//! moves a cutoff into [`Svf::cutoff_range`] and a `Q` into [`Svf::MIN_Q`] up to [`Svf::MAX_Q`] and
-//! returns the filter with no error, for a caller that has already limited its controls.
-//!
-//! The crate is `no_std` and uses `alloc` for the per-channel states of a [`Filter`].
-//!
-//! # Features
-//!
-//! - `serde` (off by default): `Serialize` and `Deserialize` of the section designs, the integrator gain and the pole, and of a `Series` and a `Parallel` of them. It enables no `std`.
-//!
-//! # Examples
-//!
-//! A peaking equalizer over a stereo block, moving to a new gain without a click:
+//! A low-pass that dulls a bright tone:
 //!
 //! ```
-//! use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
+//! use tutti_buffers::{ChannelCount, PlanesMut};
 //! use tutti_dsp_section::{Filter, SecondOrder};
-//! use tutti_units::{Db, Hz, Q, SampleRate, Samples};
+//! use tutti_units::{Hz, Q, SampleRate, Samples};
 //!
 //! let rate = SampleRate::HZ_48000;
-//! let design = |gain: f64| {
-//!     SecondOrder::peaking(Hz::new(1_000.0), Q::BUTTERWORTH, Db::new(gain), rate).unwrap()
-//! };
-//! let mut eq = Filter::new(ChannelCount::STEREO, design(0.0), Samples::new(16));
-//! eq.retarget(design(6.0));
+//! // `Q` says how sharp the corner is. `BUTTERWORTH` is the flattest one, with no bump.
+//! let dull = SecondOrder::lowpass(Hz::new(1_000.0), Q::BUTTERWORTH, rate)?;
+//! // Later changes of design are spread over 64 samples, so they do not click.
+//! let mut filter = Filter::new(ChannelCount::MONO, dull, Samples::new(64));
 //!
-//! let input = [0.5f32; 2 * 64];
-//! let mut output = [0.0f32; 2 * 64];
-//! let mut block = Block::new(
-//!     Planes::new(&input, ChannelCount::STEREO).unwrap(),
-//!     PlanesMut::new(&mut output, ChannelCount::STEREO).unwrap(),
-//! )
-//! .unwrap();
-//! eq.process(&mut block).unwrap();
-//! // The bell has gain 1 at DC, so a constant comes to rest near its own level.
-//! assert!((output[2 * 64 - 1] - 0.5).abs() < 0.01);
+//! // A bright 12 kHz tone: four samples a cycle.
+//! let mut audio: Vec<f32> = [0.0, 1.0, 0.0, -1.0].repeat(120);
+//! filter.process_in_place(&mut PlanesMut::mono(&mut audio))?;
+//!
+//! // Far above the cutoff, less than 1 % of the tone is left.
+//! assert!(audio[240..].iter().all(|y| y.abs() < 0.01));
+//! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 //!
-//! # Numerical behaviour
+//! Inside an audio graph, the crate `tutti-nodes-filter` has ready-made filter nodes.
 //!
-//! An `f32` first-order direct-form section does not decay to zero by itself: its recursion ends in a
-//! subnormal limit cycle (a lowpass at 100 Hz still outputs 3.9e-44 after 20 million frames of
-//! silence; a 5 Hz DC blocker outputs -1.07e-42 after 30 million). Subnormal numbers (tiny values
-//! near zero) are slow on many CPUs, so a section relies on the caller's flush-to-zero: run the
-//! filter under `flush_denormals::with_no_denormals` in a real-time audio callback, or wrap a
-//! per-sample loop or an offline [`Filter`] in it yourself.
+//! # Which filter should you take?
 //!
-//! Under that flush-to-zero the ring of every section ends at exactly 0 and the state is then its
-//! fixed point for silence (a state that is 0 stays 0, bit for bit): a [`FirstOrder`] and an
-//! [`OrthogonalAllPass`] fall to the smallest normal float and are flushed, and an [`Svf`], a
-//! [`SecondOrder`] and a [`OnePole`] toward 0 are taken to 0 once their state is under
-//! [`negligible()`] (1e-19 in `f32`, 1e-150 in `f64`), because a recursion that adds a step to its
-//! state stops where the step falls under the smallest normal float, with the state still normal
-//! (see [`SvfCoefficients::tick`]). A runner can then ask whether a ring has ended by comparing its
-//! state with 0.
+//! For a tone control (bass, treble, one band of an equalizer):
 //!
-//! **Which type a section computes in.** At a low cutoff the poles of a direct form are near
-//! `z = 1`, and its error grows as rate / frequency for one pole and as the square of that for two.
-//! So a second-order direct form computes in `f64`; a first-order one computes in `F`, and so does
-//! the state-variable form, which keeps its accuracy there. [`SecondOrder`] has no type parameter
-//! and filters `f32` and `f64` audio alike, a [`Filter`] converting at its input and its output;
-//! [`FirstOrder`] states what `f32` costs in its documentation. A [`SecondOrder`] in `f32` audio is
-//! still at rest at the level of `f32` ([`Section::tick_for`]).
+//! - [`SecondOrder`] in a [`Filter`]: [`low_shelf`](SecondOrder::low_shelf),
+//!   [`high_shelf`](SecondOrder::high_shelf) and [`peaking`](SecondOrder::peaking), with a gain in
+//!   decibels.
+//! - [`FirstOrder`]: the same jobs with a gentler slope, and a DC blocker.
+//!
+//! For a cutoff that moves:
+//!
+//! - [`ModulatedSvf`]: a signal drives the cutoff, such as a slow oscillator or an envelope.
+//! - [`Svf`] in a [`Filter`]: a knob that moves now and then.
+//! - [`TptFirstOrder`]: a gentle filter you redesign as often as every sample.
+//!
+//! For the sound of an analog synthesizer, take the Moog ladder or one of its neighbors from the
+//! crate `tutti-dsp-analog-filter`.
+//!
+//! For other jobs:
+//!
+//! - [`Series`] and [`SeriesFilter`]: several filters one after another, for a steeper slope.
+//! - [`Parallel`]: several filters side by side, summed.
+//! - [`pinking`]: turns white noise into pink noise.
+//! - [`OnePole`]: smooths a control value, such as a volume.
+//! - [`OrthogonalAllPass`]: the stage of a phaser.
+//!
+//! # What a section is
+//!
+//! A *section* is one small filter: a few coefficients (the numbers of its formula) and a state per
+//! channel. The state is what it remembers of past samples.
+//!
+//! *First-order* and *second-order* say how far back it remembers. A second-order section is also
+//! called a *biquad*.
+//!
+//! Every section has a `tick` method that filters one sample. The [`Section`] trait is what generic
+//! code needs.
+//!
+//! Calling `tick` yourself, one voice at a time:
+//!
+//! ```
+//! use tutti_dsp_section::{FirstOrder, FirstOrderState};
+//! use tutti_units::{Hz, SampleRate};
+//!
+//! let lowpass = FirstOrder::<f64>::lowpass(Hz::new(1_000.0), SampleRate::HZ_48000)?;
+//! let mut state = FirstOrderState::default(); // one per voice or channel
+//! let first = lowpass.tick(&mut state, 1.0);
+//! let second = lowpass.tick(&mut state, 1.0);
+//! // A sudden step arrives gradually.
+//! assert!(0.0 < first && first < second && second < 1.0);
+//! # Ok::<(), tutti_dsp_section::DesignError>(())
+//! ```
+//!
+//! # Changing a filter while it plays
+//!
+//! [`Filter::retarget`] glides to a new design. A fast or repeated change can make some filter
+//! forms grow without limit. See [moving coefficients](Filter#moving-coefficients).
+//!
+//! # Tails
+//!
+//! The *tail* is how long a filter keeps sounding after its input stops. See [`Filter::tail`].
+//!
+//! # Tiny numbers
+//!
+//! Run audio code with *flush-to-zero* on, which turns numbers very close to zero into zero.
+//! Without it, a filter fading out can become much more expensive on many processors.
+//!
+//! In a real-time callback, wrap the work in `flush_denormals::with_no_denormals`. With it on, a
+//! filter fed silence ends at exactly zero.
+//!
+//! # `f32` or `f64`
+//!
+//! A filter at a low cutoff needs more precision. [`SecondOrder`] therefore always computes in
+//! `f64`, whatever the audio is.
+//!
+//! [`FirstOrder`] and [`Svf`] compute in the type you give them. See
+//! [accuracy in `f32`](FirstOrder#accuracy-in-f32).
+//!
+//! # Background
+//!
+//! The crate follows Julius O. Smith, *Introduction to Digital Filters*, and Vadim Zavalishin, *The
+//! Art of VA Filter Design* (chapters 3 and 4).
+//!
+//! # Crate features
+//!
+//! - `serde` (off by default): `Serialize` and `Deserialize` for the designs, [`IntegratorGain`],
+//!   [`Pole`], [`Series`] and [`Parallel`]. It does not turn on `std`.
+//!
+//! The crate is `no_std` and needs `alloc`.
+// Without flush-to-zero an `f32` first-order direct-form section ends in a subnormal limit cycle:
+// a low-pass at 100 Hz still gives 3.9e-44 after 20 million frames of silence, and a 5 Hz DC
+// blocker -1.07e-42 after 30 million. Under flush-to-zero a `FirstOrder` and an `OrthogonalAllPass`
+// fall to the smallest normal float and are flushed; an `Svf`, a `SecondOrder` and a `OnePole`
+// headed for 0 are set to 0 once under `negligible()`, because a recursion that adds a step to its
+// state stops where the step is under the smallest normal float, with the state still normal.
+
+// A direct form's error at a low cutoff grows as rate / frequency for one pole and as its square
+// for two, so a second-order one computes in `f64`; the state-variable form keeps its accuracy.
 #![forbid(unsafe_code)]
 #![cfg_attr(not(test), no_std)]
 #![deny(missing_docs)]

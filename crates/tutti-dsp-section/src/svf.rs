@@ -12,39 +12,53 @@ mod controls;
 pub(crate) use controls::Tone;
 pub use controls::{SvfControls, SvfShape};
 
-/// The second-order state-variable filter (SVF) as a design: the integrator gain `g`, the damping
-/// `k` and the mix of the three signals the filter has (the input, its band-pass state and its
-/// low-pass state), from which every response is a weighted sum.
+/// A filter design for a cutoff that moves, with the responses of [`SecondOrder`].
 ///
-/// This is the filter of Vadim Zavalishin, *The Art of VA Filter Design*, chapter 4 (the
-/// trapezoidal integrator of section 3.6, the zero-delay feedback of section 3.9 and the
-/// "further filter types" of section 4.7) in the form Andrew Simper gives it. A response is a
-/// constructor, and each one is the bilinear transform of the analog prototype `1 / (s^2 + k s +
-/// 1)` with its corner prewarped to the cutoff, so the section has the transfer function of the
-/// [`SecondOrder`] of the same name and `Q`: [`From<Svf>`](SecondOrder#impl-From%3CSvf%3CF%3E%3E-for-SecondOrder%3CF%3E)
-/// converts one into the other. What the SVF has that the direct form lacks is its realization:
-/// two integrator states that keep their precision at a low cutoff, and a recurrence that stays
-/// bounded under fast modulation of the cutoff in the cases tested. It is the section for a low cutoff at a high rate.
+/// This is the *state-variable filter* (SVF). Compared with [`SecondOrder`], it stays accurate at a
+/// very low cutoff, and it stayed bounded under fast changes of the cutoff in the cases tested. It
+/// is the one to sweep.
 ///
-/// `Svf` is the design; [`SvfCoefficients`] is what a [`Filter`](crate::Filter) runs.
+/// `Svf` is the design. To run it over audio, convert it to [`SvfCoefficients`] and give those to a
+/// [`Filter`](crate::Filter). To drive its cutoff from a signal, use
+/// [`ModulatedSvf`](crate::ModulatedSvf).
 ///
 /// # Examples
 ///
+/// Sweeping a low-pass from dark to bright:
+///
 /// ```
+/// use tutti_buffers::{ChannelCount, PlanesMut};
 /// use tutti_dsp_section::{Filter, Svf, SvfCoefficients};
-/// use tutti_buffers::ChannelCount;
 /// use tutti_units::{Hz, Q, SampleRate, Samples};
 ///
 /// let rate = SampleRate::HZ_48000;
-/// let design = Svf::<f32>::lowpass(Hz::new(80.0), Q::BUTTERWORTH, rate).unwrap();
-/// let _runner = Filter::new(ChannelCount::STEREO, SvfCoefficients::from(design), Samples::new(16));
+/// let dark = Svf::<f32>::lowpass(Hz::new(80.0), Q::BUTTERWORTH, rate)?;
+/// let bright = Svf::<f32>::lowpass(Hz::new(8_000.0), Q::BUTTERWORTH, rate)?;
+/// // The sweep takes a tenth of a second.
+/// let mut filter = Filter::new(ChannelCount::MONO, dark.into(), Samples::new(4_800));
+/// filter.retarget(SvfCoefficients::from(bright));
+///
+/// let mut audio = vec![1.0f32; 9_600];
+/// filter.process_in_place(&mut PlanesMut::mono(&mut audio))?;
+/// // A constant passes a low-pass, whatever its cutoff.
+/// assert!((audio[9_599] - 1.0).abs() < 1e-3);
+/// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 ///
 /// # Serde
 ///
-/// With the `serde` feature a filter saves as its [`SvfParts`] and is read back through
-/// [`from_parts`](Self::from_parts), so a gain or damping that is not finite and above 0, or a
-/// weight that is not finite, is refused with its error.
+/// With the `serde` feature a design saves as its [`SvfParts`]. Loading goes through
+/// [`from_parts`](Self::from_parts), so values it refuses are refused.
+///
+/// # Algorithm
+///
+/// The form of Andrew Simper, after Vadim Zavalishin, *The Art of VA Filter Design*, chapter 4
+/// (with the integrator of section 3.6, the zero-delay feedback of section 3.9 and the further
+/// filter types of section 4.7).
+///
+/// Each response is the bilinear transform of `1 / (s^2 + k s + 1)`, adjusted so the cutoff lands
+/// exactly. It therefore has the transfer function of the [`SecondOrder`] of the same name, and
+/// `SecondOrder::from` converts one into the other.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Svf<F> {
     g: F,
@@ -54,11 +68,12 @@ pub struct Svf<F> {
     m2: F,
 }
 
-/// The integrator gain `g` of a state-variable filter: finite and above 0, so the poles of a filter
-/// built on it are inside the unit circle. For a cutoff it is `tan(pi * cutoff / rate)`
-/// ([`from_cutoff`](Self::from_cutoff), the [`prewarp`] of Zavalishin, section 3.8). A table or an
-/// approximation of that `tan` holds `IntegratorGain` values, so a per-sample retarget checks
-/// nothing: see [`Svf::with_integrator_gain`].
+/// The cutoff of an [`Svf`] as the filter uses it: `tan(pi * cutoff / rate)`.
+///
+/// You need this to move a cutoff at every sample with [`Svf::with_integrator_gain`]. The value is
+/// finite and above 0, so the filter stays stable.
+///
+/// A table or an approximation of the `tan` can produce these ahead of time.
 ///
 /// # Examples
 ///
@@ -66,10 +81,11 @@ pub struct Svf<F> {
 /// use tutti_dsp_section::IntegratorGain;
 /// use tutti_units::{Hz, SampleRate};
 ///
-/// // A quarter of the rate is the digital frequency pi / 2: `tan(pi / 4) = 1`.
-/// let g = IntegratorGain::from_cutoff(Hz::new(12_000.0), SampleRate::HZ_48000).unwrap();
+/// // A quarter of the sample rate: `tan(pi / 4) = 1`.
+/// let g = IntegratorGain::from_cutoff(Hz::new(12_000.0), SampleRate::HZ_48000)?;
 /// assert!((g.get() - 1.0).abs() < 1e-15);
 /// assert!(IntegratorGain::new(0.0).is_none());
+/// # Ok::<(), tutti_dsp_section::DesignError>(())
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq, Unit)]
 #[unit(range(min = f64::MIN_POSITIVE, max = f64::MAX))]
@@ -77,12 +93,14 @@ pub struct Svf<F> {
 pub struct IntegratorGain(f64);
 
 impl IntegratorGain {
-    /// `tan(pi * cutoff / rate)`, the gain of the integrator tuned at `cutoff`.
+    /// Returns the gain for a filter tuned at `cutoff`.
     ///
     /// # Errors
     ///
-    /// [`DesignError::Cutoff`] for a cutoff that is not above 0 Hz and below the Nyquist
-    /// frequency, as [`prewarp`].
+    /// Returns [`DesignError::Cutoff`] unless `cutoff` is above 0 Hz and below *Nyquist*, half the
+    /// sample rate.
+    ///
+    /// See [`IntegratorGain`] for an example.
     pub fn from_cutoff(cutoff: Hz, rate: SampleRate) -> Result<Self, DesignError> {
         let g = prewarp(cutoff, rate)?;
         // A cutoff inside the open range puts `tan` strictly between 0 and infinity, except where
@@ -94,8 +112,9 @@ impl IntegratorGain {
     }
 }
 
-/// The two integrator states of an [`SvfCoefficients`] section for one channel. `Default` is the
-/// zero state: the filter has seen only zeros.
+/// What an [`SvfCoefficients`] filter remembers for one channel.
+///
+/// The default is silence.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SvfState<F> {
     ic1eq: F,
@@ -112,27 +131,52 @@ impl<F: Real> Default for SvfState<F> {
 }
 
 impl<F: Real> SvfState<F> {
-    /// Returns the values stored in the two integrators, `[ic1eq, ic2eq]`: the band-pass and the
-    /// low-pass integrator (the names Andrew Simper's derivation of the trapezoidal state-variable
-    /// filter uses).
+    /// Returns the two stored values, `[ic1eq, ic2eq]`, of the band-pass and the low-pass
+    /// integrator.
+    ///
+    /// The names are those of Andrew Simper's derivation.
     #[must_use]
     pub fn get(&self) -> [F; 2] {
         [self.ic1eq, self.ic2eq]
     }
 }
 
-/// The coefficients a state-variable filter runs on, stored in the form that stays accurate at a
-/// low cutoff: with `a1 = 1 / (1 + g (g + k))`, the filter holds `d = 1 - a1 = g (g + k) / (1 + g
-/// (g + k))`, which is within `g (g + k)` of zero where `a1` is within it of one, and `a2 = g
-/// a1`, `a3 = g a2`, and the mix.
+/// The numbers an [`Svf`] runs on. This is what you filter audio with.
 ///
-/// The fields are public: a set with no relation between them still runs, and an app that gives
-/// each of its voices a cutoff of its own builds the sets by hand. A set built by [`Svf`] is
-/// stable; a set made of positive `d`, `a2` and `a3` of a stable one stays stable.
+/// Make it with `SvfCoefficients::from(design)`. Then give it to a [`Filter`](crate::Filter), or
+/// call [`tick`](Self::tick) yourself.
+///
+/// The fields are public, so a set can be built by hand. A set from [`Svf`] is stable, and one that
+/// keeps its `d`, `a2` and `a3` positive stays stable.
+///
+/// # Examples
+///
+/// One filter per voice:
+///
+/// ```
+/// use tutti_dsp_section::{Svf, SvfCoefficients, SvfState};
+/// use tutti_units::{Hz, Q, SampleRate};
+///
+/// let design = Svf::<f64>::lowpass(Hz::new(500.0), Q::BUTTERWORTH, SampleRate::HZ_48000)?;
+/// let coefficients = SvfCoefficients::from(design);
+/// let mut voices = [SvfState::default(); 8];
+/// let y = coefficients.tick(&mut voices[0], 1.0);
+/// // The other voices are untouched.
+/// assert!(y > 0.0 && voices[1] == SvfState::default());
+/// # Ok::<(), tutti_dsp_section::DesignError>(())
+/// ```
+///
+/// # While a filter retargets
+///
+/// A blend of two stable sets is stable while it holds still. Moving every few samples, it stayed
+/// bounded in the cases measured: a [`Filter`](crate::Filter) retargeted every 2, 4 and 8 samples
+/// between far-apart designs, at `Q` up to 100, stayed under 4 on noise in `-1..1`. That is a test
+/// and not a proof.
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SvfCoefficients<F> {
-    /// `1 - a1`, computed without the cancellation.
+    /// `1 - a1`, where `a1 = 1 / (1 + g (g + k))`. Stored this way it stays accurate at a low
+    /// cutoff.
     pub d: F,
     /// `g a1`.
     pub a2: F,
@@ -140,29 +184,27 @@ pub struct SvfCoefficients<F> {
     pub a3: F,
     /// The weight of the input in the output.
     pub m0: F,
-    /// The weight of the band-pass state in the output.
+    /// The weight of the band-pass signal in the output.
     pub m1: F,
-    /// The weight of the low-pass state in the output.
+    /// The weight of the low-pass signal in the output.
     pub m2: F,
 }
 
-/// The parameters of a state-variable filter: the prewarped integrator gain `g`, the damping `k`
-/// and the weights of the three signals the output mixes.
+/// The raw parameters of an [`Svf`], for [`Svf::from_parts`].
 ///
-/// The fields are named so that the three weights cannot be transposed. They are in `f64`, the
-/// precision a design is solved in; [`Svf::from_parts`] narrows them to the filter's `F`.
+/// They are `f64`, the precision a design is solved in.
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SvfParts {
-    /// The integrator gain `g = tan(pi * cutoff / rate)`, as [`prewarp`] returns it.
+    /// The integrator gain `tan(pi * cutoff / rate)`, as [`prewarp`] returns it.
     pub g: f64,
-    /// The damping `k = 1 / Q`.
+    /// The damping, `1 / Q`.
     pub k: f64,
     /// The weight of the input in the output.
     pub m0: f64,
-    /// The weight of the band-pass state in the output.
+    /// The weight of the band-pass signal in the output.
     pub m1: f64,
-    /// The weight of the low-pass state in the output.
+    /// The weight of the low-pass signal in the output.
     pub m2: f64,
 }
 
@@ -220,17 +262,16 @@ fn modulus(z: Complex64) -> f64 {
 }
 
 impl<F: Real> Svf<F> {
-    /// The lowest cutoff the clamped designs reach: [`MIN_CUTOFF`](crate::MIN_CUTOFF), 1 Hz.
+    /// The lowest cutoff of the clamped designs: [`MIN_CUTOFF`](crate::MIN_CUTOFF), 1 Hz.
     pub const MIN_CUTOFF: Hz = crate::MIN_CUTOFF;
 
-    /// The highest cutoff the clamped designs reach, as a fraction of the sample rate:
-    /// [`MAX_CUTOFF_OF_RATE`](crate::MAX_CUTOFF_OF_RATE), 0.499.
+    /// The highest cutoff of the clamped designs, as a fraction of the sample rate: 0.499.
     pub const MAX_CUTOFF_OF_RATE: f64 = crate::MAX_CUTOFF_OF_RATE;
 
-    /// The lowest `Q` the clamped designs reach: [`MIN_Q`](crate::MIN_Q), 0.01.
+    /// The lowest `Q` of the clamped designs: 0.01.
     pub const MIN_Q: Q = crate::MIN_Q;
 
-    /// The highest `Q` the clamped designs reach: [`MAX_Q`](crate::MAX_Q), 1000.
+    /// The highest `Q` of the clamped designs: 1000.
     pub const MAX_Q: Q = crate::MAX_Q;
 
     fn new(solved: Solved) -> Self {
@@ -244,33 +285,34 @@ impl<F: Real> Svf<F> {
         }
     }
 
-    /// Creates a state-variable filter from its internal parameters, narrowed to `F` once.
-    ///
-    /// The transfer function is `m0 + (m1 s + m2) / (s^2 + k s + 1)` under
-    /// `s = (z - 1) / (g (z + 1))`, with the values of [`SvfParts`]. Use this when none of the
-    /// named constructors ([`lowpass`](Self::lowpass), ...) places the poles or zeros needed.
+    /// Creates a design from raw parameters, for a response no named constructor gives.
     ///
     /// # Errors
     ///
-    /// [`DesignError::Integrator`] if `g` or `k` is not finite and above 0 (the poles would not be
-    /// inside the unit circle), and [`DesignError::Mix`] if a mix weight is not finite.
+    /// Returns [`DesignError::Integrator`] if `g` or `k` is not finite and above 0, and
+    /// [`DesignError::Mix`] if a weight is not finite.
+    ///
+    /// # Algorithm
+    ///
+    /// The transfer function is `m0 + (m1 s + m2) / (s^2 + k s + 1)` under
+    /// `s = (z - 1) / (g (z + 1))`.
     ///
     /// # Examples
     ///
     /// ```
-    /// use tutti_dsp_section::{DesignError, Svf, SvfParts};
-    /// use tutti_units::{Hz, SampleRate, Tail};
+    /// use tutti_dsp_section::{DesignError, Svf, SvfParts, prewarp};
+    /// use tutti_units::{Hz, SampleRate};
     ///
-    /// // The lowpass of the named constructor: the weights (0, 0, 1).
-    /// let g = tutti_dsp_section::prewarp(Hz::new(1_000.0), SampleRate::HZ_48000).unwrap();
+    /// let rate = SampleRate::HZ_48000;
+    /// let g = prewarp(Hz::new(1_000.0), rate)?;
+    /// // Weights (0, 0, 1) make a low-pass: 1 at 0 Hz.
     /// let parts = SvfParts { g, k: core::f64::consts::SQRT_2, m0: 0.0, m1: 0.0, m2: 1.0 };
-    /// let svf = Svf::<f64>::from_parts(parts).unwrap();
-    /// // It is 1 at DC, whatever the cutoff.
-    /// let dc = svf.response(Hz::new(1e-3), SampleRate::HZ_48000);
-    /// assert!((dc.re - 1.0).abs() < 1e-9);
-    /// // A damping of 0 would put the poles on the unit circle.
+    /// let svf = Svf::<f64>::from_parts(parts)?;
+    /// assert!((svf.response(Hz::new(0.0), rate).re - 1.0).abs() < 1e-9);
+    /// // With no damping the filter would never stop.
     /// let undamped = SvfParts { k: 0.0, ..parts };
     /// assert!(matches!(Svf::<f64>::from_parts(undamped), Err(DesignError::Integrator { .. })));
+    /// # Ok::<(), DesignError>(())
     /// ```
     pub fn from_parts(parts: SvfParts) -> Result<Self, DesignError> {
         let SvfParts { g, k, m0, m1, m2 } = parts;
@@ -288,39 +330,36 @@ impl<F: Real> Svf<F> {
         }))
     }
 
-    /// The same filter with the integrator gain `g` in place of its own: the damping and the mix
-    /// are kept. This is the cutoff of a lowpass, highpass, bandpass, notch or allpass moved
-    /// without redesigning it, and the path of a cutoff that changes every sample.
+    /// Returns the same filter with a new cutoff, without designing it again.
     ///
-    /// A cutoff modulated at audio rate costs, per sample, one [`IntegratorGain`] (a `tan` through
-    /// [`IntegratorGain::from_cutoff`], or a table or an approximation of it that holds
-    /// `IntegratorGain` values, which nothing checks again), this method, the conversion to
-    /// [`SvfCoefficients`] (one division) and [`SvfCoefficients::tick`]. No
-    /// [`Filter`](crate::Filter) and no ramp take part: the state is the caller's [`SvfState`], and
-    /// the recurrence stays bounded under a `g` that moves every sample in the cases the tests
-    /// measure (see [`Lerp`] on [`SvfCoefficients`]). At a constant
-    /// `g` the result is the filter [`Svf::lowpass`] and the others design, bit for bit. On a
-    /// shelf or a peaking filter `g` also carries the shelf's `sqrt(A)` tuning, so `g` there is
-    /// not the cutoff's prewarp.
+    /// This is the way to move the cutoff of a low-pass, high-pass, band-pass, notch or all-pass at
+    /// every sample. On a shelf or a peaking filter `g` also carries the gain's tuning, so it is
+    /// not simply the cutoff.
+    ///
+    /// Each sample then costs one [`IntegratorGain`], this call, a conversion to
+    /// [`SvfCoefficients`] and one [`tick`](SvfCoefficients::tick). No [`Filter`](crate::Filter) or
+    /// ramp takes part.
+    ///
+    /// At a constant `g` the output is that of the designed filter.
     ///
     /// # Examples
+    ///
+    /// A cutoff that jumps at every sample:
     ///
     /// ```
     /// use tutti_dsp_section::{IntegratorGain, Svf, SvfCoefficients, SvfState};
     /// use tutti_units::{Hz, Q, SampleRate};
     ///
     /// let rate = SampleRate::HZ_48000;
-    /// let lowpass = Svf::<f32>::lowpass(Hz::new(1_000.0), Q::BUTTERWORTH, rate).unwrap();
+    /// let lowpass = Svf::<f32>::lowpass(Hz::new(1_000.0), Q::BUTTERWORTH, rate)?;
     /// let mut state = SvfState::default();
-    /// let mut last = 0.0;
     /// for n in 0..64 {
-    ///     // The cutoff alternates every sample.
     ///     let cutoff = if n % 2 == 0 { 200.0 } else { 8_000.0 };
-    ///     let g = IntegratorGain::from_cutoff(Hz::new(cutoff), rate).unwrap();
-    ///     let coefficients = SvfCoefficients::from(lowpass.with_integrator_gain(g));
-    ///     last = coefficients.tick(&mut state, 1.0);
+    ///     let g = IntegratorGain::from_cutoff(Hz::new(cutoff), rate)?;
+    ///     let y = SvfCoefficients::from(lowpass.with_integrator_gain(g)).tick(&mut state, 1.0);
+    ///     assert!(y.is_finite());
     /// }
-    /// assert!(last.is_finite());
+    /// # Ok::<(), tutti_dsp_section::DesignError>(())
     /// ```
     #[must_use]
     pub fn with_integrator_gain(self, g: IntegratorGain) -> Self {
@@ -342,11 +381,9 @@ impl<F: Real> Svf<F> {
         Ok(Self::new(Solved { g, k, mix: mix(k) }))
     }
 
-    /// The cutoffs the clamped designs ([`lowpass_clamped`](Self::lowpass_clamped) and the others)
-    /// reach at `rate`: from [`MIN_CUTOFF`](Self::MIN_CUTOFF) up to
-    /// [`MAX_CUTOFF_OF_RATE`](Self::MAX_CUTOFF_OF_RATE) of the rate, or from that upper edge alone
-    /// where the rate is so low that 1 Hz is above it. Every cutoff in the band is above 0 Hz and
-    /// below the Nyquist frequency, so the fallible designs accept it too.
+    /// Returns the cutoffs the clamped designs use at `rate`.
+    ///
+    /// It is [`cutoff_range`](crate::cutoff_range).
     ///
     /// # Examples
     ///
@@ -368,10 +405,11 @@ impl<F: Real> Svf<F> {
         SvfControls { shape, cutoff, q }.design(rate)
     }
 
-    /// As [`lowpass`](Self::lowpass) with `cutoff` moved into [`cutoff_range`](Self::cutoff_range)
-    /// and `q` into [`MIN_Q`](Self::MIN_Q) up to [`MAX_Q`](Self::MAX_Q), so no value is refused. A
-    /// cutoff that is NaN reads as the lower edge of the band. Inside the ranges it is the filter
-    /// `lowpass` designs, bit for bit.
+    /// As [`lowpass`](Self::lowpass), but never fails: out-of-range values are moved into range.
+    ///
+    /// Use it for values from a knob or an envelope. The cutoff goes into
+    /// [`cutoff_range`](Self::cutoff_range) (NaN reads as its lower edge), and `q` into
+    /// [`MIN_Q`](Self::MIN_Q) up to [`MAX_Q`](Self::MAX_Q).
     ///
     /// # Examples
     ///
@@ -380,13 +418,13 @@ impl<F: Real> Svf<F> {
     /// use tutti_units::{Hz, Q, SampleRate};
     ///
     /// let rate = SampleRate::HZ_48000;
-    /// // A cutoff above Nyquist reads as the top of the band.
     /// let top = *Svf::<f64>::cutoff_range(rate).end();
     /// assert_eq!(
     ///     Svf::<f64>::lowpass_clamped(Hz::new(1e9), Q::BUTTERWORTH, rate),
-    ///     Svf::<f64>::lowpass(top, Q::BUTTERWORTH, rate).unwrap(),
+    ///     Svf::<f64>::lowpass(top, Q::BUTTERWORTH, rate)?,
     /// );
     /// assert!(Svf::<f64>::lowpass(Hz::new(1e9), Q::BUTTERWORTH, rate).is_err());
+    /// # Ok::<(), tutti_dsp_section::DesignError>(())
     /// ```
     #[must_use]
     pub fn lowpass_clamped(cutoff: Hz, q: Q, rate: SampleRate) -> Self {
@@ -394,12 +432,16 @@ impl<F: Real> Svf<F> {
     }
 
     /// As [`highpass`](Self::highpass), clamped as [`lowpass_clamped`](Self::lowpass_clamped).
+    ///
+    /// See [`lowpass_clamped`](Self::lowpass_clamped) for an example.
     #[must_use]
     pub fn highpass_clamped(cutoff: Hz, q: Q, rate: SampleRate) -> Self {
         Self::clamped(SvfShape::HighPass, cutoff, q, rate)
     }
 
     /// As [`bandpass`](Self::bandpass), clamped as [`lowpass_clamped`](Self::lowpass_clamped).
+    ///
+    /// See [`lowpass_clamped`](Self::lowpass_clamped) for an example.
     #[must_use]
     pub fn bandpass_clamped(centre: Hz, q: Q, rate: SampleRate) -> Self {
         Self::clamped(SvfShape::BandPass, centre, q, rate)
@@ -407,29 +449,37 @@ impl<F: Real> Svf<F> {
 
     /// As [`bandpass_constant_skirt_gain`](Self::bandpass_constant_skirt_gain), clamped as
     /// [`lowpass_clamped`](Self::lowpass_clamped).
+    ///
+    /// See [`lowpass_clamped`](Self::lowpass_clamped) for an example.
     #[must_use]
     pub fn bandpass_constant_skirt_gain_clamped(centre: Hz, q: Q, rate: SampleRate) -> Self {
         Self::clamped(SvfShape::BandPassConstantSkirtGain, centre, q, rate)
     }
 
     /// As [`notch`](Self::notch), clamped as [`lowpass_clamped`](Self::lowpass_clamped).
+    ///
+    /// See [`lowpass_clamped`](Self::lowpass_clamped) for an example.
     #[must_use]
     pub fn notch_clamped(centre: Hz, q: Q, rate: SampleRate) -> Self {
         Self::clamped(SvfShape::Notch, centre, q, rate)
     }
 
     /// As [`allpass`](Self::allpass), clamped as [`lowpass_clamped`](Self::lowpass_clamped).
+    ///
+    /// See [`lowpass_clamped`](Self::lowpass_clamped) for an example.
     #[must_use]
     pub fn allpass_clamped(centre: Hz, q: Q, rate: SampleRate) -> Self {
         Self::clamped(SvfShape::AllPass, centre, q, rate)
     }
 
-    /// As [`peaking`](Self::peaking) with `centre` moved into [`cutoff_range`](Self::cutoff_range),
-    /// `q` into [`MIN_Q`](Self::MIN_Q) up to [`MAX_Q`](Self::MAX_Q), `gain` into
-    /// [`MAX_GAIN`](crate::MAX_GAIN) either way and the damping `1 / (Q A)` into `1 / MAX_Q` up to
-    /// `1 / MIN_Q` (a deep boost with a high `Q` would otherwise leave `f32`), so no value is
-    /// refused. A centre that is NaN reads as the lower edge of the band and a gain that is NaN as
-    /// 0 dB. Where the damping needs no move it is the filter `peaking` designs, bit for bit.
+    /// As [`peaking`](Self::peaking), but never fails: out-of-range values are moved into range.
+    ///
+    /// The centre and `q` move as in [`lowpass_clamped`](Self::lowpass_clamped). `gain` moves into
+    /// [`MAX_GAIN`](crate::MAX_GAIN) either way, and NaN reads as 0 dB.
+    ///
+    /// The damping `1 / (Q A)`, with `A = 10^(gain / 40)`, is also kept within `1 / MAX_Q` up to
+    /// `1 / MIN_Q`, so a deep boost at a high `Q` stays usable in `f32`. Where it needs no move,
+    /// the result is that of `peaking`.
     ///
     /// # Examples
     ///
@@ -439,66 +489,74 @@ impl<F: Real> Svf<F> {
     ///
     /// let rate = SampleRate::HZ_48000;
     /// let (centre, q) = (Hz::new(1_000.0), Q::new(2.0).unwrap());
-    /// let boost = Svf::<f64>::peaking_clamped(centre, q, Db::new(1e9), rate);
-    /// // A gain past MAX_GAIN, which `peaking` refuses, reads as MAX_GAIN.
     /// assert!(Svf::<f64>::peaking(centre, q, Db::new(1e9), rate).is_err());
-    /// assert_eq!(boost, Svf::<f64>::peaking_clamped(centre, q, MAX_GAIN, rate));
+    /// assert_eq!(
+    ///     Svf::<f64>::peaking_clamped(centre, q, Db::new(1e9), rate),
+    ///     Svf::<f64>::peaking_clamped(centre, q, MAX_GAIN, rate),
+    /// );
     /// ```
     #[must_use]
     pub fn peaking_clamped(centre: Hz, q: Q, gain: Db, rate: SampleRate) -> Self {
         Self::clamped(SvfShape::Peaking { gain }, centre, q, rate)
     }
 
-    /// As [`low_shelf`](Self::low_shelf), clamped as [`peaking_clamped`](Self::peaking_clamped)
-    /// (the damping `1 / Q` is in its range once `q` is). Inside the ranges it is the filter
-    /// `low_shelf` designs, bit for bit.
+    /// As [`low_shelf`](Self::low_shelf), clamped as [`peaking_clamped`](Self::peaking_clamped).
+    ///
+    /// See [`peaking_clamped`](Self::peaking_clamped) for an example.
     #[must_use]
     pub fn low_shelf_clamped(cutoff: Hz, q: Q, gain: Db, rate: SampleRate) -> Self {
         Self::clamped(SvfShape::LowShelf { gain }, cutoff, q, rate)
     }
 
-    /// As [`high_shelf`](Self::high_shelf), clamped as [`low_shelf_clamped`](Self::low_shelf_clamped).
+    /// As [`high_shelf`](Self::high_shelf), clamped as [`peaking_clamped`](Self::peaking_clamped).
+    ///
+    /// See [`peaking_clamped`](Self::peaking_clamped) for an example.
     #[must_use]
     pub fn high_shelf_clamped(cutoff: Hz, q: Q, gain: Db, rate: SampleRate) -> Self {
         Self::clamped(SvfShape::HighShelf { gain }, cutoff, q, rate)
     }
 
-    /// The lowpass `1 / (s^2 + k s + 1)`, `k = 1 / Q`: the low-pass state. Its gain is 1 at DC,
-    /// 0 at Nyquist and `Q` at the cutoff.
+    /// Creates a low-pass. The gain is 1 at 0 Hz, `Q` at the cutoff and 0 at Nyquist.
     ///
     /// # Errors
     ///
-    /// [`DesignError::Cutoff`] for a cutoff that is not above 0 Hz and below the Nyquist
-    /// frequency.
+    /// Returns [`DesignError::Cutoff`] unless `cutoff` is above 0 Hz and below *Nyquist*, half the
+    /// sample rate.
+    ///
+    /// See [`Svf`] for an example, and [`SecondOrder::lowpass`] for the gains.
     pub fn lowpass(cutoff: Hz, q: Q, rate: SampleRate) -> Result<Self, DesignError> {
         Self::tuned(cutoff, q, rate, |_| [0.0, 0.0, 1.0])
     }
 
-    /// The highpass `s^2 / (s^2 + k s + 1)`: the input less the band-pass and low-pass states. Its
-    /// gain is 0 at DC, 1 at Nyquist and `Q` at the cutoff.
+    /// Creates a high-pass. The gain is 0 at 0 Hz, `Q` at the cutoff and 1 at Nyquist.
     ///
     /// # Errors
     ///
-    /// The errors of [`lowpass`](Self::lowpass).
+    /// As for [`lowpass`](Self::lowpass).
+    ///
+    /// See [`SecondOrder::highpass`] for an example of the response.
     pub fn highpass(cutoff: Hz, q: Q, rate: SampleRate) -> Result<Self, DesignError> {
         Self::tuned(cutoff, q, rate, |k| [1.0, -k, -1.0])
     }
 
-    /// The bandpass of constant 0 dB peak gain `k s / (s^2 + k s + 1)`: gain 1 at the centre.
+    /// Creates a band-pass with a gain of 1 at `centre`.
     ///
     /// # Errors
     ///
-    /// The errors of [`lowpass`](Self::lowpass).
+    /// As for [`lowpass`](Self::lowpass).
+    ///
+    /// See [`SecondOrder::bandpass`] for an example of the response.
     pub fn bandpass(centre: Hz, q: Q, rate: SampleRate) -> Result<Self, DesignError> {
         Self::tuned(centre, q, rate, |k| [0.0, k, 0.0])
     }
 
-    /// The bandpass of constant skirt gain `s / (s^2 + k s + 1)`, the band-pass state itself: its
-    /// gain at the centre is `Q`.
+    /// Creates a band-pass with a gain of `Q` at `centre`.
     ///
     /// # Errors
     ///
-    /// The errors of [`lowpass`](Self::lowpass).
+    /// As for [`lowpass`](Self::lowpass).
+    ///
+    /// See [`SecondOrder::bandpass`] for an example of the response.
     pub fn bandpass_constant_skirt_gain(
         centre: Hz,
         q: Q,
@@ -507,32 +565,36 @@ impl<F: Real> Svf<F> {
         Self::tuned(centre, q, rate, |_| [0.0, 1.0, 0.0])
     }
 
-    /// The notch `(s^2 + 1) / (s^2 + k s + 1)`: the input less the band-pass state.
+    /// Creates a notch, which removes a narrow band around `centre`.
     ///
     /// # Errors
     ///
-    /// The errors of [`lowpass`](Self::lowpass).
+    /// As for [`lowpass`](Self::lowpass).
+    ///
+    /// See [`SecondOrder::notch`] for an example of the response.
     pub fn notch(centre: Hz, q: Q, rate: SampleRate) -> Result<Self, DesignError> {
         Self::tuned(centre, q, rate, |k| [1.0, -k, 0.0])
     }
 
-    /// The allpass `(s^2 - k s + 1) / (s^2 + k s + 1)`: the input less twice the band-pass state.
+    /// Creates an all-pass: only the phase changes, half a cycle behind at `centre`.
     ///
     /// # Errors
     ///
-    /// The errors of [`lowpass`](Self::lowpass).
+    /// As for [`lowpass`](Self::lowpass).
+    ///
+    /// See [`SecondOrder::allpass`] for an example of the response.
     pub fn allpass(centre: Hz, q: Q, rate: SampleRate) -> Result<Self, DesignError> {
         Self::tuned(centre, q, rate, |k| [1.0, -2.0 * k, 0.0])
     }
 
-    /// The peaking equalizer of `gain` at `centre` (after the Audio EQ Cookbook): with `A = 10^(gain
-    /// / 40)`, the damping is `1 / (A Q)` and the band-pass state is added to the input with
-    /// weight `k (A^2 - 1)`.
+    /// Creates an EQ bell that boosts or cuts a band around `centre` by `gain`.
     ///
     /// # Errors
     ///
-    /// [`DesignError::Cutoff`] as for [`lowpass`](Self::lowpass), and [`DesignError::Gain`] for a
-    /// gain that is not finite or is beyond [`MAX_GAIN`](crate::MAX_GAIN) either way.
+    /// Returns [`DesignError::Cutoff`] as for [`lowpass`](Self::lowpass), and [`DesignError::Gain`]
+    /// if `gain` is not finite or is beyond [`MAX_GAIN`](crate::MAX_GAIN) either way.
+    ///
+    /// See [`SecondOrder::peaking`] for an example of the response.
     pub fn peaking(centre: Hz, q: Q, gain: Db, rate: SampleRate) -> Result<Self, DesignError> {
         let g = prewarp(centre, rate)?;
         let a = half_gain(gain)?;
@@ -544,12 +606,15 @@ impl<F: Real> Svf<F> {
         }))
     }
 
-    /// The low shelf of `gain` below `cutoff` (after the Audio EQ Cookbook): the prototype
-    /// is tuned `sqrt(A)` below the cutoff, so that the gain at the cutoff is half the decibels.
+    /// Creates a bass control: it boosts or cuts everything below `cutoff` by `gain`.
+    ///
+    /// The gain at the cutoff is half of `gain` in decibels.
     ///
     /// # Errors
     ///
-    /// The errors of [`peaking`](Self::peaking).
+    /// As for [`peaking`](Self::peaking).
+    ///
+    /// See [`SecondOrder::low_shelf`] for an example of the response.
     pub fn low_shelf(cutoff: Hz, q: Q, gain: Db, rate: SampleRate) -> Result<Self, DesignError> {
         let g = prewarp(cutoff, rate)?;
         let a = half_gain(gain)?;
@@ -561,11 +626,15 @@ impl<F: Real> Svf<F> {
         }))
     }
 
-    /// The high shelf of `gain` above `cutoff`: tuned `sqrt(A)` above it.
+    /// Creates a treble control: it boosts or cuts everything above `cutoff` by `gain`.
+    ///
+    /// The gain at the cutoff is half of `gain` in decibels.
     ///
     /// # Errors
     ///
-    /// The errors of [`peaking`](Self::peaking).
+    /// As for [`peaking`](Self::peaking).
+    ///
+    /// See [`SecondOrder::low_shelf`] for an example of both shelves.
     pub fn high_shelf(cutoff: Hz, q: Q, gain: Db, rate: SampleRate) -> Result<Self, DesignError> {
         let g = prewarp(cutoff, rate)?;
         let a = half_gain(gain)?;
@@ -577,23 +646,24 @@ impl<F: Real> Svf<F> {
         }))
     }
 
-    /// The two poles, from the prototype's roots of `s^2 + k s + 1` through `z = (1 + g s) / (1 -
-    /// g s)`, in `f64`.
+    /// Returns the two poles.
     #[must_use]
     pub fn poles(&self) -> [Complex64; 2] {
         poles(self.g.into(), self.k.into())
     }
 
-    /// The larger pole modulus: the slowest decay per frame. The section is stable below 1.
+    /// Returns the larger pole magnitude. The filter is stable below 1.
     #[must_use]
     pub fn spectral_radius(&self) -> f64 {
         let [p, q] = self.poles();
         <f64 as Real>::max(modulus(p), modulus(q))
     }
 
-    /// `H(e^jw)` at `frequency`, read from the trapezoidal form: with `t = tan(w / 2) / g` the
-    /// frequency in units of the prototype's corner, `H = m0 + (m2 + j m1 t) / (1 - t^2 + j k t)`.
-    /// Well conditioned at a low cutoff, where an `f32` direct form's coefficients are not.
+    /// Returns the gain and phase at `frequency`, as the complex number `H(e^jw)`.
+    ///
+    /// It stays accurate at a low cutoff.
+    ///
+    /// See [`from_parts`](Self::from_parts) for an example.
     #[must_use]
     pub fn response(&self, frequency: Hz, rate: SampleRate) -> Complex64 {
         let [g, k, m0, m1, m2]: [f64; 5] = [
@@ -610,6 +680,7 @@ impl<F: Real> Svf<F> {
     }
 }
 
+/// The numbers to run a design with.
 impl<F: Real> From<Svf<F>> for SvfCoefficients<F> {
     /// The recurrence's set of a design: `d`, `a2` and `a3` solved in `f64` from `g` and `k` and
     /// narrowed once.
@@ -629,6 +700,10 @@ impl<F: Real> From<Svf<F>> for SvfCoefficients<F> {
     }
 }
 
+// Under `s = (z - 1) / (g (z + 1))` the denominator `s^2 + k s + 1`, times `g^2 (z + 1)^2`, is
+// `d0 z^2 + d1 z + d2` with `d0 = 1 + g (g + k)`, `d1 = 2 g^2 - 2`, `d2 = 1 - g k + g^2`. The
+// numerator is `m0` times that polynomial with `m1 g (z^2 - 1)` and `m2 g^2 (z + 1)^2` added.
+/// The same transfer function in [`SecondOrder`]'s form, which loses accuracy at a low cutoff.
 impl<F: Real> From<Svf<F>> for SecondOrder {
     /// The same transfer function as direct-form coefficients, what a transposed direct form II
     /// realizes.
@@ -670,28 +745,19 @@ impl<F: Real> SvfCoefficients<F> {
         m2: F::ZERO,
     };
 
-    /// Runs one frame: Simper's trapezoidal integrator step over the state `[ic1eq, ic2eq]`
-    /// (Zavalishin, section 4.4), then the mix.
+    // Simper's trapezoidal integrator step (Zavalishin, section 4.4), then the mix. Each tap is its
+    // state plus a sum of small terms, and the sum is formed first: `v1 = ic1 + (a2 v3 - d ic1)` is
+    // `a1 ic1 + a2 v3` with `a1 = 1 - d`, and `v2 = ic2 + (a2 ic1 + a3 v3)`. At a low cutoff `d`, `a2`
+    // and `a3` are near zero, so a term added to the state on its own is lost when under half its ulp,
+    // while the sum keeps its relative precision and rounds into the state once.
+    // Under flush-to-zero `d ic1` of a state under `MIN_POSITIVE / d` vanishes, and the ring would end
+    // in a fixed value or slow rotation (1e-38 to 1e-29 in `f32`); the snap ends it at 0.
+    /// Filters one sample: returns the output and updates `state`.
     ///
-    /// Each tap is its state plus a sum of small terms, and the sum is formed first: `v1 = ic1 +
-    /// (a2 v3 - d ic1)` is Simper's `a1 ic1 + a2 v3` with `a1 = 1 - d`, and `v2 = ic2 + (a2 ic1 +
-    /// a3 v3)`. At a low cutoff `d`, `a2` and `a3` are within `g (g + k)`, `g` and `g^2` of zero,
-    /// so a term added to the state one at a time is lost whenever it is under half the state's
-    /// ulp, while the sum of the terms keeps its relative precision and rounds into the state
-    /// once.
+    /// Once both stored values are under [`negligible()`], they are set to zero. So with
+    /// flush-to-zero on, a fading filter ends at exactly zero.
     ///
-    /// # The end of a ring
-    ///
-    /// A state is its previous value plus a step, and under flush-to-zero (the renderer runs in
-    /// `flush_denormals::with_no_denormals`) a step under the smallest normal float is 0: the term
-    /// `d ic1` of a state under `MIN_POSITIVE / d` is a subnormal and vanishes, and the state stops
-    /// shrinking while it is still normal. Without it the ring ends in a fixed value or a slow
-    /// rotation of the two states between 1e-38 and 1e-29 in `f32` (and `MIN_POSITIVE / d` in
-    /// general), where no decay is left to carry it down to 0. A frame that leaves both states
-    /// under [`negligible()`] sets them to 0, so a ring ends at exactly 0 and the
-    /// state is at its fixed point for silence. The output of the frame is that of the states it started
-    /// from, and any signal whose states do not both fall under the level has the bits it would
-    /// have without this.
+    /// See [`SvfCoefficients`] for an example.
     #[inline]
     pub fn tick(&self, state: &mut SvfState<F>, x: F) -> F {
         let SvfState { ic1eq, ic2eq } = *state;
@@ -736,15 +802,7 @@ impl<F: Real> SvfCoefficients<F> {
         }
     }
 
-    /// The bound of the impulse response of the recurrence the coefficients run, in `f64` from
-    /// their stored values: see [`Decay`].
-    ///
-    /// The frame's step is the matrix `A = [[1 - 2 d, -2 a2], [2 a2, 1 - 2 a3]]` on the two
-    /// integrators with the input `B = [2 a2, 2 a3]`, and the output is `C s + D x` with `C = [m1 (1 - d) + m2
-    /// a2, m2 (1 - a3) - m1 a2]` and `D = m0 + m1 a2 + m2 a3`. The poles are the eigenvalues of `A`,
-    /// `1 - d - a3 +- sqrt((a3 - d)^2 - 4 a2^2)`, and the response is `h[0] = D`, `h[n] = C A^(n-1)
-    /// B`, which gives the numerator `beta1 = C B`, `beta2 = C (A - tr A) B`. A set that mixes in neither
-    /// integrator has `C = 0` and no tail.
+    /// Returns a bound on how the response to a click dies away: see [`Decay`].
     #[must_use]
     pub fn decay(&self) -> Decay {
         let [d, a2, a3, m0, m1, m2]: [f64; 6] = [
@@ -769,12 +827,10 @@ impl<F: Real> SvfCoefficients<F> {
     }
 }
 
+/// Blends each coefficient. See
+/// [while a filter retargets](SvfCoefficients#while-a-filter-retargets).
 impl<F: Real> Lerp for SvfCoefficients<F> {
-    /// Each coefficient blended linearly. `d`, `a2` and `a3` of a stable set are positive, and a
-    /// blend of positive values is positive: every blend of two stable sets is stable as a frozen
-    /// filter. A set that moves every few frames is bounded in the cases measured (a `Filter`
-    /// retargeted every 2, 4 and 8 frames between far-apart designs at `Q` up to 100, output
-    /// under 4 on noise in `-1..1`), which is a test and not a proof.
+    /// Blends each coefficient.
     #[inline]
     fn lerp(&self, to: &Self, k: u32, n: u32) -> Self {
         Self {

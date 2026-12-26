@@ -4,20 +4,39 @@ use core::cell::Cell;
 
 use tutti_units::{Db, Real, Samples, Tail};
 
-/// Half the floor, as 20 log10(2) dB: what the states give and what later input adds each stay under
-/// half, so their sum stays under the floor.
+/// Half the floor, as 20 log10(2) dB: what the states give and what later input adds each stay
+/// under half, so their sum stays under the floor.
 const HALF_DB: f64 = 6.020_599_913_279_624;
 
 /// How many comparisons of the input's peak run side by side.
 const WAYS: usize = 8;
 
-/// What a runner of sections keeps since its states were last all 0, for its tail after its
-/// coefficients have changed: the largest input, whether the coefficients have differed from the
-/// ones it runs now, and the figure the states gave when it was last worked out.
+/// Tracks what old filter states can still give after the design changed, for a tail.
 ///
-/// A design's tail bounds what that design makes of an input. States other coefficients made can
-/// ring past it, so a runner asks them too ([`Section::state_tail`](crate::Section::state_tail) of
-/// each, or [`bound_tail`](crate::bound_tail) of a structure of them).
+/// You need this only if you write your own block runner around sections and want its tail to stay
+/// correct. [`Filter`](crate::Filter) already does it.
+///
+/// A design's tail bounds what that design makes of an input. States made by other coefficients can
+/// ring longer.
+///
+/// # Examples
+///
+/// ```
+/// use tutti_dsp_section::Carried;
+/// use tutti_units::{Db, Samples, Tail};
+///
+/// let mut carried = Carried::default();
+/// let floor = Db::new(-60.0);
+/// let design = |_: Db| Tail::Finite(Samples::new(10));
+/// let states = |_level: f64| Tail::Finite(Samples::new(500));
+///
+/// carried.block(true, Samples::new(64)); // a block that starts from silence
+/// carried.input(&[1.0_f32; 64]);
+/// assert_eq!(carried.tail(floor, design, states), Tail::Finite(Samples::new(10)));
+///
+/// carried.change(); // the design is retargeted
+/// assert_eq!(carried.tail(floor, design, states), Tail::Finite(Samples::new(500)));
+/// ```
 #[derive(Clone, Debug, Default)]
 pub struct Carried {
     peak: f64,
@@ -28,7 +47,9 @@ pub struct Carried {
 }
 
 impl Carried {
-    /// The coefficients are no longer those the states were made with.
+    /// Records that the coefficients are no longer those that made the states.
+    ///
+    /// See [`Carried`] for an example.
     pub fn change(&mut self) {
         // States no input has reached carry nothing, and the figure is asked of them only once
         // `changed` is set.
@@ -38,14 +59,16 @@ impl Carried {
         }
     }
 
-    /// The states are all 0 again, as after a reset.
+    /// Records that every state is zero again, as after a reset.
     pub fn forget(&mut self) {
         self.peak = 0.0;
         self.changed = false;
         self.asked.set(None);
     }
 
-    /// Counts a block about to run over states that are all 0 or not (`at_rest`).
+    /// Counts a block about to be processed. `at_rest` says whether every state is zero.
+    ///
+    /// See [`Carried`] for an example.
     pub fn block(&mut self, at_rest: bool, frames: Samples) {
         if at_rest {
             self.forget();
@@ -53,8 +76,9 @@ impl Carried {
         self.frames = self.frames.wrapping_add(frames.get() as u64);
     }
 
-    /// Counts the input of one channel of the block. A NaN or an infinity is not a peak: the runner
-    /// resets the states it reaches.
+    /// Records the input of one channel of the block. NaN and infinity are not counted.
+    ///
+    /// See [`Carried`] for an example.
     pub fn input<F: Real>(&mut self, x: &[F]) {
         let larger = |peak: F, v: F| if v.abs() > peak { v.abs() } else { peak };
         let (chunks, rest) = x.as_chunks::<WAYS>();
@@ -75,9 +99,13 @@ impl Carried {
         }
     }
 
-    /// The tail to `floor`: `design`'s own where the states were all made with the coefficients in
-    /// force, and otherwise the longer of `design`'s and of what is left of the figure `states` gives
-    /// for an output level, both at half the floor.
+    /// Returns the tail to `floor`.
+    ///
+    /// With no change since the states were zero, it is `design`'s own answer. Otherwise it is the
+    /// longer of two, each at half the floor: `design`'s, and what is left of the answer `states`
+    /// gives for an output level.
+    ///
+    /// See [`Carried`] for an example.
     pub fn tail(
         &self,
         floor: Db,
