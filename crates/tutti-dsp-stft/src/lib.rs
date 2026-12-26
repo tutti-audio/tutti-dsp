@@ -1,102 +1,82 @@
-//! The short-time Fourier transform, as in Julius O. Smith, *Spectral Audio Signal Processing*,
-//! after the chapters "Time-Frequency Displays", "Overlap-Add (OLA) STFT Processing", "Filter Bank
-//! View of the STFT" and the application "Time Scale Modification".
+//! Change a sound frequency by frequency, or change its speed or pitch.
 //!
-//! - [`StftGeometry`] is the window length ([`WindowLength`]), the hop size ([`HopSize`]), the
-//!   window and the sample rate of a transform, with the arithmetic of its frames and bins: the
-//!   bin a frequency falls on, the frames over a signal, the gain a window leaves on a sinusoid.
-//! - [`ColaGeometry`] is a geometry whose squared window is constant-overlap-add, which an
-//!   overlap-add synthesis needs to return its input. The conversion refuses the others with a
-//!   [`StftError`]. A Kaiser window ([`StftWindow`]) is not exactly constant-overlap-add at any
-//!   hop: [`StftGeometry::hop_within`] finds the widest hop whose [`ripple`](StftGeometry::ripple)
-//!   is under a bound, and [`ColaGeometry::within`] converts under it.
-#![cfg_attr(
-    feature = "fft",
-    doc = " - [`Stft`] is the streaming transform: analysis, a hook over the bins of each frame, and\n   synthesis, over any number of channels, which takes the input it needs for the output asked of it\n   ([`Stft::input_needed`] gives the count). A hook that leaves the bins alone\n   returns the input one window late; a hook that changes them is a spectral effect (a gate, a\n   freeze, a denoiser, a channel vocoder). [`analyze`] is its one-shot form: the transform of\n   every frame of a signal, as a [`Grid`](tutti_spectrum::Grid) of the spectral views of\n   `tutti-spectrum`."
-)]
-#![cfg_attr(
-    not(feature = "fft"),
-    doc = " - `Stft` is the streaming transform: analysis, a hook over the bins of each frame, and\n   synthesis, over any number of channels, which takes the input it needs for the output asked of it\n   (`Stft::input_needed` gives the count). A hook that leaves the bins alone\n   returns the input one window late; a hook that changes them is a spectral effect (a gate, a\n   freeze, a denoiser, a channel vocoder). `analyze` is its one-shot form: the transform of\n   every frame of a signal, as a `Grid` of the spectral views of\n   `tutti-spectrum`."
-)]
-#![cfg_attr(
-    feature = "fft",
-    doc = " - [`PhaseVocoder`] is the transform and a phase handling, the streaming phase vocoder of the\n   chapter's \"Time Scale Modification\": it lengthens or shortens its input by a\n   [`StretchFactor`](tutti_units::StretchFactor) without moving its pitch, with one phase\n   solution (identity phase locking, Laroche and Dolson) shared between the channels."
-)]
-#![cfg_attr(
-    not(feature = "fft"),
-    doc = " - `PhaseVocoder` is the transform and a phase handling, the streaming phase vocoder of the\n   chapter's \"Time Scale Modification\": it lengthens or shortens its input by a\n   `StretchFactor` without moving its pitch, with one phase\n   solution (identity phase locking, Laroche and Dolson) shared between the channels."
-)]
-#![cfg_attr(
-    feature = "fft",
-    doc = " - [`PlacedVocoder`] is the phase vocoder for a signal at random access: the caller places\n   every analysis frame, so its path through the signal is its own, and primes a start so that the\n   first output frame wanted is as full as any."
-)]
-#![cfg_attr(
-    not(feature = "fft"),
-    doc = " - `PlacedVocoder` is the phase vocoder for a signal at random access: the caller places\n   every analysis frame, so its path through the signal is its own, and primes a start so that the\n   first output frame wanted is as full as any."
-)]
-#![cfg_attr(
-    feature = "fft",
-    doc = " - [`TransientDetector`] finds the attacks of a signal ahead of the frames, and a `PlacedVocoder`\n   told of one keeps it whole: one copy, where the path puts it (phase reset, after Röbel)."
-)]
-#![cfg_attr(
-    not(feature = "fft"),
-    doc = " - `TransientDetector` finds the attacks of a signal ahead of the frames, and a `PlacedVocoder`\n   told of one keeps it whole: one copy, where the path puts it (phase reset, after Röbel)."
-)]
-#![cfg_attr(
-    feature = "fft",
-    doc = " - [`PitchShifter`] is a phase vocoder and a cubic read of its output\n   ([`cubic_hermite`](tutti_dsp_interpolation::cubic_hermite)): a shift by a [`PitchShift`] of up\n   to two octaves either way, independent of the stretch, so the two combine. It keeps `n` frames\n   in giving `n` out at any shift, with a fixed lead, and reports a total\n   [`latency`](PitchShifter::latency)."
-)]
-#![cfg_attr(
-    not(feature = "fft"),
-    doc = " - `PitchShifter` is a phase vocoder and a cubic read of its output\n   (`cubic_hermite`): a shift by a `PitchShift` of up\n   to two octaves either way, independent of the stretch, so the two combine. It keeps `n` frames\n   in giving `n` out at any shift, with a fixed lead, and reports a total\n   `latency`."
-)]
-#![cfg_attr(
-    feature = "fft",
-    doc = " - [`FftFloat`] is the one float bound of the generic types: `f32` or `f64`, sealed."
-)]
-#![cfg_attr(
-    not(feature = "fft"),
-    doc = " - `FftFloat` is the one float bound of the generic types: `f32` or `f64`, sealed."
-)]
+//! The short-time Fourier transform (STFT) cuts a signal into short overlapping pieces and measures
+//! the frequencies in each one. You can edit those measurements and turn them back into sound. That
+//! is how noise removal, spectral filters and time stretching work.
 //!
-#![cfg_attr(
-    feature = "fft",
-    doc = " [`StreamCounts`](tutti_buffers::StreamCounts) is what a call of a stream moved. Each stream ends at the last input frame:\n `finish` brings out the last window of it, and `start_at_history` and `discard` start a stream on a signal's\n own history without the silence that leads a fresh one."
-)]
-#![cfg_attr(
-    not(feature = "fft"),
-    doc = " `StreamCounts` is what a call of a stream moved. Each stream ends at the last input frame:\n `finish` brings out the last window of it, and `start_at_history` and `discard` start a stream on a signal's\n own history without the silence that leads a fresh one."
-)]
+//! # Four words
 //!
-#![cfg_attr(
-    feature = "fft",
-    doc = " [`Stft`], [`PhaseVocoder`] and [`PitchShifter`] report their ring-out as a [`Tail`](tutti_units::Tail)\n (`tail`), beside the `latency` of the window: after an input impulse has come out at its\n latency, the response a hook can give lasts a window less one frame (exactly, for [`Stft`]; a\n ceiling that follows the stretch and the shift for the other two), then the output is exactly\n silent."
-)]
-#![cfg_attr(
-    not(feature = "fft"),
-    doc = " `Stft`, `PhaseVocoder` and `PitchShifter` report their ring-out as a `Tail`\n (`tail`), beside the `latency` of the window: after an input impulse has come out at its\n latency, the response a hook can give lasts a window less one frame (exactly, for `Stft`; a\n ceiling that follows the stretch and the shift for the other two), then the output is exactly\n silent."
-)]
+//! Take a 1.5 kHz sine sampled at 48 kHz.
 //!
-//! The crate is `no_std` and needs only `alloc`, for the window table of a geometry. The `fft`
-//! feature adds the transform, the phase vocoder and the pitch shifter and makes the crate `std`,
-//! because the FFT is.
+//! - A **frame** is a run of samples transformed together, here 1024 of them, or 21 ms.
+//! - The **hop** is how much later the next frame starts, here 256 samples, so frames overlap.
+//! - A **bin** is one of the frequencies a frame is measured at. Bin `k` is at `k * 48000 / 1024`,
+//!   so bins are 46.875 Hz apart and the sine is exactly on bin 32.
+//! - A **mask** is one gain per bin, multiplied into every frame: 1 keeps a bin, 0 removes it.
 //!
-//! # Features
+//! # Quick start
 //!
-//! - `fft` (off by default): `Stft`, `analyze`, `PhaseVocoder`, `PlacedVocoder`,
-//!   `TransientDetector` and `PitchShifter`. The real FFT needs `std`, so the feature makes the
-//!   crate `std`; without it the crate is the `no_std` geometry (`StftGeometry`, `ColaGeometry`)
-//!   and its error.
-//! - `serde` (off by default): `Serialize` and `Deserialize` of the geometry, its window, the pitch
-//!   shift and, with `fft`, `Transients`. It enables no `std`.
+//! Add a 6 kHz tone, which is on bin 128, then remove it with a mask:
 //!
-//! # Examples
+#![cfg_attr(feature = "fft", doc = "```")]
+#![cfg_attr(not(feature = "fft"), doc = "```ignore")]
+//! use std::f64::consts::TAU;
+//! use tutti_buffers::{ChannelCount, Planes, PlanesMut};
+//! use tutti_dsp_stft::{ColaGeometry, HopSize, Stft, StftGeometry, WindowLength};
+//! use tutti_units::{SampleRate, Samples};
 //!
-//! The overlap of a Kaiser window, which no hop makes exactly constant-overlap-add, found by the
-//! ripple it leaves:
+//! let geometry = StftGeometry::new(
+//!     SampleRate::new(48_000.0).unwrap(),
+//!     WindowLength::new(Samples::new(1_024)).unwrap(),
+//!     HopSize::new(Samples::new(256)).unwrap(),
+//! );
+//! let mut stft = Stft::<f64>::new(ChannelCount::MONO, ColaGeometry::try_from(geometry)?);
+//!
+//! let tone = |hz: f64, n: usize| (TAU * hz * n as f64 / 48_000.0).sin();
+//! let input: Vec<f64> = (0..4_096).map(|n| tone(1_500.0, n) + tone(6_000.0, n)).collect();
+//! let mask: Vec<f64> = (0..513).map(|bin| if bin < 100 { 1.0 } else { 0.0 }).collect();
+//! let mut output = vec![0.0; 4_096];
+//! stft.process(Planes::mono(&input), PlanesMut::mono(&mut output), |_, mut spectra| {
+//!     for mut row in spectra.rows_mut() {
+//!         for (value, gain) in row.as_mut_slice().iter_mut().zip(&mask) {
+//!             *value *= *gain;
+//!         }
+//!     }
+//! })?;
+//!
+//! // Past the start, the output is the 1.5 kHz tone alone, one window late.
+//! for n in 2_048..4_096 {
+//!     assert!((output[n] - tone(1_500.0, n - 1_024)).abs() < 1e-9);
+//! }
+//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! ```
+//!
+//! # Which type should you use?
+//!
+//! | You want to | Use |
+//! |---|---|
+//! | edit bins of a stream, at the same speed | [`Stft`] |
+//! | look at the frequencies of a whole recording | [`analyze`] |
+//! | make a sound longer or shorter at the same pitch | [`PhaseVocoder`] |
+//! | make a sound higher or lower | [`PitchShifter`] |
+//! | play a recording in memory along your own path | [`PlacedVocoder`] |
+//! | find drum hits and other sharp attacks | [`TransientDetector`] |
+//! | only work out bins, frames and buffer sizes | [`StftGeometry`] |
+//!
+//! Ready-made masks, for noise removal among others, are in `tutti-dsp-spectral-mask`. Audio graph
+//! nodes built on this crate are in `tutti-nodes-spectral`.
+//!
+//! # Why must the window and hop fit together?
+//!
+//! Each frame is faded at both ends by a window before its transform, and again after the inverse.
+//! Where frames overlap, those fades must add up to a constant, or the volume wobbles. This is
+//! "constant overlap-add". The streaming types take a [`ColaGeometry`], which has checked it.
+//!
+//! With the default Hann window, the hop must divide the window length at least four times over. A
+//! Kaiser window never adds up exactly, so you choose how much ripple to allow:
 //!
 //! ```
-//! use tutti_dsp_stft::{ColaGeometry, HopSize, StftGeometry, WindowLength};
+//! use tutti_dsp_stft::{HopSize, StftGeometry, WindowLength};
 //! use tutti_dsp_window::{KaiserBeta, KaiserWindow};
 //! use tutti_units::{Normalized, SampleRate, Samples};
 //!
@@ -111,10 +91,79 @@
 //! assert_eq!(hop.get(), Samples::new(128));
 //! ```
 //!
-#![cfg_attr(
-    feature = "fft",
-    doc = "A stream stretched to twice its length:\n\n```\nuse tutti_buffers::{ChannelCount, Planes, PlanesMut};\nuse tutti_dsp_stft::{ColaGeometry, HopSize, PhaseVocoder, StftGeometry, WindowLength};\nuse tutti_units::{SampleRate, Samples, StretchFactor};\n\nlet geometry = StftGeometry::new(\n    SampleRate::new(48_000.0).unwrap(),\n    WindowLength::new(Samples::new(1_024)).unwrap(),\n    HopSize::new(Samples::new(256)).unwrap(),\n);\nlet mut vocoder =\n    PhaseVocoder::<f32>::new(ChannelCount::MONO, ColaGeometry::try_from(geometry).unwrap());\nvocoder.retarget(StretchFactor::new(2.0).unwrap());\n\n// Ask what 512 output frames take, read that much of the source, and process.\nlet needed = vocoder.input_needed(Samples::new(512)).get();\nlet source = vec![0.25f32; needed];\nlet mut out = vec![0.0f32; 512];\nlet counts = vocoder.process(Planes::mono(&source), PlanesMut::mono(&mut out)).unwrap();\nassert_eq!((counts.consumed.get(), counts.produced.get()), (needed, 512));\n```"
-)]
+//! # How do I change speed?
+//!
+//! A stretch of 2 gives a sound twice as long at the same pitch:
+//!
+#![cfg_attr(feature = "fft", doc = "```")]
+#![cfg_attr(not(feature = "fft"), doc = "```ignore")]
+//! use tutti_buffers::{ChannelCount, Planes, PlanesMut};
+//! use tutti_dsp_stft::{ColaGeometry, HopSize, PhaseVocoder, StftGeometry, WindowLength};
+//! use tutti_units::{SampleRate, Samples, StretchFactor};
+//!
+//! let geometry = StftGeometry::new(
+//!     SampleRate::new(48_000.0).unwrap(),
+//!     WindowLength::new(Samples::new(1_024)).unwrap(),
+//!     HopSize::new(Samples::new(256)).unwrap(),
+//! );
+//! let mut vocoder =
+//!     PhaseVocoder::<f32>::new(ChannelCount::MONO, ColaGeometry::try_from(geometry).unwrap());
+//! vocoder.retarget(StretchFactor::new(2.0).unwrap());
+//!
+//! // Ask what 512 output frames take, read that much of the source, and process.
+//! let needed = vocoder.input_needed(Samples::new(512)).get();
+//! let source = vec![0.25f32; needed];
+//! let mut out = vec![0.0f32; 512];
+//! let counts = vocoder.process(Planes::mono(&source), PlanesMut::mono(&mut out)).unwrap();
+//! assert_eq!((counts.consumed.get(), counts.produced.get()), (needed, 512));
+//! ```
+//!
+//! # What do the streaming types share?
+//!
+//! [`Stft`], [`PhaseVocoder`] and [`PitchShifter`] are pulled by their output. You say how much you
+//! want, and they take the input that needs.
+//!
+//! - `process` fills an output block and reports how much input it took.
+//! - `input_needed` says how much input the next block takes.
+//! - `latency` is the delay from input to output. `tail` is how long output continues after it.
+//! - `finish` brings out the last window of a stream.
+//! - `start_at_history` and `discard` start in the middle of a signal you already have.
+//!
+//! A call returns counts as [`StreamCounts`]. None of these allocate after `new`, apart from what
+//! your own hook does. A block with the wrong number of channels is an error and nothing changes.
+//! [`FftFloat`] limits the sample type to `f32` or `f64`.
+//!
+//! # Background
+//!
+//! The methods follow Julius O. Smith, *Spectral Audio Signal Processing*: "Time-Frequency
+//! Displays", "Overlap-Add (OLA) STFT Processing", "Filter Bank View of the STFT" and "Time Scale
+//! Modification".
+//!
+//! # Features
+//!
+//! - `fft` (off by default): the transform and everything that runs audio: `Stft`, `analyze`,
+//!   `PhaseVocoder`, `PlacedVocoder`, `TransientDetector` and `PitchShifter`. It needs `std`,
+//!   because the FFT does. Without it the crate is `no_std` with `alloc`, and has the geometry and
+//!   its error.
+//! - `serde` (off by default): `Serialize` and `Deserialize` for the geometry, its window, the pitch
+//!   shift and, with `fft`, `Transients`. It does not need `std`.
+//!
+#![cfg_attr(feature = "fft", doc = "[`Stft`]: Stft")]
+#![cfg_attr(not(feature = "fft"), doc = "[`Stft`]: #features")]
+#![cfg_attr(feature = "fft", doc = "[`analyze`]: analyze()")]
+#![cfg_attr(not(feature = "fft"), doc = "[`analyze`]: #features")]
+#![cfg_attr(feature = "fft", doc = "[`PhaseVocoder`]: PhaseVocoder")]
+#![cfg_attr(not(feature = "fft"), doc = "[`PhaseVocoder`]: #features")]
+#![cfg_attr(feature = "fft", doc = "[`PitchShifter`]: PitchShifter")]
+#![cfg_attr(not(feature = "fft"), doc = "[`PitchShifter`]: #features")]
+#![cfg_attr(feature = "fft", doc = "[`PlacedVocoder`]: PlacedVocoder")]
+#![cfg_attr(not(feature = "fft"), doc = "[`PlacedVocoder`]: #features")]
+#![cfg_attr(feature = "fft", doc = "[`TransientDetector`]: TransientDetector")]
+#![cfg_attr(not(feature = "fft"), doc = "[`TransientDetector`]: #features")]
+#![cfg_attr(feature = "fft", doc = "[`StreamCounts`]: tutti_buffers::StreamCounts")]
+#![cfg_attr(not(feature = "fft"), doc = "[`StreamCounts`]: #features")]
+#![cfg_attr(feature = "fft", doc = "[`FftFloat`]: FftFloat")]
+#![cfg_attr(not(feature = "fft"), doc = "[`FftFloat`]: #features")]
 #![forbid(unsafe_code)]
 #![cfg_attr(not(any(test, feature = "fft")), no_std)]
 #![deny(missing_docs)]

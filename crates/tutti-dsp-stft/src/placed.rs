@@ -9,32 +9,35 @@ use crate::{ColaGeometry, FftFloat, Stft};
 /// The transients a vocoder can have ahead of it at once.
 const AHEAD: usize = 8;
 
-/// Whether a [`PlacedVocoder`] keeps a transient whole.
+/// Whether a [`PlacedVocoder`] keeps a sharp attack whole.
+///
+/// A transient is a sudden onset, such as a drum hit. A phase vocoder smears one unless it is told
+/// where it is.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Transients {
-    /// The frames over a [`transient`](PlacedVocoder::transient) are read at unit step, so their
-    /// copies of it coincide, and its bins keep their analysis phases.
+    /// Keep each [`transient`](PlacedVocoder::transient) reported as one sharp copy.
+    ///
+    /// The frames over it are read at unit speed, and the bins that rise keep their original
+    /// phases.
     #[default]
     Preserve,
-    /// Transients are not told apart: every frame is read where the path says.
+    /// Treat transients as any other sound.
     Off,
 }
 
-/// Why [`PlacedVocoder::transient`] left a transient to be read as any other sound. Nothing
-/// changes then.
+/// Why [`PlacedVocoder::transient`] ignored a transient. Nothing changes then.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum TransientError {
-    /// The first frame over it has been run, a frame has already been read too far on in the
-    /// signal, or it is before one already given.
+    /// It came too late. A frame over it has run, a frame has read too far past it in the
+    /// recording, or it is before one already given.
     #[error("the transient is too close to the frames already run")]
     TooLate,
-    /// It is a window or more after the first of the transients taken as one before it, and less
-    /// than a window after the last: it can be neither one of them nor on its own.
+    /// It is too far after the first of a group to join it, and too near the last to stand alone.
     #[error("the transient is too close to the ones before it")]
     TooClose,
-    /// Eight transients are ahead already.
+    /// Eight transients are already waiting.
     #[error("no room for another transient ahead")]
     Full,
 }
@@ -50,24 +53,37 @@ struct Zone {
     reach: i64,
 }
 
-/// Where a [`PlacedVocoder`]'s hop grid sits: the fraction of a hop its frames start past the
-/// stream's frame 0.
+/// How far into a hop a [`PlacedVocoder`]'s frames start.
 ///
-/// There is no default. Vocoders that share a grid all transform in the same block; numbered
-/// ones, spread, take turns.
+/// A vocoder does its transform once per hop. Vocoders with the same offset all work in the same
+/// block. Different offsets, from [`spread`](Self::spread), make them take turns.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct HopOffset(u32);
 
 impl HopOffset {
-    /// The offset of the `index`th of a set of vocoders: `0`, a half, a quarter, three quarters,
-    /// an eighth and so on of a hop (van der Corput's sequence), so that any number of them,
-    /// counted from 0, lie about evenly over a hop.
+    /// Returns the offset for the `index`th of a set of vocoders.
+    ///
+    /// The offsets are 0, 1/2, 1/4, 3/4, 1/8 and so on of a hop, so any number of them counted from
+    /// 0 spread about evenly.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_stft::HopOffset;
+    /// use tutti_units::Samples;
+    ///
+    /// let hop = Samples::new(256);
+    /// let frames: Vec<usize> = (0..4).map(|i| HopOffset::spread(i).frames(hop).get()).collect();
+    /// assert_eq!(frames, [0, 128, 64, 192]);
+    /// ```
     #[must_use]
     pub const fn spread(index: u32) -> Self {
         Self(index.reverse_bits())
     }
 
-    /// The offset in frames of a hop of `hop` frames, below `hop`.
+    /// Returns the offset in frames for a hop of `hop` frames. It is below `hop`.
+    ///
+    /// See [`spread`](Self::spread) for an example.
     #[must_use]
     pub fn frames(self, hop: Samples) -> Samples {
         // Below `hop`, since the fraction is below 1.
@@ -75,23 +91,24 @@ impl HopOffset {
     }
 }
 
-/// Why a [`Frame`] refused the position stated for it. Nothing changes then.
+/// Why [`Frame::at`] refused a position. Nothing changes then.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum PlaceError {
     /// The position is before the last frame's.
     #[error("position {to} is before the last frame's {from}")]
     Backward {
-        /// The last frame's stated position.
+        /// The last frame's position.
         from: i64,
         /// The position refused.
         to: i64,
     },
-    /// The position is more than a window and one frame past the last frame's: the phase advance
-    /// over such a step is not measurable.
+    /// The position is more than a window and one frame past the last one.
+    ///
+    /// The phase change over such a step cannot be measured.
     #[error("position {to} is more than a window and a frame past the last frame's {from}")]
     TooFar {
-        /// The last frame's stated position.
+        /// The last frame's position.
         from: i64,
         /// The position refused.
         to: i64,
@@ -109,73 +126,11 @@ struct Position {
     taken: i64,
 }
 
-/// A phase vocoder whose caller places every analysis frame: time-scale modification along any
-/// forward path through a signal the caller has at random access.
+/// A phase vocoder where you choose which part of a recording each output frame comes from.
 ///
-/// Julius O. Smith, *Spectral Audio Signal Processing*, "Time Scale Modification", with identity
-/// phase locking (Laroche and Dolson, "Improved phase vocoder time-scale modification of audio",
-/// IEEE Trans. Speech and Audio Processing 7(3), 1999), the phase solution of
-/// [`PhaseVocoder`](crate::PhaseVocoder). Frames of the output start on a grid, `hop` apart,
-/// [`HopOffset`] past the stream's frame 0. For each, the caller says where in the signal the
-/// frame's centre is, in whole frames, and gives the window of signal around it: its path, and so
-/// the speed, is its own, and may change from frame to frame. The vocoder measures each partial's
-/// frequency over the distance between two positions and carries its phase on by that over a hop.
-///
-/// # Using it
-///
-/// 1. [`start`](Self::start) at the first output frame wanted.
-/// 2. While [`ready`](Self::ready) is zero, take [`next_frame`](Self::next_frame), place it
-///    ([`Frame::at`]) and give its window ([`Placed::analyse`]).
-/// 3. [`read`](Self::read) what is ready, and go back to 2.
-///
-/// **Priming.** The frames that overlap the first wanted output come first, those that start up
-/// to a window before it: `length / hop` of them. Each is synthesised, so the first output frame
-/// read is as full as any later one, and what lies before it is never read. A caller runs them at
-/// once or one at a time; the samples are the same. The first of them has nothing before it and
-/// keeps the phases it was read with, so the output's phases run on from that frame's.
-///
-/// **Alignment.** The vocoder has no latency: output frame `n` comes from frames that start at or
-/// before `n`, whose centres are up to half a window past it. A position is where the frame's
-/// centre is in the signal, and the frame's centre is at [`Frame::centre`] of the output, so a
-/// path `p(n)` is followed by placing each frame at `p(centre)`, rounded. With `p(n) = n + d`
-/// every frame's output is the signal `d` frames on, to the rounding of the transforms.
-///
-/// **Transients.** A phase vocoder spreads an attack over the positions its path gives the frames
-/// that cover it. A caller that knows where one is, from a
-/// [`TransientDetector`](crate::TransientDetector) reading ahead, says so with
-/// [`transient`](Self::transient): where it is in the signal and the output frame the path puts it
-/// on. Then, unless [`Transients::Off`]:
-///
-/// - the frames centred within half a window and a hop of that output frame are read at unit step
-///   about the transient, so each has it at the same output frame: there is one copy, on the frame
-///   given;
-/// - the bins that rise in those frames keep their analysis phases (Röbel 2003), and every other
-///   bin, such as a tone's under the attack, carries its phase on as before;
-/// - the frames before are kept from reading into it, and the frames after from going back: a
-///   slow path waits there, a fast one jumps, each partial running on at its measured frequency.
-///
-/// The path is so left for up to `(window / 2 + hop) |1 - speed|` frames of the signal near one
-/// transient, and for under `(window * 3 / 2 + hop) |1 - speed|` near several taken as one. With
-/// [`Transients::Off`] an attack can come out anywhere within `window / (2 speed) + window / 2`
-/// of where the path puts it: that far are the frames that read it, and their ends.
-///
-/// Transients less than a window apart in the signal are taken as one: each keeps its distance from
-/// the first in the output as in the signal, not where the path puts it. A series of them longer
-/// than that is not followed to its end: what is a window or more after the first and less than a
-/// window after the last is read as any other sound ([`TransientError::TooClose`]), so the path is
-/// never left for longer. From a window apart each lands where the path puts it, once. Where they
-/// are less than a window and two hops apart, in the signal or in the output, they divide the
-/// frames between them: the position of each may then be out by less than a hop, and, at a speed
-/// over 1, where they are less than a window apart in the output, no frame can hold both as they
-/// are, so each loses the level of the frames it gives up.
-///
-/// **Holding.** The same position again measures nothing, so each partial runs on at the frequency
-/// last measured, or at its bin's where none has been.
-///
-/// **Ring-out.** [`tail`](Self::tail) is a window less one frame: a frame that holds the last of
-/// the signal writes no further.
-///
-/// Built on the control side; nothing after allocates, locks or waits.
+/// Use it to play a recording you have in memory along your own path: slow, fast, speeding up, or
+/// paused. For each frame you give the position in the recording and the window of samples around
+/// it. The pitch stays the same however the position moves, as long as it does not go backwards.
 ///
 /// # Examples
 ///
@@ -215,6 +170,80 @@ struct Position {
 /// }
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
+///
+/// # The loop
+///
+/// 1. [`start`](Self::start) at the first output frame you want.
+/// 2. While [`ready`](Self::ready) is zero, take [`next_frame`](Self::next_frame), place it with
+///    [`Frame::at`] and give its window to [`Placed::analyse`].
+/// 3. [`read`](Self::read) what is ready, and go back to 2.
+///
+/// # Where does a frame land?
+///
+/// The vocoder has no latency. Output frame `n` comes from frames that start at or before `n`. A
+/// position names the sample at the frame's centre, and the frame's centre falls on output frame
+/// [`Frame::centre`]. So to follow a path `p(n)`, place each frame at `p(centre)`, rounded. With
+/// `p(n) = n + d` the output is the recording `d` frames on, to the rounding of the transforms.
+///
+/// # How does a start sound?
+///
+/// [`start`](Self::start) first runs the frames that begin up to a window before the output you
+/// asked for: `length / hop` of them. So the first frame you read is as full as any later one. You
+/// may run them all at once or one at a time, with the same samples either way. The very first
+/// keeps the phases it was read with.
+///
+/// # How do I keep attacks sharp?
+///
+/// A [`TransientDetector`](crate::TransientDetector) reads ahead and finds them. Report each with
+/// [`transient`](Self::transient), giving its position in the recording and the output frame your
+/// path puts it on. Then, unless [`Transients::Off`]:
+///
+/// - Frames centred within half a window and a hop of that output frame are read at unit speed
+///   about the transient. There is one copy, on the frame given.
+/// - Bins that rise in those frames keep their original phases (Röbel 2003). Other bins, such as a
+///   steady tone under the hit, carry on as before.
+/// - Frames before are kept from reading into it, and frames after from going back. A slow path
+///   waits there and a fast one jumps.
+///
+/// Near one transient the path is left for up to `(window / 2 + hop) * |1 - speed|` frames of the
+/// recording. Near a group it is under `(window * 3 / 2 + hop) * |1 - speed|`. With
+/// [`Transients::Off`] an attack can land anywhere within `window / (2 * speed) + window / 2` of
+/// where the path puts it.
+///
+/// # What if attacks are very close together?
+///
+/// Transients less than a window apart in the recording are one group. Each keeps its distance from
+/// the first, not the place the path puts it. From a window apart, each lands where the path puts
+/// it, once.
+///
+/// A group longer than a window is cut off. A transient a window or more after its first, and less
+/// than a window after its last, is refused with [`TransientError::TooClose`]. So the path is never
+/// left for longer.
+///
+/// Where two are less than a window and two hops apart, they share the frames between them. Each
+/// may then be out by less than a hop. At a speed over 1, two under a window apart in the output
+/// also lose level in the frames they give up.
+///
+/// # Pausing
+///
+/// The same position twice measures nothing. Each partial then runs on at the frequency last
+/// measured, or at its bin's frequency if none has been.
+///
+/// # Ring-out
+///
+/// [`tail`](Self::tail) is a window less one frame.
+///
+/// # Allocation
+///
+/// [`new`](Self::new) allocates everything. Nothing after that allocates, locks or waits.
+///
+/// # Background
+///
+/// This is time scale modification with identity phase locking, as in
+/// [`PhaseVocoder`](crate::PhaseVocoder) (Julius O. Smith, *Spectral Audio Signal Processing*,
+/// "Time Scale Modification"; Laroche and Dolson, IEEE Trans. Speech and Audio Processing 7(3),
+/// 1999). Each partial's frequency is measured over the distance between two positions, and its
+/// phase is carried on by that over one hop.
 #[derive(Clone)]
 pub struct PlacedVocoder<F: Float + FftFloat> {
     stft: Stft<F>,
@@ -240,8 +269,9 @@ impl<F: Float + FftFloat> fmt::Debug for PlacedVocoder<F> {
 }
 
 impl<F: Float + FftFloat> PlacedVocoder<F> {
-    /// A vocoder of `width` channels on `geometry`, its grid at `offset`, started at output frame
-    /// 0. Allocates.
+    /// Creates a vocoder of `width` channels, started at output frame 0.
+    ///
+    /// It allocates. See [`PlacedVocoder`] for an example.
     #[must_use]
     pub fn new(width: ChannelCount, geometry: ColaGeometry, offset: HopOffset) -> Self {
         let offset = offset.frames(geometry.geometry().hop()).get() as i64;
@@ -259,29 +289,30 @@ impl<F: Float + FftFloat> PlacedVocoder<F> {
         vocoder
     }
 
-    /// The channels of every window it takes and block it writes.
+    /// Returns the number of channels of each window and output block.
     #[must_use]
     pub fn width(&self) -> ChannelCount {
         self.stft.width()
     }
 
-    /// The frames of a window.
+    /// Returns the window length.
     #[must_use]
     pub fn length(&self) -> Samples {
         Samples::new(self.stft.length())
     }
 
-    /// The frames the output reaches past the last one that holds any of a frame's signal: a
-    /// window less one.
+    /// Returns how far output reaches past the last frame holding a sample: a window less one.
     #[must_use]
     pub fn tail(&self) -> Tail {
         self.stft.tail()
     }
 
-    /// Forgets every frame and starts the output at frame `first`, counted from the stream's
-    /// frame 0, the one the grid is offset from.
+    /// Forgets every frame and starts the output at frame `first`.
     ///
-    /// The next frame is the first on the grid that overlaps `first`.
+    /// Frame 0 is the one [`HopOffset`] is measured from. The next frame run is the earliest on the
+    /// grid that overlaps `first`.
+    ///
+    /// See [`PlacedVocoder`] for an example.
     pub fn start(&mut self, first: i64) {
         let (length, hop) = (self.stft.length() as i64, self.stft.hop() as i64);
         let earliest = first - length + 1;
@@ -292,22 +323,51 @@ impl<F: Float + FftFloat> PlacedVocoder<F> {
         self.ahead = 0;
     }
 
-    /// Makes the next frame take any position, forward or back, and keep the phases it is read
-    /// with, as after [`start`](Self::start); the output goes on, and the frames on either side
-    /// overlap. For a jump there is no time to prime.
-    /// The transients ahead are forgotten: they were placed on the path left.
+    /// Lets the next frame take any position, forward or back, without restarting the output.
+    ///
+    /// Use it to jump when there is no time to prime. The next frame keeps the phases it is read
+    /// with, and the frames on either side overlap. Waiting transients are forgotten, since they
+    /// belonged to the old path.
     pub fn relocate(&mut self) {
         self.last = None;
         self.ahead = 0;
     }
 
-    /// Whether transients are kept whole; [`Transients::Preserve`] unless set.
+    /// Returns whether transients are kept whole. The default is [`Transients::Preserve`].
     #[must_use]
     pub fn transients(&self) -> Transients {
         self.transients
     }
 
-    /// Sets whether transients are kept whole. [`Transients::Off`] forgets those ahead.
+    /// Sets whether transients are kept whole.
+    ///
+    /// [`Transients::Off`] forgets the waiting ones.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_buffers::ChannelCount;
+    /// use tutti_dsp_stft::{
+    ///     ColaGeometry, HopOffset, HopSize, PlacedVocoder, StftGeometry, Transients, WindowLength,
+    /// };
+    /// use tutti_units::{SampleRate, Samples};
+    ///
+    /// let geometry = StftGeometry::new(
+    ///     SampleRate::new(48_000.0).unwrap(),
+    ///     WindowLength::new(Samples::new(1_024)).unwrap(),
+    ///     HopSize::new(Samples::new(256)).unwrap(),
+    /// );
+    /// let mut vocoder = PlacedVocoder::<f32>::new(
+    ///     ChannelCount::MONO,
+    ///     ColaGeometry::try_from(geometry)?,
+    ///     HopOffset::spread(0),
+    /// );
+    /// vocoder.set_transients(Transients::Off);
+    /// assert_eq!(vocoder.transients(), Transients::Off);
+    /// // With transients off, a report is accepted and ignored.
+    /// assert_eq!(vocoder.transient(5_000, 5_000), Ok(()));
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
     pub fn set_transients(&mut self, transients: Transients) {
         self.transients = transients;
         if transients == Transients::Off {
@@ -315,17 +375,22 @@ impl<F: Float + FftFloat> PlacedVocoder<F> {
         }
     }
 
-    /// Says that the signal has a transient at `position` which the path puts on output frame
-    /// `output`. Under [`Transients::Off`] it does nothing.
+    /// Reports a transient at `position` in the recording, which your path puts on output frame
+    /// `output`.
     ///
-    /// Transients are given in order, each in time: before the frame centred on `c` is run, every
-    /// transient the path puts no further than `c + m`, or no further than `m` past its position at
-    /// `c`, in the signal, where `m` is the window's length and two hops. A detector takes two
-    /// hops of the signal more to tell one, so a caller reads that far ahead of its path.
+    /// Report them in order, and early. Let `m` be the window length plus two hops. Before you run
+    /// the frame centred on `c`, report every transient your path puts no later than `c + m`. Also
+    /// report those no more than `m` past the path's position at `c`. A
+    /// [`TransientDetector`](crate::TransientDetector) needs two more hops of input to find one, so
+    /// read that far ahead.
+    ///
+    /// Under [`Transients::Off`] it does nothing.
     ///
     /// # Errors
     ///
-    /// [`TransientError`]: it is then read as any other sound.
+    /// Returns a [`TransientError`], and the transient is then treated as any other sound.
+    ///
+    /// See [`set_transients`](Self::set_transients) for an example.
     pub fn transient(&mut self, output: i64, position: i64) -> Result<(), TransientError> {
         if self.transients == Transients::Off {
             return Ok(());
@@ -425,53 +490,62 @@ impl<F: Float + FftFloat> PlacedVocoder<F> {
         }
     }
 
-    /// The output frames that are finished and not read.
+    /// Returns how many finished output frames are waiting to be read.
     #[must_use]
     pub fn ready(&self) -> Samples {
         Samples::new(self.stft.unread())
     }
 
-    /// The frame to place, or `None` while output is [ready](Self::ready): a frame is run when the
-    /// output before it has been read.
+    /// Returns the next frame to place, or `None` while output is [ready](Self::ready).
+    ///
+    /// A frame is run only after the output before it has been read.
     pub fn next_frame(&mut self) -> Option<Frame<'_, F>> {
         (self.stft.unread() == 0).then_some(Frame { vocoder: self })
     }
 
-    /// Writes ready output to the front of `output`, as much as it has room for, and returns the
-    /// frames written. The rest of `output` is left as it is.
+    /// Copies finished output to the front of `output` and returns the frames written.
+    ///
+    /// It writes as much as fits and leaves the rest of `output` as it was.
     ///
     /// # Errors
     ///
-    /// [`BlockMismatch::Output`] when `output` is not [`width`](Self::width) channels.
+    /// Returns [`BlockMismatch::Output`] when `output` does not have [`width`](Self::width)
+    /// channels.
+    ///
+    /// See [`PlacedVocoder`] for an example.
     pub fn read(&mut self, mut output: PlanesMut<'_, F>) -> Result<Samples, BlockMismatch> {
         self.stft.check_output(&output)?;
         Ok(Samples::new(self.stft.read_finished(&mut output)))
     }
 }
 
-/// The next analysis frame of a [`PlacedVocoder`].
+/// The next frame of a [`PlacedVocoder`], waiting for its position.
 #[derive(Debug)]
 pub struct Frame<'a, F: Float + FftFloat> {
     vocoder: &'a mut PlacedVocoder<F>,
 }
 
 impl<'a, F: Float + FftFloat> Frame<'a, F> {
-    /// The output frame the window's centre falls on, `length / 2` past its start: it may be
-    /// before the first one wanted, or before 0.
+    /// Returns the output frame the frame's centre falls on.
+    ///
+    /// It may be before the first one you want, or before 0.
     #[must_use]
     pub fn centre(&self) -> i64 {
         self.vocoder.next + (self.vocoder.stft.length() / 2) as i64
     }
 
-    /// States where the frame's centre is in the signal, in whole frames.
+    /// Places the frame's centre on sample `position` of the recording.
     ///
-    /// A step of exactly a window and one frame, which rounding a path at the fastest speed can
-    /// give, is taken as a window: [`Placed::position`] is where to read.
+    /// A step of exactly a window and one frame, which rounding a path at full speed can give,
+    /// counts as a window. Read the window at [`Placed::position`], which may differ from
+    /// `position` near a transient.
     ///
     /// # Errors
     ///
-    /// [`PlaceError`] when `position` is before the last frame's, or more than a window and a
-    /// frame past it.
+    /// Returns [`PlaceError`] when `position` is before the last frame's, or more than a window and
+    /// a frame past it.
+    ///
+    /// See [`PlacedVocoder`] for an example.
     pub fn at(self, position: i64) -> Result<Placed<'a, F>, PlaceError> {
         let length = self.vocoder.stft.length() as i64;
         let path = match self.vocoder.last {
@@ -503,7 +577,7 @@ impl<'a, F: Float + FftFloat> Frame<'a, F> {
     }
 }
 
-/// A frame whose position is stated and whose window is still to come.
+/// A frame with its position set, waiting for its samples.
 #[derive(Debug)]
 pub struct Placed<'a, F: Float + FftFloat> {
     vocoder: &'a mut PlacedVocoder<F>,
@@ -513,20 +587,24 @@ pub struct Placed<'a, F: Float + FftFloat> {
 }
 
 impl<F: Float + FftFloat> Placed<'_, F> {
-    /// The frame of the signal to centre the window on: the window is the `length` frames from
-    /// `length / 2` before it, with silence where the signal has none.
+    /// Returns the sample of the recording to centre the window on.
+    ///
+    /// The window is the `length` samples starting `length / 2` before it, with silence where the
+    /// recording has none.
     #[must_use]
     pub fn position(&self) -> i64 {
         self.position.taken
     }
 
-    /// Runs the frame over `window`, which finishes a hop of output.
+    /// Runs the frame on `window`, which finishes one hop of output.
     ///
     /// # Errors
     ///
-    /// [`BlockMismatch::Input`] when `window` is not [`width`](PlacedVocoder::width) channels and
-    /// [`BlockMismatch::Frames`] when it is not a [`length`](PlacedVocoder::length) long. Nothing
-    /// changes then.
+    /// Returns [`BlockMismatch::Input`] when `window` does not have
+    /// [`width`](PlacedVocoder::width) channels, and [`BlockMismatch::Frames`] when it is not
+    /// [`length`](PlacedVocoder::length) samples long. Nothing changes then.
+    ///
+    /// See [`PlacedVocoder`] for an example.
     pub fn analyse(self, window: Planes<'_, F>) -> Result<(), BlockMismatch> {
         let vocoder = self.vocoder;
         vocoder.stft.check_input(&window)?;

@@ -19,12 +19,12 @@ const BINS: f64 = 0.45;
 /// lobes of a steady tone rise and fall from frame to frame.
 const FLOOR: f64 = 1e-6;
 
-/// What one [`TransientDetector::scan`] did.
+/// What one call of [`TransientDetector::scan`] found.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Scan {
-    /// The input frames taken, from the front.
+    /// The input frames read, from the front.
     pub consumed: Samples,
-    /// The position of a transient found, or `None` with the whole input taken.
+    /// Where a transient starts, or `None` if all input was read without one.
     pub onset: Option<i64>,
 }
 
@@ -116,33 +116,14 @@ impl<F: Float + FftFloat> Resolution<F> {
     }
 }
 
-/// Finds the attacks of a signal, for
-/// [`PlacedVocoder::transient`](crate::PlacedVocoder::transient).
+/// Finds the sharp attacks of a signal, such as drum hits.
 ///
-/// It reads the signal from [`start`](Self::start) on, in order, in blocks of any length, and
-/// transforms one window of each channel every hop. A frame has an attack when more than 45 % of
-/// its bins have risen by 3 dB or more since the frame before, counting the bins within 60 dB of
-/// its strongest (the broadband rise of an onset: Röbel, "A new approach to transient processing in
-/// the phase vocoder", DAFx 2003, and the percussive detector of Rubber Band). The position given
-/// is the first of the last two hops' frames where the signal bends (its second difference) at
-/// least a quarter as sharply as at its sharpest there, and it is given for the first frame that
-/// has the attack, not for the ones after.
-///
-/// A second attack less than a window after one is hidden from that frame by the first. So for a
-/// window after each, frames of a quarter of the size, a quarter as far apart (256 and 64 frames
-/// for a window of 1,024) are looked at the same way. Only then: a periodic signal with a step in
-/// it, a sawtooth bass, has an attack every period at that size and none at the whole one.
-///
-/// Each channel is looked at alone, and an onset a short hop or less after the last one given is
-/// not given again.
-///
-/// An attack is told once two hops past it have been read. Nothing is told until a window and a
-/// hop have been read, so a caller starts that far before the first attack it wants: with silence
-/// before the signal's own start, a sound that starts it is found.
-///
-/// Built on the control side; nothing after allocates, locks or waits.
+/// Read a signal through it ahead of a [`PlacedVocoder`](crate::PlacedVocoder), and report each
+/// onset with [`transient`](crate::PlacedVocoder::transient).
 ///
 /// # Examples
+///
+/// A single click at sample 5000:
 ///
 /// ```
 /// use tutti_buffers::{ChannelCount, Planes};
@@ -163,6 +144,41 @@ impl<F: Float + FftFloat> Resolution<F> {
 /// assert_eq!(scan.onset, Some(5_000));
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
+///
+/// # When is an attack reported?
+///
+/// Two hops after it has been read. Nothing is reported until a window and a hop have been read, so
+/// start that far before the first attack you want. Feed silence before a recording's start to find
+/// a sound that begins it.
+///
+/// # What counts as an attack?
+///
+/// An attack makes many frequencies louder at once. A frame has one when over 45 % of its bins have
+/// risen 3 dB or more since the last frame. Only bins within 60 dB of the loudest count. A tone
+/// that is merely changing moves few bins.
+///
+/// The position reported is where the signal first bends sharply in the last two hops: its second
+/// difference reaches a quarter of the largest there. An attack is reported for the first frame
+/// that has it, not the later ones.
+///
+/// # Attacks close together
+///
+/// The first of two attacks under a window apart hides the second. So for a window after each,
+/// frames a quarter the size, a quarter as far apart, are checked too: 256 and 64 samples for a
+/// window of 1024. They are used only then, since a repeating wave with a jump, such as a sawtooth
+/// bass, would otherwise count as an attack every cycle.
+///
+/// Each channel is checked on its own. An onset within one short hop of the last is not reported
+/// again.
+///
+/// # Allocation
+///
+/// [`new`](Self::new) allocates everything. Nothing after that allocates, locks or waits.
+///
+/// # Background
+///
+/// The criterion is the broadband rise of an onset (Röbel, "A new approach to transient processing
+/// in the phase vocoder", DAFx 2003) and Rubber Band's percussive detector.
 #[derive(Clone)]
 pub struct TransientDetector<F: Float + FftFloat> {
     long: Resolution<F>,
@@ -188,8 +204,9 @@ impl<F: Float + FftFloat> fmt::Debug for TransientDetector<F> {
 }
 
 impl<F: Float + FftFloat> TransientDetector<F> {
-    /// A detector of `width` channels on the window and hop of `geometry`, started at position 0.
-    /// Allocates.
+    /// Creates a detector of `width` channels with the window and hop of `geometry`, at position 0.
+    ///
+    /// It allocates. See [`TransientDetector`] for an example.
     #[must_use]
     pub fn new(width: ChannelCount, geometry: ColaGeometry) -> Self {
         let geometry = geometry.geometry();
@@ -213,13 +230,15 @@ impl<F: Float + FftFloat> TransientDetector<F> {
         }
     }
 
-    /// The channels of every block it reads.
+    /// Returns the number of channels it reads.
     #[must_use]
     pub fn width(&self) -> ChannelCount {
         ChannelCount::clamped(self.channels.len())
     }
 
-    /// Forgets what it has read and takes the next frame read to be at `position`.
+    /// Forgets what it has read and numbers the next frame read `position`.
+    ///
+    /// See [`TransientDetector`] for an example.
     pub fn start(&mut self, position: i64) {
         // The rings and the last frames are left: nothing is told until a whole window and a hop
         // have been read, which puts them out.
@@ -231,10 +250,14 @@ impl<F: Float + FftFloat> TransientDetector<F> {
 
     /// Reads `input` up to the first onset it completes, or all of it.
     ///
+    /// Call it again with the rest of the input until [`Scan::onset`] is `None`.
+    ///
     /// # Errors
     ///
-    /// [`BlockMismatch::Input`] when `input` is not [`width`](Self::width) channels. Nothing is
-    /// read then.
+    /// Returns [`BlockMismatch::Input`] when `input` does not have [`width`](Self::width) channels.
+    /// Nothing is read then.
+    ///
+    /// See [`TransientDetector`] for an example.
     pub fn scan(&mut self, input: Planes<'_, F>) -> Result<Scan, BlockMismatch> {
         if input.channels() != self.width() {
             return Err(BlockMismatch::Input {

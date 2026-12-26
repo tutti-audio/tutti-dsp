@@ -7,18 +7,41 @@ use tutti_units::{Hz, Latency, Normalized, Real, SampleRate, Samples, Unit};
 
 use crate::StftError;
 
-/// The length `M` of an analysis window: at least one sample.
+/// The length of one frame, in samples: at least one.
 ///
-/// [`new`](Self::new) refuses zero and never clamps. The transform is `M` points long (no
-/// zero-padding), so this is also the FFT size.
+/// The transform of a frame is exactly this long, so it is also the FFT size. A longer window tells
+/// close frequencies apart, and places them less precisely in time.
+///
+/// [`new`](Self::new) returns `None` for zero.
+///
+/// # Examples
+///
+/// ```
+/// use tutti_dsp_stft::WindowLength;
+/// use tutti_units::Samples;
+///
+/// assert!(WindowLength::new(Samples::new(1_024)).is_some());
+/// assert!(WindowLength::new(Samples::new(0)).is_none());
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Unit)]
 #[unit(range(what = "a window of at least one sample", valid = |raw| raw.get() > 0))]
 #[cfg_attr(feature = "serde", unit(Serde))]
 pub struct WindowLength(Samples);
 
-/// The hop size `R` of an STFT, the frames' advance: at least one sample.
+/// The hop: how many samples later each frame starts than the one before, at least one.
 ///
-/// [`new`](Self::new) refuses zero, which would never advance, and never clamps.
+/// A hop shorter than the window makes frames overlap. [`new`](Self::new) returns `None` for zero,
+/// which would never advance.
+///
+/// # Examples
+///
+/// ```
+/// use tutti_dsp_stft::HopSize;
+/// use tutti_units::Samples;
+///
+/// assert!(HopSize::new(Samples::new(256)).is_some());
+/// assert!(HopSize::new(Samples::new(0)).is_none());
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Unit)]
 #[unit(range(what = "a hop of at least one sample", valid = |raw| raw.get() > 0))]
 #[cfg_attr(feature = "serde", unit(Serde))]
@@ -31,18 +54,21 @@ const OVERLAPS: [usize; 5] = [1, 2, 4, 8, 16];
 /// as the `1e-9` that [`Window::cola_overlap`] accepts.
 const EXACT_RIPPLE: f64 = 1e-9;
 
-/// The window of an STFT: a [`CosineWindow`] or a [`KaiserWindow`].
+/// The curve each frame is multiplied by before its transform.
 ///
-/// A cosine window is exactly constant-overlap-add at the overlap of its
-/// [`cola_overlap`](Window::cola_overlap); a Kaiser window is not exact at any hop, so its overlap
-/// is chosen by the ripple it leaves ([`StftGeometry::ripple`], [`StftGeometry::hop_within`]).
+/// A frame cut straight out of a signal has sharp ends, which show up as frequencies the signal
+/// does not have. A window fades both ends to reduce this.
+///
+/// The two kinds differ in how their overlapping copies add up. A cosine window adds up exactly at
+/// the overlap of its [`cola_overlap`](Window::cola_overlap). A Kaiser window never does, so its
+/// hop is chosen by the [`ripple`](StftGeometry::ripple) left ([`StftGeometry::hop_within`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub enum StftWindow {
-    /// A generalized cosine window (Hann, Hamming, Blackman, ...).
+    /// A cosine window, such as Hann, Hamming or Blackman.
     Cosine(CosineWindow),
-    /// A Kaiser window.
+    /// A Kaiser window, whose `beta` trades a sharper peak for lower leakage.
     Kaiser(KaiserWindow),
 }
 
@@ -81,21 +107,21 @@ impl Window for StftWindow {
     }
 }
 
-/// The geometry of a short-time Fourier transform: window length, hop size, window and sample rate,
-/// valid together by construction.
+/// The window length, hop, window shape and sample rate of a short-time Fourier transform.
 ///
-/// Julius O. Smith, *Spectral Audio Signal Processing*, "Short-Time Fourier Transform" (the window
-/// length `M`, the hop size `R`) and "Overlap-Add (OLA) STFT Processing". Whether a transform
-/// inverts is a fact about the pair `(length, hop)` and the window, not about one of them: see
-/// [`ColaGeometry`].
+/// Start here to turn a frequency into a bin number and back, or to size buffers. A bin is one of
+/// the evenly spaced frequencies a frame is measured at, `rate / length` apart.
 ///
-/// The window length and the window are two things: the length sets the frequency resolution (the
-/// bin width is `rate / length`), the window sets the skirts around each partial.
+/// A geometry may have any length and hop. Turning the frames back into a signal needs more of
+/// them, which [`ColaGeometry`] checks.
 ///
 /// # Examples
 ///
+/// At 48 kHz with a 1024-sample window, a bin is 46.875 Hz wide, so a 1.5 kHz sine is on bin 32:
+///
 /// ```
 /// use tutti_dsp_stft::{HopSize, StftGeometry, WindowLength};
+/// use tutti_spectrum::{ColumnIndex, FrameCount};
 /// use tutti_units::{Hz, SampleRate, Samples};
 ///
 /// let geometry = StftGeometry::new(
@@ -103,16 +129,24 @@ impl Window for StftWindow {
 ///     WindowLength::new(Samples::new(1_024)).unwrap(),
 ///     HopSize::new(Samples::new(256)).unwrap(),
 /// );
-/// // Bin 32 is 1.5 kHz, and so is a frequency 32 bins up.
+/// assert_eq!(geometry.bins().get(), 513);
 /// assert_eq!(geometry.bin_of(Hz::new(1_500.0)), 32.0);
+/// assert_eq!(geometry.bin_frequency(ColumnIndex::new(32)), Hz::new(1_500.0));
+/// assert_eq!(geometry.frequency_of(32.5), Hz::new(1_523.4375));
+///
+/// // 4096 samples make 13 whole frames, and 13 frames span 4096 samples.
+/// assert_eq!(geometry.frames_for(Samples::new(4_096)), FrameCount::new(13));
+/// assert_eq!(geometry.output_len(FrameCount::new(13)), Samples::new(4_096));
+///
+/// // A Hann window passes half a constant, so a full-scale constant reads 512.
+/// assert_eq!(geometry.magnitude_gain(), 512.0);
 /// assert!(geometry.is_cola());
 /// ```
 ///
-/// # Serde
+/// # Serialization
 ///
-/// With the `serde` feature a geometry saves as its length, hop, rate and window. Every field is
-/// checked by its own type and any combination is a geometry ([`new`](Self::new) refuses none), so
-/// the geometry derives. A window that is a [`CosineWindow`] of no name cannot be saved.
+/// With the `serde` feature a geometry saves its length, hop, rate and window, and any combination
+/// loads. A cosine window that is none of the named ones cannot be saved.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct StftGeometry {
@@ -123,11 +157,12 @@ pub struct StftGeometry {
 }
 
 impl StftGeometry {
-    /// A geometry with the Hann window.
+    /// Creates a geometry with the Hann window.
     ///
-    /// Any length and hop are accepted, a hop wider than the window included: a display transform
-    /// may skip the audio between frames. Such a geometry analyses and cannot be inverted, which
-    /// is why the inverse goes through [`ColaGeometry`].
+    /// Any length and hop are accepted, including a hop wider than the window: a display may skip
+    /// audio between frames. Such a geometry can analyse but [`ColaGeometry`] refuses it.
+    ///
+    /// See [`StftGeometry`] for an example.
     #[must_use]
     pub const fn new(rate: SampleRate, length: WindowLength, hop: HopSize) -> Self {
         Self {
@@ -138,48 +173,66 @@ impl StftGeometry {
         }
     }
 
-    /// The same geometry with the window `window`, a [`CosineWindow`] or a [`KaiserWindow`].
+    /// Returns the geometry with another window.
     ///
-    /// Not re-checked: a geometry that is constant-overlap-add for one window may not be for
-    /// another (Blackman needs an overlap of 8 where Hann needs 4). Convert to [`ColaGeometry`]
-    /// when the result must invert.
+    /// The overlap needed depends on the window, so this can change whether
+    /// [`is_cola`](Self::is_cola) is true.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_stft::{HopSize, StftGeometry, WindowLength};
+    /// use tutti_dsp_window::CosineWindow;
+    /// use tutti_units::{SampleRate, Samples};
+    ///
+    /// let hann = StftGeometry::new(
+    ///     SampleRate::new(48_000.0).unwrap(),
+    ///     WindowLength::new(Samples::new(1_024)).unwrap(),
+    ///     HopSize::new(Samples::new(256)).unwrap(),
+    /// );
+    /// assert!(hann.is_cola());
+    /// // Blackman needs an overlap of 8, and this hop gives 4.
+    /// assert!(!hann.with_window(CosineWindow::BLACKMAN).is_cola());
+    /// ```
     #[must_use]
     pub fn with_window(mut self, window: impl Into<StftWindow>) -> Self {
         self.window = window.into();
         self
     }
 
-    /// The window length `M`, which is also the FFT size.
+    /// Returns the window length, which is also the FFT size.
     #[must_use]
     pub const fn length(self) -> Samples {
         self.length.get()
     }
 
-    /// The hop size `R`.
+    /// Returns the hop.
     #[must_use]
     pub const fn hop(self) -> Samples {
         self.hop.get()
     }
 
-    /// The sample rate, which sets what a bin is worth in [`Hz`].
+    /// Returns the sample rate, which sets how many hertz a bin is worth.
     #[must_use]
     pub const fn sample_rate(self) -> SampleRate {
         self.rate
     }
 
-    /// The window.
+    /// Returns the window.
     #[must_use]
     pub const fn window(self) -> StftWindow {
         self.window
     }
 
-    /// Whether the squared window sums to a constant at this hop: the hop divides the length and
-    /// the overlap `length / hop` reaches the window's [`cola_overlap`](Window::cola_overlap)
-    /// (after Smith, "Weighted Overlap Add": with the analysis and the synthesis window the same,
-    /// the condition is on the squared window).
+    /// Returns whether the overlapping windows add up to a constant at this hop.
     ///
-    /// A Kaiser window has no overlap of its own: it is constant to rounding (a
-    /// [`ripple`](Self::ripple) under `1e-9`) at a hop that divides the length, or not at all.
+    /// This is "constant overlap-add", COLA. It holds when the hop divides the length and the
+    /// overlap `length / hop` reaches the window's [`cola_overlap`](Window::cola_overlap). The sum
+    /// is of the squared window, since the window is applied both before the transform and after
+    /// it.
+    ///
+    /// A Kaiser window has no such overlap. It passes only where its [`ripple`](Self::ripple) is
+    /// under `1e-9` at a hop that divides the length.
     #[must_use]
     pub fn is_cola(self) -> bool {
         let (length, hop) = (self.length().get(), self.hop().get());
@@ -192,19 +245,16 @@ impl StftGeometry {
         }
     }
 
-    /// The ripple of the squared window overlap-added at this hop: `(max - min) / max` of
-    /// `S(n) = sum_m w^2(n - m R)` over one hop `R` of the steady state, in `[0, 1]`. Zero is
-    /// constant-overlap-add; one is a sum that reaches zero (a hop wider than the window leaves
-    /// gaps).
+    /// Returns how far the overlapping squared windows are from adding up to a constant.
     ///
-    /// Smith, *Spectral Audio Signal Processing*, "Overlap-Add (OLA) STFT Processing" and
-    /// "Weighted Overlap Add": a window `w` applied to analyse and to synthesise adds up under the
-    /// squared window, and a window that is not exactly constant-overlap-add leaves this ripple on
-    /// the gain of a spectral effect (an identity hook still returns the input, since the
-    /// transform divides each output frame by the squared window summed over the frames that
-    /// cover it).
+    /// The figure is `(max - min) / max` of the sum over one hop, from 0 to 1. Zero means an exact
+    /// sum. One means the sum reaches zero somewhere, as when the hop is wider than the window.
     ///
-    /// Allocates a hop of sums: a control-side call.
+    /// `Stft` still returns its input unchanged when nothing edits the bins. The ripple is
+    /// how much the gain of an edit varies across a hop.
+    ///
+    /// It allocates, so call it outside the audio thread. See [`hop_within`](Self::hop_within) for
+    /// an example that uses it.
     #[must_use]
     pub fn ripple(self) -> Normalized {
         let (length, hop) = (self.length().get(), self.hop().get());
@@ -223,17 +273,29 @@ impl StftGeometry {
         Normalized::new((max - min) / max).unwrap_or(Normalized::clamped(1.0))
     }
 
-    /// The widest hop whose [`ripple`](Self::ripple) is at most `bound`, among the hops that
-    /// divide the length at an overlap of 1, 2, 4, 8 or 16 (the overlaps
-    /// [`cola_overlap`](Window::cola_overlap) tries), or `None` when none of them is flat enough.
+    /// Finds the widest hop whose [`ripple`](Self::ripple) is at most `bound`.
     ///
-    /// The hop of the geometry is not read. A cosine window answers at its
-    /// [`cola_overlap`](Window::cola_overlap) for any bound under `1e-9`; a Kaiser window, which
-    /// no hop makes exact, answers at the overlap its shape needs for the bound, which grows as the
-    /// bound shrinks and as `beta` grows. Convert the geometry at that hop with
-    /// [`ColaGeometry::within`].
+    /// The hops tried divide the length into 1, 2, 4, 8 or 16. `None` means none of them is flat
+    /// enough. The geometry's own hop is not read. It allocates, so call it outside the audio
+    /// thread.
     ///
-    /// Allocates: a control-side call.
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_stft::{HopSize, StftGeometry, WindowLength};
+    /// use tutti_dsp_window::{KaiserBeta, KaiserWindow};
+    /// use tutti_units::{Normalized, SampleRate, Samples};
+    ///
+    /// let geometry = StftGeometry::new(
+    ///     SampleRate::new(48_000.0).unwrap(),
+    ///     WindowLength::new(Samples::new(1_024)).unwrap(),
+    ///     HopSize::new(Samples::new(1_024)).unwrap(),
+    /// )
+    /// .with_window(KaiserWindow::new(KaiserBeta::new(8.0).unwrap()));
+    ///
+    /// let hop = geometry.hop_within(Normalized::new(1e-3).unwrap()).unwrap();
+    /// assert_eq!(hop.get(), Samples::new(128));
+    /// ```
     #[must_use]
     pub fn hop_within(self, bound: Normalized) -> Option<HopSize> {
         let length = self.length().get();
@@ -247,42 +309,52 @@ impl StftGeometry {
             })
     }
 
-    /// The bins of a frame, `floor(length / 2) + 1` for the transform of a real signal (Nyquist
-    /// included).
+    /// Returns the number of bins in one frame, `length / 2 + 1`.
+    ///
+    /// They run from 0 Hz to half the sample rate, the highest frequency sampled audio can carry.
     #[must_use]
     pub fn bins(self) -> ColumnCount<Bin> {
         ColumnCount::of_real_dft(self.length())
     }
 
-    /// The frequency of the centre of bin `bin`, `bin * rate / length`.
+    /// Returns the frequency at the centre of `bin`, `bin * rate / length`.
+    ///
+    /// See [`StftGeometry`] for an example.
     #[must_use]
     pub fn bin_frequency(self, bin: ColumnIndex<Bin>) -> Hz {
         self.frequency_of(bin.get() as f64)
     }
 
-    /// The bin `frequency` falls on, `frequency * length / rate`, fractional: a whole number is
-    /// the centre of a bin, and a partial between two bins lands between their numbers (the
-    /// interpolated bin of a spectral peak, Smith "Sinusoidal Peak Interpolation").
+    /// Returns the bin a frequency falls on, as a fraction.
+    ///
+    /// A whole number is the centre of a bin. A tone between two bins gives a number between
+    /// theirs.
+    ///
+    /// See [`StftGeometry`] for an example.
     #[must_use]
     pub fn bin_of(self, frequency: Hz) -> f64 {
         frequency.get() * self.length().get() as f64 / self.rate.get()
     }
 
-    /// The frequency of a fractional bin, the inverse of [`bin_of`](Self::bin_of).
+    /// Returns the frequency of a fractional bin, the inverse of [`bin_of`](Self::bin_of).
+    ///
+    /// See [`StftGeometry`] for an example.
     #[must_use]
     pub fn frequency_of(self, bin: f64) -> Hz {
         Hz::new(bin * self.rate.get() / self.length().get() as f64)
     }
 
-    /// The whole frames that fit over `len` samples: one per hop from the first full window, or
-    /// none when `len` is shorter than the window.
+    /// Returns how many whole frames fit in `len` samples.
+    ///
+    /// It is 0 when `len` is shorter than the window. See [`StftGeometry`] for an example.
     #[must_use]
     pub fn frames_for(self, len: Samples) -> FrameCount {
         FrameCount::fitting(len, self.length(), self.hop())
     }
 
-    /// The samples a synthesis of `frames` frames spans, `(frames - 1) * hop + length`, or none
-    /// for no frames.
+    /// Returns how many samples `frames` overlapping frames span, `(frames - 1) * hop + length`.
+    ///
+    /// No frames span nothing. See [`StftGeometry`] for an example.
     #[must_use]
     pub fn output_len(self, frames: FrameCount) -> Samples {
         match frames.get() {
@@ -291,22 +363,39 @@ impl StftGeometry {
         }
     }
 
-    /// The delay of an analysis followed by a synthesis: one whole window, since a frame cannot
-    /// be analysed before its window has arrived.
+    /// Returns the delay of turning a signal into frames and back: one window.
+    ///
+    /// A frame cannot be transformed before its last sample arrives.
     ///
     /// # Panics
     ///
-    /// If the window is longer than a [`Latency`] holds, `2^32 - 1` frames, a length whose
-    /// transform no memory fits.
+    /// Panics if the window is longer than `u32::MAX` samples, far past what an FFT can allocate.
     #[must_use]
     pub fn latency(self) -> Latency {
         Latency::new(self.length())
             .expect("a window is far under 2^32 frames, as its FFT must fit in memory")
     }
 
-    /// The window's `length` coefficients, each crossed once into `F`.
+    /// Returns the window as `length` multipliers.
     ///
-    /// Allocates: a control-side call.
+    /// It allocates, so call it outside the audio thread.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_stft::{HopSize, StftGeometry, WindowLength};
+    /// use tutti_units::{SampleRate, Samples};
+    ///
+    /// let geometry = StftGeometry::new(
+    ///     SampleRate::new(48_000.0).unwrap(),
+    ///     WindowLength::new(Samples::new(1_024)).unwrap(),
+    ///     HopSize::new(Samples::new(256)).unwrap(),
+    /// );
+    /// let hann = geometry.window_coefficients::<f64>();
+    /// assert_eq!(hann.len(), 1_024);
+    /// // A Hann window starts at zero and peaks in the middle.
+    /// assert_eq!((hann[0], hann[512]), (0.0, 1.0));
+    /// ```
     #[must_use]
     pub fn window_coefficients<F: Real>(self) -> Vec<F> {
         self.window
@@ -316,36 +405,31 @@ impl StftGeometry {
             .collect()
     }
 
-    /// The gain the window and the transform leave on a sinusoid: the window's coherent gain times
-    /// the length, the magnitude of a DC input of amplitude one.
+    /// Returns the bin size a constant signal of 1 reads: the window's average times the length.
     ///
-    /// A real sinusoid of amplitude `A` on a bin centre has magnitude `A / 2` times this (after
-    /// Smith, *Spectral Audio Signal Processing*, "Spectrum Analysis of Sinusoids"), so dividing by
-    /// it puts every window and length on one scale.
+    /// A sine of amplitude `A` on a bin centre reads `A / 2` times this. Divide by it to compare
+    /// readings from different windows. See [`StftGeometry`] for an example.
     #[must_use]
     pub fn magnitude_gain(self) -> f64 {
         self.window.coherent_gain() * self.length().get() as f64
     }
 }
 
-/// A geometry an inverse transform accepts: the squared window is constant-overlap-add, or flat
-/// to a stated ripple.
+/// A [`StftGeometry`] whose frames can be turned back into the signal.
 ///
-/// After Smith, "Weighted Overlap Add" and "PSF and Weighted Overlap Add" (a window `w` applied
-/// twice, to analyse and to synthesise, adds up to a constant when the squared window does): the
-/// window `w` at hop `R` satisfies `sum_m w^2(n - mR) = constant` when the hop divides the length
-/// and the overlap `length / hop` reaches the window's [`cola_overlap`](Window::cola_overlap). Then
-/// the overlap-add of frames that were windowed twice, once to analyse and once to synthesise, is
-/// the input. `ColaGeometry::try_from(geometry)` checks it, and [`StftGeometry::from`] gives the
-/// geometry back.
+/// The streaming types take this rather than a `StftGeometry`. After the inverse transform, each
+/// frame is windowed again and added to its neighbours. That returns the signal when the squared
+/// windows add up to a constant, or nearly so.
+///
+/// Build one with `try_from` for an exact sum, or with [`within`](Self::within) to allow a small
+/// ripple.
 ///
 /// # Errors
 ///
-/// [`StftError::HopExceedsWindow`] when the frames do not overlap, and
-/// [`StftError::NotConstantOverlapAdd`] when the hop does not divide the length at the overlap
-/// the window needs (a cosine window). A Kaiser window is not exactly constant-overlap-add at any
-/// hop: the conversion accepts it only when the ripple is at rounding, and
-/// [`within`](Self::within) takes a ripple bound instead.
+/// `try_from` returns [`StftError::HopExceedsWindow`] when the frames do not overlap. It returns
+/// [`StftError::NotConstantOverlapAdd`] when a cosine window does not add up at this hop. A Kaiser
+/// window is accepted only where its ripple is at rounding, and otherwise refused as
+/// [`within`](Self::within) refuses it.
 ///
 /// # Examples
 ///
@@ -365,13 +449,11 @@ impl StftGeometry {
 /// assert!(ColaGeometry::try_from(geometry(512)).is_err());
 /// ```
 ///
-/// # Serde
+/// # Serialization
 ///
-/// With the `serde` feature a geometry saves as the [`StftGeometry`] and the ripple bound it keeps:
-/// its [`ripple`](StftGeometry::ripple), not below `1e-9`, the width of an exact overlap. It is
-/// read back through [`within`](Self::within) with that bound, so a hop that does not divide the
-/// length or exceeds it, or a ripple above the bound, is refused with the error of `within`. Saving
-/// allocates a hop of sums, as the ripple does.
+/// With the `serde` feature it saves the [`StftGeometry`] and a ripple bound: its own ripple, or
+/// `1e-9` if smaller. Loading checks them as [`within`](Self::within) does and reports its error.
+/// Saving allocates.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ColaGeometry(StftGeometry);
 
@@ -401,19 +483,14 @@ impl TryFrom<StftGeometry> for ColaGeometry {
 }
 
 impl ColaGeometry {
-    /// A geometry whose squared window overlap-adds to a [`ripple`](StftGeometry::ripple) of at
-    /// most `bound`, for a window that is not exactly constant-overlap-add (a Kaiser window) or
-    /// one whose ripple the caller may allow.
+    /// Accepts a geometry whose [`ripple`](StftGeometry::ripple) is at most `bound`.
     ///
-    /// The hop divides the length, as the transform's synthesis needs. A transform over such a
-    /// geometry still returns its input under an identity hook, since each output frame is divided
-    /// by the squared window summed over its frames; the ripple is the variation of a spectral
-    /// effect's gain across a hop. [`StftGeometry::hop_within`] finds the widest hop for a bound.
-    /// Allocates: a control-side call.
+    /// Use it for a Kaiser window, or when a small ripple is acceptable. The signal still comes
+    /// back unchanged when no bin is edited. It allocates, so call it outside the audio thread.
     ///
     /// # Errors
     ///
-    /// [`StftError::HopExceedsWindow`] when the frames do not overlap,
+    /// Returns [`StftError::HopExceedsWindow`] when the frames do not overlap,
     /// [`StftError::HopDoesNotDivideWindow`] when the hop does not divide the length, and
     /// [`StftError::RippleAboveBound`] when the ripple exceeds `bound`.
     ///
@@ -458,19 +535,19 @@ impl ColaGeometry {
         Ok(Self(geometry))
     }
 
-    /// The geometry: the window length, the hop, the window and the sample rate.
+    /// Returns the underlying geometry.
     #[must_use]
     pub const fn geometry(self) -> StftGeometry {
         self.0
     }
 
-    /// The window length, in [`Samples`].
+    /// Returns the window length.
     #[must_use]
     pub const fn length(self) -> Samples {
         self.0.length()
     }
 
-    /// The hop, in [`Samples`]: a divisor of the length.
+    /// Returns the hop, which divides the length.
     #[must_use]
     pub const fn hop(self) -> Samples {
         self.0.hop()

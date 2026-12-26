@@ -119,57 +119,71 @@ impl<'a, 'b, F: Float + FftFloat> Feed<'a, 'b, F> {
     }
 }
 
-/// The streaming short-time Fourier transform over `width` channels in the float `F`: the
-/// analysis, a hook over the bins of each frame, and the synthesis, as one pass.
+/// A streaming transform that lets you edit a sound frequency by frequency.
 ///
-/// Julius O. Smith, *Spectral Audio Signal Processing*, "Overlap-Add (OLA) STFT Processing": each
-/// frame of the input is windowed, transformed, handed to a hook, inverse-transformed, windowed
-/// again and added at the geometry's hop; each output frame is divided by the squared window summed
-/// over the frames that cover it. The analysis hop equals the synthesis hop, so a hook that leaves
-/// the bins alone returns the input, [`latency`](Self::latency) frames late (the squared window
-/// sums to a constant: [`ColaGeometry`]); a hook that changes them is a spectral effect (a filter,
-/// a gate, a freeze, a denoiser) whose figures are the bins'.
-///
-/// The hook sees each frame once, as a [`GridViewMut`] whose rows are the channels (each row a
-/// [`SpectrumMut`](tutti_spectrum::SpectrumMut) of [`bins`](StftGeometry::bins) bins), between
-/// the forward and the inverse transform. The bins are the transform of the windowed frame as it
-/// is, not scaled: a sinusoid of amplitude `A` on a bin centre reads `A / 2` times the
-/// geometry's [`magnitude_gain`](StftGeometry::magnitude_gain). A real signal's DC and Nyquist
-/// bins are real: the imaginary part a hook leaves on them is dropped.
-///
-/// Everything is allocated by [`new`](Self::new); processing allocates nothing unless the hook
-/// does.
+/// It cuts the input into overlapping frames and transforms each into bins. Your function, the
+/// hook, may change the bins, and the frames are turned back into a signal. A hook that changes
+/// nothing returns the input, [`latency`](Self::latency) frames late. A hook that scales or clears
+/// bins is a filter, a gate or a denoiser.
 ///
 /// # Examples
 ///
-/// A hook that removes every bin above a cutoff:
+/// A 1.5 kHz tone and a 6 kHz tone go in, and a mask removes everything from bin 100 up. A mask is
+/// one gain per bin. At 48 kHz with a 1024-sample window, the two tones are on bins 32 and 128:
 ///
 /// ```
-/// use tutti_buffers::{BlockMismatch, ChannelCount, Planes, PlanesMut};
+/// use std::f64::consts::TAU;
+/// use tutti_buffers::{ChannelCount, Planes, PlanesMut};
 /// use tutti_dsp_stft::{ColaGeometry, HopSize, Stft, StftGeometry, WindowLength};
-/// use tutti_spectrum::Complex;
 /// use tutti_units::{SampleRate, Samples};
 ///
 /// let geometry = StftGeometry::new(
 ///     SampleRate::new(48_000.0).unwrap(),
-///     WindowLength::new(Samples::new(256)).unwrap(),
-///     HopSize::new(Samples::new(64)).unwrap(),
+///     WindowLength::new(Samples::new(1_024)).unwrap(),
+///     HopSize::new(Samples::new(256)).unwrap(),
 /// );
-/// let mut stft = Stft::<f32>::new(ChannelCount::MONO, ColaGeometry::try_from(geometry).unwrap());
+/// let mut stft = Stft::<f64>::new(ChannelCount::MONO, ColaGeometry::try_from(geometry)?);
 ///
-/// let input = vec![0.5f32; 512];
-/// let mut output = vec![0.0f32; 512];
-/// let counts = stft.process(
-///     Planes::mono(&input),
-///     PlanesMut::mono(&mut output),
-///     |_, mut spectra| {
-///         for mut row in spectra.rows_mut() {
-///             row.as_mut_slice()[32..].fill(Complex::new(0.0, 0.0));
+/// let tone = |hz: f64, n: usize| (TAU * hz * n as f64 / 48_000.0).sin();
+/// let input: Vec<f64> = (0..4_096).map(|n| tone(1_500.0, n) + tone(6_000.0, n)).collect();
+/// let mask: Vec<f64> = (0..513).map(|bin| if bin < 100 { 1.0 } else { 0.0 }).collect();
+/// let mut output = vec![0.0; 4_096];
+/// stft.process(Planes::mono(&input), PlanesMut::mono(&mut output), |_, mut spectra| {
+///     for mut row in spectra.rows_mut() {
+///         for (value, gain) in row.as_mut_slice().iter_mut().zip(&mask) {
+///             *value *= *gain;
 ///         }
-///     },
-/// ).unwrap();
-/// assert_eq!(counts.produced.get(), 512);
+///     }
+/// })?;
+///
+/// // Past the start, the output is the 1.5 kHz tone alone, one window late.
+/// for n in 2_048..4_096 {
+///     assert!((output[n] - tone(1_500.0, n - 1_024)).abs() < 1e-9);
+/// }
+/// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
+///
+/// # What does the hook see?
+///
+/// It is called once per frame with the frame's number and a [`GridViewMut`]. Each row is one
+/// channel of [`bins`](StftGeometry::bins) complex numbers. The size of a number says how strong
+/// that frequency is, and its angle says where the wave is in its cycle.
+///
+/// The numbers are not scaled. A sine of amplitude `A` on a bin centre reads `A / 2` times
+/// [`magnitude_gain`](StftGeometry::magnitude_gain). The 0 Hz bin is real. So is the bin at half
+/// the sample rate, which an even window length has. An imaginary part you leave on either is
+/// dropped.
+///
+/// # Allocation
+///
+/// [`new`](Self::new) allocates everything. Processing allocates nothing unless your hook does.
+///
+/// # Background
+///
+/// This is weighted overlap-add, as in Julius O. Smith, *Spectral Audio Signal Processing*,
+/// "Overlap-Add (OLA) STFT Processing". The window is applied before the transform and again after
+/// the inverse. Each output sample is divided by the squared window summed over the frames that
+/// cover it.
 #[derive(Clone)]
 pub struct Stft<F: Float + FftFloat> {
     cola: ColaGeometry,
@@ -211,23 +225,60 @@ impl<F: Float + FftFloat> fmt::Debug for Stft<F> {
 }
 
 impl<F: Float + FftFloat> Stft<F> {
-    /// A transform of `width` channels on `geometry`.
+    /// Creates a transform of `width` channels on `geometry`.
     ///
-    /// The stream starts with [`latency`](Self::latency) frames of silence ahead of the input, so
-    /// every call that is given `n` input frames can give `n` output frames, whatever the block
-    /// size and wherever it falls on the hop.
+    /// The stream starts with [`latency`](Self::latency) frames of silence ahead of the input. So a
+    /// call given `n` input frames can give `n` output frames, at any block size.
+    ///
+    /// See [`Stft`] for an example.
     #[must_use]
     pub fn new(width: ChannelCount, geometry: ColaGeometry) -> Self {
         Self::with_outputs(width, width, geometry)
     }
 
-    /// A transform that reads `inputs` channels and writes `outputs` on `geometry`, so a hook can
-    /// make several signals from one analysis of its input, or one from several.
+    /// Creates a transform that reads `inputs` channels and writes `outputs`.
     ///
-    /// The hook's `spectra` has one row per channel of the wider side. The first `inputs` rows
-    /// hold the input's spectra and those past them are zero, and the first `outputs` rows are
-    /// what the inverse transform makes the output from. With `inputs` equal to `outputs` this is
-    /// [`new`](Self::new).
+    /// Use it to make several signals from one analysis, or one from several. The hook gets as many
+    /// rows as the larger count. The first `inputs` rows hold the input, and any past them are
+    /// zero. The first `outputs` rows become the output.
+    ///
+    /// # Examples
+    ///
+    /// One channel in, two out, with the second a copy of the first:
+    ///
+    /// ```
+    /// use tutti_buffers::{ChannelCount, Planes, PlanesMut};
+    /// use tutti_dsp_stft::{ColaGeometry, HopSize, Stft, StftGeometry, WindowLength};
+    /// use tutti_units::{SampleRate, Samples};
+    ///
+    /// let geometry = StftGeometry::new(
+    ///     SampleRate::new(48_000.0).unwrap(),
+    ///     WindowLength::new(Samples::new(256)).unwrap(),
+    ///     HopSize::new(Samples::new(64)).unwrap(),
+    /// );
+    /// let mut stft = Stft::<f32>::with_outputs(
+    ///     ChannelCount::MONO,
+    ///     ChannelCount::STEREO,
+    ///     ColaGeometry::try_from(geometry)?,
+    /// );
+    ///
+    /// let input = vec![0.5f32; 512];
+    /// // Both output channels in one buffer, one after the other.
+    /// let mut output = vec![0.0f32; 1_024];
+    /// stft.process(
+    ///     Planes::mono(&input),
+    ///     PlanesMut::new(&mut output, ChannelCount::STEREO)?,
+    ///     |_, mut spectra| {
+    ///         let mut rows = spectra.rows_mut();
+    ///         let (Some(first), Some(mut second)) = (rows.next(), rows.next()) else {
+    ///             return;
+    ///         };
+    ///         second.as_mut_slice().copy_from_slice(first.as_spectrum().as_slice());
+    ///     },
+    /// )?;
+    /// assert_eq!(output[..512], output[512..]);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
     #[must_use]
     pub fn with_outputs(
         inputs: ChannelCount,
@@ -338,37 +389,34 @@ impl<F: Float + FftFloat> Stft<F> {
         stft
     }
 
-    /// The geometry the transform runs on.
+    /// Returns the geometry the transform runs on.
     #[must_use]
     pub fn geometry(&self) -> ColaGeometry {
         self.cola
     }
 
-    /// The frames from an input impulse to its output: one window, which a frame waits to fill.
+    /// Returns the delay from input to output: one window.
+    ///
+    /// A frame cannot be transformed before its last sample arrives.
     ///
     /// # Panics
     ///
-    /// If the window and its lead are longer than a [`Latency`] holds, `2^32 - 1` frames, a length
-    /// whose transform no memory fits.
+    /// Panics if the window is longer than `u32::MAX` samples, far past what an FFT can allocate.
     #[must_use]
     pub fn latency(&self) -> Latency {
         Latency::new(Samples::new(self.geometry.length().get() + self.lead))
             .expect("a window and its lead are far under 2^32 frames, as the window's FFT must fit in memory")
     }
 
-    /// The frames the response to an input impulse reaches past the frame it lands on, beyond
-    /// [`latency`](Self::latency): a window less one, then silence.
+    /// Returns how long output can continue past an input impulse's delayed position.
     ///
-    /// An impulse at stream position `p` (the input frame plus the latency) is in the frames
-    /// that start at or before `p` and a window before it, on the hop grid. The last of them
-    /// writes its output up to `p + window - 1`, and a hook that moves what it finds in a frame
-    /// to the frame's end (a delay of `window - 1`) reaches it. From the next frame on every
-    /// frame it sees is zero, and a zero spectrum gives zero output, exactly. A hook that
-    /// leaves the bins or scales them returns the impulse at `p` alone; the figure is the
-    /// ceiling over every hook, the response a hook with no memory of its own can give.
+    /// It is a window less one frame, and then the output is exactly silent. That is the most any
+    /// hook without memory can produce. A hook that moves what it finds to the end of a frame
+    /// reaches it.
     ///
-    /// A hook with a state of its own (a smoothing, a frozen spectrum) rings as that state does,
-    /// which this figure does not cover. A single-sample window has no tail.
+    /// A hook that only scales bins puts the impulse out once. A hook with state of its own, such
+    /// as smoothing or a frozen spectrum, can ring longer than this. A one-sample window has no
+    /// tail.
     #[must_use]
     pub fn tail(&self) -> Tail {
         match self.geometry.length().get() - 1 {
@@ -377,8 +425,7 @@ impl<F: Float + FftFloat> Stft<F> {
         }
     }
 
-    /// Back to silence: the stream starts again, with [`latency`](Self::latency) frames of
-    /// silence ahead of it.
+    /// Restarts the stream from silence.
     pub fn reset(&mut self) {
         for ring in self
             .input
@@ -401,26 +448,46 @@ impl<F: Float + FftFloat> Stft<F> {
         self.clock.slip = 0.0;
     }
 
-    /// Back to silence like [`reset`](Self::reset), with the stream starting at the first input
-    /// frame given: no silence leads it. A caller that holds the signal's own history starts a
-    /// stream on it, feeding the history from `window` frames before the place it wants to hear.
+    /// Restarts the stream at the first input frame given, with no silence ahead of it.
     ///
-    /// Frame `k` of the output is then the input's frame `k` (the window's lookahead is the
-    /// caller's to read ahead of), and the output over the first `window` frames is a ramp: the
-    /// analysis frames that overlap it began before the history did. From frame `window` on it is
-    /// steady, as a stream that had run all along. The frames whose output lies wholly inside the
-    /// ramp need no synthesis: [`discard`](Self::discard) runs them without it.
+    /// Use it when you have the signal before the place you want to hear. Feed from one window
+    /// before that place. Output frame `k` is then input frame `k`, so you read one window of input
+    /// ahead.
+    ///
+    /// The first window of output ramps in, because earlier frames do not exist. From there on it
+    /// is the same as a stream that had run all along. [`discard`](Self::discard) skips the ramp
+    /// cheaply, and has an example.
     pub fn start_at_history(&mut self) {
         self.reset();
         self.cursor.fed = 0;
     }
 
-    /// The input frames the next `output` frames take, beyond the input already given. No
-    /// allocation.
+    /// Returns how many more input frames the next `output` frames take.
     ///
-    /// The analysis hop is the synthesis hop, so over a long run the figure is `output`; over a
-    /// short one it differs by up to a window, since frames already given and a frame in flight
-    /// count.
+    /// Over a long run this averages to `output`. One call may differ by up to a window, depending
+    /// on the input already given. It allocates nothing.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_buffers::{ChannelCount, Planes, PlanesMut};
+    /// use tutti_dsp_stft::{ColaGeometry, HopSize, Stft, StftGeometry, WindowLength};
+    /// use tutti_units::{SampleRate, Samples};
+    ///
+    /// let geometry = StftGeometry::new(
+    ///     SampleRate::new(48_000.0).unwrap(),
+    ///     WindowLength::new(Samples::new(256)).unwrap(),
+    ///     HopSize::new(Samples::new(64)).unwrap(),
+    /// );
+    /// let mut stft = Stft::<f32>::new(ChannelCount::MONO, ColaGeometry::try_from(geometry)?);
+    ///
+    /// let needed = stft.input_needed(Samples::new(512));
+    /// let input = vec![0.5f32; needed.get()];
+    /// let mut output = vec![0.0f32; 512];
+    /// let counts = stft.process(Planes::mono(&input), PlanesMut::mono(&mut output), |_, _| {})?;
+    /// assert_eq!((counts.consumed, counts.produced), (needed, Samples::new(512)));
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
     #[must_use]
     pub fn input_needed(&self, output: Samples) -> Samples {
         self.input_needed_at(output.get())
@@ -457,29 +524,25 @@ impl<F: Float + FftFloat> Stft<F> {
         self.clock.set_rate(rate);
     }
 
-    /// Reads `input`, writes `output`, and calls `hook(frame, spectra)` once for every analysis
-    /// frame, between the forward and the inverse transform, as far as the input reaches. `frame`
-    /// counts the frames since the last [`reset`](Self::reset); `spectra` has one row per channel
-    /// ([`with_outputs`](Self::with_outputs) says which when the two sides differ), and the edits
-    /// the hook makes to it are what the inverse transform sees.
+    /// Fills `output` from `input`, calling `hook` on each frame it needs.
     ///
-    /// Frames are taken from `input` as the output needs them; what the output does not need is
-    /// kept up to the ring's room (about three windows) and counted in
-    /// [`consumed`](StreamCounts::consumed), so the caller advances the input by `consumed` frames
-    /// before the next call, and by no more. When the input is short of what `output` needs, the
-    /// output is written as far as it reaches, the rest is silence, and
-    /// [`produced`](StreamCounts::produced) says how far.
+    /// The hook gets the frame's number, counted from the last [`reset`](Self::reset), and one row
+    /// of bins per channel. What it changes is what comes out.
     ///
-    /// The hook runs once per frame, with the frame's index counted from the last
-    /// [`reset`](Self::reset), as many times as the output needs frames. The stream ends at
-    /// the last input frame: the last window of it comes out only after
-    /// [`finish`](Self::finish).
+    /// The call takes input as the output needs it. Extra input is kept, up to about three windows.
+    /// [`consumed`](StreamCounts::consumed) says how far to move the input before the next call. If
+    /// the input runs short, the rest of `output` is silence and
+    /// [`produced`](StreamCounts::produced) says where it begins.
+    ///
+    /// The last window of a stream comes out only after [`finish`](Self::finish).
     ///
     /// # Errors
     ///
-    /// [`BlockMismatch::Input`] when `input` is not [`width`](Self::width) channels and
-    /// [`BlockMismatch::Output`] when `output` is not [`output_width`](Self::output_width).
-    /// Nothing is processed then.
+    /// Returns [`BlockMismatch::Input`] when `input` does not have [`width`](Self::width) channels,
+    /// or [`BlockMismatch::Output`] when `output` does not have
+    /// [`output_width`](Self::output_width). Nothing is processed then.
+    ///
+    /// See [`Stft`] for an example.
     pub fn process<H>(
         &mut self,
         input: Planes<'_, F>,
@@ -545,24 +608,48 @@ impl<F: Float + FftFloat> Stft<F> {
         produced
     }
 
-    /// Runs the stream `output` frames on as [`process`](Self::process) would, calling `hook` on
-    /// each frame, without the synthesis: nothing is inverse-transformed, windowed, overlap-added
-    /// or read out. As far as the input reaches, as `process`.
+    /// Runs the stream on by `output` frames without producing them.
     ///
-    /// After `discard` the cursors, the clock and the hook's frames are those `process` over the
-    /// same input leaves, wherever in a stream it is called. What differs is the overlap-add: the
-    /// frames run here added nothing to it, and the hops they would have finished are cleared (so
-    /// nothing from earlier frames wraps into a later hop), so the output of the next
-    /// [`window`](StftGeometry::length) frames is short of the frames that would have overlapped
-    /// it, and from there on it is `process`'s. A caller that [starts](Self::start_at_history) a
-    /// stream on history discards the frames whose output lies wholly inside the ramp, and a hook
-    /// with a state of its own (a phase history) has been through them as if they had been
-    /// synthesised. The counts are `process`'s: `produced` is the output frames discarded.
+    /// Each frame is still analysed and passed to `hook`, so a hook with its own state stays in
+    /// step. The inverse transforms are skipped. The counts are those [`process`](Self::process)
+    /// would return.
+    ///
+    /// The skipped frames add nothing to later output. So the next window of output is missing
+    /// their share, and from there on it is the same as after `process`.
     ///
     /// # Errors
     ///
-    /// [`BlockMismatch::Input`] when `input` is not [`width`](Self::width) channels. Nothing is
-    /// processed then.
+    /// Returns [`BlockMismatch::Input`] when `input` does not have [`width`](Self::width) channels.
+    /// Nothing is processed then.
+    ///
+    /// # Examples
+    ///
+    /// Skipping the ramp at the start of a signal's own history:
+    ///
+    /// ```
+    /// use tutti_buffers::{ChannelCount, Planes, PlanesMut};
+    /// use tutti_dsp_stft::{ColaGeometry, HopSize, Stft, StftGeometry, WindowLength};
+    /// use tutti_units::{SampleRate, Samples};
+    ///
+    /// let geometry = StftGeometry::new(
+    ///     SampleRate::new(48_000.0).unwrap(),
+    ///     WindowLength::new(Samples::new(256)).unwrap(),
+    ///     HopSize::new(Samples::new(64)).unwrap(),
+    /// );
+    /// let mut stft = Stft::<f64>::new(ChannelCount::MONO, ColaGeometry::try_from(geometry)?);
+    /// let input = vec![1.0; 1_024];
+    ///
+    /// stft.start_at_history();
+    /// let skipped = stft.discard(Planes::mono(&input), Samples::new(256), |_, _| {})?;
+    /// assert_eq!(skipped.produced, Samples::new(256));
+    ///
+    /// let mut output = vec![0.0; 512];
+    /// let rest = &input[skipped.consumed.get()..];
+    /// stft.process(Planes::mono(rest), PlanesMut::mono(&mut output), |_, _| {})?;
+    /// // Output frames 512 and up are whole again.
+    /// assert!(output[256..].iter().all(|x| (x - 1.0).abs() < 1e-9));
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
     pub fn discard<H>(
         &mut self,
         input: Planes<'_, F>,
@@ -614,8 +701,7 @@ impl<F: Float + FftFloat> Stft<F> {
         self.discarding = discarding;
     }
 
-    /// The output frames [`finish`](Self::finish) gives now: the frames a window of silence
-    /// completes.
+    /// Returns how many frames [`finish`](Self::finish) would give now.
     #[must_use]
     pub fn finish_len(&self) -> Samples {
         let (length, hop) = (self.geometry.length().get(), self.geometry.hop().get());
@@ -633,18 +719,41 @@ impl<F: Float + FftFloat> Stft<F> {
         Samples::new(finished - self.cursor.read)
     }
 
-    /// Feeds a window of silence after the last input frame and writes the output it completes
-    /// into `output`, as far as `output` reaches: the last window of the input comes out.
+    /// Writes the end of the stream, by feeding a window of silence.
     ///
-    /// Call it once the last input frame has been taken ([`consumed`](StreamCounts::consumed) has
-    /// counted every frame the caller has), with `output` of at least
-    /// [`finish_len`](Self::finish_len) frames. The hook runs for the frames the silence completes.
-    /// Returns the frames written, at most `finish_len`; what follows them is silence.
+    /// Call it after the last input frame has been taken, with `output` at least
+    /// [`finish_len`](Self::finish_len) long. It returns the frames written, and the rest of
+    /// `output` is silence. The hook runs on the frames completed. It allocates nothing.
     ///
     /// # Errors
     ///
-    /// [`BlockMismatch::Output`] when `output` is not [`output_width`](Self::output_width)
-    /// channels. Nothing is processed then.
+    /// Returns [`BlockMismatch::Output`] when `output` does not have
+    /// [`output_width`](Self::output_width) channels. Nothing is processed then.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_buffers::{ChannelCount, Planes, PlanesMut};
+    /// use tutti_dsp_stft::{ColaGeometry, HopSize, Stft, StftGeometry, WindowLength};
+    /// use tutti_units::{SampleRate, Samples};
+    ///
+    /// let geometry = StftGeometry::new(
+    ///     SampleRate::new(48_000.0).unwrap(),
+    ///     WindowLength::new(Samples::new(256)).unwrap(),
+    ///     HopSize::new(Samples::new(64)).unwrap(),
+    /// );
+    /// let mut stft = Stft::<f64>::new(ChannelCount::MONO, ColaGeometry::try_from(geometry)?);
+    ///
+    /// let input = vec![1.0; 512];
+    /// let mut output = vec![0.0; 512];
+    /// stft.process(Planes::mono(&input), PlanesMut::mono(&mut output), |_, _| {})?;
+    ///
+    /// let mut end = vec![0.0; stft.finish_len().get()];
+    /// stft.finish(PlanesMut::mono(&mut end), |_, _| {})?;
+    /// // The last input frame comes out one window later, at output frame 767.
+    /// assert!((end[767 - 512] - 1.0).abs() < 1e-9);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
     pub fn finish<H>(
         &mut self,
         output: PlanesMut<'_, F>,
@@ -990,14 +1099,16 @@ impl<F: Float + FftFloat> Stft<F> {
         self.input[0].len() - self.cursor.fed.saturating_sub(next)
     }
 
-    /// The channels of every block this stream takes, and writes unless it was built by
-    /// [`with_outputs`](Self::with_outputs).
+    /// Returns the number of input channels.
+    ///
+    /// It is also the number of output channels unless [`with_outputs`](Self::with_outputs) set
+    /// them apart.
     #[must_use]
     pub fn width(&self) -> ChannelCount {
         ChannelCount::clamped(self.input.len())
     }
 
-    /// The channels of every block this stream writes.
+    /// Returns the number of output channels.
     #[must_use]
     pub fn output_width(&self) -> ChannelCount {
         ChannelCount::clamped(self.sum.len())
@@ -1036,29 +1147,37 @@ impl<F: Float + FftFloat> Stft<F> {
     }
 }
 
-/// The transform of every frame of `signal` under `geometry`: a [`Grid`] with one row per frame
-/// ([`StftGeometry::frames_for`] of them, the first at sample 0) and
-/// [`bins`](StftGeometry::bins) columns.
+/// Transforms every frame of a whole signal at once.
 ///
-/// Smith, "Time-Frequency Displays": the short-time Fourier transform of a signal. The bins are
-/// the transform of the windowed frame as it is, the same figures [`Stft`]'s hook sees. A signal
-/// shorter than a window has no frames. A control-side call: it allocates the grid.
+/// The result is a [`Grid`] with one row per frame and [`bins`](StftGeometry::bins) columns, the
+/// first frame at sample 0. The numbers are those [`Stft`]'s hook sees. A signal shorter than a
+/// window has no frames. It allocates.
+///
+/// Use it to look at a recording, for example to draw a spectrogram. To change a signal, use
+/// [`Stft`].
 ///
 /// # Examples
 ///
+/// A 1.5 kHz sine of amplitude 1 reads strongest on bin 32, at half the window's gain:
+///
 /// ```
+/// use std::f64::consts::TAU;
 /// use tutti_dsp_stft::{HopSize, StftGeometry, WindowLength, analyze};
 /// use tutti_spectrum::FrameCount;
 /// use tutti_units::{SampleRate, Samples};
 ///
 /// let geometry = StftGeometry::new(
 ///     SampleRate::new(48_000.0).unwrap(),
-///     WindowLength::new(Samples::new(256)).unwrap(),
-///     HopSize::new(Samples::new(128)).unwrap(),
+///     WindowLength::new(Samples::new(1_024)).unwrap(),
+///     HopSize::new(Samples::new(512)).unwrap(),
 /// );
-/// let grid = analyze(geometry, &vec![0.25f64; 1_024]);
+/// let sine: Vec<f64> = (0..4_096).map(|n| (TAU * 1_500.0 * n as f64 / 48_000.0).sin()).collect();
+/// let grid = analyze(geometry, &sine);
 /// assert_eq!(grid.frames(), FrameCount::new(7));
 /// assert_eq!(grid.columns(), geometry.bins());
+/// let first = &grid.as_slice()[..513];
+/// assert!((first[32].norm() - geometry.magnitude_gain() / 2.0).abs() < 1e-6);
+/// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 #[must_use]
 pub fn analyze<F: Float + FftFloat>(geometry: StftGeometry, signal: &[F]) -> Grid<Complex<F>, Bin> {

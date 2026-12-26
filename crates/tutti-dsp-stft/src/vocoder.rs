@@ -10,34 +10,21 @@ use tutti_units::{Latency, Samples, StretchFactor, Tail};
 use crate::{ColaGeometry, FftFloat, Stft};
 use lock::PhaseLock;
 
-/// A phase vocoder over `width` channels in the float `F`: time-scale modification by overlap-add
-/// of frames whose phases are carried forward from bin to bin. The caller asks for output frames
-/// and the vocoder takes the input it needs.
+/// Makes a sound longer or shorter without changing its pitch.
 ///
-/// Julius O. Smith, *Spectral Audio Signal Processing*, "Time Scale Modification" and "Overlap-Add
-/// (OLA) STFT Processing". Frames of the input are windowed and transformed at a position that
-/// moves `hop / stretch` per frame (the analysis hop `Ra`), each is rotated bin by bin so its
-/// partials continue where the last frame's left off after the synthesis hop `Rs = hop`, and the
-/// frames are inverse-transformed, windowed and added at the geometry's hop. Each output frame is
-/// divided by the squared window summed over the frames that cover it. At [`StretchFactor::UNITY`]
-/// the analysis and synthesis hops are equal, the rotation is the identity and the output is the
-/// input, `latency` frames late (the squared window sums to a constant: [`ColaGeometry`]).
+/// Playing a recording slower also lowers it. A phase vocoder avoids that: it reads overlapping
+/// frames of the input closer together or further apart than it writes them. It then adjusts each
+/// bin's phase, where the wave is in its cycle, so the waves still join up.
 ///
-/// Built on the control side: every buffer is sized there, and nothing after allocates. One phase
-/// solution serves every channel, so a stereo image survives the stretch and identical channels
-/// stay identical, bit for bit. The stretch applies from the next output frame read, with no
-/// restart: the phase history carries on across a change.
-///
-/// A non-finite input sample reaches the output for the frames whose windows hold it, and the
-/// vocoder's phase history is forgotten after the frame that read it: nothing latches and no reset
-/// is needed.
+/// The stretch is the output length over the input length: 2 is twice as long. You ask for output,
+/// and [`input_needed`](Self::input_needed) says how much input that takes.
 ///
 /// # Examples
 ///
-/// At unity the output is the input after the latency:
+/// At unity stretch the output is the input, one window late:
 ///
 /// ```
-/// use tutti_buffers::{BlockMismatch, ChannelCount, Planes, PlanesMut};
+/// use tutti_buffers::{ChannelCount, Planes, PlanesMut};
 /// use tutti_dsp_stft::{ColaGeometry, HopSize, PhaseVocoder, StftGeometry, WindowLength};
 /// use tutti_units::{SampleRate, Samples};
 ///
@@ -56,6 +43,27 @@ use lock::PhaseLock;
 /// assert_eq!(counts.produced.get(), 1_024);
 /// assert!((output[latency + 500] - input[500]).abs() < 1e-9);
 /// ```
+///
+/// # What happens to stereo?
+///
+/// One phase correction is worked out for all channels. So a stereo image survives the stretch, and
+/// identical channels stay identical, bit for bit.
+///
+/// # What happens to bad input?
+///
+/// A NaN or infinity reaches the output only for the frames that contain it. The phase history is
+/// then dropped, so no [`reset`](Self::reset) is needed.
+///
+/// # Allocation
+///
+/// [`new`](Self::new) allocates everything. Nothing after that allocates.
+///
+/// # Background
+///
+/// This is time scale modification by overlap-add, as in Julius O. Smith, *Spectral Audio Signal
+/// Processing*, "Time Scale Modification". Input frames are read every `hop / stretch` samples and
+/// written every `hop` samples. Bins near a spectral peak keep their phase relative to it, the
+/// "identity phase locking" of Laroche and Dolson (1999).
 #[derive(Clone)]
 pub struct PhaseVocoder<F: Float + FftFloat> {
     pub(crate) stft: Stft<F>,
@@ -73,11 +81,12 @@ impl<F: Float + FftFloat> fmt::Debug for PhaseVocoder<F> {
 }
 
 impl<F: Float + FftFloat> PhaseVocoder<F> {
-    /// A vocoder of `width` channels on `geometry`, at [`StretchFactor::UNITY`].
+    /// Creates a vocoder of `width` channels at [`StretchFactor::UNITY`].
     ///
-    /// The stream starts with [`latency`](Self::latency) frames of silence ahead of the input, so
-    /// at unity every call that is given `n` input frames can give `n` output frames, whatever the
-    /// block size and wherever it falls on the hop.
+    /// The stream starts with [`latency`](Self::latency) frames of silence ahead of the input. So
+    /// at unity a call given `n` input frames can give `n` output frames, at any block size.
+    ///
+    /// See [`PhaseVocoder`] for an example.
     #[must_use]
     pub fn new(width: ChannelCount, geometry: ColaGeometry) -> Self {
         Self::from_stft(Stft::new(width, geometry))
@@ -93,39 +102,35 @@ impl<F: Float + FftFloat> PhaseVocoder<F> {
         }
     }
 
-    /// The channels of every block the vocoder takes and writes.
+    /// Returns the number of channels, in and out.
     #[must_use]
     pub fn width(&self) -> ChannelCount {
         self.stft.width()
     }
 
-    /// The frames from an input impulse to its output at unity: one window, which a frame waits to
-    /// fill. A stretch moves where the impulse lands, not this figure.
+    /// Returns the delay from an input impulse to its output at unity: one window.
+    ///
+    /// A stretch moves where the impulse lands, but does not change this figure.
     #[must_use]
     pub fn latency(&self) -> Latency {
         self.stft.latency()
     }
 
-    /// The stretch in force.
+    /// Returns the stretch in use.
     #[must_use]
     pub fn stretch(&self) -> StretchFactor {
         self.stretch
     }
 
-    /// The frames the response to an input impulse reaches past the output frame the stream's
-    /// clock reaches it on: a window, then silence. A ceiling, never short of the response.
+    /// Returns how long output can continue past an input impulse, at the current stretch.
     ///
-    /// An impulse at stream position `p` (the input frame plus the [`latency`](Self::latency))
-    /// is reached by the clock at output frame `stretch * p`, rounded up. The clock moves
-    /// `1 / stretch` input frames per output frame and a frame starts at that position rounded
-    /// to a whole sample, so the last frame that holds the impulse starts under `stretch / 2`
-    /// output frames past that one, and writes a window less one frame beyond its start. The
-    /// figure is `window - 2 + ceil(stretch / 2)`: a window less one up to a stretch of 2, a frame
-    /// more up to 4. Nothing follows it but silence, exactly: a frame that holds none of the
-    /// impulse has a zero spectrum, which the phase rotation leaves zero.
+    /// It is `window - 2 + ceil(stretch / 2)` frames, and then the output is exactly silent. It is
+    /// an upper bound, never shorter than the real response. At unity it equals [`Stft::tail`].
+    /// Read it again after [`retarget`](Self::retarget).
     ///
-    /// The figure is for the stretch in force; read it again after [`retarget`](Self::retarget).
-    /// At unity it is [`Stft::tail`]'s.
+    /// The frames are counted from where the impulse lands. That is `stretch * p` for an impulse at
+    /// input frame `p - latency`. The `stretch / 2` allows for each frame's start being rounded to
+    /// a whole sample.
     #[must_use]
     pub fn tail(&self) -> Tail {
         let rounding = (0.5 * self.stretch.get()).ceil() as usize;
@@ -135,17 +140,35 @@ impl<F: Float + FftFloat> PhaseVocoder<F> {
         }
     }
 
-    /// Reads `stretch` from the next output frame on; the phase history carries on. No
-    /// allocation.
+    /// Changes the stretch from the next output frame on, with no restart.
     ///
-    /// The input position moves `1 / stretch` frames per output frame read, so a stretch that
-    /// changes between calls moves it by the integral of what was in force, whatever the blocks.
-    /// A frame cannot step through the input by more than its own length, or the phase advance of
-    /// a bin is no longer measurable: the rate is clamped to `window / hop` input frames per output
-    /// frame or below, which is the stretch's own floor of `hop / window`. A Hann, Hamming or
-    /// Blackman geometry has `hop / window` of a quarter or less and so never reaches the hold; a
-    /// rectangular window at a hop above a quarter of its length does, and a stretch under
-    /// `hop / window` then reads as that figure.
+    /// A frame may move at most its own length through the input. Past that the phases cannot be
+    /// measured, so a stretch below `hop / window` acts as that value. With Hann, Hamming or
+    /// Blackman that limit is at or below 0.25, the lowest stretch there is. It allocates nothing.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_buffers::{ChannelCount, Planes, PlanesMut};
+    /// use tutti_dsp_stft::{ColaGeometry, HopSize, PhaseVocoder, StftGeometry, WindowLength};
+    /// use tutti_units::{SampleRate, Samples, StretchFactor};
+    ///
+    /// let geometry = StftGeometry::new(
+    ///     SampleRate::new(48_000.0).unwrap(),
+    ///     WindowLength::new(Samples::new(1_024)).unwrap(),
+    ///     HopSize::new(Samples::new(256)).unwrap(),
+    /// );
+    /// let mut vocoder = PhaseVocoder::<f32>::new(ChannelCount::MONO, ColaGeometry::try_from(geometry)?);
+    /// vocoder.retarget(StretchFactor::new(2.0).unwrap());
+    ///
+    /// // Twice as long, so 512 output frames take about half as much input.
+    /// let needed = vocoder.input_needed(Samples::new(512));
+    /// let source = vec![0.25f32; needed.get()];
+    /// let mut out = vec![0.0f32; 512];
+    /// let counts = vocoder.process(Planes::mono(&source), PlanesMut::mono(&mut out))?;
+    /// assert_eq!((counts.consumed, counts.produced), (needed, Samples::new(512)));
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
     pub fn retarget(&mut self, stretch: StretchFactor) {
         let geometry = self.stft.geometry().geometry();
         let (length, hop) = (geometry.length().get() as f64, geometry.hop().get() as f64);
@@ -153,24 +176,20 @@ impl<F: Float + FftFloat> PhaseVocoder<F> {
         self.stft.set_rate((1.0 / stretch.get()).min(length / hop));
     }
 
-    /// Back to silence at the stretch in force: the stream starts again, with
-    /// [`latency`](Self::latency) frames of silence ahead of it.
+    /// Restarts the stream from silence, keeping the stretch.
     pub fn reset(&mut self) {
         self.lock.reset();
         self.stft.reset();
     }
 
-    /// The input frames the next `output` frames take under the stretch in force, beyond the input
-    /// already given. Allocates nothing.
+    /// Returns how many more input frames the next `output` frames take.
     ///
-    /// A source whose stretch varies asks, reads exactly that many frames from wherever its
-    /// cursor is, and calls [`process`](Self::process). The figure is at most `output / stretch`
-    /// plus `min(4 * hop, window) + 1` frames: the frames already given cover the frame in flight,
-    /// which sits up to a hop of output behind the position the output has reached (a hop of
-    /// output is at most `4 * hop` frames of input, at the stretch of 0.25, and a window at most),
-    /// and the position is rounded to a whole sample. The bound is stated in frames and holds at
-    /// any stretch, and across a change of stretch between calls, for a hop of at least `1 /
-    /// stretch` frames. Over a long run the figure is `output / stretch`.
+    /// Ask, read exactly that many from your source, then call [`process`](Self::process). Over a
+    /// long run the figure averages `output / stretch`. One call is at most that plus
+    /// `min(4 * hop, window) + 1`, given a hop of at least `1 / stretch` frames. It allocates
+    /// nothing.
+    ///
+    /// See [`retarget`](Self::retarget) for an example.
     #[must_use]
     pub fn input_needed(&self, output: Samples) -> Samples {
         self.stft.input_needed_at(output.get())
@@ -178,20 +197,19 @@ impl<F: Float + FftFloat> PhaseVocoder<F> {
 
     /// Fills `output` from `input`, as far as the input reaches.
     ///
-    /// Frames are taken from `input` as the output needs them; what the output does not need is
-    /// kept up to the ring's room (about three windows) and counted in
-    /// [`consumed`](StreamCounts::consumed), so the caller drops that many frames from the front of
-    /// the input and no more. When the input is short of what `output` needs, the output is
-    /// written as far as it reaches, the rest is silence, and [`produced`](StreamCounts::produced)
-    /// says how far. Allocates nothing.
+    /// The call takes input as the output needs it. Extra input is kept, up to about three windows.
+    /// [`consumed`](StreamCounts::consumed) says how many frames to drop from the front of your
+    /// input. If the input runs short, the rest of `output` is silence and
+    /// [`produced`](StreamCounts::produced) says where it begins. It allocates nothing.
     ///
-    /// The stream ends at the last input frame: the last window of it comes out only after
-    /// [`finish`](Self::finish), as an offline bounce needs.
+    /// The last window of a stream comes out only after [`finish`](Self::finish).
     ///
     /// # Errors
     ///
-    /// [`BlockMismatch::Input`] or [`BlockMismatch::Output`] when `input` or `output` is not
+    /// Returns [`BlockMismatch::Input`] or [`BlockMismatch::Output`] when a block does not have
     /// [`width`](Self::width) channels. Nothing is processed then.
+    ///
+    /// See [`PhaseVocoder`] for an example.
     pub fn process(
         &mut self,
         input: Planes<'_, F>,
@@ -205,37 +223,27 @@ impl<F: Float + FftFloat> PhaseVocoder<F> {
             })
     }
 
-    /// Back to silence like [`reset`](Self::reset), with the stream starting at the first input
-    /// frame given: no silence leads it. A caller that holds the signal's own history starts a
-    /// stream on it, feeding the history from `window` frames before the place it wants to hear.
+    /// Restarts the stream at the first input frame given, with no silence ahead of it.
     ///
-    /// Frame `k` of the output is then the input's frame `k` at unity (the window's lookahead is
-    /// the caller's to read ahead of), and the output over the first `window` frames is a ramp: the
-    /// analysis frames that overlap it began before the history did. From frame `window` on it is
-    /// steady, as a stream that had run all along. The frames whose output lies wholly inside the
-    /// ramp need no synthesis ([`discard`](Self::discard)).
+    /// It works as [`Stft::start_at_history`]: feed from one window before the place you want to
+    /// hear. The first window of output ramps in.
     pub fn start_at_history(&mut self) {
         self.reset();
         self.stft.start_at_history();
     }
 
-    /// Runs the stream `output` frames on as [`process`](Self::process) would, without the
-    /// synthesis: each frame is analysed and its phases solved, and nothing is inverse-transformed,
-    /// windowed, overlap-added or read out.
+    /// Runs the stream on by `output` frames without producing them.
     ///
-    /// After `discard` the cursors, the phase history and the frames taken are those `process`
-    /// over the same input and the same `output` leaves, wherever in a stream it is called: the
-    /// phases are as if the frames had been synthesised. What differs is the overlap-add: the
-    /// frames run here added nothing to it, and the hops they would have finished are cleared (so
-    /// nothing from earlier frames wraps into a later hop), so the output of the next window of
-    /// frames is short of the frames that would have overlapped it, and from there on it is
-    /// `process`'s. The counts are `process`'s: `produced` is the output frames discarded. No
-    /// allocation.
+    /// Phases are worked out as if the frames had been made, so what follows is in step. The counts
+    /// are those [`process`](Self::process) would return. The next window of output is missing the
+    /// skipped frames' share of the overlap. It allocates nothing.
     ///
     /// # Errors
     ///
-    /// [`BlockMismatch::Input`] when `input` is not [`width`](Self::width) channels. Nothing is
-    /// processed then.
+    /// Returns [`BlockMismatch::Input`] when `input` does not have [`width`](Self::width) channels.
+    /// Nothing is processed then.
+    ///
+    /// See [`Stft::discard`] for an example.
     pub fn discard(
         &mut self,
         input: Planes<'_, F>,
@@ -249,24 +257,24 @@ impl<F: Float + FftFloat> PhaseVocoder<F> {
             })
     }
 
-    /// The output frames [`finish`](Self::finish) gives now.
+    /// Returns how many frames [`finish`](Self::finish) would give now.
     #[must_use]
     pub fn finish_len(&self) -> Samples {
         self.stft.finish_len()
     }
 
-    /// Feeds a window of silence after the last input frame and writes the output it completes
-    /// into `output`, as far as `output` reaches: the last window of the input comes out.
+    /// Writes the end of the stream, by feeding a window of silence.
     ///
-    /// Call it once the last input frame has been taken (every frame the caller has is counted in
-    /// [`consumed`](StreamCounts::consumed)), with `output` of at least
-    /// [`finish_len`](Self::finish_len) frames. Returns the frames written; what follows them is
-    /// silence. Allocates nothing.
+    /// Call it after the last input frame has been taken, with `output` at least
+    /// [`finish_len`](Self::finish_len) long. It returns the frames written, and the rest is
+    /// silence. It allocates nothing.
     ///
     /// # Errors
     ///
-    /// [`BlockMismatch::Output`] when `output` is not [`width`](Self::width) channels. Nothing is
-    /// processed then.
+    /// Returns [`BlockMismatch::Output`] when `output` does not have [`width`](Self::width)
+    /// channels. Nothing is processed then.
+    ///
+    /// See [`Stft::finish`] for an example.
     pub fn finish(&mut self, output: PlanesMut<'_, F>) -> Result<Samples, BlockMismatch> {
         let lock = &mut self.lock;
         let (length, hop) = (self.stft.length(), self.stft.hop());

@@ -20,23 +20,24 @@ const LOOKAHEAD: usize = 2;
 /// over 2000 calls with the stretch redrawn every call across its range).
 const ROUNDING: usize = 16;
 
-/// A pitch shift: how far a [`PitchShifter`] moves the pitch, in cents, from two octaves down to
-/// two octaves up.
+/// How far to move a pitch, in cents, up to two octaves either way.
 ///
-/// 100 cents is a semitone and 1200 an octave; 0 leaves the pitch where it was. The range is
-/// independent of the [`StretchFactor`]: a stretch of 4 takes a shift of two octaves up, though
-/// the vocoder then runs at 16 times its input, and a [`retarget`](PitchShifter::retarget)
-/// combines the two. [`new`](Self::new) returns `None` outside the range and for NaN, and so does
-/// `TryFrom<f64>`; [`clamped`](Self::clamped) limits the value instead.
+/// A cent is a hundredth of a semitone, so 100 is a semitone, 1200 an octave and 0 no change.
+/// [`new`](Self::new) returns `None` outside the range and for NaN. [`clamped`](Self::clamped)
+/// limits the value instead. The whole range is allowed at any stretch.
 ///
 /// # Examples
 ///
 /// ```
 /// use tutti_dsp_stft::PitchShift;
+/// use tutti_units::Cents;
 ///
 /// assert_eq!(PitchShift::new(1_200.0).map(PitchShift::ratio), Some(2.0));
 /// assert_eq!(PitchShift::new(2_401.0), None);
 /// assert_eq!(PitchShift::clamped(9_000.0), PitchShift::MAX);
+///
+/// let fifth = PitchShift::from_cents(Cents::new(700.0)).unwrap();
+/// assert_eq!(fifth.cents(), Cents::new(700.0));
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq, Unit)]
 #[unit(range(min = -2400.0, max = 2400.0, neutral = 0.0))]
@@ -47,58 +48,38 @@ impl PitchShift {
     /// No shift.
     pub const UNISON: Self = Self::NEUTRAL;
 
-    /// The shift by `cents`, or `None` outside two octaves either way.
+    /// Creates a shift from [`Cents`], or `None` outside two octaves either way.
+    ///
+    /// See [`PitchShift`] for an example.
     #[must_use]
     pub fn from_cents(cents: Cents) -> Option<Self> {
         Self::new(cents.get())
     }
 
-    /// The shift in [`Cents`].
+    /// Returns the shift in [`Cents`].
     #[must_use]
     pub fn cents(self) -> Cents {
         Cents::new(self.0)
     }
 
-    /// The frequency ratio of the shift, `2^(cents / 1200)`: 2 for an octave up.
+    /// Returns the factor the shift multiplies frequencies by: 2 for an octave up.
     #[must_use]
     pub fn ratio(self) -> f64 {
         self.cents().to_pitch_ratio()
     }
 }
 
-/// A pitch shifter over `width` channels in the float `F`: a [`PhaseVocoder`](crate::PhaseVocoder)
-/// whose output is read at the frequency ratio by a cubic interpolator. The caller asks for output
-/// frames and the shifter takes the input it needs.
+/// Moves a sound higher or lower without changing its length.
 ///
-/// After Julius O. Smith, *Spectral Audio Signal Processing*, "Time Scale Modification", which
-/// notes that its Fourier dual, frequency scaling, can be done as time-scale modification preceded
-/// or followed by sampling-rate conversion: a shift by the ratio `r` is a time-scale modification
-/// by `r` followed by a resampling at `r`, which restores the duration and moves the pitch. The
-/// vocoder stretches by `stretch * r` and each output frame reads the finished output `r` frames on
-/// (a cubic Hermite read through four frames, [`cubic_hermite`]), so the two controls combine: the
-/// output is `stretch` times as long as the input and `shift` higher.
-///
-/// The stream is led with a fixed [`lead`](Self::lead) of silence beyond the vocoder's window,
-/// which makes the input the stream holds enough for the output it is asked for. The position of
-/// each frame in the input follows the output frames read, `1 / stretch` input frames each whatever
-/// the shift and however the controls change between calls, so the input
-/// [`input_needed`](Self::input_needed) asks for never runs more than `lead` ahead of that
-/// integral. A source whose input arrives as the integral of `1 / stretch` over the output it has
-/// asked for (a processor that is given `n` input frames and asks for `n * stretch` output frames,
-/// at unity stretch `n`) is never starved, at any shift, however either control moves.
-/// [`latency`](Self::latency) is the window and the lead: the delay of an impulse at no shift and
-/// no stretch.
-///
-/// Both controls apply from the next output frame read, and the phase history carries on. A shift
-/// that would make a frame step through the input by more than the window is clamped to the lowest
-/// the stretch allows: [`shift`](Self::shift) is the shift in force.
+/// It can also stretch the sound at the same time: the output is `stretch` times as long as the
+/// input and `shift` higher.
 ///
 /// # Examples
 ///
-/// A shift an octave up at unity stretch gives as many frames as it takes:
+/// An octave up. It takes as many frames as it gives:
 ///
 /// ```
-/// use tutti_buffers::{BlockMismatch, ChannelCount, Planes, PlanesMut};
+/// use tutti_buffers::{ChannelCount, Planes, PlanesMut};
 /// use tutti_dsp_stft::{ColaGeometry, HopSize, PitchShift, PitchShifter, StftGeometry, WindowLength};
 /// use tutti_units::{SampleRate, Samples, StretchFactor};
 ///
@@ -116,6 +97,25 @@ impl PitchShift {
 /// let counts = shifter.process(Planes::mono(&source), PlanesMut::mono(&mut out)).unwrap();
 /// assert_eq!(counts.produced.get(), 512);
 /// ```
+///
+/// # How late is the output?
+///
+/// [`latency`](Self::latency) is one window plus a fixed [`lead`](Self::lead) of silence. The lead
+/// is what lets the shift and stretch move freely without the input running short. A source that
+/// supplies `1 / stretch` input frames for each output frame asked for is never short. At unity
+/// stretch that is `n` frames in for `n` out.
+///
+/// # What happens when a control changes?
+///
+/// Both apply from the next output frame, and the phase history carries on. A shift too low for the
+/// stretch is raised to the lowest one allowed, and [`shift`](Self::shift) reports what is in use.
+///
+/// # Background
+///
+/// A shift by a ratio `r` is a time stretch by `r` followed by resampling at `r`, which restores
+/// the length and moves the pitch (Julius O. Smith, *Spectral Audio Signal Processing*, "Time Scale
+/// Modification"). Here a [`PhaseVocoder`](crate::PhaseVocoder) stretches by `stretch * r`, and
+/// each output frame reads its result `r` frames on, using [`cubic_hermite`] through four frames.
 #[derive(Clone)]
 pub struct PitchShifter<F: Float + FftFloat> {
     vocoder: crate::PhaseVocoder<F>,
@@ -142,7 +142,9 @@ impl<F: Float + FftFloat> fmt::Debug for PitchShifter<F> {
 }
 
 impl<F: Float + FftFloat> PitchShifter<F> {
-    /// A shifter of `width` channels on `geometry`, at unity stretch and no shift.
+    /// Creates a shifter of `width` channels, at unity stretch and no shift.
+    ///
+    /// See [`PitchShifter`] for an example.
     #[must_use]
     pub fn new(width: ChannelCount, geometry: ColaGeometry) -> Self {
         let (length, hop) = (geometry.length().get(), geometry.hop().get());
@@ -168,48 +170,40 @@ impl<F: Float + FftFloat> PitchShifter<F> {
         (LOOKAHEAD * length).div_ceil(hop) + 2 + ROUNDING
     }
 
-    /// The channels of every block the shifter takes and writes.
+    /// Returns the number of channels, in and out.
     #[must_use]
     pub fn width(&self) -> ChannelCount {
         self.vocoder.width()
     }
 
-    /// The frames of silence the stream is led with beyond the vocoder's window: twice the
-    /// window over the hop, two, and a rounding allowance of sixteen. The input a call asks for
-    /// runs at most this far ahead of the integral of `1 / stretch` over the output read, so a
-    /// source that supplies that integral to within the lead is never starved.
+    /// Returns the silence led in beyond the window: `2 * window / hop + 18` frames.
+    ///
+    /// The input asked for never runs further than this ahead of `1 / stretch` per output frame.
     #[must_use]
     pub fn lead(&self) -> Samples {
         Samples::new(self.vocoder.stft.latency().get().get() - self.vocoder.stft.length())
     }
 
-    /// The frames from an input impulse to its output at no shift and unity stretch: the window
-    /// and the [`lead`](Self::lead), the lookahead of the cubic read included. A stretch or a
-    /// shift moves where the impulse lands, not this figure.
+    /// Returns the delay from an input impulse to its output at no shift and unity stretch.
+    ///
+    /// It is the window plus the [`lead`](Self::lead). Changing shift or stretch moves where an
+    /// impulse lands, but not this figure.
     #[must_use]
     pub fn latency(&self) -> Latency {
         self.vocoder.latency()
     }
 
-    /// The stretch in force.
+    /// Returns the stretch in use.
     #[must_use]
     pub fn stretch(&self) -> StretchFactor {
         self.stretch
     }
 
-    /// The frames the response to an input impulse reaches past the output frame the stream's
-    /// clock reaches it on, then silence. A ceiling, never short of the response.
+    /// Returns how long output can continue past an input impulse, at the current controls.
     ///
-    /// An impulse at stream position `p` (the input frame plus the [`latency`](Self::latency)) is
-    /// reached at output frame `stretch * p`, rounded up. The vocoder's frames that hold it finish
-    /// output up to `window - 1` frames past a start that is under half a clock step beyond that
-    /// frame, and the cubic read, which moves `ratio` finished frames per output frame and looks
-    /// two ahead, writes output until its position passes the last of them by two. That is
-    /// `ceil(stretch / 2 + (window + 1) / ratio) - 1` frames, with the `ratio` the shift in force
-    /// gives (a shift down lengthens it, a shift up shortens it). Nothing follows but silence,
-    /// exactly.
-    ///
-    /// The figure is for the controls in force; read it again after
+    /// It is `ceil(stretch / 2 + (window + 1) / ratio) - 1` frames, where `ratio` comes from
+    /// [`shift`](Self::shift). A shift down makes it longer and a shift up shorter. After it the
+    /// output is exactly silent. It is an upper bound. Read it again after
     /// [`retarget`](Self::retarget).
     #[must_use]
     pub fn tail(&self) -> Tail {
@@ -221,13 +215,11 @@ impl<F: Float + FftFloat> PitchShifter<F> {
         }
     }
 
-    /// The shift in force: the one last given, or the lowest the stretch allows if that is higher.
+    /// Returns the shift in use: the one last given, or the lowest the stretch allows if higher.
     ///
-    /// A frame cannot step through the input by more than the window, or the phase advance of a
-    /// bin is no longer measurable: the frequency ratio is clamped to `hop / (window * stretch)` or
-    /// above. At a Hann, Hamming or Blackman geometry (a hop of a quarter of the window or less) it
-    /// is the unison at the lowest stretch of 0.25, and a shift down is clamped there only below
-    /// `hop / (window * stretch)`, which is a stretch under 1 at a quarter hop.
+    /// A frame may move at most one window through the input, so the frequency ratio cannot go
+    /// below `hop / (window * stretch)`. With a hop of a quarter window or less, only a stretch
+    /// under 1 can reach that limit. See [`retarget`](Self::retarget) for an example.
     #[must_use]
     pub fn shift(&self) -> PitchShift {
         // The ratio is above zero (the floor of `retarget` keeps it so), the one `FrequencyRatio` takes.
@@ -236,8 +228,32 @@ impl<F: Float + FftFloat> PitchShifter<F> {
         })
     }
 
-    /// Reads the stretch and the shift from the next output frame on; the phase history carries
-    /// on. Allocates nothing.
+    /// Changes the stretch and the shift from the next output frame on, with no restart.
+    ///
+    /// It allocates nothing.
+    ///
+    /// # Examples
+    ///
+    /// The shortest stretch leaves no room to shift down:
+    ///
+    /// ```
+    /// use tutti_buffers::ChannelCount;
+    /// use tutti_dsp_stft::{ColaGeometry, HopSize, PitchShift, PitchShifter, StftGeometry, WindowLength};
+    /// use tutti_units::{SampleRate, Samples, StretchFactor};
+    ///
+    /// let geometry = StftGeometry::new(
+    ///     SampleRate::new(48_000.0).unwrap(),
+    ///     WindowLength::new(Samples::new(1_024)).unwrap(),
+    ///     HopSize::new(Samples::new(256)).unwrap(),
+    /// );
+    /// let mut shifter = PitchShifter::<f32>::new(ChannelCount::MONO, ColaGeometry::try_from(geometry)?);
+    /// assert_eq!(shifter.lead(), Samples::new(26));
+    /// assert_eq!(shifter.latency().get(), Samples::new(1_050));
+    ///
+    /// shifter.retarget(StretchFactor::new(0.25).unwrap(), PitchShift::MIN);
+    /// assert_eq!(shifter.shift(), PitchShift::UNISON);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
     pub fn retarget(&mut self, stretch: StretchFactor, shift: PitchShift) {
         let (length, hop) = (
             self.vocoder.stft.length() as f64,
@@ -249,24 +265,40 @@ impl<F: Float + FftFloat> PitchShifter<F> {
         self.vocoder.stft.set_rate(1.0 / stretch.get());
     }
 
-    /// Back to silence at the controls in force: the stream starts again, with
-    /// [`latency`](Self::latency) frames of silence ahead of it.
+    /// Restarts the stream from silence, keeping the controls.
     pub fn reset(&mut self) {
         self.vocoder.reset();
         self.read = 0.0;
         self.steps.fill(self.ratio);
     }
 
-    /// The input frames the next `output` frames take, beyond the input already given. No
-    /// allocation.
+    /// Returns how many more input frames the next `output` frames take.
     ///
-    /// A source asks, reads exactly that many frames from wherever its cursor is, and calls
-    /// [`process`](Self::process). The figure is at most `output / stretch` plus a window, twice
-    /// the window over the hop, and three frames: `window + 2 * window / hop + 3`. The frames
-    /// already given cover the frame in flight, which can sit up to a window behind the position
-    /// the output has reached; a frame is placed up to twice the window over the hop ahead of it,
-    /// where the read will want it; and the position is rounded to a whole sample. Over a long run
-    /// it is `output / stretch`.
+    /// Ask, read exactly that many from your source, then call [`process`](Self::process). Over a
+    /// long run the figure averages `output / stretch`. One call is at most that plus
+    /// `window + 2 * window / hop + 3`. It allocates nothing.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_buffers::{ChannelCount, Planes, PlanesMut};
+    /// use tutti_dsp_stft::{ColaGeometry, HopSize, PitchShifter, StftGeometry, WindowLength};
+    /// use tutti_units::{SampleRate, Samples};
+    ///
+    /// let geometry = StftGeometry::new(
+    ///     SampleRate::new(48_000.0).unwrap(),
+    ///     WindowLength::new(Samples::new(1_024)).unwrap(),
+    ///     HopSize::new(Samples::new(256)).unwrap(),
+    /// );
+    /// let mut shifter = PitchShifter::<f32>::new(ChannelCount::MONO, ColaGeometry::try_from(geometry)?);
+    ///
+    /// let needed = shifter.input_needed(Samples::new(512));
+    /// let source = vec![0.25f32; needed.get()];
+    /// let mut out = vec![0.0f32; 512];
+    /// let counts = shifter.process(Planes::mono(&source), PlanesMut::mono(&mut out))?;
+    /// assert_eq!((counts.consumed, counts.produced), (needed, Samples::new(512)));
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
     #[must_use]
     pub fn input_needed(&self, output: Samples) -> Samples {
         let (required, _) = self.walk(output.get(), None);
@@ -308,12 +340,31 @@ impl<F: Float + FftFloat> PitchShifter<F> {
         (required, output)
     }
 
-    /// Moves a silent stream on by `frames` frames, as [`process`](Self::process) with `frames`
-    /// frames of silent input and as many of output would, without the transforms: what follows is
-    /// what it would be, bit for bit. For a shifter at a stretch of 1, given nothing but silence
-    /// for at least [`latency`](Self::latency) and [`tail`](Self::tail) frames (or since a
-    /// [`reset`](Self::reset)), so that all it was given has come out; on one that still rings what
-    /// is left is lost. Allocates nothing, and takes time linear in `frames`.
+    /// Moves a silent stream on by `frames` frames without the transforms.
+    ///
+    /// The result is bit for bit what [`process`](Self::process) would leave after `frames` of
+    /// silence in and out. Use it at a stretch of 1, once the shifter has had only silence for at
+    /// least [`latency`](Self::latency) plus [`tail`](Self::tail) frames, or since a
+    /// [`reset`](Self::reset). Sound still inside is lost otherwise. It allocates nothing and takes
+    /// time proportional to `frames`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_buffers::ChannelCount;
+    /// use tutti_dsp_stft::{ColaGeometry, HopSize, PitchShifter, StftGeometry, WindowLength};
+    /// use tutti_units::{SampleRate, Samples};
+    ///
+    /// let geometry = StftGeometry::new(
+    ///     SampleRate::new(48_000.0).unwrap(),
+    ///     WindowLength::new(Samples::new(1_024)).unwrap(),
+    ///     HopSize::new(Samples::new(256)).unwrap(),
+    /// );
+    /// let mut shifter = PitchShifter::<f32>::new(ChannelCount::MONO, ColaGeometry::try_from(geometry)?);
+    /// // Nothing has been fed since it was built, so a second of silence can be skipped.
+    /// shifter.advance(Samples::new(48_000));
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
     pub fn advance(&mut self, frames: Samples) {
         let hop = self.vocoder.stft.hop();
         let mut ran = false;
@@ -337,17 +388,17 @@ impl<F: Float + FftFloat> PitchShifter<F> {
 
     /// Fills `output` from `input`, as far as the input reaches.
     ///
-    /// Frames are taken from `input` as the output needs them; what the output does not need is
-    /// kept up to the ring's room (about three windows) and counted in
-    /// [`consumed`](StreamCounts::consumed), so the caller drops that many frames from the front of
-    /// the input and no more. When the input is short of what `output` needs, the output is
-    /// written as far as it reaches, the rest is silence, and [`produced`](StreamCounts::produced)
-    /// says how far. Allocates nothing.
+    /// The call takes input as the output needs it. Extra input is kept, up to about three windows.
+    /// [`consumed`](StreamCounts::consumed) says how many frames to drop from the front of your
+    /// input. If the input runs short, the rest of `output` is silence and
+    /// [`produced`](StreamCounts::produced) says where it begins. It allocates nothing.
     ///
     /// # Errors
     ///
-    /// [`BlockMismatch::Input`] or [`BlockMismatch::Output`] when `input` or `output` is not
+    /// Returns [`BlockMismatch::Input`] or [`BlockMismatch::Output`] when a block does not have
     /// [`width`](Self::width) channels. Nothing is processed then.
+    ///
+    /// See [`PitchShifter`] for an example.
     pub fn process(
         &mut self,
         input: Planes<'_, F>,
@@ -367,35 +418,28 @@ impl<F: Float + FftFloat> PitchShifter<F> {
         })
     }
 
-    /// Back to silence like [`reset`](Self::reset), with the stream starting at the first input
-    /// frame given: no silence leads it. A caller that holds the signal's own history starts a
-    /// stream on it, feeding the history from `window` frames before the place it wants to hear.
+    /// Restarts the stream at the first input frame given, with no silence ahead of it.
     ///
-    /// Output frame `k` at no shift and unity stretch is then the input's frame `k`, and the output
-    /// over the first `window` frames is a ramp: the analysis frames that overlap it began before
-    /// the history did. From frame `window` on it is steady, as a stream that had run all along.
-    /// The frames whose output lies wholly inside the ramp need no synthesis
-    /// ([`discard`](Self::discard)).
+    /// Feed from one window before the place you want to hear. At no shift and unity stretch,
+    /// output frame `k` is input frame `k`. The first window of output ramps in.
+    /// [`discard`](Self::discard) skips the ramp cheaply.
     pub fn start_at_history(&mut self) {
         self.reset();
         self.vocoder.stft.start_at_history();
     }
 
-    /// Runs the stream `output` frames on as [`process`](Self::process) would, without the
-    /// synthesis or the read: each frame is analysed and its phases solved, and nothing is
-    /// inverse-transformed, overlap-added or read out.
+    /// Runs the stream on by `output` frames without producing them.
     ///
-    /// After `discard` the cursors, the phase history and the frames taken are those `process` over
-    /// the same input and the same `output` leaves: the phases are as if the frames had been
-    /// synthesised. What differs is the overlap-add: the frames run here added nothing to it, so
-    /// the output of the next window of frames is short of the frames that would have overlapped
-    /// it, and from there on it is `process`'s. The counts are `process`'s: `produced` is the
-    /// output frames discarded. Allocates nothing.
+    /// Phases are worked out as if the frames had been made, so what follows is in step. The counts
+    /// are those [`process`](Self::process) would return. The next window of output is missing the
+    /// skipped frames' share of the overlap. It allocates nothing.
     ///
     /// # Errors
     ///
-    /// [`BlockMismatch::Input`] when `input` is not [`width`](Self::width) channels. Nothing is
-    /// processed then.
+    /// Returns [`BlockMismatch::Input`] when `input` does not have [`width`](Self::width) channels.
+    /// Nothing is processed then.
+    ///
+    /// See [`Stft::discard`](crate::Stft::discard) for an example.
     pub fn discard(
         &mut self,
         input: Planes<'_, F>,
@@ -414,8 +458,7 @@ impl<F: Float + FftFloat> PitchShifter<F> {
         })
     }
 
-    /// The output frames [`finish`](Self::finish) gives now: the frames a window of silence
-    /// completes.
+    /// Returns how many frames [`finish`](Self::finish) would give now.
     #[must_use]
     pub fn finish_len(&self) -> Samples {
         let stft = &self.vocoder.stft;
@@ -424,17 +467,18 @@ impl<F: Float + FftFloat> PitchShifter<F> {
         Samples::new(emitted)
     }
 
-    /// Feeds a window of silence after the last input frame and writes the output it completes
-    /// into `output`, as far as `output` reaches: the last window of the input comes out.
+    /// Writes the end of the stream, by feeding a window of silence.
     ///
-    /// Call it once the last input frame has been taken, with `output` of at least
-    /// [`finish_len`](Self::finish_len) frames. Returns the frames written; what follows them is
-    /// silence. Allocates nothing.
+    /// Call it after the last input frame has been taken, with `output` at least
+    /// [`finish_len`](Self::finish_len) long. It returns the frames written, and the rest is
+    /// silence. It allocates nothing.
     ///
     /// # Errors
     ///
-    /// [`BlockMismatch::Output`] when `output` is not [`width`](Self::width) channels. Nothing is
-    /// processed then.
+    /// Returns [`BlockMismatch::Output`] when `output` does not have [`width`](Self::width)
+    /// channels. Nothing is processed then.
+    ///
+    /// See [`Stft::finish`](crate::Stft::finish) for an example.
     pub fn finish(&mut self, mut output: PlanesMut<'_, F>) -> Result<Samples, BlockMismatch> {
         self.vocoder.stft.check_output(&output)?;
         let wanted = output.frames().get();
