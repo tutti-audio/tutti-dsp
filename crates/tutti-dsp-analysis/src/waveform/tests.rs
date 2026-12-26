@@ -24,14 +24,14 @@ fn close(a: f32, b: f32) -> bool {
     (a - b).abs() <= 4.0 * f32::EPSILON * a.abs().max(b.abs())
 }
 
-/// Each block against its own samples, for lengths that leave every remainder.
+/// Each block against its own samples, with a last block that is full and one that is not.
 #[test]
 fn a_block_has_the_extent_and_level_of_its_samples() {
     let samples = noise(1_000);
     for per_block in [1, 3, 8, 64, 333, 5_000] {
         let waveform = Waveform::new(&samples, blocks_of(per_block));
         assert_eq!(waveform.blocks().len(), 1_000_usize.div_ceil(per_block));
-        assert_eq!(waveform.samples(), Samples::new(1_000));
+        assert_eq!(waveform.len(), Samples::new(1_000));
         for (block, of) in waveform.blocks().iter().zip(samples.chunks(per_block)) {
             assert_eq!(block.min, of.iter().copied().fold(f32::INFINITY, f32::min));
             assert_eq!(block.max, of.iter().copied().fold(-f32::INFINITY, f32::max));
@@ -50,7 +50,7 @@ fn an_offset_stays_off_zero() {
 #[test]
 fn no_samples_have_no_blocks() {
     let waveform = Waveform::new::<f32>(&[], blocks_of(4));
-    assert!(waveform.blocks().is_empty());
+    assert!(waveform.is_empty() && waveform.blocks().is_empty());
     assert_eq!(
         waveform.zoomed_out(blocks_of(2)),
         Waveform::new::<f32>(&[], blocks_of(8))
@@ -90,7 +90,7 @@ fn zooming_out_is_measuring_longer_blocks() {
         ] {
             let measured = Waveform::new(&samples, blocks_of(8 * times));
             assert_eq!(coarse.samples_per_block(), measured.samples_per_block());
-            assert_eq!(coarse.samples(), measured.samples());
+            assert_eq!(coarse.len(), measured.len());
             assert_eq!(coarse.blocks().len(), measured.blocks().len());
             for (a, b) in coarse.blocks().iter().zip(measured.blocks()) {
                 assert_eq!((a.min, a.max), (b.min, b.max));
@@ -105,7 +105,7 @@ fn zooming_out_is_measuring_longer_blocks() {
 fn a_union_does_not_cancel() {
     let left = Waveform::new(&[0.5f32, 0.25], blocks_of(2)).blocks()[0];
     let right = Waveform::new(&[-0.5f32, -0.25], blocks_of(2)).blocks()[0];
-    let both = left.union(right);
+    let both = WaveformBlock::union(&[left, right]);
     assert_eq!((both.min, both.max), (-0.5, 0.5));
     assert!(close(both.rms, left.rms));
 }
@@ -124,4 +124,51 @@ fn a_sample_that_is_none_counts_as_zero() {
             rms: f32::MAX
         }
     );
+}
+
+/// The sums before rounding to `f32`, which would hide a difference.
+#[test]
+fn the_pieces_do_not_change_the_sums() {
+    let samples = noise(1_003);
+    let sums = |piece: usize| {
+        let mut builder = WaveformBuilder::new(blocks_of(5_000));
+        samples
+            .chunks(piece)
+            .for_each(|samples| builder.push(samples));
+        let Sums {
+            min,
+            max,
+            squares,
+            count,
+        } = builder.open;
+        (
+            min.map(f64::to_bits),
+            max.map(f64::to_bits),
+            squares.map(f64::to_bits),
+            count,
+        )
+    };
+    for piece in [1, 3, 5, 8, 100, 257] {
+        assert_eq!(sums(piece), sums(samples.len()), "in pieces of {piece}");
+    }
+}
+
+#[test]
+fn every_channel_counts_alike_in_a_union() {
+    let level = |rms: f32| WaveformBlock {
+        min: -rms,
+        max: rms,
+        rms,
+    };
+    for blocks in [[0.0, 0.0, 1.0], [1.0, 0.0, 0.0]] {
+        let union = WaveformBlock::union(&blocks.map(level));
+        assert!(close(union.rms, (1.0_f32 / 3.0).sqrt()));
+    }
+    let high = WaveformBlock {
+        min: 0.5,
+        max: 0.75,
+        rms: 0.6,
+    };
+    assert_eq!(WaveformBlock::union(&[high]).min, 0.5);
+    assert_eq!(WaveformBlock::union(&[]), WaveformBlock::default());
 }

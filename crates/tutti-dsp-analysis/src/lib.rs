@@ -17,7 +17,7 @@
 //! - **Block readings**: [`stereo_reading`] is the correlation, balance and mid and side levels of
 //!   a stereo block, [`StereoSums`] the mean products it is read from, which a meter smooths, and [`silence_regions`] the stretches of a signal above a threshold.
 //! - **Waveforms for drawing**: a [`Waveform`] is the lowest and highest sample and the level of
-//!   each block of a channel, made at once or in pieces ([`WaveformBuilder`]), at any zoom.
+//!   each block of a channel, made at once or in pieces ([`WaveformBuilder`]), and made coarser to zoom out.
 //! - **Peaks and order statistics**: [`parabolic_peak`] refines a spectral peak by parabolic
 //!   interpolation (after Julius O. Smith, *Spectral Audio Signal Processing*, "Sinusoidal Peak
 //!   Interpolation"); [`median`] and

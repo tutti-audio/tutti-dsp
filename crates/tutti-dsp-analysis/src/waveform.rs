@@ -9,7 +9,7 @@ const LANES: usize = 8;
 
 /// The extent and level of one block of a [`Waveform`].
 ///
-/// Every value is finite.
+/// Every value of a block in a [`Waveform`] is finite.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct WaveformBlock {
@@ -22,15 +22,20 @@ pub struct WaveformBlock {
 }
 
 impl WaveformBlock {
-    /// Returns the block of two channels, or of any two blocks of one length, seen as one.
+    /// Returns the block of several channels seen as one, from the block of each.
     ///
-    /// It draws both in one row. It is not the block of the two signals added together: a signal
-    /// and its inverse add up to silence, and this still shows both.
+    /// It draws them in one row. It is not the block of the channels added together: a signal and
+    /// its inverse add up to silence, and this still shows both. Every block counts alike, so all
+    /// must have the same length. Without blocks it is silent.
     #[must_use]
-    pub fn union(self, other: Self) -> Self {
+    pub fn union(blocks: &[Self]) -> Self {
+        if blocks.is_empty() {
+            return Self::default();
+        }
         let mut sums = Sums::default();
-        sums.add_block(self, 1);
-        sums.add_block(other, 1);
+        for &block in blocks {
+            sums.add_block(block, 1);
+        }
         sums.block()
     }
 }
@@ -97,16 +102,22 @@ impl Waveform {
         self.samples_per_block
     }
 
-    /// Returns how many samples were measured.
+    /// Returns the number of samples that were measured.
     #[must_use]
-    pub fn samples(&self) -> Samples {
+    pub fn len(&self) -> Samples {
         self.len
+    }
+
+    /// Returns whether no samples were measured.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.blocks.is_empty()
     }
 
     /// Returns the waveform with every `factor` blocks made into one.
     ///
     /// The lowest and highest samples are exactly those of the samples measured in the longer
-    /// blocks, and the levels are so within the rounding of `f32`.
+    /// blocks, and the levels match to within the rounding of `f32`.
     ///
     /// # Examples
     ///
@@ -204,7 +215,11 @@ impl WaveformBuilder {
     /// Returns the waveform of all samples, the last block with those that are left.
     #[must_use]
     pub fn finish(mut self) -> Waveform {
-        let len = self.blocks.len() * self.samples_per_block.get() + self.open.count;
+        let len = self
+            .blocks
+            .len()
+            .saturating_mul(self.samples_per_block.get());
+        let len = len.saturating_add(self.open.count);
         if self.open.count > 0 {
             self.blocks.push(self.open.block());
         }
@@ -319,7 +334,10 @@ impl TryFrom<Stored> for Waveform {
             return Err("the number of blocks is not that of the samples");
         }
         let is_block = |block: &WaveformBlock| {
-            block.min <= block.max && block.rms >= 0.0 && (block.max - block.min).is_finite()
+            let finite = [block.min, block.max, block.rms]
+                .iter()
+                .all(|x| x.is_finite());
+            finite && block.min <= block.max && block.rms >= 0.0
         };
         if !blocks.iter().all(is_block) {
             return Err("a block has no valid extent or level");

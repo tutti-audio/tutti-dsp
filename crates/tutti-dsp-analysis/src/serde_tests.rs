@@ -167,6 +167,8 @@ fn the_align_config_round_trips_with_and_without_a_band() {
 fn a_waveform_round_trips_and_a_wrong_one_is_refused() {
     let waveform = Waveform::new(&[0.1f32, -0.7, 0.3], NonZeroUsize::new(2).unwrap());
     assert_eq!(round_trip(&waveform), waveform);
+    let loudest = Waveform::new(&[f32::MAX, f32::MIN], NonZeroUsize::new(2).unwrap());
+    assert_eq!(round_trip(&loudest), loudest);
     let stored = |len: usize, block: &str| {
         let text = format!(r#"{{"samples_per_block":2,"len":{len},"blocks":[{block}]}}"#);
         serde_json::from_str::<Waveform>(&text)
