@@ -882,9 +882,15 @@ name = "tutti-dsp-paging"
 version = "0.1.0"
 dependencies = [
  "assert_no_alloc",
+ "criterion",
+ "flush-denormals",
+ "rand_core",
+ "rand_xoshiro",
  "thiserror",
  "tutti-buffers",
+ "tutti-dsp-interpolation",
  "tutti-dsp-sample",
+ "tutti-dsp-window",
  "tutti-units",
 ]
 

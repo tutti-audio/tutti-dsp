@@ -7,3 +7,4 @@ use assert_no_alloc::AllocDisabler;
 static ALLOC: AllocDisabler = AllocDisabler;
 
 mod paging;
+mod window;

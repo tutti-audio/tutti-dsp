@@ -1,8 +1,13 @@
-//! Playing a sample too long to keep in memory: pages of its frames kept in a fixed number of
+//! Playing samples too long to keep in memory: pages of their frames kept in a fixed number of
 //! slots, and a planner that says which page to load into which slot.
 //!
-//! A *frame* is one sample of every channel. A [`Page`] is a run of frames of the sample, as
-//! stored, in planes. [`paging`] makes the two ends for one sample:
+//! A *frame* is one sample of every channel. A page is a run of frames of a sample, as stored, in
+//! planes. There are two shapes of it: one long sample read by many readers, and a voice that
+//! plays one sample after another.
+//!
+//! # One sample
+//!
+//! [`paging`] makes the two ends for one sample, with pages of its format ([`Page`]):
 //!
 //! - [`Slots`], for the side that reads: it takes a [`Swap`], which puts a page into a slot or
 //!   empties it, answers with what the slot had, and is a [`FrameAccess`](tutti_dsp_sample::FrameAccess)
@@ -12,14 +17,28 @@
 //!   order, and gives one [`Step`] at a time: a page to fill and send, or a slot to empty. It has
 //!   at most one swap unanswered for a slot.
 //!
+//! # One voice
+//!
+//! - [`Window`], for the side that reads: [`Window::SLOTS`] slots made once, which take pages of
+//!   any sample. [`Window::view`] reads one sample through them, over the part of it that stays in
+//!   memory, as a [`FrameAccess`](tutti_dsp_sample::FrameAccess) that
+//!   [`SampleReader::read_from`](tutti_dsp_sample::SampleReader::read_from) reads.
+//! - [`WindowPlanner`], for the side that loads: told the wanted spans of the samples the voice
+//!   plays now, it gives one [`WindowStep`] at a time, and takes back the pages of the samples it
+//!   no longer plays.
+//! - [`AnyPage`]: a page of up to [`AnyPage::BYTES`] in one of the stored formats a
+//!   [`PageSample`] is, so that pages of one format serve every sample of it.
+//!
+//! # Both
+//!
 //! **Nothing here is shared between threads.** The two ends are plain values: a swap and its answer
 //! are moved from one to the other by the caller, in the order they were made, by any queue that
-//! keeps that order. A queue of [`Planner::slots`] entries each way is never full.
+//! keeps that order. A queue of as many entries as there are slots, each way, is never full.
 //!
 //! It does no I/O, starts no thread, and knows no transport or time. It does not allocate pages
-//! or free them: a caller makes each [`Page`] and gets it back.
+//! or free them: a caller makes each page and gets it back.
 //!
-//! [`paging`] and [`Page::new`] allocate. No other call allocates, frees, locks or waits. The
+//! [`paging`], [`Page::new`] and [`AnyPage::new`] allocate. No other call allocates, frees, locks or waits. The
 //! crate is `no_std` (with `alloc`), has no `unsafe`, and depends on `tutti-dsp-sample`,
 //! `tutti-units` and `tutti-buffers`.
 //!
@@ -57,13 +76,22 @@
 
 extern crate alloc;
 
+mod any_page;
 mod page;
 mod planner;
 mod slots;
+mod window;
+mod window_planner;
 
+pub use any_page::{AnyPage, PageSample};
 pub use page::{Page, PageShape, ShapeError};
 pub use planner::{Emptying, Filling, Loading, Plan, Planner, Refused, Step};
 pub use slots::{Slots, Swap};
+pub use window::{SampleId, Window, WindowSwap, WindowView};
+pub use window_planner::{
+    PagedSample, WindowEmptying, WindowFilling, WindowLoading, WindowPlan, WindowPlanner,
+    WindowStep,
+};
 
 use core::num::NonZeroUsize;
 

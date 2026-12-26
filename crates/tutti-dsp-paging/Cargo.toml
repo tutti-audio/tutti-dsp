@@ -3,7 +3,7 @@ name = "tutti-dsp-paging"
 version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true
-description = "Pages of a long sample in a fixed number of slots, and the planner that says which to load"
+description = "Pages of long samples in a fixed number of slots, and the planners that say which to load"
 license.workspace = true
 repository.workspace = true
 readme = "README.md"
@@ -19,11 +19,25 @@ workspace = true
 tutti-dsp-sample.workspace = true
 # `Samples`, the unit of a span of frames.
 tutti-units.workspace = true
-# `ChannelCount` and `Sample`: the width of a page and the format of its values.
+# `ChannelCount`, `Sample`, `SampleFormat` and `I24`: the width of a page and the format of its
+# values.
 tutti-buffers.workspace = true
 # The `Error` derive of the crate's errors, with core's `Error`.
 thiserror.workspace = true
 
 [dev-dependencies]
+# The seeded random requests of the window tests.
+rand_xoshiro.workspace = true
+rand_core.workspace = true
+# The bench of a voice's read through a window, its kernel's taper and the flush-to-zero it runs
+# under.
+criterion.workspace = true
+tutti-dsp-window.workspace = true
+tutti-dsp-interpolation.workspace = true
+flush-denormals.workspace = true
 # The allocation gate of the calls made while playing: the test binary installs `AllocDisabler`.
 assert_no_alloc.workspace = true
+
+[[bench]]
+name = "window"
+harness = false
