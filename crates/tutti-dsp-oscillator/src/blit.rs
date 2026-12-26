@@ -92,9 +92,12 @@ fn train(phase: RunningPhase, step: PhaseStep) -> f64 {
 /// y(n) = (M / P) sin(pi M n / P) / (M sin(pi n / P)),    n a sample index,
 /// ```
 ///
-/// with `M = 2m + 1`. Section 4.1 covers the integration. The paper takes `M = 2 floor(P / 2) + 1`,
-/// which for an even `P` counts a harmonic at exactly the Nyquist frequency. The paper's own text
-/// excludes that harmonic, and so does this type.
+/// with `M = 2m + 1`. With the phase `x = n / P` and `f = 1 / P` that is
+/// `f sin(pi M x) / sin(pi x)`, which the discrete summation formula
+/// `sum_{k=-m}^{m} cos(k w) = sin((2m + 1) w / 2) / sin(w / 2)` turns into the sum above. Section
+/// 4.1 covers the integration. The paper takes `M = 2 floor(P / 2) + 1`, which for an even `P`
+/// counts a harmonic at exactly the Nyquist frequency. The paper's own text excludes that harmonic,
+/// and so does this type.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Blit {
     phase: RunningPhase,

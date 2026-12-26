@@ -32,7 +32,8 @@ pub enum LfoWave {
     Sine,
     /// Zero at the start, up to 1 at a quarter, down to -1 at three quarters and back to zero.
     ///
-    /// This is the triangle of a SoundFont instrument's LFOs: SoundFont 2.04, section 9.1.6.
+    /// This is the triangle of a SoundFont instrument's LFOs: SoundFont 2.04, sections 9.1.6 and
+    /// 8.1.2.
     Triangle,
     /// 1 for the first half of a cycle and -1 for the second.
     Square,
