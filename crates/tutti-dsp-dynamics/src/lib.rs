@@ -1,83 +1,18 @@
-//! Dynamics: the envelope follower and level detector, the processors that shape a signal by its
-//! level, and the loudness of ITU-R BS.1770.
+//! Compressors, limiters, gates and loudness meters for audio.
 //!
-//! A *key* (a side-chain) is the signal a processor measures to decide how much gain to apply; by
-//! default it is the processor's own input.
+//! These processors change the volume of a sound by how loud it is. They work on blocks of samples,
+//! on any number of channels. A *sample* is one number of the sound, between -1 and 1 at full
+//! scale. The *sample rate* is how many there are per second, here 48 000.
 //!
-//! **The level.** [`Follower`] is a one-pole smoother whose pole is chosen by the state, the attack
-//! while its target is above the value and the release below it, so it is not a filter section
-//! ([`OnePole`](tutti_dsp_section::OnePole) is the pole). [`Detector`] follows the [`Measure`] of each
-//! sample, [`Peak`] (`|x|`) or [`MeanSquare`] (`x * x`), as a level meter does. The key of a
-//! processor is read by [`key_levels`] as the loudest channel at each frame; [`expect_key`] is the
-//! check a keyed processor makes of it, and a key with no channels is not connected and reads as
-//! silence. A key sample that is not finite reads as silence too.
+//! Levels are in *decibels* (dB): 0 dB is full scale, and every -6 dB halves the size. A *gain* is
+//! a factor on the samples, and it too is given in dB.
 //!
-//! **The curves.** A [`GainCurve`] is a static gain computer: a level in dB maps to a gain change in
-//! dB. [`CompressorCurve`] is the static curve of a compressor, the output level against the input for
-//! a threshold, a ratio and a knee (a straight line below the knee, the ratio's line above it, a
-//! parabola between; the knee is the parabola that joins the two lines with the slope continuous);
-//! [`UpwardCompressorCurve`] and [`UpwardExpanderCurve`] are its
-//! upward counterparts (the levels under the threshold lifted toward it, the levels over it lifted
-//! away, each by at most a range), derived here; [`LimiterCurve`] is the limiter's, this crate's own.
-//!
-//! **The processors**, each over a [`Block`](tutti_buffers::Block) of any width with one gain linked
-//! across its channels:
-//!
-//! - [`Dynamics`], feed-forward, in three stages (a detector, the static curve, the smoothing of the
-//!   gain change) and generic over its curve: a [`CompressorCurve`] makes a compressor, an
-//!   [`UpwardCompressorCurve`] an upward compressor and an [`UpwardExpanderCurve`] an upward expander,
-//!   with a [`KeyFilter`] on the detector's side;
-//! - [`Gate`], a noise gate with a hold, and with a ratio (not `None`) a downward expander;
-//! - [`Limiter`], a lookahead peak limiter: no output sample is over its ceiling, and with
-//!   [`Limiter::true_peak`] the peaks between samples are limited too, measured on a copy of the
-//!   signal oversampled four times by [`tutti_dsp_fir::Oversampler`] (how close they come to the
-//!   ceiling is [`Limiter::TRUE_PEAK_MARGIN`]);
-//! - [`Brickwall`], a hard clip at a ceiling;
-//! - [`TransientShaper`], the gain from a fast and a slow envelope of the same signal, and
-//!   [`TransientDetector`], the position of each attack in them to the sample;
-//! - [`Leveller`], a gain to a target short-term loudness;
-//! - [`DynamicEq`], a bell filter whose gain follows the level of its own band;
-//! - [`Multiband`], a compressor per band of a Linkwitz-Riley crossover;
-//! - [`EnvelopeFilter`], a state-variable filter whose cutoff follows the level.
-//!
-//! **Loudness.** [`KWeighting`] is the pre-filter of ITU-R BS.1770-5 (Annex 1), a shelf and a
-//! high-pass as state-variable sections; [`ChannelWeights`] and [`channel_weights`] are what each
-//! speaker counts for there. [`LoudnessMeter`] measures the gated integrated loudness of BS.1770-5
-//! (Annex 1, eq. 5 to 7) in LKFS, and the momentary (400 ms) and short-term (3 s) loudness over the
-//! windows of EBU Tech 3341 (V4, November 2023), and the loudness range of EBU Tech 3342 (V4,
-//! November 2023). Its memory is fixed: the integrated loudness and the range are read from
-//! histograms. [`TruePeakMeter`] is the true-peak meter of Annex 2, a reading for each channel.
-//!
-//! **Controls and ramps.** A processor is built with its width and rate and takes plain controls
-//! structs with `retarget`, which checks every control and changes nothing when one is refused
-//! ([`ControlsError`]). A control that multiplies the output (a makeup, a range, a bypass) ramps over
-//! the `steps` the processor was built with ([`GAIN_RAMP`], 5 ms, is the default length), counted on
-//! the stream, so the output is the same however the signal is split into blocks. A control that can
-//! be driven at audio rate (a threshold, a time; each band's on a [`Multiband`]) also takes a
-//! per-frame offset at `process`, added to the control's value at each frame and never smoothed.
-//! The offsets of a filter's own controls (the cutoff and `Q` of an [`EnvelopeFilter`], the centre
-//! and `Q` of a [`DynamicEq`]) are read once a stride of
-//! [`ModulatedSvf::STRIDE`](tutti_dsp_section::ModulatedSvf::STRIDE) frames.
-//!
-//! **Non-finite and denormal values.** A processor is sized when it is built and nothing after that
-//! allocates or grows. A key sample that is not finite reads as quiet, so one NaN or infinity cannot
-//! hold a detector; one in the signal of a recursive processor resets that channel's state after the
-//! block that had it, so nothing latches. A processor with a filter in it (the envelope filter, the
-//! multiband compressor, the true-peak limiter) runs through the subnormals on its way to zero in
-//! `f32`: after a burst, most of the next 200 000 outputs of an `f32` envelope filter or multiband
-//! compressor were subnormal. The processors do not flush them; a caller that cannot afford the
-//! cost wraps the render in `flush_denormals::with_no_denormals`, as the filters of
-//! `tutti-dsp-section` ask.
-//!
-//! The crate is `no_std` and uses `alloc` for the delay lines and per-channel states.
-//!
-//! # Features
-//!
-//! - `serde` (off by default): `Serialize` and `Deserialize` of the controls and curves of the compressor, gate, limiter, leveller and the other processors, the multiband and dynamic equalizer designs, the K-weighting and the channel weights. It enables no `std`.
+//! In an audio graph, the nodes of `tutti-nodes-dynamics` wrap these processors.
 //!
 //! # Examples
 //!
-//! A compressor takes a signal 20 dB over its threshold down by 15 dB:
+//! A *compressor* turns loud parts down, to even out a voice. The *threshold* is the level where it
+//! starts, and the *ratio* how much it holds back. Here 4:1 over -20 dB:
 //!
 //! ```
 //! use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
@@ -86,22 +21,99 @@
 //! use tutti_units::{CompressionRatio, Db, SampleRate};
 //!
 //! let rate = SampleRate::HZ_48000;
-//! let curve = CompressorCurve::new(Db::new(-20.0), Some(CompressionRatio::new(4.0).unwrap()), Db::new(0.0)).unwrap();
-//! let mut compressor =
-//!     Dynamics::<f32, _>::new(ChannelCount::MONO, rate, GAIN_RAMP.to_samples_ceil(rate), curve);
+//! let ratio = Some(CompressionRatio::new(4.0).unwrap());
+//! let curve = CompressorCurve::new(Db::new(-20.0), ratio, Db::new(0.0)).unwrap();
+//! let ramp = GAIN_RAMP.to_samples_ceil(rate);
+//! let mut compressor = Dynamics::<f32, _>::new(ChannelCount::MONO, rate, ramp, curve);
 //!
-//! let input = [1.0f32; 64]; // 20 dB over the threshold
+//! // 32 loud samples at 0 dB, then 32 quiet ones at -26 dB.
+//! let mut input = [1.0f32; 64];
+//! input[32..].fill(0.05);
 //! let mut output = [0.0f32; 64];
 //! let mut block = Block::new(Planes::mono(&input), PlanesMut::mono(&mut output)).unwrap();
-//! // A compressor on its own signal listens to its input.
-//! // Nothing drives the controls.
+//! // Nothing moves the settings while this block plays.
 //! let zeros = [0.0f32; 64];
 //! let still = Modulation { law: Offset::Linear, frames: &zeros };
 //! let signals = DynamicsSignals { threshold: still, makeup: still, attack: still, release: still };
+//! // The compressor listens to the sound it compresses.
 //! compressor.process(signals, block.input(), &mut block).unwrap();
-//! // 4:1 over -20 dB takes 20 dB over to 5 dB over: a reduction of 15 dB.
-//! assert!((output[0] - 10f32.powf(-15.0 / 20.0)).abs() < 1e-5);
+//!
+//! // Loud is 20 dB over the threshold: 4:1 leaves 5 dB, a cut of 15 dB.
+//! let want = 10f32.powf(-15.0 / 20.0);
+//! assert!((output[0] - want).abs() < 1e-5);
+//! // Quiet is under the threshold: unchanged.
+//! assert_eq!(output[63], 0.05);
 //! ```
+//!
+//! # What is here
+//!
+//! To even out or shape loudness:
+//!
+//! - [`Dynamics`] is a compressor, or with another [curve](GainCurve) an upward compressor or
+//!   expander.
+//! - [`Leveller`] turns a signal up or down toward a target loudness.
+//! - [`Multiband`] compresses low, middle and high parts separately.
+//!
+//! To stop peaks:
+//!
+//! - [`Limiter`] turns the gain down before a peak arrives.
+//! - [`Brickwall`] cuts off whatever is over a ceiling.
+//!
+//! To silence noise between words, use [`Gate`].
+//!
+//! To change the character of a sound:
+//!
+//! - [`TransientShaper`] makes the hit at the start of each note stronger or softer.
+//! - [`DynamicEq`] turns one frequency band up or down as it gets loud.
+//! - [`EnvelopeFilter`] moves a filter's cutoff with the loudness ("auto-wah").
+//!
+//! To measure:
+//!
+//! - [`LoudnessMeter`] reads loudness as broadcasters do (LUFS).
+//! - [`TruePeakMeter`] reads peaks, including those between samples.
+//! - [`TransientDetector`] finds the sample where each note starts.
+//! - [`Follower`], [`PeakDetector`] and [`MeanSquareDetector`] track a level, to build your own.
+//!
+//! # Using a processor
+//!
+//! A processor is made with its number of channels and the sample rate. `retarget` changes its
+//! settings, and changes nothing if one is refused ([`ControlsError`]). `process` runs one block.
+//!
+//! Settings that change the output's volume glide over a few milliseconds ([`GAIN_RAMP`]), so they
+//! do not click. Cutting a sound into blocks differently does not change the output.
+//!
+//! `process` also takes a `*Signals` struct, which can move a setting sample by sample. A setting
+//! that nothing moves takes a slice of zeros, as above.
+//!
+//! The *key* is the signal a processor listens to. It is usually the input itself. Another signal,
+//! a *side-chain*, ducks music under a voice.
+//!
+//! # Attack, release and look-ahead
+//!
+//! A processor does not change its gain at once. The *attack* time is how fast it reacts when the
+//! sound gets loud, and the *release* how fast it recovers. Short times follow each wave and can
+//! distort, and long ones let the start of a note through.
+//!
+//! A limiter cannot wait for an attack. It delays the sound by a few milliseconds, its
+//! *look-ahead*, and turns down before the peak plays.
+//!
+//! # Real-time use
+//!
+//! Only constructing and cloning allocate, so `process` and `retarget` are safe on an audio thread.
+//!
+//! Bad input does not stick. A NaN or infinity in the key reads as quiet. In a processor with a
+//! filter, a bad sample in the signal resets that channel's filter after the block.
+//!
+//! In `f32`, a processor with a filter fades through *subnormal* numbers, which are very slow on
+//! some CPUs. After a burst, most of the next 200 000 outputs of an envelope filter or multiband
+//! compressor were subnormal. Where that matters, render inside
+//! `flush_denormals::with_no_denormals`.
+//!
+//! # Crate features
+//!
+//! - `serde` (off by default): `Serialize` and `Deserialize` for the settings, curves and designs.
+//!
+//! The crate is `no_std`, and uses `alloc`.
 #![forbid(unsafe_code)]
 #![cfg_attr(not(test), no_std)]
 #![deny(missing_docs)]

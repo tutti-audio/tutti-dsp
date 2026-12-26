@@ -5,11 +5,11 @@ use tutti_units::{Db, Latency, Tail};
 use crate::common::{MAX_THRESHOLD, moved};
 use crate::error::{ControlsError, finite};
 
-/// The controls of a [`Brickwall`].
+/// The settings of a [`Brickwall`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct BrickwallControls {
-    /// The level no sample passes: a ceiling of 0 dB is full scale.
+    /// The level no sample passes. A ceiling of 0 dB is full scale, -1 to 1.
     pub ceiling: Db,
 }
 
@@ -24,27 +24,29 @@ impl Default for BrickwallControls {
     }
 }
 
-/// The per-frame offset a [`Brickwall`] adds to its ceiling, in the audio's float. It is required:
-/// a ceiling that nothing drives takes a signal of zeros, which leaves the ceiling as it is, bit for
-/// bit. The signal is at least as long as the frames a call renders:
-/// [`process`](Brickwall::process) refuses a shorter one and renders nothing.
+/// Changes to a [`Brickwall`]'s ceiling, one value per frame.
+///
+/// The field is required. A ceiling that nothing moves takes a signal of zeros, which leaves it
+/// exactly as it is. A signal must be at least as long as the block. See [`Brickwall`] for an
+/// example.
 #[derive(Clone, Copy, Debug)]
 pub struct BrickwallSignals<'a, F> {
-    /// The offset of the ceiling, in dB ([`Linear`](tutti_dsp_interpolation::Offset::Linear) adds
-    /// it), of every channel. A moved ceiling is clamped into [`MAX_THRESHOLD`] either way, and a
-    /// frame that is not finite, or whose result is not finite, is an offset of 0.
+    /// The change of the ceiling, in dB with [`Linear`](tutti_dsp_interpolation::Offset::Linear).
+    ///
+    /// A moved ceiling stays within [`MAX_THRESHOLD`] either way. A frame that is not finite, or
+    /// whose result is not finite, counts as 0.
     pub ceiling: Modulation<'a, F>,
 }
 
-/// A hard clip at a ceiling, on every channel of any width: the stage after a [`Limiter`](crate::Limiter)
-/// that makes the ceiling a guarantee whatever the limiter's release did, or a clipper on its own.
+/// A hard clip at a ceiling: any sample louder than the ceiling is cut to it.
 ///
-/// Every sample is limited to `-ceiling..=ceiling`; one under it passes untouched. It has no memory, no
-/// latency and no [`tail`](Self::tail). A NaN passes as NaN, and an infinite sample is limited to the ceiling. It is
-/// not a limiter, though "brickwall" often names one: a clip distorts, where a limiter turns the
-/// gain down.
+/// Use it after a [`Limiter`](crate::Limiter) as a last guard, or alone when you want the sound of
+/// clipping. It is not a limiter, though "brickwall" often names one. A clip cuts the tops off a
+/// wave, which you hear as distortion. A limiter turns the volume down instead.
 ///
 /// # Examples
+///
+/// A ceiling of half of full scale (-6 dB):
 ///
 /// ```
 /// use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
@@ -57,13 +59,17 @@ pub struct BrickwallSignals<'a, F> {
 /// let input = [0.25f32, 0.75, -2.0];
 /// let mut output = [0.0f32; 3];
 /// let mut block = Block::new(Planes::mono(&input), PlanesMut::mono(&mut output)).unwrap();
-/// // Nothing drives the ceiling.
+/// // Nothing moves the ceiling while this block plays.
 /// let zeros = [0.0f32; 3];
 /// let ceiling = Modulation { law: Offset::Linear, frames: &zeros };
 /// wall.process(BrickwallSignals { ceiling }, &mut block).unwrap();
-/// assert_eq!(output[0], 0.25);
-/// assert!((output[1] - 0.5).abs() < 1e-4 && (output[2] + 0.5).abs() < 1e-4);
+///
+/// assert_eq!(output[0], 0.25); // quiet: unchanged
+/// assert!((output[1] - 0.5).abs() < 1e-4 && (output[2] + 0.5).abs() < 1e-4); // loud: cut
 /// ```
+///
+/// It has no memory, no latency and no tail. A NaN passes as NaN, and an infinite sample is cut to
+/// the ceiling.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Brickwall<F> {
     width: ChannelCount,
@@ -80,7 +86,9 @@ fn amplitude<F: Float>(db: F) -> F {
 }
 
 impl<F: Float> Brickwall<F> {
-    /// A brickwall of `width` channels at full scale.
+    /// Creates a brickwall of `width` channels with a ceiling of 0 dB.
+    ///
+    /// See [`Brickwall`] for an example.
     #[must_use]
     pub const fn new(width: ChannelCount) -> Self {
         Self {
@@ -90,27 +98,49 @@ impl<F: Float> Brickwall<F> {
         }
     }
 
-    /// The number of channels.
+    /// Returns the number of channels.
     #[must_use]
     pub const fn width(&self) -> ChannelCount {
         self.width
     }
 
-    /// Takes the ceiling of `controls`. Allocates nothing.
+    /// Changes the ceiling. It does not allocate.
     ///
     /// # Errors
     ///
-    /// [`ControlsError::NotFinite`] for a ceiling that is not finite. Nothing changes then.
-    /// [`retarget_clamped`](Self::retarget_clamped) takes such a ceiling instead of refusing it.
+    /// Returns [`ControlsError::NotFinite`] if the ceiling is not finite. Nothing changes then.
+    /// [`retarget_clamped`](Self::retarget_clamped) takes such a ceiling instead.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use tutti_buffers::ChannelCount;
+    /// # use tutti_dsp_dynamics::{Brickwall, BrickwallControls};
+    /// # use tutti_units::Db;
+    /// # let mut wall = Brickwall::<f32>::new(ChannelCount::MONO);
+    /// assert!(wall.retarget(&BrickwallControls { ceiling: Db::new(f64::NAN) }).is_err());
+    /// assert!(wall.retarget(&BrickwallControls { ceiling: Db::new(-1.0) }).is_ok());
+    /// ```
     pub fn retarget(&mut self, controls: &BrickwallControls) -> Result<(), ControlsError> {
         self.adopt(finite("ceiling", controls.ceiling.get())?);
         Ok(())
     }
 
-    /// As [`retarget`](Self::retarget) for any ceiling, so none is refused: a NaN reads as 0 dB,
-    /// an infinite ceiling over the float's range passes everything and one under it clips
-    /// everything to 0. A finite ceiling takes effect as it does in [`retarget`](Self::retarget).
-    /// Allocates nothing.
+    /// Changes the ceiling and refuses nothing.
+    ///
+    /// A NaN reads as 0 dB. An infinite ceiling above everything passes it all, and one below
+    /// everything cuts it all to 0. A finite ceiling acts as with [`retarget`](Self::retarget). It
+    /// does not allocate.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use tutti_buffers::ChannelCount;
+    /// # use tutti_dsp_dynamics::{Brickwall, BrickwallControls};
+    /// # use tutti_units::Db;
+    /// # let mut wall = Brickwall::<f32>::new(ChannelCount::MONO);
+    /// wall.retarget_clamped(&BrickwallControls { ceiling: Db::new(f64::INFINITY) }); // passes all
+    /// ```
     pub fn retarget_clamped(&mut self, controls: &BrickwallControls) {
         let db = controls.ceiling.get();
         self.adopt(if db.is_nan() { 0.0 } else { db });
@@ -128,26 +158,42 @@ impl<F: Float> Brickwall<F> {
         };
     }
 
-    /// No latency: a clip has no memory.
+    /// Returns no latency: a clip has no memory.
     #[must_use]
     pub fn latency(&self) -> Latency {
         Latency::ZERO
     }
 
-    /// No tail whatever `floor` is: a clip has no memory, so its output stops when its input does.
-    /// The argument is the one every runner's `tail` takes.
+    /// Returns no tail: the output stops when the input does.
+    ///
+    /// `floor` is ignored. It is here so every processor's `tail` takes the same argument.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use tutti_buffers::ChannelCount;
+    /// # use tutti_dsp_dynamics::{Brickwall, BrickwallControls};
+    /// # use tutti_units::Db;
+    /// # let mut wall = Brickwall::<f32>::new(ChannelCount::MONO);
+    /// use tutti_units::Tail;
+    ///
+    /// assert_eq!(wall.tail(Db::new(-120.0)), Tail::None);
+    /// ```
     #[must_use]
     pub fn tail(&self, _floor: Db) -> Tail {
         Tail::None
     }
 
-    /// Runs the block's input into its output, each sample limited to the ceiling, which `signals`
-    /// offsets frame by frame. A call whose offsets are all zero reads no signal. Allocates nothing.
+    /// Turns the block's input into its output, with each sample cut to the ceiling.
+    ///
+    /// `signals` moves the ceiling frame by frame ([`BrickwallSignals`]). It does not allocate.
     ///
     /// # Errors
     ///
-    /// [`BlockMismatch`] when the block's channels are not the brickwall's width or the signal is
-    /// shorter than the block. Nothing is processed then.
+    /// Returns [`BlockMismatch`] if the block's channels are not the brickwall's width or the
+    /// signal is shorter than the block. Nothing is processed then.
+    ///
+    /// See [`Brickwall`] for an example.
     pub fn process(
         &self,
         signals: BrickwallSignals<'_, F>,

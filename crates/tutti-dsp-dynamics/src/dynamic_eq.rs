@@ -28,55 +28,57 @@ const DETECTOR_MAX: Seconds = Seconds::new(0.025);
 /// The largest key amplitude the detector squares: 1e15, whose square is finite in `f32`.
 const MAX_KEY: f64 = 1.0e15;
 
-/// Whether a [`DynamicEq`] turns its band down (when loud) or up (when quiet).
+/// Whether a [`DynamicEq`] turns its band down when loud, or up when quiet.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum DynamicMode {
-    /// The band is turned down while its level is over the threshold, as a compressor does (a
-    /// de-esser, a resonance tamer).
+    /// The band is turned down while its level is over the threshold, as a de-esser does.
     #[default]
     Downward,
-    /// The band is lifted while its level is under the threshold, as an upward compressor does.
+    /// The band is lifted while its level is under the threshold.
     Upward,
 }
 
-/// The controls of a [`DynamicEq`].
+/// The settings of a [`DynamicEq`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct DynamicEqControls {
-    /// The centre of the band, above 0 Hz and below Nyquist.
+    /// The centre frequency of the band, above 0 Hz and below half the sample rate.
     pub centre: Hz,
-    /// The quality of the band: of the bell and of the band-pass the detector measures the signal
-    /// through.
+    /// How narrow the band is: the higher, the narrower.
+    ///
+    /// It applies both to the filter that changes the sound and to the one that measures it.
     pub q: Q,
     /// Whether the band is turned down or lifted.
     pub mode: DynamicMode,
-    /// The band's level over (downward) or under (upward) which it moves.
+    /// The level of the band over which (down) or under which (up) it moves.
     pub threshold: Db,
-    /// The soft knee's width, 0 to 400 dB.
+    /// The width of the soft corner at the threshold, 0 to 400 dB.
     pub knee: Db,
-    /// The ratio of the compressor's curve, at least 1, or `None` for no limit: the band moves by
-    /// the whole `range` as soon as the level is past the threshold. With the `serde` feature a
-    /// `None` saves as `null`; a missing field is an error, not `None`.
+    /// How hard the band is pulled, at least 1, as for a compressor.
+    ///
+    /// `None` has no limit: the band moves by the whole [`range`](Self::range) as soon as it passes
+    /// the threshold. With the `serde` feature a `None` saves as `null`. A missing field is an
+    /// error, not `None`.
     #[cfg_attr(
         feature = "serde",
         serde(deserialize_with = "serde::Deserialize::deserialize")
     )]
     pub ratio: Option<CompressionRatio>,
-    /// How fast the band's gain moves toward more movement (attack) and less (release).
+    /// How fast the band's gain moves: the attack toward more movement, the release toward less.
     pub times: Ballistics,
     /// The most the band moves, from 0 to [`MAX_RANGE`](Self::MAX_RANGE) (100 dB).
     pub range: Db,
 }
 
 impl DynamicEqControls {
-    /// The most gain a band moves: 100 dB either way, the extreme its bell is designed to.
+    /// The largest movement of a band: 100 dB either way.
     pub const MAX_RANGE: Db = Db::new(100.0);
 }
 
 impl Default for DynamicEqControls {
-    /// A band that does nothing: 1 kHz, Butterworth Q, ratio 1, a range of 12 dB.
+    /// A band that does nothing: 1 kHz, Butterworth Q, ratio 1 and a range of 12 dB.
     fn default() -> Self {
         Self {
             centre: Hz::new(1_000.0),
@@ -122,46 +124,45 @@ impl<F: Float> Design<F> {
     }
 }
 
-/// The per-frame offsets a [`DynamicEq`] adds to its controls, in the audio's float. All six are
-/// required: a control that nothing drives takes a signal of zeros, which leaves the control's value
-/// as it is, bit for bit. A signal is at least as long as the frames a call renders:
-/// [`process`](DynamicEq::process) refuses a shorter one and renders nothing.
+/// Changes to a [`DynamicEq`]'s settings, one value per frame.
 ///
-/// Each offset is added by its law to the control's value and the sum is clamped into the
-/// control's domain. An offset is never smoothed. A frame that is not finite, or whose result is
-/// not finite, is an offset of 0.
+/// All six fields are required. A setting that nothing moves takes a signal of zeros, which leaves
+/// it exactly as it is. A signal must be at least as long as the block.
 ///
-/// **The filters' offsets** (`centre`, `q`) are read every
-/// [`ModulatedSvf::STRIDE`](tutti_dsp_section::ModulatedSvf::STRIDE) frames, at the frames that are
-/// a multiple of it counted from [`new`](DynamicEq::new) over everything
-/// [`process`](DynamicEq::process) renders and [`advance`](DynamicEq::advance) skips, and last up to
-/// the next one. They move both filters: the detector's band-pass (and the time of its mean square,
-/// eight periods of the centre) is designed from the controls plus the offsets, and the bell from
-/// its centre, `Q` and gain as they stand at the stride's first frame (each moving toward the newest
-/// design over the `interval`, as the coefficients do) plus the offsets. **The movement's offsets**
-/// (`threshold`, `attack`, `release`, `range`) are read at every frame.
+/// Each value is added to the setting and the sum is clamped to the setting's range. Values are not
+/// smoothed. A frame that is not finite, or whose result is not finite, counts as 0.
+///
+/// `threshold`, `attack`, `release` and `range` are read at every frame. `centre` and `q` are read
+/// only every [`ModulatedSvf::STRIDE`](tutti_dsp_section::ModulatedSvf::STRIDE) frames, counted
+/// from [`new`](DynamicEq::new), and last until the next. See [`DynamicEq`] for an example.
+// The filters' offsets move both filters: the detector's band-pass (and the time of its mean square,
+// eight periods of the centre) is designed from the controls plus the offsets, and the bell from its
+// centre, `Q` and gain as they stand at the stride's first frame (each moving toward the newest
+// design over the `interval`, as the coefficients do) plus the offsets. A stride is counted over
+// everything `process` renders and `advance` skips.
 #[derive(Clone, Copy, Debug)]
 pub struct DynamicEqSignals<'a, F> {
-    /// The offset of the centre, in Hz by its law
-    /// ([`Octaves`](tutti_dsp_interpolation::Offset::Octaves) for a centre in octaves). The sum is
-    /// clamped into [`cutoff_range`](tutti_dsp_section::cutoff_range).
+    /// The change of the centre frequency, best in
+    /// [`Octaves`](tutti_dsp_interpolation::Offset::Octaves).
+    ///
+    /// The sum stays within [`cutoff_range`](tutti_dsp_section::cutoff_range).
     pub centre: Modulation<'a, F>,
-    /// The offset of `Q`. The sum is clamped into [`MIN_Q`] up to
-    /// [`MAX_Q`].
+    /// The change of `Q`, kept within [`MIN_Q`] to [`MAX_Q`].
     pub q: Modulation<'a, F>,
-    /// The offset of the threshold, in dB
-    /// ([`Linear`](tutti_dsp_interpolation::Offset::Linear) adds it). The sum is clamped into
-    /// [`MAX_THRESHOLD`] either way.
+    /// The change of the threshold, in dB with [`Linear`](tutti_dsp_interpolation::Offset::Linear).
+    ///
+    /// The sum stays within [`MAX_THRESHOLD`] either way.
     pub threshold: Modulation<'a, F>,
-    /// The offset of the attack time constant. The law to give it is
-    /// [`Octaves`](tutti_dsp_interpolation::Offset::Octaves), as for a compressor's
-    /// ([`DynamicsSignals::attack`](crate::DynamicsSignals)). The sum is clamped to 0 or more.
+    /// The change of the attack time, best in
+    /// [`Octaves`](tutti_dsp_interpolation::Offset::Octaves).
+    ///
+    /// It is read as [`DynamicsSignals::attack`](crate::DynamicsSignals::attack) is. The sum is
+    /// clamped to 0 or more.
     pub attack: Modulation<'a, F>,
-    /// The offset of the release time constant, as for `attack`.
+    /// The change of the release time, used as [`attack`](Self::attack) is.
     pub release: Modulation<'a, F>,
-    /// The offset of the range, in dB
-    /// ([`Linear`](tutti_dsp_interpolation::Offset::Linear) adds it). The sum is clamped into 0 up
-    /// to [`MAX_RANGE`](DynamicEqControls::MAX_RANGE).
+    /// The change of the range, in dB, kept within 0 to
+    /// [`MAX_RANGE`](DynamicEqControls::MAX_RANGE).
     pub range: Modulation<'a, F>,
 }
 
@@ -252,29 +253,16 @@ fn bell_controls(centre: f64, q: f64, gain: f64) -> SvfControls {
     }
 }
 
-/// One band of dynamic equalization: a peaking filter (a bell) at a centre whose gain moves with the
-/// level of the signal in its own band.
+/// One band of dynamic equalizer: it turns one frequency range down, or up, as that range gets
+/// loud.
 ///
-/// The detector reads the signal through a band-pass at the bell's centre and `Q`, takes its mean
-/// square over eight periods of the centre (at most 25 ms), and turns the root of twice that, the
-/// amplitude of a sine of the same power, into decibels. The curve of a compressor
-/// ([`CompressorCurve`], or its mirror for [`Upward`](DynamicMode::Upward)) turns the level into a
-/// movement, limited to the range, and a [`Follower`] smooths it with the attack and the release. The
-/// bell's gain is minus the movement (downward) or plus it (upward).
-///
-/// The bell is a state-variable section ([`Svf::peaking`]): a coefficient set that moves is safe
-/// there where a direct form can diverge. Its coefficients are recomputed every `interval` frames
-/// and ramp between the designs over the interval, so the output is the same however the signal is
-/// split into blocks. With the gain at 0 dB the bell is the identity, bit for bit.
-///
-/// The centre, `Q`, threshold, attack, release and range take per-frame offsets
-/// ([`DynamicEqSignals`]).
-///
-/// The key is the signal itself (pass `block.input()`) or a side-chain. There is no latency; the [`tail`](Self::tail)
-/// is the longer of the bell's ring-out at the largest boost and cut and the band's movement coming to rest. A NaN or an infinity in the key reads as
-/// quiet; one in the signal resets the bell's channel after the block.
+/// An *equalizer* boosts or cuts a band of frequencies. A dynamic one moves the gain with the level
+/// of that band, so it acts only when needed: to tame a harsh "s" in a voice, or a resonance that
+/// rings out on some notes.
 ///
 /// # Examples
+///
+/// A loud 1 kHz tone is turned down by the range, 12 dB:
 ///
 /// ```
 /// use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
@@ -282,21 +270,22 @@ fn bell_controls(centre: f64, q: f64, gain: f64) -> SvfControls {
 /// use tutti_dsp_interpolation::{Modulation, Offset};
 /// use tutti_units::{CompressionRatio, Db, SampleRate, Samples};
 ///
-/// let mut eq = DynamicEq::<f32>::new(ChannelCount::MONO, SampleRate::HZ_48000, Samples::new(16)).unwrap();
+/// let mut eq =
+///     DynamicEq::<f32>::new(ChannelCount::MONO, SampleRate::HZ_48000, Samples::new(16)).unwrap();
 /// eq.retarget(&DynamicEqControls {
 ///     threshold: Db::new(-20.0),
 ///     ratio: Some(CompressionRatio::new(4.0).unwrap()),
-///     ..DynamicEqControls::default()
+///     ..DynamicEqControls::default() // 1 kHz
 /// })
 /// .unwrap();
 ///
-/// // A 1 kHz sine at -10 dB, 20 dB over the threshold: the band turns down by the range, 12 dB.
+/// // A 1 kHz sine at -10 dB, 10 dB over the threshold.
 /// let input: Vec<f32> = (0..4_800)
 ///     .map(|n| 0.316 * (core::f64::consts::TAU * 1_000.0 * f64::from(n) / 48_000.0).sin() as f32)
 ///     .collect();
 /// let mut output = vec![0.0f32; 4_800];
 /// let mut block = Block::new(Planes::mono(&input), PlanesMut::mono(&mut output)).unwrap();
-/// // Nothing drives the controls.
+/// // Nothing moves the settings while this block plays.
 /// let zeros = vec![0.0f32; 4_800];
 /// let still = Modulation { law: Offset::Linear, frames: &zeros[..] };
 /// let signals = DynamicEqSignals {
@@ -308,9 +297,32 @@ fn bell_controls(centre: f64, q: f64, gain: f64) -> SvfControls {
 ///     range: still,
 /// };
 /// eq.process(signals, block.input(), &mut block).unwrap();
+///
 /// let peak = |x: &[f32]| x[4_320..].iter().fold(0.0f32, |p, &y| p.max(y.abs()));
 /// assert!(peak(&output) < 0.5 * peak(&input));
 /// ```
+///
+/// A tone far from 1 kHz would pass through almost unchanged.
+///
+/// # How it works
+///
+/// The detector reads the signal through a band-pass at the band's centre and `Q`. It averages the
+/// power over eight periods of the centre (at most 25 ms) and turns it into dB, as the amplitude of
+/// a sine of that power.
+///
+/// A compressor curve turns that level into a movement, limited to the range, which the attack and
+/// release smooth. The sound goes through a *bell* (peaking) filter whose gain is that movement,
+/// down for [`Downward`](DynamicMode::Downward) and up for [`Upward`](DynamicMode::Upward).
+///
+/// The bell is a state-variable filter ([`Svf::peaking`]), which stays stable while it moves. It is
+/// redesigned every `interval` frames and glides between designs, so the output does not depend on
+/// how the sound is cut into blocks. At 0 dB it changes nothing.
+///
+/// # Keys, latency and tail
+///
+/// The key is the signal itself (pass `block.input()`) or a side-chain. There is no latency, and
+/// [`tail`](Self::tail) says how long the band keeps moving. A NaN or infinity in the key reads as
+/// quiet, and one in the signal resets that channel's filter after the block.
 #[derive(Clone, Debug)]
 pub struct DynamicEq<F: Float> {
     rate: SampleRate,
@@ -339,15 +351,18 @@ pub struct DynamicEq<F: Float> {
 }
 
 impl<F: Float> DynamicEq<F> {
-    /// A band of `width` channels at `rate` that does nothing until [`retarget`](Self::retarget),
-    /// whose bell's coefficients are recomputed every `interval` frames (a smaller value tracks the
-    /// level faster and costs more; 16 is a good figure) and ramped between.
-    /// Allocates. Do not call it from the audio thread.
+    /// Creates a band of `width` channels at `rate` that does nothing until
+    /// [`retarget`](Self::retarget).
+    ///
+    /// The filter is redesigned every `interval` frames. A smaller value follows the level faster
+    /// and costs more; 16 is a good start. It allocates, so do not call it from the audio thread.
     ///
     /// # Errors
     ///
-    /// [`ControlsError::OutOfRange`] for an interval of 0 or one over 64 frames and
-    /// [`ControlsError::Design`] for a rate under 2 kHz, where the default centre has no bell.
+    /// Returns [`ControlsError::OutOfRange`] if `interval` is 0 or over 64, and
+    /// [`ControlsError::Design`] for a rate under 2 kHz, where the default 1 kHz cannot be built.
+    ///
+    /// See [`DynamicEq`] for an example.
     pub fn new(
         width: ChannelCount,
         rate: SampleRate,
@@ -408,14 +423,18 @@ impl<F: Float> DynamicEq<F> {
         Ok(eq)
     }
 
-    /// The number of channels.
+    /// Returns the number of channels.
     #[must_use]
     pub fn width(&self) -> ChannelCount {
         self.bell.width()
     }
 
-    /// The gain of the bell now, in dB: minus the movement for [`Downward`](DynamicMode::Downward),
-    /// plus it for [`Upward`](DynamicMode::Upward). The reading to show on a display.
+    /// Returns the gain of the bell now, in dB, to show on a display.
+    ///
+    /// It is 0 or negative for [`Downward`](DynamicMode::Downward) and 0 or positive for
+    /// [`Upward`](DynamicMode::Upward).
+    ///
+    /// See [`DynamicEq`] for an example.
     #[must_use]
     pub fn gain(&self) -> Db {
         Db::new(self.signed().into())
@@ -428,11 +447,10 @@ impl<F: Float> DynamicEq<F> {
         }
     }
 
-    /// Back to silence: the detector and the bell's state empty, no movement, the bell at its
-    /// centre's identity. The signal state alone is cleared: the position in the design interval and
-    /// the count of frames the offsets' stride is taken in keep their values, so that `reset` and
-    /// then [`advance`](Self::advance) leave the designs on the frames a run of silence puts them.
-    /// Allocates nothing.
+    /// Forgets the past: no movement, the filters empty.
+    ///
+    /// The position in the design interval is kept, so [`advance`](Self::advance) still lines up.
+    /// It does not allocate.
     pub fn reset(&mut self) {
         self.mean_square = OnePoleState::ZERO;
         self.moved = OnePoleState::ZERO;
@@ -444,19 +462,30 @@ impl<F: Float> DynamicEq<F> {
         self.jump_to_target();
     }
 
-    /// Whether the band has come to rest on a silent signal and key: one more frame of them changes
-    /// no state but the design interval ([`advance`](Self::advance) moves that), so that a stretch of
-    /// silence leaves the band as it is, bit for bit, and a node that has run silence until this is
-    /// true can report idle and skip, calling `advance` with the frames it skipped. The frames of
-    /// silence are at offsets of zero ([`DynamicEqSignals`]): a caller that drives a control does
-    /// not skip. The detector's
-    /// mean square and the movement (with the remainder its pole keeps) are fixed points of a
-    /// silent frame, the bell is designed for the movement and not ramping, and the ring of the key's
-    /// band-pass and of the bell has ended (every state is 0). A movement toward a
-    /// rest that is not 0 lands on it exactly, later than [`tail`](Self::tail) at -120 dB says;
-    /// the mean square falls to the smallest floats and is at rest only once the renderer's
-    /// flush-to-zero has taken it to 0. Costs a step of the detector and the follower and a pass
-    /// over the states, and allocates nothing.
+    /// Returns `true` if more silence would change nothing, so you may skip it.
+    ///
+    /// The detector and the movement have arrived and the filters have stopped ringing. If you skip
+    /// silence, call [`advance`](Self::advance) with the number of frames skipped. This assumes no
+    /// per-frame changes.
+    ///
+    /// # Current implementation
+    ///
+    /// A movement toward a rest that is not 0 arrives exactly, later than [`tail`](Self::tail) at
+    /// -120 dB says. The detector's average is at rest only once flush-to-zero has taken it to 0.
+    /// The call does not allocate.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use tutti_buffers::ChannelCount;
+    /// # use tutti_dsp_dynamics::{DynamicEq, DynamicEqControls};
+    /// # use tutti_units::{Db, Hz, SampleRate, Samples};
+    /// # let mut eq = DynamicEq::<f32>::new(ChannelCount::MONO, SampleRate::HZ_48000, Samples::new(16))?;
+    /// assert!(eq.is_at_rest());
+    /// eq.advance(Samples::new(48_000)); // a second of silence, skipped
+    /// assert_eq!(eq.rest(), Db::new(0.0));
+    /// # Ok::<(), tutti_dsp_dynamics::ControlsError>(())
+    /// ```
     #[must_use]
     pub fn is_at_rest(&self) -> bool {
         if !self.key.is_at_rest() || !self.bell.is_at_rest() || self.designed != Some(self.signed())
@@ -469,11 +498,11 @@ impl<F: Float> DynamicEq<F> {
         mean == self.mean_square && moved == self.moved
     }
 
-    /// Moves the design interval on as `frames` frames of silence would, for a band that is
-    /// [`at rest`](Self::is_at_rest): the detector, the movement and the bell stay, and the frames
-    /// since the last design and the offsets' stride move (the frames are of offsets of zero), so that the design the sound that comes back makes falls where
-    /// a run of that silence puts it. A band that skips a stretch of silence calls it with the
-    /// frames it skipped. Allocates nothing.
+    /// Moves the band on by `frames` of silence without processing them.
+    ///
+    /// Only call it when [`is_at_rest`](Self::is_at_rest) is `true`. It does not allocate.
+    ///
+    /// See [`is_at_rest`](Self::is_at_rest) for an example.
     pub fn advance(&mut self, frames: Samples) {
         if frames == Samples::ZERO {
             return;
@@ -488,10 +517,12 @@ impl<F: Float> DynamicEq<F> {
         self.modulated = self.driven.is_some();
     }
 
-    /// The gain of the bell, in dB, it comes to rest at while the key is silent: 0 dB for a
-    /// [`Downward`](DynamicMode::Downward) band whose curve leaves silence alone, minus the
-    /// movement the curve asks of silence for one that does not, and plus it for an
-    /// [`Upward`](DynamicMode::Upward) band, within the range.
+    /// Returns the gain, in dB, the bell comes to while the key is silent.
+    ///
+    /// It is 0 dB for a [`Downward`](DynamicMode::Downward) band whose threshold is above silence.
+    /// An [`Upward`](DynamicMode::Upward) band lifts silence, within the range.
+    ///
+    /// See [`is_at_rest`](Self::is_at_rest) for an example.
     #[must_use]
     pub fn rest(&self) -> Db {
         let moved = self.rest_movement();
@@ -504,7 +535,8 @@ impl<F: Float> DynamicEq<F> {
         )
     }
 
-    /// The movement in dB, positive, the curve asks for at the level of a silent key, within the range.
+    /// The movement in dB, positive, the curve asks for at the level of a silent key, within the
+    /// range.
     fn rest_movement(&self) -> F {
         self.asked(F::from_unit(Db::FLOOR)).min(self.design.range)
     }
@@ -521,24 +553,41 @@ impl<F: Float> DynamicEq<F> {
         self.design.asked_over(db, threshold)
     }
 
-    /// Rests the bell on the design of the current movement now.
+    /// Moves the bell to the current movement at once, without the glide.
+    ///
+    /// See [`tail_at`](Self::tail_at) for an example.
     pub fn jump_to_target(&mut self) {
         self.design_bell();
         self.bell.jump_to_target();
         self.tuning.jump_to_target();
     }
 
-    /// Aims at `controls`. Allocates nothing.
+    /// Changes the settings. It does not allocate.
+    ///
+    /// [`retarget_clamped`](Self::retarget_clamped) moves bad values into range instead of refusing
+    /// them.
     ///
     /// # Errors
     ///
-    /// [`ControlsError::Design`] for a centre that is not above 0 Hz and below Nyquist,
-    /// [`ControlsError::NotFinite`] for a threshold, knee or range that is not finite, and
-    /// [`ControlsError::OutOfRange`] for a threshold outside 400 dB either way
-    /// ([`MAX_THRESHOLD`]), a knee outside 0 to 400 dB ([`MAX_KNEE`]) or a range outside 0 to
-    /// 100 dB ([`DynamicEqControls::MAX_RANGE`]). Nothing changes then.
-    /// [`retarget_clamped`](Self::retarget_clamped) moves the controls into their ranges instead of
-    /// refusing them.
+    /// Returns [`ControlsError::Design`] if the centre is not between 0 Hz and half the sample
+    /// rate. Returns [`ControlsError::NotFinite`] if the threshold, knee or range is not finite.
+    /// Returns [`ControlsError::OutOfRange`] if the threshold is past [`MAX_THRESHOLD`] either way,
+    /// the knee is outside 0 to [`MAX_KNEE`] or the range outside 0 to
+    /// [`MAX_RANGE`](DynamicEqControls::MAX_RANGE). Nothing changes then.
+    ///
+    /// # Examples
+    ///
+    /// A centre above half the sample rate is refused:
+    ///
+    /// ```
+    /// # use tutti_buffers::ChannelCount;
+    /// # use tutti_dsp_dynamics::{DynamicEq, DynamicEqControls};
+    /// # use tutti_units::{Db, Hz, SampleRate, Samples};
+    /// # let mut eq = DynamicEq::<f32>::new(ChannelCount::MONO, SampleRate::HZ_48000, Samples::new(16))?;
+    /// let high = DynamicEqControls { centre: Hz::new(30_000.0), ..DynamicEqControls::default() };
+    /// assert!(eq.retarget(&high).is_err());
+    /// # Ok::<(), tutti_dsp_dynamics::ControlsError>(())
+    /// ```
     pub fn retarget(&mut self, controls: &DynamicEqControls) -> Result<(), ControlsError> {
         // The curve checks the threshold, ratio and knee.
         CompressorCurve::new(controls.threshold, controls.ratio, controls.knee)?;
@@ -560,14 +609,23 @@ impl<F: Float> DynamicEq<F> {
         Ok(())
     }
 
-    /// As [`retarget`](Self::retarget) with the centre moved into
-    /// [`Svf::cutoff_range`](tutti_dsp_section::Svf::cutoff_range), the `Q` into
-    /// [`Svf::MIN_Q`](tutti_dsp_section::Svf::MIN_Q) up to
-    /// [`Svf::MAX_Q`](tutti_dsp_section::Svf::MAX_Q), the threshold into 400 dB either way
-    /// ([`MAX_THRESHOLD`]), the knee into 0 to 400 dB ([`MAX_KNEE`]) and the range into 0 to 100
-    /// dB ([`DynamicEqControls::MAX_RANGE`]), so no controls are refused. A centre that is NaN reads
-    /// as the lower edge of the band and a threshold, knee or range that is NaN as 0 dB. Controls
-    /// that [`retarget`](Self::retarget) accepts take effect as they do there. Allocates nothing.
+    /// Changes the settings, moving a bad value into range instead of refusing it.
+    ///
+    /// A NaN centre reads as the low edge of the band, and a NaN threshold, knee or range as 0 dB.
+    /// The centre and `Q` move into [`Svf`]'s ranges. Good settings act as
+    /// with [`retarget`](Self::retarget). It does not allocate.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use tutti_buffers::ChannelCount;
+    /// # use tutti_dsp_dynamics::{DynamicEq, DynamicEqControls};
+    /// # use tutti_units::{Db, Hz, SampleRate, Samples};
+    /// # let mut eq = DynamicEq::<f32>::new(ChannelCount::MONO, SampleRate::HZ_48000, Samples::new(16))?;
+    /// let high = DynamicEqControls { centre: Hz::new(30_000.0), ..DynamicEqControls::default() };
+    /// eq.retarget_clamped(&high); // the centre moves under half the sample rate
+    /// # Ok::<(), tutti_dsp_dynamics::ControlsError>(())
+    /// ```
     pub fn retarget_clamped(&mut self, controls: &DynamicEqControls) {
         let band = Svf::<f64>::cutoff_range(self.rate);
         let centre = if controls.centre.get().is_nan() {
@@ -609,8 +667,8 @@ impl<F: Float> DynamicEq<F> {
         self.carried = self.carried.max(self.moved.get().abs());
     }
 
-    /// The design of `controls` whose threshold and knee are in range, with the centre, `Q` and range
-    /// (dB) checked or clamped.
+    /// The design of `controls` whose threshold and knee are in range, with the centre, `Q` and
+    /// range (dB) checked or clamped.
     fn design_of(&self, controls: &DynamicEqControls, centre: Hz, q: Q, range: f64) -> Design<F> {
         Design {
             mode: controls.mode,
@@ -691,51 +749,45 @@ impl<F: Float> DynamicEq<F> {
         self.designed = Some(gain);
     }
 
-    /// No latency.
+    /// Returns no latency.
     #[must_use]
     pub fn latency(&self) -> Latency {
         Latency::ZERO
     }
 
-    /// How long after the signal goes silent the band keeps moving, to `floor`: the longer of the
-    /// bell's ring-out at the largest boost or cut the range allows, and the band's movement
-    /// coming to rest. [`TAIL_FLOOR`] is the usual `floor`.
+    /// Returns how long the band keeps moving after the input goes silent, to within `floor`.
     ///
-    /// The movement starts when the detector's level, falling from a key at full scale (0 dB),
-    /// reaches the level at which the curve stops changing: under the threshold less half the knee
-    /// for [`Downward`](DynamicMode::Downward), where the cut ends, and under the threshold less
-    /// the range over the curve's slope and half the knee for [`Upward`](DynamicMode::Upward),
-    /// where the lift reaches its greatest (no lower than [`Db::FLOOR`]). The mean square falls with
-    /// the slower of its own pole and the key's band-pass ring (twice the band-pass's
-    /// spectral radius, in power), so the level falls by `-10 log10` of that decay in dB a
-    /// frame. The follower then takes `ceil(ln(floor) / ln(decay))` frames and one more of its
-    /// release (the slower of the attack and the release for an upward band, which moves toward
-    /// more), as [`Dynamics::tail`](crate::Dynamics::tail) counts them, and the bell takes up to
-    /// two intervals more to follow the movement (the design lands at the next interval and ramps
-    /// over one). A band with a range of 0 dB or a ratio of 1 does not move. The movement is counted from the range, past `floor` as
-    /// [`Dynamics::tail`](crate::Dynamics::tail) counts a gain's distance, with the range as the
-    /// lift at rest of an upward band. A key that is quieter than full scale
-    /// reaches the level sooner. The figure is an upper bound, which a band whose follower is
-    /// slow overstates by up to one release tail.
+    /// It is the longer of the bell's ringing and the movement coming to rest, counted from a key
+    /// at full scale. It is an upper bound, and can be one release too long for a slow band.
+    /// `floor` is usually [`TAIL_FLOOR`](tutti_dsp_lti::TAIL_FLOOR).
     ///
-    /// The answer is [`Tail::Unknown`] while the bell can still move on silence: while its
-    /// coefficients ramp, before new controls are designed, and while the movement or the
-    /// detector's level would still design other coefficients than silence does. A section whose
-    /// coefficients change from frame to frame is a different system at each frame, and no frozen
-    /// design bounds its ring-out. A movement falling to 0 dB designs the coefficients of 0 dB, bit
-    /// for bit, after up to about 45 release time constants.
+    /// # Unknown
     ///
-    /// States the bell made under earlier coefficients, a boost built up under a wider range or a
-    /// resonance under a higher `Q`, can ring past the figure of the controls in force, so it is at
-    /// least the bell's own, as [`Filter::tail`](tutti_dsp_section::Filter::tail) says. Asking once
-    /// a block costs under a microsecond in release for two channels, mostly the designs; the
-    /// states are read once after they changed.
+    /// It returns [`Tail::Unknown`] while the filter can still change on silence: while it glides,
+    /// and while the movement has not arrived. A movement falling to 0 dB arrives after up to about
+    /// 45 release times. It also does after a call in which a signal moved a setting, until a call
+    /// whose signals are all zero or a [`reset`](Self::reset).
     ///
-    /// The figure is for offsets of zero. After a call in which an offset moved a control
-    /// ([`DynamicEqSignals`]), or ran the designs of one up to the end of its stride, it is
-    /// [`Tail::Unknown`], until a call whose offsets are all zero or a [`reset`](Self::reset).
+    /// Ringing from a wider range or a higher `Q` earlier can last longer than the current settings
+    /// say, so the figure is at least that of the filter's state.
     ///
-    /// [`TAIL_FLOOR`]: tutti_dsp_lti::TAIL_FLOOR
+    /// See [`tail_at`](Self::tail_at) for an example.
+    // The movement starts when the detector's level, falling from a key at full scale (0 dB),
+    // reaches the level at which the curve stops changing: under the threshold less half the knee
+    // for [`Downward`](DynamicMode::Downward), where the cut ends, and under the threshold less
+    // the range over the curve's slope and half the knee for [`Upward`](DynamicMode::Upward),
+    // where the lift reaches its greatest (no lower than [`Db::FLOOR`]). The mean square falls with
+    // the slower of its own pole and the key's band-pass ring (twice the band-pass's
+    // spectral radius, in power), so the level falls by `-10 log10` of that decay in dB a
+    // frame. The follower then takes `ceil(ln(floor) / ln(decay))` frames and one more of its
+    // release (the slower of the attack and the release for an upward band, which moves toward
+    // more), as [`Dynamics::tail`](crate::Dynamics::tail) counts them, and the bell takes up to
+    // two intervals more to follow the movement (the design lands at the next interval and ramps
+    // over one). A band with a range of 0 dB or a ratio of 1 does not move. The movement is counted from the range, past `floor` as
+    // [`Dynamics::tail`](crate::Dynamics::tail) counts a gain's distance, with the range as the
+    // lift at rest of an upward band. A key that is quieter than full scale
+    // reaches the level sooner. The figure is an upper bound, which a band whose follower is
+    // slow overstates by up to one release tail.
     #[must_use]
     pub fn tail(&self, floor: Db) -> Tail {
         if self.modulated || !self.is_bell_still() {
@@ -745,12 +797,15 @@ impl<F: Float> DynamicEq<F> {
         self.tail_of(&self.design, floor).max(self.bell.tail(floor))
     }
 
-    /// The tail [`tail`](Self::tail) reports once `controls` are taken and the bell has come to
-    /// rest, without changing the band, what the bell's states as they are give through it included.
-    /// [`Tail::Unknown`] for a centre, `Q` or range that [`retarget`](Self::retarget) would
-    /// refuse.
+    /// Returns what [`tail`](Self::tail) would say once `controls` are applied, without applying
+    /// them.
+    ///
+    /// It returns [`Tail::Unknown`] for a centre, `Q` or range that [`retarget`](Self::retarget)
+    /// would refuse.
     ///
     /// # Examples
+    ///
+    /// A lower band rings longer, and the answer matches after the change:
     ///
     /// ```
     /// use tutti_buffers::ChannelCount;
@@ -867,16 +922,18 @@ impl<F: Float> DynamicEq<F> {
         d.follower.step(moved, curve.min(d.range));
     }
 
-    /// Runs the block's input into its output through the bell, the detector listening to `key`
-    /// (`block.input()` for the band's own signal), with the offsets of `signals`
-    /// ([`DynamicEqSignals`]), frame `i` of a signal at frame `i` of the block. A call whose offsets
-    /// are all zero runs the loop that reads no signal. Allocates nothing.
+    /// Turns the block's input into its output, with the detector listening to `key`.
+    ///
+    /// Pass `block.input()` as the key for the band's own signal. `signals` moves the settings
+    /// frame by frame ([`DynamicEqSignals`]). It does not allocate.
     ///
     /// # Errors
     ///
-    /// [`BlockMismatch`] when the block's channels are not the band's width, the key has channels
-    /// at another frame count than the block or a signal is shorter than the block. Nothing is
+    /// Returns [`BlockMismatch`] if the block's channels are not the band's width, the key has
+    /// another number of frames than the block, or a signal is shorter than the block. Nothing is
     /// processed then.
+    ///
+    /// See [`DynamicEq`] for an example.
     pub fn process(
         &mut self,
         signals: DynamicEqSignals<'_, F>,

@@ -19,8 +19,8 @@ use crate::dynamics::{Dynamics, DynamicsControls, DynamicsSignals};
 use crate::error::ControlsError;
 use crate::key_filter::HALF_DB;
 
-/// The level under which a band's curve asks nothing of it, never under [`Db::FLOOR`], under which a
-/// level reads as silence. `None` for a curve that never acts.
+/// The level under which a band's curve asks nothing of it, never under [`Db::FLOOR`], under which
+/// a level reads as silence. `None` for a curve that never acts.
 fn asks_over(curve: &CompressorCurve) -> Option<Db> {
     curve
         .acts_over()
@@ -29,8 +29,8 @@ fn asks_over(curve: &CompressorCurve) -> Option<Db> {
 
 /// The level each band's ring must be under for every band's curve to ask nothing of it, from each
 /// band's curve and the lift of its key filter where one is on: 0 dB when no band acts. A filtered
-/// key is the band through its filter, so its band is followed to the level the curve asks over, less
-/// what the filter can lift it by, and half of that.
+/// key is the band through its filter, so its band is followed to the level the curve asks over,
+/// less what the filter can lift it by, and half of that.
 fn quiet_level<'a>(bands: impl Iterator<Item = (&'a CompressorCurve, Option<Db>)>) -> Db {
     bands.fold(Db::UNITY, |quiet, (curve, lift)| {
         let Some(over) = asks_over(curve) else {
@@ -69,31 +69,48 @@ fn lower(a: Db, b: Db) -> Db {
     Db::new(a.get().min(b.get()))
 }
 
-/// The controls of one band of a [`Multiband`].
+/// The settings of one band of a [`Multiband`]. The default does nothing.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct BandControls {
     /// The band's compressor.
     pub compressor: DynamicsControls<CompressorCurve>,
-    /// The band passes as it is, with no compression and no makeup. The change ramps.
+    /// Whether the band passes as it is, with no compression or makeup. A change glides.
     pub bypass: bool,
-    /// While any band has `solo` set, only the soloed bands are in the output. The change ramps.
+    /// Whether to hear this band alone. While any band is soloed, only soloed bands sound.
     pub solo: bool,
 }
 
-/// The controls of a [`Multiband`]: where the bands split and what each does.
+/// The settings of a [`Multiband`]: where the bands split, and what each does.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct MultibandControls {
-    /// The splits. Its band count is the multiband's, fixed when it is built.
+    /// Where the bands split.
+    ///
+    /// The number of bands is fixed when the [`Multiband`] is built.
     pub crossover: CrossoverDesign,
-    /// The controls of each band, lowest first; the entries past the bands are not read.
+    /// The settings of each band, lowest first. Entries past the number of bands are ignored.
     pub bands: [BandControls; CrossoverDesign::MAX_BANDS],
 }
 
 impl MultibandControls {
-    /// The splits `crossover` with every band at [`BandControls::default`]: a compressor that does
-    /// nothing, not bypassed and not soloed.
+    /// Creates settings that split at `crossover` and leave every band as it is.
+    ///
+    /// # Examples
+    ///
+    /// Compressing only the low band:
+    ///
+    /// ```
+    /// use tutti_dsp_dynamics::{CompressorCurve, DynamicsControls, MultibandControls};
+    /// use tutti_dsp_recursive_design::CrossoverDesign;
+    /// use tutti_units::{CompressionRatio, Db, Hz, SampleRate};
+    ///
+    /// let design = CrossoverDesign::new(&[Hz::new(200.0)], SampleRate::HZ_48000).unwrap();
+    /// let mut settings = MultibandControls::new(design);
+    /// let ratio = Some(CompressionRatio::clamped(3.0));
+    /// let curve = CompressorCurve::new(Db::new(-24.0), ratio, Db::new(6.0)).unwrap();
+    /// settings.bands[0].compressor = DynamicsControls::new(curve);
+    /// ```
     #[must_use]
     pub fn new(crossover: CrossoverDesign) -> Self {
         Self {
@@ -103,39 +120,47 @@ impl MultibandControls {
     }
 }
 
-/// The per-frame offsets a [`Multiband`] adds to its splits and its bands' controls, all required:
-/// each split's is the one its [`Crossover`] takes ([`CrossoverSignals`]) and each band's are the
-/// [`DynamicsSignals`] of its compressor, lowest first. The entries past the splits and past the
-/// bands are not read and may be of any length. A signal that is read is at least as long as the
-/// frames a call renders: [`process`](Multiband::process) refuses a shorter one and renders
-/// nothing. Bypasses and solos have no signal.
+/// Changes to a [`Multiband`]'s splits and band settings, given per frame.
+///
+/// Band settings are read every frame. A split is read every
+/// [`Crossover::STRIDE`](tutti_dsp_recursive_design::Crossover::STRIDE) frames.
+///
+/// Every entry up to the number of splits and bands is read, and must be at least as long as the
+/// block. A setting that nothing moves takes a signal of zeros. Entries past the splits and bands
+/// are not read and may be of any length. Bypass and solo have no signal.
+///
+/// See [`Multiband`] for an example.
 #[derive(Clone, Copy, Debug)]
 pub struct MultibandSignals<'a, F> {
-    /// The offset of each split, lowest first, as [`CrossoverSignals::splits`].
+    /// The change of each split frequency, lowest first, as
+    /// [`CrossoverSignals::splits`](tutti_dsp_recursive_design::CrossoverSignals).
     pub splits: [Modulation<'a, F>; MAX_SPLITS],
-    /// The offsets of each band's compressor.
+    /// The changes to each band's compressor.
     pub bands: [DynamicsSignals<'a, F>; CrossoverDesign::MAX_BANDS],
 }
 
-/// What a [`Multiband`] refuses to take as controls.
+/// The error returned when [`Multiband::retarget`] refuses settings.
 #[derive(Clone, Copy, Debug, PartialEq, thiserror::Error)]
 #[non_exhaustive]
 pub enum MultibandError {
-    /// The splits cannot be taken: they have another band count than the multiband was built with.
-    /// Build a new [`Multiband`] to change the number of bands.
+    /// The splits make another number of bands than the multiband has.
+    ///
+    /// To change the number of bands, build a new [`Multiband`].
     #[error("the crossover is refused: {0}")]
     Crossover(#[from] CrossoverError),
-    /// A band's compressor controls cannot run.
+    /// A band's compressor settings are refused.
     #[error("band {band}: {error}")]
     Band {
         /// The band, counted from the lowest.
         band: usize,
-        /// What is wrong with its controls.
+        /// What is wrong with its settings.
         error: ControlsError,
     },
 }
 
-/// The deepest reduction each band reached since the last reading: a meter.
+/// The deepest cut each band reached since the last reading, for a meter.
+///
+/// [`Multiband::take_deepest`] returns it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BandReductions {
     deepest: [Db; CrossoverDesign::MAX_BANDS],
@@ -143,14 +168,16 @@ pub struct BandReductions {
 }
 
 impl BandReductions {
-    /// The deepest reduction of `band`, in dB and positive, or `None` for a band the multiband does
-    /// not have.
+    /// Returns the deepest cut of `band` in dB, as a positive number, or `None` if there is no such
+    /// band.
+    ///
+    /// See [`Multiband::take_deepest`] for an example.
     #[must_use]
     pub fn band(&self, band: usize) -> Option<Db> {
         self.deepest[..self.bands].get(band).copied()
     }
 
-    /// The bands' reductions, lowest first.
+    /// Returns an iterator over the bands' cuts, lowest band first.
     pub fn iter(&self) -> Copied<slice::Iter<'_, Db>> {
         self.into_iter()
     }
@@ -165,30 +192,15 @@ impl<'a> IntoIterator for &'a BandReductions {
     }
 }
 
-/// A multiband compressor of any width: the signal is split into two to six bands by a Linkwitz-Riley
-/// crossover ([`Crossover`], band-major: a band is `width` contiguous planes), each band goes through
-/// a [`Dynamics`] compressor of its own, and the bands are summed.
+/// A multiband compressor: it splits a sound into low to high bands and compresses each on its own.
 ///
-/// The bands of a crossover sum to an all-pass of the input, so with every compressor at no
-/// reduction and no makeup the output is the input with the crossover's phase and the same magnitude
-/// at every frequency (the low-pass and high-pass of a Linkwitz-Riley pair of order 4 sum to the
-/// all-pass `(s^2 - sqrt 2 s + 1) / (s^2 + sqrt 2 s + 1)`, a standard result for the pair).
-/// Each band's compressor measures its own band, linked across the band's channels. A bypassed band
-/// is mixed back from its uncompressed signal and a band that is not soloed while another is falls
-/// silent, both over the ramp the multiband was built with.
-///
-/// The latency is 0 and the [`tail`](Self::tail) the crossover's ([`Tail::Unknown`] while a split
-/// moves or an offset drives one), then the compressors' (their gains keep moving after the bands go
-/// silent). The moving splits are the crossover's: safe, ramped over the same `steps`, and offset
-/// frame by frame by [`MultibandSignals::splits`], a [`Crossover::STRIDE`] at a time. The scratch is sized when it is built, so
-/// nothing allocates after.
-///
-/// With the splits still or slowly moving, the output peaks within the input's peak times the sum,
-/// over the bands, of `|h|` of the band's filter times its compressor's largest gain; splits that
-/// jump are not bounded by that: see
-/// [coefficient jumps](tutti_dsp_section#coefficient-jumps).
+/// A plain compressor turns everything down when a kick drum is loud. A multiband compressor turns
+/// down only the low band. A *crossover* splits the sound at two to six bands (Linkwitz-Riley),
+/// each band has its own [`Dynamics`] compressor, and the bands are added back together.
 ///
 /// # Examples
+///
+/// With every band left alone, a steady signal comes out at the same level:
 ///
 /// ```
 /// use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
@@ -198,12 +210,12 @@ impl<'a> IntoIterator for &'a BandReductions {
 /// use tutti_units::{Hz, SampleRate, Samples};
 ///
 /// let rate = SampleRate::HZ_48000;
+/// // Split at 200 Hz and 2 kHz: three bands.
 /// let design = CrossoverDesign::new(&[Hz::new(200.0), Hz::new(2_000.0)], rate).unwrap();
-/// let mut multiband = Multiband::<f32>::new(ChannelCount::STEREO, design, Samples::new(240), Samples::new(16)).unwrap();
-/// multiband.retarget(&MultibandControls::new(design)).unwrap();
+/// let mut multiband =
+///     Multiband::<f32>::new(ChannelCount::STEREO, design, Samples::new(240), Samples::new(16)).unwrap();
 ///
-/// // A constant 0.25 for 100 ms: the bands sum to an all-pass, which passes DC at unity, so the
-/// // output reaches the input with no compression set.
+/// // 100 ms of a constant 0.25 on both channels.
 /// let input = vec![0.25f32; 2 * 4_800];
 /// let mut output = vec![0.0f32; 2 * 4_800];
 /// let mut block = Block::new(
@@ -211,16 +223,33 @@ impl<'a> IntoIterator for &'a BandReductions {
 ///     PlanesMut::new(&mut output, ChannelCount::STEREO).unwrap(),
 /// )
 /// .unwrap();
-/// // Nothing drives the splits or the bands' controls.
+/// // Nothing moves the settings while this block plays.
 /// let zeros = vec![0.0f32; 4_800];
 /// let still = Modulation { law: Offset::Linear, frames: &zeros };
 /// let band = DynamicsSignals { threshold: still, makeup: still, attack: still, release: still };
-/// let bands = [band; CrossoverDesign::MAX_BANDS];
-/// let splits = [still; MAX_SPLITS];
-/// multiband.process(MultibandSignals { splits, bands }, &mut block).unwrap();
+/// let signals = MultibandSignals {
+///     splits: [still; MAX_SPLITS],
+///     bands: [band; CrossoverDesign::MAX_BANDS],
+/// };
+/// multiband.process(signals, &mut block).unwrap();
 /// assert!((output[4_799] - 0.25).abs() < 1e-3);
 /// assert!((output[2 * 4_800 - 1] - 0.25).abs() < 1e-3);
 /// ```
+///
+/// # What the output is
+///
+/// With no compression, the bands add back to the input with its level unchanged at every
+/// frequency. Only the phase changes (it is *all-pass*). This is a property of the Linkwitz-Riley
+/// pair of order 4.
+///
+/// There is no latency. A bypass or solo glides over the `steps` given to [`new`](Self::new), as
+/// splits and makeups do. Only [`new`](Self::new) and cloning allocate.
+///
+/// # Peaks
+///
+/// While the splits are still or slowly moving, the output peak is bounded by the input peak times
+/// the filters' and compressors' largest gains. Splits that jump are not bounded that way: see
+/// [coefficient jumps](tutti_dsp_section#coefficient-jumps).
 #[derive(Clone, Debug)]
 pub struct Multiband<F: Float> {
     width: ChannelCount,
@@ -249,15 +278,20 @@ fn flag<F: Float>(on: bool) -> F {
 }
 
 impl<F: Float> Multiband<F> {
-    /// A multiband of `width` channels, the bands of `crossover`, every compressor doing nothing; the
-    /// splits, makeups, bypasses and solos ramp over `steps` frames, and a moving split's
-    /// coefficients are solved every `interval` frames ([`Crossover::new`]). Allocates: build it on the
-    /// control side.
+    /// Creates a multiband of `width` channels, split by `crossover`, with every band doing
+    /// nothing.
+    ///
+    /// Splits, makeups, bypasses and solos glide over `steps` frames. A moving split's filters are
+    /// recomputed every `interval` frames.
+    ///
+    /// It allocates, so do not call it from the audio thread.
     ///
     /// # Errors
     ///
-    /// [`CrossoverError::Channels`] when `width` times the bands is more channels than a block counts
-    /// and [`CrossoverError::Interval`] for an interval of 0 or over 64 frames.
+    /// Returns [`CrossoverError::Channels`] if `width` times the number of bands is more channels
+    /// than a block can count, and [`CrossoverError::Interval`] if `interval` is 0 or over 64.
+    ///
+    /// See [`Multiband`] for an example.
     pub fn new(
         width: ChannelCount,
         crossover: CrossoverDesign,
@@ -290,20 +324,19 @@ impl<F: Float> Multiband<F> {
         Ok(multiband)
     }
 
-    /// The number of channels.
+    /// Returns the number of channels.
     #[must_use]
     pub fn width(&self) -> ChannelCount {
         self.width
     }
 
-    /// The number of bands.
+    /// Returns the number of bands.
     #[must_use]
     pub fn bands(&self) -> usize {
         self.bands
     }
 
-    /// Back to silence: the crossover's and every compressor's state empty, the ramps at rest, the
-    /// meter cleared. Allocates nothing.
+    /// Forgets the past: filters and compressors empty, glides finished, meter cleared.
     pub fn reset(&mut self) {
         self.crossover.reset();
         for compressor in &mut self.compressors {
@@ -314,17 +347,26 @@ impl<F: Float> Multiband<F> {
         self.deepest = [Db::UNITY; CrossoverDesign::MAX_BANDS];
     }
 
-    /// Moves the multiband on as running `frames` frames of silence with offsets of 0 would, bit for
-    /// bit, in a time that does not depend on `frames`: the crossover's ramp and the count its driven
-    /// splits' stride counts in ([`Crossover::advance`]), each band's makeup, bypass and solo along
-    /// their ramps, and a gain change that rests off 0 dB, on a band not bypassed throughout those
-    /// frames, is read by the next [`take_deepest`](Self::take_deepest).
+    /// Moves the multiband on by `frames` of silence without processing them.
     ///
-    /// Call it for the frames a node skips, on a multiband that [is at rest](Self::is_at_rest), or
-    /// on which only the ramped controls (splits, makeups, bypasses and solos) have been retargeted
-    /// since it was at rest, or since a [`reset`](Self::reset) with curves whose
-    /// [`rest`](Self::rest) is 0 dB. A band's gain still on its way and a band still ringing are
-    /// not moved on.
+    /// Only call it on a multiband that [is at rest](Self::is_at_rest). It is also right if only
+    /// the gliding settings (splits, makeups, bypasses, solos) have changed since it was, or since
+    /// a [`reset`](Self::reset) with curves whose [`rest`](Self::rest) is 0 dB. A gain or a filter
+    /// still on its way is not moved. It takes constant time and does not allocate.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use tutti_buffers::ChannelCount;
+    /// # use tutti_dsp_dynamics::{Multiband, MultibandControls};
+    /// # use tutti_dsp_recursive_design::CrossoverDesign;
+    /// # use tutti_units::{Db, Hz, SampleRate, Samples};
+    /// # let design = CrossoverDesign::new(&[Hz::new(200.0)], SampleRate::HZ_48000).unwrap();
+    /// # let mut multiband =
+    /// #     Multiband::<f32>::new(ChannelCount::MONO, design, Samples::new(240), Samples::new(16)).unwrap();
+    /// assert!(multiband.is_at_rest());
+    /// multiband.advance(Samples::new(48_000)); // a second of silence, skipped
+    /// ```
     pub fn advance(&mut self, frames: Samples) {
         self.crossover.advance(frames);
         if frames == Samples::ZERO {
@@ -349,15 +391,13 @@ impl<F: Float> Multiband<F> {
         }
     }
 
-    /// Whether the multiband has come to rest on silence: the crossover is at rest
-    /// ([`Crossover::is_at_rest`]), no bypass or solo ramp is moving and every band's compressor is
-    /// at rest on a silent key ([`Dynamics::is_at_rest`]). One more frame of silence then changes no
-    /// state, so that a stretch of silence leaves the multiband as it is, bit for bit, and a node that
-    /// has run silence until this is true can report idle and skip, calling
-    /// [`advance`](Self::advance) for the frames skipped: the stride of driven splits counts every
-    /// frame. The bands' keys
-    /// are the crossover's bands, which read as exactly silence once its ring has ended. The readings of [`take_deepest`](Self::take_deepest) are not state in this
-    /// sense. Costs a pass over the states and a step for each band, and allocates nothing.
+    /// Returns `true` if more silence would change nothing, so you may skip it.
+    ///
+    /// The filters have stopped ringing, nothing is gliding and every band's compressor is at rest.
+    /// If you skip silence, call [`advance`](Self::advance) with the number of frames skipped. The
+    /// call does not allocate.
+    ///
+    /// See [`advance`](Self::advance) for an example.
     #[must_use]
     pub fn is_at_rest(&self) -> bool {
         self.crossover.is_at_rest()
@@ -365,12 +405,10 @@ impl<F: Float> Multiband<F> {
             && self.compressors.iter().all(Dynamics::is_at_rest)
     }
 
-    /// Whether the splits or any band's makeup, bypass or solo are still ramping toward their
-    /// targets, so that a frame of silence moves them.
+    /// Returns `true` while a split, makeup, bypass or solo is still gliding.
     ///
-    /// [`reset`](Self::reset) takes a ramp to its target: a caller that would replay the ramps over
-    /// frames it skips ([`advance`](Self::advance)) does not reset while this is true. Costs a pass
-    /// over the bands.
+    /// [`reset`](Self::reset) finishes a glide at once, so do not reset while this is `true` if you
+    /// mean to replay it over frames you skip with [`advance`](Self::advance).
     #[must_use]
     pub fn is_ramping(&self) -> bool {
         self.crossover.is_ramping()
@@ -386,15 +424,32 @@ impl<F: Float> Multiband<F> {
             .any(|ramp| ramp.is_moving())
     }
 
-    /// The gain change, in dB, band `band`'s compressor comes to while its band is silent (its
-    /// curve's value at the level of silence, [`Dynamics::rest`]), or `None` for a band the
-    /// multiband does not have.
+    /// Returns the gain change, in dB, that `band`'s compressor comes to while its band is silent.
+    ///
+    /// It is `None` if there is no such band.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use tutti_buffers::ChannelCount;
+    /// # use tutti_dsp_dynamics::{Multiband, MultibandControls};
+    /// # use tutti_dsp_recursive_design::CrossoverDesign;
+    /// # use tutti_units::{Db, Hz, SampleRate, Samples};
+    /// # let design = CrossoverDesign::new(&[Hz::new(200.0)], SampleRate::HZ_48000).unwrap();
+    /// # let mut multiband =
+    /// #     Multiband::<f32>::new(ChannelCount::MONO, design, Samples::new(240), Samples::new(16)).unwrap();
+    /// assert_eq!(multiband.rest(0), Some(Db::new(0.0)));
+    /// assert_eq!(multiband.rest(2), None); // two bands: 0 and 1
+    /// ```
     #[must_use]
     pub fn rest(&self, band: usize) -> Option<Db> {
         self.compressors.get(band).map(Dynamics::rest)
     }
 
-    /// Rests every ramp on its target now.
+    /// Finishes every glide at once.
+    ///
+    /// Call it after the first [`retarget`](Self::retarget), so the first block does not glide from
+    /// the defaults.
     pub fn jump_to_target(&mut self) {
         self.crossover.jump_to_target();
         for compressor in &mut self.compressors {
@@ -405,13 +460,30 @@ impl<F: Float> Multiband<F> {
         }
     }
 
-    /// Aims at `controls`: the splits and the bands' compressors, bypasses and solos. Allocates nothing.
+    /// Changes the settings. It does not allocate.
     ///
     /// # Errors
     ///
-    /// [`MultibandError::Crossover`] for splits of another band count than the multiband's and
-    /// [`MultibandError::Band`] for a band whose compressor controls cannot run. Nothing changes
-    /// then.
+    /// Returns [`MultibandError::Crossover`] if the splits make another number of bands than the
+    /// multiband has, and [`MultibandError::Band`] if a band's compressor settings are refused.
+    /// Nothing changes then.
+    ///
+    /// # Examples
+    ///
+    /// The number of bands cannot change:
+    ///
+    /// ```
+    /// # use tutti_buffers::ChannelCount;
+    /// # use tutti_dsp_dynamics::{Multiband, MultibandControls};
+    /// # use tutti_dsp_recursive_design::CrossoverDesign;
+    /// # use tutti_units::{Db, Hz, SampleRate, Samples};
+    /// # let design = CrossoverDesign::new(&[Hz::new(200.0)], SampleRate::HZ_48000).unwrap();
+    /// # let mut multiband =
+    /// #     Multiband::<f32>::new(ChannelCount::MONO, design, Samples::new(240), Samples::new(16)).unwrap();
+    /// assert!(multiband.retarget(&MultibandControls::new(design)).is_ok());
+    /// let three = CrossoverDesign::new(&[Hz::new(200.0), Hz::new(2_000.0)], SampleRate::HZ_48000).unwrap();
+    /// assert!(multiband.retarget(&MultibandControls::new(three)).is_err());
+    /// ```
     pub fn retarget(&mut self, controls: &MultibandControls) -> Result<(), MultibandError> {
         if controls.crossover.bands() != self.bands {
             return Err(CrossoverError::BandCount {
@@ -442,8 +514,25 @@ impl<F: Float> Multiband<F> {
         Ok(())
     }
 
-    /// The deepest reduction of each band since the last reading (or the reset), then clears it. A
-    /// band that is bypassed throughout is not counted. Allocates nothing.
+    /// Returns each band's deepest cut since the last call, and clears them. It does not allocate.
+    ///
+    /// A band that was bypassed the whole time is not counted.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use tutti_buffers::ChannelCount;
+    /// # use tutti_dsp_dynamics::{Multiband, MultibandControls};
+    /// # use tutti_dsp_recursive_design::CrossoverDesign;
+    /// # use tutti_units::{Db, Hz, SampleRate, Samples};
+    /// # let design = CrossoverDesign::new(&[Hz::new(200.0)], SampleRate::HZ_48000).unwrap();
+    /// # let mut multiband =
+    /// #     Multiband::<f32>::new(ChannelCount::MONO, design, Samples::new(240), Samples::new(16)).unwrap();
+    /// let cuts = multiband.take_deepest();
+    /// assert_eq!(cuts.band(0), Some(Db::new(0.0))); // nothing processed, nothing cut
+    /// assert_eq!(cuts.band(2), None);
+    /// assert_eq!(cuts.iter().count(), 2);
+    /// ```
     pub fn take_deepest(&mut self) -> BandReductions {
         BandReductions {
             deepest: core::mem::replace(&mut self.deepest, [Db::UNITY; CrossoverDesign::MAX_BANDS]),
@@ -451,50 +540,55 @@ impl<F: Float> Multiband<F> {
         }
     }
 
-    /// No latency: the bands are not delayed.
+    /// Returns no latency: the bands are not delayed.
     #[must_use]
     pub fn latency(&self) -> Latency {
         Latency::ZERO
     }
 
-    /// How long after the signal goes silent the multiband keeps moving, to `floor`: the longest
-    /// ring-out of the crossover's bands (to the [floor of a band](#the-floor-of-a-band), or to
-    /// under the [knee](#the-gains) of the lowest threshold), then the
-    /// bands' gains coming to rest, the
-    /// longest of the compressors' tails ([`Dynamics::tail`]) and of the bypass and solo ramps while
-    /// one is moving. A band's key is the band's signal, so its gain starts to ease only when the
-    /// crossover has stopped ringing: the two add. [`TAIL_FLOOR`] is the usual `floor`.
+    /// Returns how long the multiband keeps moving after the input goes silent, to within `floor`.
     ///
-    /// # The floor of a band
+    /// It counts the ringing of the crossover's filters, then the gains coming to rest, or the
+    /// bypass and solo glides if one is moving. `floor` is usually
+    /// [`TAIL_FLOOR`](tutti_dsp_lti::TAIL_FLOOR). It runs no filter, so you may call it once per
+    /// block.
     ///
-    /// The output is the sum of the bands, and several can ring at once, so each band is followed to
-    /// `floor` less `20 log10(bands)` and less the most makeup of any band, in dB. At each frame the
-    /// output is `sum w_b y_b`, `y_b` band `b` of the crossover and `w_b` its gain at that frame:
-    /// the compressor's gain change, which only cuts, times its makeup, mixed toward 1 by the
-    /// bypass and scaled by the solo, so `0 <= w_b <= m`, `m` the greatest of 1 and the makeups.
-    /// Past the crossover's figure `|y_b| <= floor / (bands m)` for every input of the input's peak
-    /// ([`CrossoverDesign`]'s [`Lti::tail`](tutti_dsp_lti::Lti::tail)), so by the triangle
-    /// inequality `|sum w_b y_b| <= floor`, however the gains move. The sum at fixed equal gains
-    /// is an all-pass and dies sooner, but the gains need be neither.
+    /// It returns [`Tail::Unknown`] while the splits are moving. It also does after a call in which
+    /// a signal moved a setting, until a call whose signals are all zero or a
+    /// [`reset`](Self::reset).
     ///
-    /// # The gains
+    /// # Examples
     ///
-    /// A band's gain starts to ease for good once its key, the band, is under the level its curve
-    /// asks nothing below, the lower edge of the knee. So the crossover is followed to that level
-    /// where it is under the floor of a band (no lower than [`Db::FLOOR`], under which a level reads
-    /// as silence), for every band's ring is then under every curve. A key filter lifts its input's
-    /// peak by at most the L1 norm of its impulse response, so a filtered band is followed that much
-    /// further under its knee, and the filter's own ring is followed, from the most the band can have
-    /// peaked, before its compressor's.
+    /// ```
+    /// # use tutti_buffers::ChannelCount;
+    /// # use tutti_dsp_dynamics::{Multiband, MultibandControls};
+    /// # use tutti_dsp_recursive_design::CrossoverDesign;
+    /// # use tutti_units::{Db, Hz, SampleRate, Samples};
+    /// # let design = CrossoverDesign::new(&[Hz::new(200.0)], SampleRate::HZ_48000).unwrap();
+    /// # let mut multiband =
+    /// #     Multiband::<f32>::new(ChannelCount::MONO, design, Samples::new(240), Samples::new(16)).unwrap();
+    /// use tutti_dsp_lti::TAIL_FLOOR;
+    /// use tutti_units::Tail;
     ///
-    /// While the splits are moving the answer is [`Tail::Unknown`], as [`Crossover::tail`] says, and
-    /// so it is after a call in which an offset moved a split or a band's control
-    /// ([`MultibandSignals`]), until a call of offsets of zero or a [`reset`](Self::reset).
-    /// The crossover's ring-out is read from the poles of its sections and kept until the splits'
-    /// target or the floor changes, and the compressors' from their ballistics: no filter runs, so
-    /// a block may ask.
-    ///
-    /// [`TAIL_FLOOR`]: tutti_dsp_lti::TAIL_FLOOR
+    /// assert!(matches!(multiband.tail(TAIL_FLOOR), Tail::Finite(_)));
+    /// ```
+    // The output is the sum of the bands, and several can ring at once, so each band is followed to
+    // `floor` less `20 log10(bands)` and less the most makeup of any band, in dB. At each frame the
+    // output is `sum w_b y_b`, `y_b` band `b` of the crossover and `w_b` its gain at that frame:
+    // the compressor's gain change, which only cuts, times its makeup, mixed toward 1 by the
+    // bypass and scaled by the solo, so `0 <= w_b <= m`, `m` the greatest of 1 and the makeups.
+    // Past the crossover's figure `|y_b| <= floor / (bands m)` for every input of the input's peak
+    // ([`CrossoverDesign`]'s [`Lti::tail`](tutti_dsp_lti::Lti::tail)), so by the triangle
+    // inequality `|sum w_b y_b| <= floor`, however the gains move. The sum at fixed equal gains
+    // is an all-pass and dies sooner, but the gains need be neither.
+    //
+    // A band's gain starts to ease for good once its key, the band, is under the level its curve
+    // asks nothing below, the lower edge of the knee. So the crossover is followed to that level
+    // where it is under the floor of a band (no lower than [`Db::FLOOR`], under which a level reads
+    // as silence), for every band's ring is then under every curve. A key filter lifts its input's
+    // peak by at most the L1 norm of its impulse response, so a filtered band is followed that much
+    // further under its knee, and the filter's own ring is followed, from the most the band can have
+    // peaked, before its compressor's.
     #[must_use]
     pub fn tail(&self, floor: Db) -> Tail {
         if self.split_modulated {
@@ -526,12 +620,15 @@ impl<F: Float> Multiband<F> {
         Db::new(floor.get() - bands.get() - makeup)
     }
 
-    /// The tail [`tail`](Self::tail) reports once `controls` are taken and the splits have
-    /// arrived, without changing the multiband: the tail of `controls.crossover` and of the compressors and ramps `controls`
-    /// sets. A crossover of another band count has the tail of its own bands, though
-    /// [`retarget`](Self::retarget) refuses it.
+    /// Returns what [`tail`](Self::tail) would say once `controls` are applied, without applying
+    /// them.
+    ///
+    /// A crossover with another number of bands has the tail of its own bands, though
+    /// [`retarget`](Self::retarget) would refuse it.
     ///
     /// # Examples
+    ///
+    /// A lower split rings longer, and the answer matches after the change:
     ///
     /// ```
     /// use tutti_buffers::ChannelCount;
@@ -542,7 +639,8 @@ impl<F: Float> Multiband<F> {
     ///
     /// let rate = SampleRate::HZ_48000;
     /// let design = |f: f64| CrossoverDesign::new(&[Hz::new(f)], rate).unwrap();
-    /// let mut multiband = Multiband::<f32>::new(ChannelCount::MONO, design(4_000.0), Samples::new(16), Samples::new(16))?;
+    /// let mut multiband =
+    ///     Multiband::<f32>::new(ChannelCount::MONO, design(4_000.0), Samples::new(16), Samples::new(16))?;
     /// let low = MultibandControls::new(design(80.0));
     /// let asked = multiband.tail_at(&low, TAIL_FLOOR);
     /// assert_ne!(asked, multiband.tail(TAIL_FLOOR));
@@ -598,13 +696,17 @@ impl<F: Float> Multiband<F> {
         }
     }
 
-    /// Runs the block's input into its output through the crossover, the compressors and the sum,
-    /// the splits and each band's controls offset frame by frame by `signals`. Allocates nothing.
+    /// Turns the block's input into its output through the crossover, the compressors and the sum.
+    ///
+    /// `signals` moves the splits and band settings frame by frame ([`MultibandSignals`]). It does
+    /// not allocate.
     ///
     /// # Errors
     ///
-    /// [`BlockMismatch`] when the block's channels are not the multiband's width or the signal of a
-    /// split or of a band is shorter than the block. Nothing is processed then.
+    /// Returns [`BlockMismatch`] if the block's channels are not the multiband's width, or a signal
+    /// that is read is shorter than the block. Nothing is processed then.
+    ///
+    /// See [`Multiband`] for an example.
     pub fn process(
         &mut self,
         signals: MultibandSignals<'_, F>,

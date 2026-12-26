@@ -14,37 +14,43 @@ use crate::follower::DrivenPole;
 use crate::key::expect_key;
 use crate::key_filter::{KeyFilter, KeyPath};
 
-/// The controls of a [`Gate`].
+/// The settings of a [`Gate`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct GateControls {
-    /// The key level at or above which the gate opens.
+    /// The key level at which the gate opens: at or above it, open.
     pub threshold: Db,
-    /// How fast the gate opens (attack, a time constant toward fully open) and closes (release,
-    /// toward the closed gain).
+    /// How fast the gate opens (the *attack*) and closes (the *release*), as time constants.
+    ///
+    /// A time constant is the time to cover about 63 % of the way.
     pub times: Ballistics,
-    /// How long the gate stays open after the key falls under the threshold, in whole frames
-    /// (floored). It stops a gate chattering on a key that hovers at the threshold.
+    /// How long the gate stays open after the key drops under the threshold.
+    ///
+    /// It stops the gate from flickering on a key that hovers at the threshold. It is rounded down
+    /// to whole frames.
     pub hold: Seconds,
-    /// The gain of a closed gate, from 0 dB (the gate does nothing) down to -400 dB (silence). It
-    /// ramps to a new value.
+    /// The gain of a closed gate: 0 dB (does nothing) down to [`MAX_RANGE`] below 0 (silence).
+    ///
+    /// -60 dB or so leaves a little of the room's noise. A new value glides.
     pub range: Db,
-    /// The expander's ratio: a closed gate's gain falls `ratio - 1` dB for each dB the key is under
-    /// the threshold, down to the range. 1 or more, or `None` (the default) for no limit: a full
-    /// gate, whose closed gain is `range` at every level under the threshold. With the `serde`
-    /// feature a `None` saves as `null`; a missing field is an error, not `None`.
+    /// `None` (the default) makes a gate. A ratio of 1 or more makes a *downward expander*.
+    ///
+    /// A gate shuts to [`range`](Self::range) as soon as the key is under the threshold. An
+    /// expander turns down gradually: `ratio - 1` dB for each dB under the threshold, down to the
+    /// range.
+    ///
+    /// With the `serde` feature a `None` saves as `null`. A missing field is an error, not `None`.
     #[cfg_attr(
         feature = "serde",
         serde(deserialize_with = "serde::Deserialize::deserialize")
     )]
     pub ratio: Option<CompressionRatio>,
-    /// The filter the detector reads the key through.
+    /// A filter on the signal the level is measured from, not on the sound.
     pub key_filter: KeyFilter,
 }
 
 impl Default for GateControls {
-    /// A gate that passes everything: threshold -40 dB, instant times, no hold, a range of 0 dB, no
-    /// ratio limit (`None`, a full gate) and no key filter.
+    /// A gate that passes everything: -40 dB, no times or hold, a range of 0 dB and no filter.
     fn default() -> Self {
         Self {
             threshold: Db::new(-40.0),
@@ -58,32 +64,36 @@ impl Default for GateControls {
     }
 }
 
-/// The per-frame offsets a [`Gate`] adds to its controls, in the audio's float. All five are
-/// required: a control that nothing drives takes a signal of zeros, which leaves the control's value
-/// as it is, bit for bit. A signal is at least as long as the frames a call renders:
-/// [`process`](Gate::process) refuses a shorter one and renders nothing.
+/// Changes to a [`Gate`]'s settings, one value per frame.
 ///
-/// Each frame's offset is added by its law to the control's value at that frame (the range's after
-/// its ramp) and the sum is clamped into the control's domain. An offset is never smoothed. A frame
-/// that is not finite, or whose result is not finite, is an offset of 0.
+/// All five fields are required. A setting that nothing moves takes a signal of zeros, which leaves
+/// it exactly as it is. A signal must be at least as long as the block.
 ///
-/// The ratio has no signal.
+/// Each value is added to the setting (the range's after its glide), and the sum is clamped to the
+/// setting's range. Values are not smoothed. A frame that is not finite, or whose result is not
+/// finite, counts as 0. The ratio cannot be moved. See [`Gate`] for an example.
 #[derive(Clone, Copy, Debug)]
 pub struct GateSignals<'a, F> {
-    /// The offset of the threshold, in dB ([`Linear`](tutti_dsp_interpolation::Offset::Linear) adds
-    /// it). The sum is clamped into [`MAX_THRESHOLD`] either way.
+    /// The change of the threshold, in dB with [`Linear`](tutti_dsp_interpolation::Offset::Linear).
+    ///
+    /// The sum stays within [`MAX_THRESHOLD`] either way.
     pub threshold: Modulation<'a, F>,
-    /// The offset of the attack time constant, in
-    /// [`Octaves`](tutti_dsp_interpolation::Offset::Octaves), as
-    /// [`DynamicsSignals::attack`](crate::DynamicsSignals::attack). The sum is clamped to 0 or more.
+    /// The change of the attack time, best given in
+    /// [`Octaves`](tutti_dsp_interpolation::Offset::Octaves).
+    ///
+    /// It is read as [`DynamicsSignals::attack`](crate::DynamicsSignals::attack) is. The sum is
+    /// clamped to 0 or more.
     pub attack: Modulation<'a, F>,
-    /// The offset of the release time constant, as for `attack`.
+    /// The change of the release time, used as [`attack`](Self::attack) is.
     pub release: Modulation<'a, F>,
-    /// The offset of the hold, in seconds ([`Linear`](tutti_dsp_interpolation::Offset::Linear) adds
-    /// it). The sum is clamped to 0 or more. A frame's hold is the one an open frame starts.
+    /// The change of the hold, in seconds with [`Linear`](tutti_dsp_interpolation::Offset::Linear).
+    ///
+    /// The sum is clamped to 0 or more. A frame's hold is the one that starts when the gate is
+    /// open.
     pub hold: Modulation<'a, F>,
-    /// The offset of the range, in dB ([`Linear`](tutti_dsp_interpolation::Offset::Linear) adds
-    /// it). The sum is clamped into 0 to -400 dB ([`MAX_RANGE`]).
+    /// The change of the range, in dB with [`Linear`](tutti_dsp_interpolation::Offset::Linear).
+    ///
+    /// The sum stays within 0 down to [`MAX_RANGE`] below 0.
     pub range: Modulation<'a, F>,
 }
 
@@ -209,30 +219,20 @@ fn closed_gain<F: Float>(range: &RampBlock<F>, at_rest: F, i: usize) -> F {
     }
 }
 
-/// A noise gate of any width: one open or closed decision from the loudest key channel, one gain
-/// applied to every channel.
+/// A noise gate: it turns the sound down whenever it is quieter than a threshold.
 ///
-/// The gate finds the key's level (the loudest channel at each frame, after the key filter) and
-/// decides *open* when the level is at or over the threshold. A [`Follower`] runs on the decision:
-/// an attack toward 1 while open, a hold of whole frames after the level falls, then a release
-/// toward the closed gain. The signal is multiplied, on **every** channel, by one gain between the
-/// closed gain (the range) and 1, `range + open * (1 - range)`, so the stereo image does not move
-/// when one side is louder.
+/// Use it to silence the hiss and breaths between words. When the sound is at or over the
+/// *threshold* the gate is open and passes it unchanged. When it is under, the gate closes to the
+/// *range*, a gain such as -80 dB.
 ///
-/// A finite [`ratio`](GateControls::ratio) makes the gate a downward expander: the follower then runs
-/// toward the gain of the expander's curve, as the fraction of the way from the range to unity, in
-/// place of toward 0.
+/// The level comes from the *key*, the sound itself or a side-chain. It is the loudest channel, and
+/// one gain applies to every channel, so the stereo image does not shift.
 ///
-/// The key is the side-chain, or the input itself (pass `block.input()`); a key with no channels is
-/// not connected and holds the gate closed; a key sample that is not finite reads as quiet. The
-/// threshold, the times, the hold and the range take per-frame offsets ([`GateSignals`]). The range
-/// ramps over the `steps` the gate was built with.
-///
-/// A gate has no latency. Its output is silent as soon as its signal is, but its gain keeps moving
-/// after the key goes silent (the hold, then the release), and [`tail`](Self::tail) says for how
-/// long.
+/// A [`ratio`](GateControls::ratio) makes it a downward expander, which turns down gradually.
 ///
 /// # Examples
+///
+/// A voice at -6 dB and then a hiss at -50 dB:
 ///
 /// ```
 /// use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
@@ -241,21 +241,49 @@ fn closed_gain<F: Float>(range: &RampBlock<F>, at_rest: F, i: usize) -> F {
 /// use tutti_units::{Db, SampleRate, Samples};
 ///
 /// let mut gate = Gate::<f32>::new(ChannelCount::MONO, SampleRate::HZ_48000, Samples::new(240));
-/// gate.retarget(&GateControls { threshold: Db::new(-30.0), range: Db::new(-60.0), ..GateControls::default() })
-///     .unwrap();
-/// gate.jump_to_target();
+/// let settings = GateControls {
+///     threshold: Db::new(-30.0),
+///     range: Db::new(-60.0),
+///     ..GateControls::default()
+/// };
+/// gate.retarget(&settings).unwrap();
+/// gate.jump_to_target(); // do not glide from the default range
 ///
-/// // A key at -50 dB is under the threshold: the gate is closed, 60 dB down.
-/// let input = [0.003f32; 64];
+/// let mut input = [0.5f32; 64];
+/// input[32..].fill(0.003);
 /// let mut output = [0.0f32; 64];
 /// let mut block = Block::new(Planes::mono(&input), PlanesMut::mono(&mut output)).unwrap();
-/// // Nothing drives the controls.
+/// // Nothing moves the settings while this block plays.
 /// let zeros = [0.0f32; 64];
 /// let still = Modulation { law: Offset::Linear, frames: &zeros };
 /// let signals = GateSignals { threshold: still, attack: still, release: still, hold: still, range: still };
 /// gate.process(signals, block.input(), &mut block).unwrap();
+///
+/// // The voice passes unchanged, and the hiss is 60 dB down.
+/// assert_eq!(output[0], 0.5);
 /// assert!((output[63] - 0.003 * 0.001).abs() < 1e-7);
 /// ```
+///
+/// # Attack, hold and release
+///
+/// The gate does not snap. The attack time is how fast it opens, the hold how long it stays open
+/// after the sound drops, and the release how fast it then closes. A new gate has all three at 0.
+///
+/// The gain is `range + open * (1 - range)`, where `open` runs from 0 to 1. An expander aims `open`
+/// at the gain of its curve instead of at 0.
+///
+/// # Settings while playing
+///
+/// The times, hold, ratio and threshold change at once. The range glides over the `steps` given to
+/// [`new`](Self::new). Per-frame changes go in [`GateSignals`].
+///
+/// # Keys, latency and tail
+///
+/// Pass `block.input()` to gate a sound by itself. A key with no channels is not connected and
+/// keeps the gate closed. A key sample that is not finite reads as quiet.
+///
+/// There is no latency. The output is silent as soon as the input is, but the gate keeps closing
+/// after the key falls silent. [`tail`](Self::tail) says for how long.
 #[derive(Clone, Debug)]
 pub struct Gate<F: Float> {
     width: ChannelCount,
@@ -275,9 +303,11 @@ pub struct Gate<F: Float> {
 }
 
 impl<F: Float> Gate<F> {
-    /// A gate of `width` channels at `rate` that passes everything until
-    /// [`retarget`](Self::retarget), whose range ramps over `steps` frames. Allocates. Do not call
-    /// it from the audio thread.
+    /// Creates a gate of `width` channels at `rate` that passes everything.
+    ///
+    /// Set it with [`retarget`](Self::retarget). A new range glides over `steps` frames.
+    ///
+    /// It allocates, so do not call it from the audio thread. See [`Gate`] for an example.
     #[must_use]
     pub fn new(width: ChannelCount, rate: SampleRate, steps: Samples) -> Self {
         let mut gate = Self {
@@ -306,14 +336,16 @@ impl<F: Float> Gate<F> {
         gate
     }
 
-    /// The number of channels.
+    /// Returns the number of channels.
     #[must_use]
     pub fn width(&self) -> ChannelCount {
         self.width
     }
 
-    /// Back to closed: the follower and the hold empty and the range at rest. Allocates nothing.
-    /// A gate that opens on silence (see [`rest`](Self::rest)) starts closed here.
+    /// Closes the gate and forgets the hold and the filter, as after silence.
+    ///
+    /// The range stops gliding. A gate that opens on silence (see [`rest`](Self::rest)) starts
+    /// closed here too. It does not allocate.
     pub fn reset(&mut self) {
         self.open = OnePoleState::ZERO;
         self.hold_left = 0;
@@ -322,17 +354,27 @@ impl<F: Float> Gate<F> {
         self.modulated = false;
     }
 
-    /// Whether the gate has come to rest on a silent key: one more frame of it changes no state, so
-    /// that a stretch of silence leaves the gate as it is, bit for bit, and a node that has run silence
-    /// until this is true can report idle and skip. The range is not moving, the key filter's ring has
-    /// ended (see [`Dynamics::is_at_rest`](crate::Dynamics::is_at_rest)), the hold is at the value
-    /// silence keeps it at (full for a gate that opens on silence, empty otherwise) and the open
-    /// fraction, with the remainder its pole keeps, is a fixed point of a step toward
-    /// [`rest`](Self::rest). The pole lands exactly on a rest of 1; toward a rest of 0 it falls
-    /// to the smallest floats and is at rest only once the renderer's flush-to-zero has taken it to
-    /// 0. Costs one step of the follower and a pass over the key filter's states, and allocates
-    /// nothing. The frames of silence are at offsets of zero ([`GateSignals`]); a caller that drives
-    /// a control does not skip.
+    /// Returns `true` if more silence would change nothing, so you may skip it.
+    ///
+    /// The range is not gliding, the filter has stopped ringing, and the hold and the gate's
+    /// openness are where silence leaves them. It is for frames with no per-frame changes.
+    ///
+    /// # Current implementation
+    ///
+    /// A gate closing toward 0 arrives only once flush-to-zero (which turns tiny numbers into 0)
+    /// has taken it there. A gate that rests fully open arrives exactly. The call costs one step
+    /// and a pass over the filter's states.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use tutti_buffers::ChannelCount;
+    /// # use tutti_dsp_dynamics::{Gate, GateControls};
+    /// # use tutti_units::{Db, SampleRate, Samples};
+    /// # let mut gate = Gate::<f32>::new(ChannelCount::MONO, SampleRate::HZ_48000, Samples::new(240));
+    /// assert!(gate.is_at_rest());
+    /// assert_eq!(gate.rest(), 0.0); // closed on silence
+    /// ```
     #[must_use]
     pub fn is_at_rest(&self) -> bool {
         if self.range.is_moving() || !self.key.is_at_rest() {
@@ -345,9 +387,12 @@ impl<F: Float> Gate<F> {
         open == self.open && hold_left == self.hold_left
     }
 
-    /// The fraction of the way open, 0 to 1, the gate comes to rest at while the key is silent: 1 for
-    /// a threshold at or under [`Db::FLOOR`], which opens on silence, else the expander's fraction
-    /// at silence (0 for a ratio with no limit, the gate proper).
+    /// Returns how open the gate ends up while the key is silent, from 0 (closed) to 1 (open).
+    ///
+    /// It is 1 for a threshold at or under [`Db::FLOOR`], which is silence itself. Otherwise it is
+    /// 0 for a gate and a fraction for an expander.
+    ///
+    /// See [`is_at_rest`](Self::is_at_rest) for an example.
     #[must_use]
     pub fn rest(&self) -> f64 {
         self.rest_fraction().into()
@@ -365,34 +410,51 @@ impl<F: Float> Gate<F> {
         }
     }
 
-    /// Whether the range is still ramping toward its target, so that a frame of silence moves it.
+    /// Returns `true` while the range is still gliding to its new value.
     ///
-    /// A node that skips silence stays awake while this is true. The gate has no constant-time
-    /// `advance` over the ramp: a downward expander's follower aims at a fraction that depends on
-    /// the closed gain, so while the range moves the follower's target moves with it, frame by
-    /// frame. [`reset`](Self::reset) takes a ramping range to its target.
+    /// A program that skips silence should stay awake while it is `true`. There is no shortcut that
+    /// skips a gliding gate. [`reset`](Self::reset) ends the glide at once.
     #[must_use]
     pub fn is_range_ramping(&self) -> bool {
         self.range.is_moving()
     }
 
-    /// Sets the range to its target at once, without a ramp, so the first block uses the new value
-    /// and not a ramp from the default.
+    /// Ends a glide of the range at once.
+    ///
+    /// Call it after the first [`retarget`](Self::retarget), so the first block does not glide from
+    /// the default.
     pub fn jump_to_target(&mut self) {
         self.range.jump_to_target();
     }
 
-    /// Aims at `controls`: the times, hold, ratio and threshold take effect at once and the range
-    /// ramps. Allocates nothing.
+    /// Changes the settings.
+    ///
+    /// The times, hold, ratio and threshold take effect at once, and the range glides. It does not
+    /// allocate.
+    ///
+    /// [`retarget_clamped`](Self::retarget_clamped) moves bad values into range instead of refusing
+    /// them.
     ///
     /// # Errors
     ///
-    /// [`ControlsError::NotFinite`] for a threshold, range or hold that is not finite (an infinite
-    /// hold included), [`ControlsError::OutOfRange`] for a threshold outside 400 dB either way
-    /// ([`MAX_THRESHOLD`]), a hold under 0, or a range above 0 dB or under -400 dB
-    /// ([`MAX_RANGE`]), and [`ControlsError::Design`] for a key filter the rate cannot design.
-    /// Nothing changes when a control is refused. [`retarget_clamped`](Self::retarget_clamped)
-    /// moves the controls into their ranges instead of refusing them.
+    /// Returns [`ControlsError::NotFinite`] if the threshold, range or hold is not finite. Returns
+    /// [`ControlsError::OutOfRange`] if the threshold is past [`MAX_THRESHOLD`] either way, the
+    /// hold is under 0, or the range is over 0 dB or under [`MAX_RANGE`] below it. Returns
+    /// [`ControlsError::Design`] if the rate cannot build the key filter. Nothing changes then.
+    ///
+    /// # Examples
+    ///
+    /// A gate cannot boost, so a positive range is refused:
+    ///
+    /// ```
+    /// # use tutti_buffers::ChannelCount;
+    /// # use tutti_dsp_dynamics::{Gate, GateControls};
+    /// # use tutti_units::{Db, SampleRate, Samples};
+    /// # let mut gate = Gate::<f32>::new(ChannelCount::MONO, SampleRate::HZ_48000, Samples::new(240));
+    /// let boost = GateControls { range: Db::new(6.0), ..GateControls::default() };
+    /// assert!(gate.retarget(&boost).is_err());
+    /// assert!(!gate.is_range_ramping()); // nothing changed
+    /// ```
     pub fn retarget(&mut self, controls: &GateControls) -> Result<(), ControlsError> {
         let threshold = within(
             "threshold",
@@ -421,13 +483,24 @@ impl<F: Float> Gate<F> {
         Ok(())
     }
 
-    /// As [`retarget`](Self::retarget) with the threshold moved into 400 dB either way
-    /// ([`MAX_THRESHOLD`]), the range into 0 to -400 dB ([`MAX_RANGE`]), the hold to 0 or more
-    /// (an infinite hold reads as the longest finite one) and the key filter's cutoff and `Q`
-    /// into the ranges of [`Svf::lowpass_clamped`](tutti_dsp_section::Svf::lowpass_clamped), so no
-    /// controls are refused. A threshold, range or hold that is NaN reads as 0 dB, 0 dB and 0
-    /// seconds. Controls that [`retarget`](Self::retarget) accepts take effect as they do there.
-    /// Allocates nothing.
+    /// Changes the settings, moving a bad value into range instead of refusing it.
+    ///
+    /// A NaN threshold or range is 0 dB, and a NaN hold 0 seconds. An infinite hold is the longest
+    /// finite one. The key filter's cutoff and `Q` move into the ranges of
+    /// [`Svf::lowpass_clamped`](tutti_dsp_section::Svf::lowpass_clamped). Good settings act as with
+    /// [`retarget`](Self::retarget).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use tutti_buffers::ChannelCount;
+    /// # use tutti_dsp_dynamics::{Gate, GateControls};
+    /// # use tutti_units::{Db, SampleRate, Samples};
+    /// # let mut gate = Gate::<f32>::new(ChannelCount::MONO, SampleRate::HZ_48000, Samples::new(240));
+    /// let boost = GateControls { range: Db::new(6.0), ..GateControls::default() };
+    /// gate.retarget_clamped(&boost); // the range stops at 0 dB
+    /// assert!(!gate.is_range_ramping());
+    /// ```
     pub fn retarget_clamped(&mut self, controls: &GateControls) {
         let threshold = clamp_db(controls.threshold, -MAX_THRESHOLD, MAX_THRESHOLD).get();
         let range = clamp_db(controls.range, -MAX_RANGE, Db::UNITY).get();
@@ -458,42 +531,64 @@ impl<F: Float> Gate<F> {
         self.range.retarget(self.design.range);
     }
 
-    /// No latency: the detector is on the key, never ahead of it.
+    /// Returns no latency: the level is read from the same frame it changes.
     #[must_use]
     pub fn latency(&self) -> Latency {
         Latency::ZERO
     }
 
-    /// How long after the key goes silent the gate's gain takes to come within `floor` of where it
-    /// rests: the key filter's ring, the hold, then the frames the follower takes to cover all but
-    /// `floor` of its distance to its value at silence; or the range ramp, if that is longer.
-    /// [`TAIL_FLOOR`] is the usual `floor`.
+    /// Returns how long the gate keeps closing after the key goes silent, to within `floor`.
     ///
-    /// A silent key is under the threshold, so the gate closes: the follower moves toward the
-    /// closed gain with the release time after the [`hold`](GateControls::hold), and the figure
-    /// is the hold in frames plus `ceil(ln(floor) / ln(decay))` frames of the release pole and one
-    /// frame more. A threshold at or under [`Db::FLOOR`] opens the gate on silence, and the
-    /// attack counts with no hold. An expander whose gain at silence is above the closed gain
-    /// moves either way, so the slower of the attack and the release counts. The distance is the
-    /// open fraction's, at the moment the key goes silent. The hold counted is the longer of the
-    /// controls' and the frames of hold the gate has left.
+    /// It counts the key filter's ring-out, then the hold, then the release, or the range glide if
+    /// that is longer. `floor` is usually [`TAIL_FLOOR`](tutti_dsp_lti::TAIL_FLOOR). The output
+    /// itself is silent as soon as the input is.
     ///
-    /// The figure is for offsets of zero. After a call in which an offset moved a control
-    /// ([`GateSignals`]) it is [`Tail::Unknown`], until a call whose offsets are all zero or a
-    /// [`reset`](Self::reset): the offsets set the threshold, the times and the hold frame by frame.
+    /// # Unknown
     ///
-    /// The key filter's ring comes first because the hold starts at the last frame the filtered key
-    /// is at or over the threshold. It is the section's tail to `floor` or to [`Db::FLOOR`],
-    /// whichever is lower: the sum of the section's impulse response past that frame is under the
-    /// floor ([`Section::tail`](tutti_dsp_section::Section::tail)), so past it every key within
-    /// full scale comes out at or under the level of silence, under a threshold that is over
-    /// [`Db::FLOOR`]. The figure is [`Tail::Unknown`] with a key filter on where levels under the
-    /// floor do not ask what silence does before the ring is 0: a threshold at or under
-    /// [`Db::FLOOR`], or an expander that has not reached its range there.
+    /// It returns [`Tail::Unknown`] after a call in which a signal moved a setting, until a call
+    /// whose signals are all zero or a [`reset`](Self::reset).
     ///
-    /// The tail is of the gain and not of the output, which is silent as soon as its input is.
+    /// It is also `Unknown` with a key filter on when levels under [`Db::FLOOR`] do not ask what
+    /// silence does. That is a threshold at or under the floor, or an expander not yet at its range
+    /// there.
     ///
-    /// [`TAIL_FLOOR`]: tutti_dsp_lti::TAIL_FLOOR
+    /// # Examples
+    ///
+    /// A hold of 0.1 s is part of the tail:
+    ///
+    /// ```
+    /// # use tutti_buffers::ChannelCount;
+    /// # use tutti_dsp_dynamics::{Gate, GateControls};
+    /// # use tutti_units::{Db, SampleRate, Samples};
+    /// # let mut gate = Gate::<f32>::new(ChannelCount::MONO, SampleRate::HZ_48000, Samples::new(240));
+    /// use tutti_dsp_lti::TAIL_FLOOR;
+    /// use tutti_units::{Seconds, Tail};
+    ///
+    /// let long_hold = GateControls { hold: Seconds::new(0.1), ..GateControls::default() };
+    /// gate.retarget(&long_hold).unwrap();
+    /// assert_eq!(gate.tail(TAIL_FLOOR), Tail::Finite(Samples::new(4_800)));
+    /// ```
+    // A silent key is under the threshold, so the gate closes: the follower moves toward the
+    // closed gain with the release time after the [`hold`](GateControls::hold), and the figure
+    // is the hold in frames plus `ceil(ln(floor) / ln(decay))` frames of the release pole and one
+    // frame more. A threshold at or under [`Db::FLOOR`] opens the gate on silence, and the
+    // attack counts with no hold. An expander whose gain at silence is above the closed gain
+    // moves either way, so the slower of the attack and the release counts. The distance is the
+    // open fraction's, at the moment the key goes silent. The hold counted is the longer of the
+    // controls' and the frames of hold the gate has left.
+    //
+    // The figure is for offsets of zero. After a call in which an offset moved a control
+    // ([`GateSignals`]) it is [`Tail::Unknown`], until a call whose offsets are all zero or a
+    // [`reset`](Self::reset): the offsets set the threshold, the times and the hold frame by frame.
+    //
+    // The key filter's ring comes first because the hold starts at the last frame the filtered key
+    // is at or over the threshold. It is the section's tail to `floor` or to [`Db::FLOOR`],
+    // whichever is lower: the sum of the section's impulse response past that frame is under the
+    // floor ([`Section::tail`](tutti_dsp_section::Section::tail)), so past it every key within
+    // full scale comes out at or under the level of silence, under a threshold that is over
+    // [`Db::FLOOR`]. The figure is [`Tail::Unknown`] with a key filter on where levels under the
+    // floor do not ask what silence does before the ring is 0: a threshold at or under
+    // [`Db::FLOOR`], or an expander that has not reached its range there.
     #[must_use]
     pub fn tail(&self, floor: Db) -> Tail {
         if self.modulated {
@@ -531,20 +626,19 @@ impl<F: Float> Gate<F> {
         key.then(follow).max(ramp)
     }
 
-    /// Runs the block's input into its output, scaled by one gain from the loudest channel of
-    /// `key`. Channel `c` of the input feeds channel `c` of the output.
+    /// Turns the block's input into its output, with one gain from the loudest channel of `key`.
     ///
-    /// `signals` offset the threshold, the times, the hold and the range frame by frame
-    /// ([`GateSignals`]). A call whose offsets are all zero runs the loop that reads no signal.
-    /// `key` is the signal the level is measured on:
-    /// pass `block.input()` to measure the input itself, or an empty [`Planes::default()`] for none
-    /// (which keeps the gate closed). Allocates nothing.
+    /// The key is the signal to measure: `block.input()` for the sound itself, or
+    /// [`Planes::default`] for none, which keeps the gate closed. `signals` moves the settings
+    /// frame by frame ([`GateSignals`]). It does not allocate.
     ///
     /// # Errors
     ///
-    /// [`BlockMismatch`] when the block's channels are not the gate's width, the key has channels
-    /// at another frame count than the block or a signal is shorter than the block. Nothing is
+    /// Returns [`BlockMismatch`] if the block's channels are not the gate's width, the key has
+    /// another number of frames than the block, or a signal is shorter than the block. Nothing is
     /// processed then.
+    ///
+    /// See [`Gate`] for an example.
     pub fn process(
         &mut self,
         signals: GateSignals<'_, F>,

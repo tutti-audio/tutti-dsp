@@ -13,9 +13,14 @@ use tutti_units::{Db, SampleRate, Samples, Seconds, Tail};
 /// stack array.
 pub(crate) const CHUNK: usize = 64;
 
-/// The default length of a gain change: 5 ms. A processor ramps a changed makeup, range or bypass
-/// over this long so the change does not click. A processor is built with the ramp in frames; this
-/// is the figure to convert (`GAIN_RAMP.to_samples_ceil(rate)`).
+/// The default time a processor takes to move a gain to a new value: 5 ms.
+///
+/// A makeup gain, a range or a bypass that jumped would click, so it glides over this long. A
+/// processor is built with the length in frames.
+///
+/// # Examples
+///
+/// At 48 kHz the 5 ms are 240 frames:
 ///
 /// ```
 /// use tutti_dsp_dynamics::GAIN_RAMP;
@@ -25,18 +30,20 @@ pub(crate) const CHUNK: usize = 64;
 /// ```
 pub const GAIN_RAMP: Seconds = Seconds::new(0.005);
 
-/// The widest knee, in dB, a curve runs: the knee term is at most `knee / 2`, and its square
-/// stays finite in `f32` up to this.
+/// The widest knee a curve accepts: 400 dB.
+// The knee term is at most `knee / 2`, and its square stays finite in `f32` up to this.
 pub const MAX_KNEE: Db = Db::new(400.0);
 
-/// The farthest a curve's threshold lies from 0 dB, either way, in dB: the same 400 dB as
-/// [`MAX_KNEE`] and [`MAX_MAKEUP`], so a level, a threshold and a knee together stay finite in
-/// `f32`. A signal's level is at least [`Db::FLOOR`], so a threshold past this either way acts at
-/// no level the processor measures.
+/// The farthest a threshold may lie from 0 dB, above or below: 400 dB.
+///
+/// A level that a processor measures is never under [`Db::FLOOR`], so a threshold past this would
+/// act at no level.
+// The same 400 dB as `MAX_KNEE` and `MAX_MAKEUP`, so a level, a threshold and a knee together
+// stay finite in `f32`.
 pub const MAX_THRESHOLD: Db = Db::new(400.0);
 
-/// The most makeup, in dB either way, a processor applies: 10^(400/20) is 1e20, so the gain of a
-/// makeup and a gain change stays finite whatever either is.
+/// The largest makeup gain a processor applies, up or down: 400 dB.
+// 10^(400/20) is 1e20, so the gain of a makeup and a gain change stays finite whatever either is.
 pub const MAX_MAKEUP: Db = Db::new(400.0);
 
 /// The frames a runner has rendered and skipped since it was built, in which the stride of its
@@ -109,14 +116,15 @@ pub(crate) fn clamp_db(value: Db, min: Db, max: Db) -> Db {
     }
 }
 
-/// The most an upward curve lifts, and the deepest a [`Gate`](crate::Gate) closes, in dB:
-/// 10^(400/20) is 1e20, so the lift and a makeup stay finite together and a closed gain of
-/// 10^(-400/20) is silence to every float.
+/// The most an upward curve lifts, and the deepest a [`Gate`](crate::Gate) turns down: 400 dB.
+///
+/// A closed gain of -400 dB is silence in every float.
+// 10^(400/20) is 1e20, so the lift and a makeup stay finite together.
 pub const MAX_RANGE: Db = Db::new(400.0);
 
-/// `base` moved by the offset of frame `i` of `signal` and clamped into `min..=max`, or `None` where
-/// the offset moves nothing: a frame that moves nothing reads the base as it is, so the frames of a
-/// signal of zeros have the bits of a call that reads no signal.
+/// `base` moved by the offset of frame `i` of `signal` and clamped into `min..=max`, or `None`
+/// where the offset moves nothing: a frame that moves nothing reads the base as it is, so the
+/// frames of a signal of zeros have the bits of a call that reads no signal.
 #[inline]
 pub(crate) fn moved<F: Float>(
     signal: &Modulation<'_, F>,

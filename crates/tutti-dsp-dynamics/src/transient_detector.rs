@@ -17,8 +17,9 @@ const LOOKBACK_TIME_CONSTANTS: f64 = 5.0;
 /// The share of the threshold the difference must fall under before a new attack counts.
 const REARM: f64 = 0.5;
 
-/// How far the fast envelope must stand above the slow one for an attack: finite and above zero,
-/// in the signal's own scale (a full-scale sample is `1.0`).
+/// How far the fast envelope must stand above the slow one for an attack to be found.
+///
+/// It is finite and above 0, in the signal's own scale (a full-scale sample is 1.0).
 ///
 /// # Examples
 ///
@@ -37,13 +38,10 @@ const REARM: f64 = 0.5;
 #[cfg_attr(feature = "serde", unit(Serde))]
 pub struct TransientThreshold(Amplitude);
 
-/// The time constant of one of the two envelopes of a [`TransientDetector`]: from 0.1 ms to 1 s.
+/// The time constant of one envelope of a [`TransientDetector`], from 0.1 ms to 1 s.
 ///
-/// The floor is 0.1 ms, a deliberate limit and not an accident of the range: it is the period of a
-/// 10 kHz tone and under five frames at 48 kHz, so an envelope with a shorter time follows the
-/// waveform of the signal and not its level, and its coefficient approaches the one of a follower
-/// that takes the input as it is. A caller that passes a configuration on from another
-/// implementation must clamp a shorter time to the floor first; [`new`](Self::new) refuses it.
+/// A shorter time would follow the shape of the wave and not its level: 0.1 ms is one period of a
+/// 10 kHz tone. [`new`](Self::new) refuses it, so clamp a value from elsewhere first.
 ///
 /// # Examples
 ///
@@ -62,18 +60,19 @@ pub struct TransientThreshold(Amplitude);
 #[cfg_attr(feature = "serde", unit(Serde))]
 pub struct TransientTime(Seconds);
 
-/// The error from [`TransientTimes::new`] when the fast time is not shorter than the slow time.
+/// The error from [`TransientTimes::new`] when the fast time is not shorter than the slow one.
 #[derive(Clone, Copy, Debug, PartialEq, thiserror::Error)]
 #[error("the fast envelope time {fast} is not below the slow envelope time {slow}")]
 pub struct TransientTimesError {
-    /// The fast envelope's time constant; not below `slow`.
+    /// The fast time given, which is not shorter than `slow`.
     pub fast: Seconds,
-    /// The slow envelope's time constant.
+    /// The slow time given.
     pub slow: Seconds,
 }
 
-/// The time constants of the fast and the slow envelope of a [`TransientDetector`], the fast one
-/// strictly the shorter: a pair that is not so cannot be built.
+/// The times of the fast and the slow envelope, the fast one strictly shorter.
+///
+/// The default is 1 ms and 30 ms.
 ///
 /// # Examples
 ///
@@ -86,8 +85,8 @@ pub struct TransientTimesError {
 /// assert!(TransientTimes::new(time(0.03), time(0.03)).is_err());
 /// ```
 ///
-/// With the `serde` feature the times save as their `fast` and `slow` and are read back through
-/// [`new`](Self::new), which refuses a fast time that is not below the slow one.
+/// With the `serde` feature the times save as `fast` and `slow` and are read back through
+/// [`new`](Self::new).
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(
     feature = "serde",
@@ -100,11 +99,13 @@ pub struct TransientTimes {
 }
 
 impl TransientTimes {
-    /// The pair of `fast` and `slow`.
+    /// Creates the pair of `fast` and `slow`.
     ///
     /// # Errors
     ///
-    /// [`TransientTimesError`] when `fast` is not below `slow`.
+    /// Returns [`TransientTimesError`] if `fast` is not shorter than `slow`.
+    ///
+    /// See [`TransientTimes`] for an example.
     pub fn new(fast: TransientTime, slow: TransientTime) -> Result<Self, TransientTimesError> {
         if fast.get() < slow.get() {
             Ok(Self { fast, slow })
@@ -116,15 +117,16 @@ impl TransientTimes {
         }
     }
 
-    /// The fast envelope's time constant: the shorter it is, the shorter an attack it sees and the
-    /// more of a low tone's ripple it follows.
+    /// Returns the fast time.
+    ///
+    /// The shorter it is, the shorter an attack it sees, and the more of a low note's ripple it
+    /// follows.
     #[must_use]
     pub fn fast(&self) -> TransientTime {
         self.fast
     }
 
-    /// The slow envelope's time constant: the level an attack is measured against, and the slope of
-    /// a fade it tolerates.
+    /// Returns the slow time: the level an attack is compared with.
     #[must_use]
     pub fn slow(&self) -> TransientTime {
         self.slow
@@ -149,21 +151,20 @@ pub(crate) fn envelope_follower<F: Real>(time: TransientTime, rate: SampleRate) 
     Follower::new(times, rate)
 }
 
-/// The controls of a [`TransientDetector`]. They are fixed when it is built: the fast time sets the
-/// length of the ring the detector looks back through.
+/// The settings of a [`TransientDetector`], fixed when it is built.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct TransientDetectorDesign {
-    /// How far the fast envelope must stand above the slow one, and rise within the lookback.
+    /// How far the fast envelope must stand above the slow one, and have risen.
     pub threshold: TransientThreshold,
-    /// The time constants of the two envelopes.
+    /// The times of the two envelopes.
     pub times: TransientTimes,
-    /// The least spacing between two reported positions, at least 0.
+    /// The least time between two reported attacks, 0 or more.
     pub min_gap: Seconds,
 }
 
 impl Default for TransientDetectorDesign {
-    /// A threshold of 0.05, the default [`TransientTimes`] and a minimum gap of 50 ms.
+    /// A threshold of 0.05, the default times and a gap of 50 ms.
     fn default() -> Self {
         Self {
             threshold: TransientThreshold(Amplitude::new(0.05).expect("0.05 is an amplitude")),
@@ -173,61 +174,49 @@ impl Default for TransientDetectorDesign {
     }
 }
 
-/// Finds where notes begin in a signal, to the exact sample: an attack detector over one channel,
-/// fed a sample at a time.
+/// Finds the sample where each note starts, in one channel.
 ///
-/// The detector follows the magnitude `|x|` of the signal with two one-pole envelopes of time
-/// constants `tau_fast < tau_slow` (the envelopes of a [`TransientShaper`](crate::TransientShaper)),
-/// `f` and `s` at each frame, and calls a frame an attack when both hold, with `T` the threshold:
-///
-/// ```text
-///   f - s > T                         the fast envelope stands above the slow one, and
-///   f - min(f over the last L) > T    the fast envelope has risen by more than T in the lookback,
-/// ```
-///
-/// where the lookback `L` is `ceil(5 tau_fast * rate) + 1` frames, cut short at the last
-/// detection. After a step from silence to level `A`, `f - s` is
-/// `A ((1 - c_s)^(m + 1) - (1 - c_f)^(m + 1))` at the `m`-th frame after it, with
-/// `c = 1 - e^(-1 / (tau * rate))` the coefficient of a one-pole, so a step is found at the first
-/// frame at which that passes `T`. The second condition keeps the ripple of a periodic signal, and
-/// the slow envelope's catching up after an attack, from reading as a new attack: a rectified sine of
-/// amplitude `A` and frequency `f_0` ripples the fast envelope by about
-/// `0.84 A / sqrt(1 + (4 pi f_0 tau_fast)^2)` peak to peak, which must stay under `T`. A slow rise is
-/// not an attack: a ramp of slope `g` per frame keeps `f - s` near `g (tau_slow - tau_fast) rate` and
-/// moves the fast envelope by `g L` in the lookback.
-///
-/// **The position** is not the frame at which the conditions were met, which is some frames after the
-/// attack began: it is the frame of the steepest rise of the fast envelope in the lookback, the frame
-/// at which `f` gained most (a step to a level has its largest rise at its first frame). The earliest
-/// of equal rises wins.
-///
-/// **Gaps.** A detection disarms the detector until `f - s` falls under half the threshold, and no
-/// two positions are closer than the minimum gap: an attack inside the gap of the last position is
-/// consumed, not reported later.
-///
-/// The position [`push`](Self::push) returns is in frames since the first sample pushed (or the last
-/// reset), and is at or before the sample just pushed.
-///
-/// A NaN sample reads as quiet and an infinite one as the largest `f32` level, so the envelopes
-/// stay finite and nothing latches. The detector has no latency and no tail: it passes no signal. The
-/// ring is allocated when it is built and nothing after that allocates.
+/// Use it to cut a drum loop into hits, or to line events up with the beat. You give it samples one
+/// at a time, and it returns the position of an attack once it is sure, a few frames after it
+/// began. The position is that of the attack, not of the answer.
 ///
 /// # Examples
+///
+/// Silence, then a step up at frame 1000:
 ///
 /// ```
 /// use tutti_dsp_dynamics::{TransientDetector, TransientDetectorDesign};
 /// use tutti_units::{SampleRate, Samples};
 ///
-/// let controls = TransientDetectorDesign::default();
-/// let mut detector = TransientDetector::<f64>::new(SampleRate::HZ_48000, &controls).unwrap();
+/// let design = TransientDetectorDesign::default();
+/// let mut detector = TransientDetector::<f64>::new(SampleRate::HZ_48000, &design).unwrap();
 /// let mut found = Vec::new();
 /// for n in 0..2_000 {
-///     // Silence, then a step to 0.5 at frame 1000.
 ///     let x = if n < 1_000 { 0.0 } else { 0.5 };
 ///     found.extend(detector.push(x));
 /// }
 /// assert_eq!(found, [Samples::new(1_000)]);
 /// ```
+///
+/// # How it decides
+///
+/// It follows the size of the signal with a fast envelope `f` and a slow one `s`. An attack is
+/// found when both of these hold, with `T` the threshold:
+///
+/// ```text
+/// f - s > T                         the fast envelope stands above the slow one
+/// f - min(f over the last L) > T    and it rose by more than T in the lookback
+/// ```
+///
+/// The *lookback* `L` is five fast time constants. The second condition keeps the wobble of a
+/// steady tone from reading as new attacks. A slow swell is not an attack.
+///
+/// The position reported is the frame of the steepest rise in the lookback. After one attack, the
+/// detector waits until `f - s` falls under `T / 2`, and reports no two closer than the minimum
+/// gap. An attack inside the gap is dropped.
+///
+/// A NaN sample reads as quiet. There is no latency and no tail, since no signal passes through.
+/// Only [`new`](Self::new) and cloning allocate.
 #[derive(Clone, Debug)]
 pub struct TransientDetector<F: Float> {
     fast: Follower<F>,
@@ -252,13 +241,16 @@ pub struct TransientDetector<F: Float> {
 }
 
 impl<F: Float> TransientDetector<F> {
-    /// A detector at `rate` with `controls`. Allocates the lookback ring. Do not call it from the audio
-    /// thread.
+    /// Creates a detector at `rate` with the settings of `controls`.
+    ///
+    /// It allocates, so do not call it from the audio thread.
     ///
     /// # Errors
     ///
-    /// [`ControlsError::NotFinite`] or [`ControlsError::OutOfRange`] for a minimum gap that is not
-    /// finite or is negative.
+    /// Returns [`ControlsError::NotFinite`] or [`ControlsError::OutOfRange`] if the minimum gap is
+    /// not finite or is negative.
+    ///
+    /// See [`TransientDetector`] for an example.
     pub fn new(
         rate: SampleRate,
         controls: &TransientDetectorDesign,
@@ -291,8 +283,26 @@ impl<F: Float> TransientDetector<F> {
         })
     }
 
-    /// Back to silence: both envelopes at 0, armed, no position kept, and the next sample is frame
-    /// 0 again. Allocates nothing.
+    /// Forgets everything, so the next sample is frame 0 again. It does not allocate.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_dynamics::{TransientDetector, TransientDetectorDesign};
+    /// use tutti_units::{SampleRate, Samples};
+    ///
+    /// let design = TransientDetectorDesign::default();
+    /// let mut detector = TransientDetector::<f64>::new(SampleRate::HZ_48000, &design).unwrap();
+    /// for _ in 0..500 {
+    ///     detector.push(0.0);
+    /// }
+    /// detector.reset();
+    /// // The count starts again: 100 frames of silence, then a step.
+    /// let found: Vec<Samples> = (0..1_000)
+    ///     .filter_map(|n| detector.push(if n < 100 { 0.0 } else { 0.5 }))
+    ///     .collect();
+    /// assert_eq!(found, [Samples::new(100)]);
+    /// ```
     pub fn reset(&mut self) {
         self.fast_level = OnePoleState::ZERO;
         self.slow_level = OnePoleState::ZERO;
@@ -304,9 +314,12 @@ impl<F: Float> TransientDetector<F> {
         self.frames = 0;
     }
 
-    /// Takes the next sample; returns the position, counted in frames from the first sample pushed
-    /// since the build or the last [`reset`](Self::reset), of the attack this sample confirmed. The
-    /// position is at or before this sample. Allocates nothing.
+    /// Takes the next sample, and returns the position of an attack that this sample confirmed.
+    ///
+    /// The position counts frames from the first sample since the detector was built or
+    /// [`reset`](Self::reset), and is at or before this sample. It does not allocate.
+    ///
+    /// See [`TransientDetector`] for an example.
     pub fn push(&mut self, x: F) -> Option<Samples> {
         let key = level(x);
         let fast = self.fast.step(&mut self.fast_level, key);

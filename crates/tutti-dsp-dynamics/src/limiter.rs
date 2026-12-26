@@ -17,12 +17,14 @@ use crate::gain_ramp::GainRamp;
 use crate::key::{LOUDEST_INPUT, largest_level, level};
 use crate::sliding_min::SlidingMinimum;
 
-/// How far a [`Limiter`] looks ahead: above 0 and at most one second.
+/// How far ahead a [`Limiter`] looks: above 0 and at most one second.
 ///
-/// The limiter starts turning the gain down this far ahead of a peak, so the attack is a linear ramp
-/// over the lookahead and not a click. [`new`](Self::new) refuses anything else and never clamps.
+/// *Look-ahead* means the sound is delayed a little, so the limiter sees a peak before it plays. It
+/// turns the gain down smoothly in that time, instead of cutting at once, which would click.
 ///
 /// # Examples
+///
+/// A value out of range is refused, never clamped:
 ///
 /// ```
 /// use tutti_dsp_dynamics::Lookahead;
@@ -51,18 +53,24 @@ impl Default for Lookahead {
     }
 }
 
-/// The controls of a [`Limiter`].
+/// The settings of a [`Limiter`].
+///
+/// The attack needs no setting: the gain falls in a straight line over the look-ahead. See
+/// [`Limiter`] for an example.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct LimiterControls {
-    /// The level above which the gain falls. A signal under it is moved by the drive,
-    /// `ceiling - threshold` (see [`LimiterCurve`]).
+    /// The level above which the gain falls.
+    ///
+    /// A sound under it is moved by `ceiling - threshold` dB, so set the two to the same level to
+    /// leave quiet sound alone. See [`LimiterCurve`].
     pub threshold: Db,
-    /// The level a peak is limited to: the output never exceeds it.
+    /// The loudest level the output may reach. No output sample is over it.
     pub ceiling: Db,
-    /// The time constant of the gain's recovery after a peak, at least
-    /// [`MIN_RELEASE`](Self::MIN_RELEASE). There is no attack time: the gain falls along a linear
-    /// ramp over the lookahead, and the same ramp smooths the start of the recovery.
+    /// How fast the gain comes back after a peak, as a time constant.
+    ///
+    /// It is at least [`MIN_RELEASE`](Self::MIN_RELEASE). The same ramp as the fall smooths its
+    /// start.
     pub release: Seconds,
 }
 
@@ -70,7 +78,7 @@ impl LimiterControls {
     /// The shortest release: 1 ms.
     pub const MIN_RELEASE: Seconds = Seconds::new(0.001);
 
-    /// A limiter at -6 dB threshold, -0.3 dB ceiling and a 100 ms release.
+    /// A -6 dB threshold, a -0.3 dB ceiling and a 100 ms release.
     pub const DEFAULT: Self = Self {
         threshold: Db::new(-6.0),
         ceiling: Db::new(-0.3),
@@ -84,30 +92,32 @@ impl Default for LimiterControls {
     }
 }
 
-/// The per-frame offsets a [`Limiter`] adds to its controls, in the audio's float. All three are
-/// required: a control that nothing drives takes a signal of zeros, which leaves the control's value
-/// as it is, bit for bit. A signal is at least as long as the frames a call renders:
-/// [`process`](Limiter::process) refuses a shorter one and renders nothing.
+/// Changes to a [`Limiter`]'s settings, one value per frame.
 ///
-/// Each frame's offset is added by its law to the control's value and the sum is clamped into the
-/// control's domain. An offset is never smoothed. A frame that is not finite, or whose result is not
-/// finite, is an offset of 0.
+/// All three fields are required. A setting that nothing moves takes a signal of zeros, which
+/// leaves it exactly as it is. A signal must be at least as long as the block.
 ///
-/// The offsets are of the frame that enters the detector, `latency` frames before it plays. A
-/// ceiling or threshold that falls is reached along the limiter's ramp by the time that frame plays,
-/// as the gain of a peak is.
+/// Each value is added to the setting and the sum is clamped to the setting's range. Values are not
+/// smoothed. A frame that is not finite, or whose result is not finite, counts as 0.
+///
+/// A value belongs to the frame entering the limiter, one [`latency`](Limiter::latency) before it
+/// plays. So a falling ceiling is reached by the time its frame plays. See [`Limiter`] for an
+/// example.
 #[derive(Clone, Copy, Debug)]
 pub struct LimiterSignals<'a, F> {
-    /// The offset of the threshold, in dB ([`Linear`](tutti_dsp_interpolation::Offset::Linear) adds
-    /// it). A moved threshold is clamped into 300 dB either way.
+    /// The change of the threshold, in dB with [`Linear`](tutti_dsp_interpolation::Offset::Linear).
+    ///
+    /// A moved threshold stays within 300 dB either way.
     pub threshold: Modulation<'a, F>,
-    /// The offset of the ceiling, in dB, as for `threshold`: a moved ceiling is clamped into 300 dB
-    /// either way.
+    /// The change of the ceiling, in dB with [`Linear`](tutti_dsp_interpolation::Offset::Linear).
+    ///
+    /// A moved ceiling stays within 300 dB either way.
     pub ceiling: Modulation<'a, F>,
-    /// The offset of the release time constant, in
-    /// [`Octaves`](tutti_dsp_interpolation::Offset::Octaves), as
-    /// [`DynamicsSignals::attack`](crate::DynamicsSignals::attack). The sum is clamped to
-    /// [`MIN_RELEASE`](LimiterControls::MIN_RELEASE) or more.
+    /// The change of the release time, best given in
+    /// [`Octaves`](tutti_dsp_interpolation::Offset::Octaves).
+    ///
+    /// It is read as [`DynamicsSignals::attack`](crate::DynamicsSignals::attack) is. The sum is at
+    /// least [`MIN_RELEASE`](LimiterControls::MIN_RELEASE).
     pub release: Modulation<'a, F>,
 }
 
@@ -152,52 +162,17 @@ struct TruePeak<F: Float> {
     clean: Box<[F]>,
 }
 
-/// A lookahead peak limiter of any width: one gain from the loudest channel's peak, applied to every
-/// channel, that holds the output under the ceiling.
+/// A lookahead peak limiter: it stops peaks, so that no output sample passes the ceiling.
 ///
-/// The peak of each frame becomes a target gain by the limiter's curve ([`LimiterCurve`]). With a
-/// lookahead of `L` frames and a detector that reads a frame's peaks up to `b` frames after it, the
-/// signal is delayed by `D = L + b` frames, and three stages turn the targets into the gain. A
-/// sample-peak limiter reads a peak at its own frame, so `b` is 0 and `D` is `L`:
+/// Use it as the last stage, to keep loud moments from clipping. It delays the sound by the
+/// *look-ahead* and turns the gain down before a peak arrives, then lets it come back.
 ///
-/// 1. an envelope that falls to a lower target at once and recovers by a one-pole release;
-/// 2. the **minimum** of the envelope over the last `D + 1 - a` frames (a sliding minimum), `a` the
-///    first frame after its own at which the detector reads a peak (0 for a sample peak);
-/// 3. the **mean** of those minima over the last `L + 1` frames (a moving average), never above the
-///    envelope of `L` frames before.
-///
-/// Every minimum the mean reads when a peak plays still has every reading of the peak in its window,
-/// so the gain is at or under the peak's target there. It falls by the same step each frame, an
-/// `L + 1`th of the fall, is down as the peak plays (a true-peak limiter a few frames before), then
-/// recovers, the release smoothed over the same frames. This is a peak hold smoothed by an FIR filter whose weights are not negative and sum to 1
-/// (P. Hämäläinen, "Smoothing of the Control Signal without Clipped Output in Digital Peak
-/// Limiters", DAFx-02; G. Luff, "Designing a straightforward limiter", 2022). The stages cost a
-/// constant time a frame on average; a frame in `L + 1` costs `L + 1` additions more. The gain is
-/// linked, so the stereo image does not move.
-///
-/// The ceiling is a guarantee about *samples*: after the lookahead, no output sample is over the
-/// ceiling to `f32` rounding, at any input. [`Limiter::true_peak`] reads a sample louder than `2^100`
-/// (600 dB over full scale) as `2^100`, on the audio path as in its detector, so that the
-/// oversampler's sums stay finite. It also limits the peaks between samples: it
-/// measures the level on a copy of the signal oversampled four times
-/// ([`Oversampler`]). On noise, tones and spikes the true
-/// peak of the output is then at most [`TRUE_PEAK_MARGIN`](Self::TRUE_PEAK_MARGIN) (2 dB) above the
-/// ceiling; it is a measured figure, and that constant says what reads more.
-///
-/// A new ceiling or threshold ([`retarget`](Self::retarget)) applies to the frames that enter the
-/// detector after the call; the frames already in the delay keep their targets while the gain ramps.
-///
-/// The latency is `D` ([`latency`](Self::latency)). The output is silent that long after the signal
-/// is, but the gain
-/// keeps recovering after a peak, and [`tail`](Self::tail) says for how long.
-///
-/// A NaN input sample reads as quiet and comes out as NaN. An infinite one is limited to `f32::MAX`
-/// (`2^100` by a true-peak limiter) and comes out finite, and the gain it asks for (about `1e-38`,
-/// or `1e-30`) recovers as any limiter gain
-/// does, with the release's time constant: within 1 % in five of them once the sliding window and
-/// the moving average have let it go. Nothing latches. Nothing allocates after construction.
+/// The gain follows the loudest channel and applies to all of them, so the stereo image does not
+/// shift. To cut instead of turning down, see [`Brickwall`](crate::Brickwall).
 ///
 /// # Examples
+///
+/// A quiet part followed by a loud one, with a ceiling of -1 dB:
 ///
 /// ```
 /// use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
@@ -206,20 +181,84 @@ struct TruePeak<F: Float> {
 /// use tutti_units::{Db, SampleRate, Seconds};
 ///
 /// let rate = SampleRate::HZ_48000;
-/// let mut limiter = Limiter::<f32>::new(ChannelCount::MONO, rate, Lookahead::new(Seconds::new(0.001)).unwrap());
-/// limiter.retarget(&LimiterControls { threshold: Db::new(-6.0), ceiling: Db::new(-1.0), ..LimiterControls::DEFAULT }).unwrap();
+/// let lookahead = Lookahead::new(Seconds::new(0.001)).unwrap(); // 48 frames
+/// let mut limiter = Limiter::<f32>::new(ChannelCount::MONO, rate, lookahead);
+/// // The same level for both, so sound under it is left alone.
+/// let settings = LimiterControls {
+///     threshold: Db::new(-1.0),
+///     ceiling: Db::new(-1.0),
+///     ..LimiterControls::DEFAULT
+/// };
+/// limiter.retarget(&settings).unwrap();
 ///
-/// let input = [4.0f32; 256]; // 12 dB over full scale
-/// let mut output = [0.0f32; 256];
+/// let mut input = [0.25f32; 512];
+/// input[256..].fill(4.0); // 12 dB over full scale
+/// let mut output = [0.0f32; 512];
 /// let mut block = Block::new(Planes::mono(&input), PlanesMut::mono(&mut output)).unwrap();
-/// // Nothing drives the controls.
-/// let zeros = [0.0f32; 256];
+/// // Nothing moves the settings while this block plays.
+/// let zeros = [0.0f32; 512];
 /// let still = Modulation { law: Offset::Linear, frames: &zeros };
 /// let signals = LimiterSignals { threshold: still, ceiling: still, release: still };
 /// limiter.process(signals, &mut block).unwrap();
+///
+/// assert_eq!(limiter.latency().get().get(), 48);
+/// // The quiet part comes out 48 frames late and unchanged.
+/// assert_eq!(output[148], 0.25);
+/// // No sample is over the ceiling.
 /// let ceiling = 10f32.powf(-1.0 / 20.0);
 /// assert!(output.iter().all(|y| y.abs() <= ceiling * (1.0 + 2.0 * f32::EPSILON)));
 /// ```
+///
+/// # Peaks between samples
+///
+/// A sound can peak between two samples, higher than either. A [`true_peak`](Self::true_peak)
+/// limiter also limits those. It comes within [`TRUE_PEAK_MARGIN`](Self::TRUE_PEAK_MARGIN) of the
+/// ceiling on ordinary material.
+///
+/// # Settings while playing
+///
+/// A new ceiling or threshold applies to frames entering after [`retarget`](Self::retarget). Frames
+/// already in the delay keep theirs while the gain ramps. Per-frame changes go in
+/// [`LimiterSignals`].
+///
+/// # Latency and tail
+///
+/// The [`latency`](Self::latency) is the look-ahead, and a little more for a true-peak limiter. The
+/// gain keeps recovering after a peak, and [`tail`](Self::tail) says for how long.
+///
+/// # Bad input
+///
+/// A NaN input sample reads as quiet and comes out as NaN. An infinite one is limited to `f32::MAX`
+/// (`2^100` by a true-peak limiter) and comes out finite. The deep gain it asks for recovers with
+/// the release, and nothing stays stuck.
+///
+/// # How it works
+///
+/// Each frame's peak sets a target gain from a [`LimiterCurve`]. The gain
+/// drops to a lower target at once, holds it over the look-ahead, and is averaged so that it falls
+/// as an even ramp and is down as the peak plays.
+///
+/// This is a peak hold smoothed by an averaging filter whose weights are never negative and sum to 1.
+/// See P. Hämäläinen, "Smoothing of the Control Signal without Clipped Output in Digital Peak
+/// Limiters", DAFx-02, and G. Luff, "Designing a straightforward limiter", 2022. It costs about the
+/// same per frame on average. Nothing allocates after [`new`](Self::new).
+// With a lookahead of `L` frames and a detector that reads a frame's peaks up to `b` frames after
+// it, the signal is delayed by `D = L + b` frames, and three stages turn the targets into the gain.
+// A sample-peak limiter reads a peak at its own frame, so `b` is 0 and `D` is `L`:
+//
+// 1. an envelope that falls to a lower target at once and recovers by a one-pole release;
+// 2. the minimum of the envelope over the last `D + 1 - a` frames (a sliding minimum), `a` the first
+//    frame after its own at which the detector reads a peak (0 for a sample peak);
+// 3. the mean of those minima over the last `L + 1` frames (a moving average), never above the
+//    envelope of `L` frames before.
+//
+// Every minimum the mean reads when a peak plays still has every reading of the peak in its window,
+// so the gain is at or under the peak's target there. It falls by the same step each frame, an
+// `L + 1`th of the fall, is down as the peak plays (a true-peak limiter a few frames before), then
+// recovers, the release smoothed over the same frames. The stages cost a constant time a frame on
+// average; a frame in `L + 1` costs `L + 1` additions more. The ceiling guarantee is about samples,
+// to `f32` rounding. A true-peak limiter reads a sample louder than `2^100` as `2^100`, on the audio
+// path as in its detector, so that the oversampler's sums stay finite.
 #[derive(Clone, Debug)]
 pub struct Limiter<F: Float> {
     width: ChannelCount,
@@ -243,40 +282,49 @@ pub struct Limiter<F: Float> {
 }
 
 impl<F: Float> Limiter<F> {
-    /// How far over the ceiling the true peak of a [`true_peak`](Self::true_peak) limiter's output
-    /// reads: at most 2 dB on noise, tones and spikes, as the meter of ITU-R BS.1770-5 Annex 2 reads
-    /// it ([`TruePeakMeter`](crate::TruePeakMeter)), with controls that do not move and a release of
-    /// [`MIN_RELEASE`](LimiterControls::MIN_RELEASE) or more.
+    /// How far over the ceiling the true peak of a [`true_peak`](Self::true_peak) limiter can read:
+    /// 2 dB.
     ///
-    /// The figure is measured, not derived. The most over 20 million frames of uniform and Gaussian
-    /// noise at 44.1, 48 and 96 kHz, at the shortest lookahead (one frame) and release, was
-    /// 1.57 dB; a longer lookahead reads less, 0.76 dB at 240 frames. Part of it is the detector's: a four times oversampled
-    /// reading under-reads a component at half the sample rate by 0.69 dB (BS.1770-5, Annex 2,
-    /// Attachment 1: `20 log10 cos(pi f / n)` at `f = 0.5`, `n = 4`).
+    /// It holds on noise, tones and spikes, with settings that do not move and a release of at
+    /// least [`MIN_RELEASE`](LimiterControls::MIN_RELEASE). The true peak is what the ITU-R
+    /// BS.1770-5 Annex 2 meter reads ([`TruePeakMeter`](crate::TruePeakMeter)).
     ///
-    /// It is not a bound on every signal. The detector's filters are not the meter's, and a signal
-    /// built sample by sample so that the two differ most reads about 3 dB over. A longer reconstruction
-    /// than the meter's reads more of what is near half the sample rate: at sixteen times, with 64
-    /// samples a side, full-scale patterns there read 2.5 dB over. Where a limit must hold for any
-    /// signal, set the ceiling that much lower.
+    /// It is measured, not derived, and it is not a bound on every signal. A signal built to make
+    /// the limiter's detector and the meter differ most reads about 3 dB over. Where a limit must
+    /// hold for any signal, set the ceiling that much lower.
+    // The figure is measured, not derived. The most over 20 million frames of uniform and Gaussian
+    // noise at 44.1, 48 and 96 kHz, at the shortest lookahead (one frame) and release, was
+    // 1.57 dB; a longer lookahead reads less, 0.76 dB at 240 frames. Part of it is the detector's: a four times oversampled
+    // reading under-reads a component at half the sample rate by 0.69 dB (BS.1770-5, Annex 2,
+    // Attachment 1: `20 log10 cos(pi f / n)` at `f = 0.5`, `n = 4`).
+    //
+    // It is not a bound on every signal. The detector's filters are not the meter's, and a signal
+    // built sample by sample so that the two differ most reads about 3 dB over. A longer reconstruction
+    // than the meter's reads more of what is near half the sample rate: at sixteen times, with 64
+    // samples a side, full-scale patterns there read 2.5 dB over. Where a limit must hold for any
+    // signal, set the ceiling that much lower.
     pub const TRUE_PEAK_MARGIN: Db = Db::new(2.0);
 
-    /// A sample-peak limiter of `width` channels at `rate`, looking `lookahead` ahead (rounded up
-    /// to whole frames), at [`LimiterControls::DEFAULT`]. Allocates. Do not call it from the
-    /// audio thread.
+    /// Creates a limiter of `width` channels at `rate` that looks `lookahead` ahead.
+    ///
+    /// It limits sample peaks, and it starts at [`LimiterControls::DEFAULT`]. The look-ahead is
+    /// rounded up to whole frames.
+    ///
+    /// It allocates, so do not call it from the audio thread. See [`Limiter`] for an example.
     #[must_use]
     pub fn new(width: ChannelCount, rate: SampleRate, lookahead: Lookahead) -> Self {
         let frames = lookahead_frames(lookahead, rate);
         Self::from_parts(width, frames, (0, 0), rate, None)
     }
 
-    /// A true-peak limiter: the detector oversamples four times, so the ceiling holds between the
-    /// samples too (see the type's documentation). The oversampler reads a peak late, and
-    /// [`latency`](Self::latency) is `lookahead` and that.
+    /// Creates a limiter that also limits the peaks between samples.
+    ///
+    /// It measures the level on a copy of the signal oversampled four times. That detector reads a
+    /// peak late, so the [`latency`](Self::latency) is the look-ahead and that delay.
     ///
     /// # Errors
     ///
-    /// [`FirError`] when the oversampler cannot be designed at `rate`.
+    /// Returns [`FirError`] if the oversampler cannot be built at `rate`.
     ///
     /// # Examples
     ///
@@ -288,7 +336,7 @@ impl<F: Float> Limiter<F> {
     /// let rate = SampleRate::HZ_48000;
     /// let plain = Limiter::<f32>::new(ChannelCount::MONO, rate, Lookahead::DEFAULT);
     /// let exact = Limiter::<f32>::true_peak(ChannelCount::MONO, rate, Lookahead::DEFAULT)?;
-    /// // The detector's delay comes on top of the lookahead.
+    /// // The detector's delay comes on top of the look-ahead.
     /// assert!(exact.latency().get() > plain.latency().get());
     /// # Ok::<(), tutti_dsp_fir::FirError>(())
     /// ```
@@ -321,11 +369,11 @@ impl<F: Float> Limiter<F> {
     /// A limiter of a delay of `frames` whose detector reads the peaks at a frame from `early` to
     /// `late` frames after it, `early <= late <= frames`.
     ///
-    /// The gain of the frame that entered at `n` is the mean, over `r` frames up to `n + frames`, of
-    /// the minima of `w` envelope values each. Every minimum holds every reading of `n`'s peaks
-    /// when the last of them starts early enough, `n + frames - w + 1 <= n + early`, and the first of
-    /// them ends late enough, `n + frames - r + 1 >= n + late`. The longest ramp and the shortest
-    /// hold are `r = frames + 1 - late` and `w = frames + 1 - early`.
+    /// The gain of the frame that entered at `n` is the mean, over `r` frames up to `n + frames`,
+    /// of the minima of `w` envelope values each. Every minimum holds every reading of `n`'s peaks
+    /// when the last of them starts early enough, `n + frames - w + 1 <= n + early`, and the first
+    /// of them ends late enough, `n + frames - r + 1 >= n + late`. The longest ramp and the
+    /// shortest hold are `r = frames + 1 - late` and `w = frames + 1 - early`.
     fn from_parts(
         width: ChannelCount,
         frames: usize,
@@ -363,19 +411,21 @@ impl<F: Float> Limiter<F> {
         limiter
     }
 
-    /// The number of channels.
+    /// Returns the number of channels.
     #[must_use]
     pub fn width(&self) -> ChannelCount {
         self.width
     }
 
-    /// The delay of the signal, in whole frames: the lookahead, and for a
-    /// [`true_peak`](Self::true_peak) limiter how late its detector reads a peak besides.
+    /// Returns how late the sound comes out, in frames.
+    ///
+    /// It is the look-ahead, and for a [`true_peak`](Self::true_peak) limiter the detector's delay
+    /// too.
     ///
     /// # Panics
     ///
-    /// Never: a lookahead of at most one second and the oversampler's delay are far under
-    /// `2^32 - 1` frames.
+    /// Never: a look-ahead of at most one second and the oversampler's delay are far under `2^32`
+    /// frames.
     #[must_use]
     pub fn latency(&self) -> Latency {
         Latency::new(Samples::new(self.delay)).expect(
@@ -383,24 +433,54 @@ impl<F: Float> Limiter<F> {
         )
     }
 
-    /// How long after the signal's last peak the gain takes to come within `floor` of where it
-    /// rests, counted as the delay line's length and one frame, then the frames the
-    /// release takes under the moving average. The average of an envelope that recovers by `decay` a
-    /// frame, over `r` frames, is `M = (1 / r) sum decay^-j, j < r` times as far from rest as the
-    /// envelope under its newest frame, so it takes `ceil(ln(floor / M) / ln(decay))` frames and one
-    /// more, and never more than `r - 1` frames past what the envelope alone takes (see
-    /// [`Dynamics::tail`](crate::Dynamics::tail)). [`TAIL_FLOOR`] is the usual `floor`. A true-peak
-    /// limiter reads a peak over a few frames, which the figure adds.
+    /// Returns how long after the last peak the gain takes to come back, to within `floor`.
     ///
-    /// A gain that has to fall takes no time beyond the ramp ahead of the peak, which is within the
-    /// latency. The distance is the gain's, at the moment of the peak, from its rest; a smaller peak
-    /// takes less. The figure is for offsets of zero: after a call in which an offset moved a control
-    /// ([`LimiterSignals`]) it is [`Tail::Unknown`], until a call whose offsets are all zero or a
-    /// [`reset`](Self::reset), since the offsets set the release frame by frame. The tail is of the
-    /// gain and not of the output, which is silent [`latency`](Self::latency) frames after the signal
-    /// is.
+    /// It counts the delay, then the release. `floor` is how close is close enough, usually
+    /// [`TAIL_FLOOR`](tutti_dsp_lti::TAIL_FLOOR). The output itself is silent one
+    /// [`latency`](Self::latency) after the input.
     ///
-    /// [`TAIL_FLOOR`]: tutti_dsp_lti::TAIL_FLOOR
+    /// A smaller peak takes less time than this figure.
+    ///
+    /// # Unknown
+    ///
+    /// It returns [`Tail::Unknown`] after a call in which a signal moved a setting, until a call
+    /// whose signals are all zero or a [`reset`](Self::reset).
+    ///
+    /// # Examples
+    ///
+    /// A longer release takes longer:
+    ///
+    /// ```
+    /// # use tutti_buffers::ChannelCount;
+    /// # use tutti_dsp_dynamics::{Limiter, LimiterControls, Lookahead};
+    /// # use tutti_units::{Db, SampleRate, Seconds};
+    /// # let rate = SampleRate::HZ_48000;
+    /// # let mut limiter = Limiter::<f32>::new(ChannelCount::MONO, rate, Lookahead::DEFAULT);
+    /// use tutti_dsp_lti::TAIL_FLOOR;
+    /// use tutti_units::Tail;
+    ///
+    /// let Tail::Finite(short) = limiter.tail(TAIL_FLOOR) else { panic!() };
+    /// let slow = LimiterControls { release: Seconds::new(1.0), ..LimiterControls::DEFAULT };
+    /// limiter.retarget(&slow).unwrap();
+    /// let Tail::Finite(long) = limiter.tail(TAIL_FLOOR) else { panic!() };
+    /// assert!(long.get() > short.get());
+    /// ```
+    // How long after the signal's last peak the gain takes to come within `floor` of where it
+    // rests, counted as the delay line's length and one frame, then the frames the
+    // release takes under the moving average. The average of an envelope that recovers by `decay` a
+    // frame, over `r` frames, is `M = (1 / r) sum decay^-j, j < r` times as far from rest as the
+    // envelope under its newest frame, so it takes `ceil(ln(floor / M) / ln(decay))` frames and one
+    // more, and never more than `r - 1` frames past what the envelope alone takes (see
+    // [`Dynamics::tail`](crate::Dynamics::tail)). [`TAIL_FLOOR`] is the usual `floor`. A true-peak
+    // limiter reads a peak over a few frames, which the figure adds.
+    //
+    // A gain that has to fall takes no time beyond the ramp ahead of the peak, which is within the
+    // latency. The distance is the gain's, at the moment of the peak, from its rest; a smaller peak
+    // takes less. The figure is for offsets of zero: after a call in which an offset moved a control
+    // ([`LimiterSignals`]) it is [`Tail::Unknown`], until a call whose offsets are all zero or a
+    // [`reset`](Self::reset), since the offsets set the release frame by frame. The tail is of the
+    // gain and not of the output, which is silent [`latency`](Self::latency) frames after the signal
+    // is.
     #[must_use]
     pub fn tail(&self, floor: Db) -> Tail {
         if self.modulated {
@@ -429,12 +509,13 @@ impl<F: Float> Limiter<F> {
         }
     }
 
-    /// Back to silence: the delay lines empty and the gain at rest, where silence that never ended
-    /// would leave it under the controls set now: the gain a quiet signal gets. Controls set after
-    /// the call, and offsets, are reached from there as after any silence, so a limiter reset in a
-    /// silence plays as one that ran through it, to within what its [`tail`](Self::tail) leaves. A
-    /// limiter that has processed no frame stays as [`new`](Self::new) made it: it rests at the
-    /// controls set when its first frame comes. Allocates nothing.
+    /// Empties the delay and puts the gain where silence would leave it.
+    ///
+    /// The gain rests where a quiet sound puts it under the settings now. A limiter that has
+    /// processed nothing stays as [`new`](Self::new) made it, and rests at the settings of its
+    /// first frame.
+    ///
+    /// Settings changed after it are reached as after any silence. It does not allocate.
     pub fn reset(&mut self) {
         for line in &mut self.lines {
             line.reset();
@@ -450,18 +531,17 @@ impl<F: Float> Limiter<F> {
         self.modulated = false;
     }
 
-    /// The deepest the gain has been under the gain a quiet signal gets (the drive) since the last
-    /// call (or since [`reset`](Self::reset)), in dB and at least 0; 0 dB is none. Reading it
-    /// clears it, so call it once per display refresh to drive a gain meter, as
-    /// [`Dynamics::take_deepest`](crate::Dynamics::take_deepest). Allocates nothing.
+    /// Returns the deepest cut since the last call, in dB and at least 0, and clears it.
     ///
-    /// It is read in the detector, so a peak is counted when it enters,
-    /// [`latency`](Self::latency) frames before it plays; the ramp takes the gain that far down by
-    /// the time the peak plays. A frame's drive is that of its own controls, offsets included, so
-    /// a moved threshold or ceiling is not itself a reduction. After the drive rises the gain
-    /// follows by the release, and reads as reduced until it arrives.
+    /// It is measured against the gain a quiet sound gets, so 0 dB is no limiting. Call it once per
+    /// screen refresh to drive a gain meter.
+    ///
+    /// A peak is counted as it enters, [`latency`](Self::latency) frames before it plays. After the
+    /// drive (`ceiling - threshold`) rises, the gain reads as cut until it catches up.
     ///
     /// # Examples
+    ///
+    /// A signal 6 dB over the ceiling is cut by 6 dB, once:
     ///
     /// ```
     /// use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
@@ -485,16 +565,33 @@ impl<F: Float> Limiter<F> {
         Db::new(0.0 - level_db(least).into())
     }
 
-    /// Takes `controls`: the curve and the release take effect at once. Allocates nothing.
+    /// Changes the settings.
+    ///
+    /// The curve and the release take effect at once. It does not allocate.
+    ///
+    /// [`retarget_clamped`](Self::retarget_clamped) moves bad values into range instead of refusing
+    /// them.
     ///
     /// # Errors
     ///
-    /// [`ControlsError::NotFinite`] for a threshold, ceiling or release that is not finite,
-    /// [`ControlsError::OutOfRange`] for a threshold outside 400 dB either way
-    /// ([`MAX_THRESHOLD`](crate::MAX_THRESHOLD)) and for a release under
-    /// [`MIN_RELEASE`](LimiterControls::MIN_RELEASE). Nothing changes when a control is refused.
-    /// [`retarget_clamped`](Self::retarget_clamped) moves the controls into their ranges instead
-    /// of refusing them.
+    /// Returns [`ControlsError::NotFinite`] if the threshold, ceiling or release is not finite.
+    /// Returns [`ControlsError::OutOfRange`] if the threshold is past
+    /// [`MAX_THRESHOLD`](crate::MAX_THRESHOLD) either way or the release is under
+    /// [`MIN_RELEASE`](LimiterControls::MIN_RELEASE). Nothing changes then.
+    ///
+    /// # Examples
+    ///
+    /// A release shorter than 1 ms is refused:
+    ///
+    /// ```
+    /// # use tutti_buffers::ChannelCount;
+    /// # use tutti_dsp_dynamics::{Limiter, LimiterControls, Lookahead};
+    /// # use tutti_units::{Db, SampleRate, Seconds};
+    /// # let rate = SampleRate::HZ_48000;
+    /// # let mut limiter = Limiter::<f32>::new(ChannelCount::MONO, rate, Lookahead::DEFAULT);
+    /// let fast = LimiterControls { release: Seconds::new(0.0001), ..LimiterControls::DEFAULT };
+    /// assert!(limiter.retarget(&fast).is_err());
+    /// ```
     pub fn retarget(&mut self, controls: &LimiterControls) -> Result<(), ControlsError> {
         let curve = LimiterCurve::new(controls.threshold, controls.ceiling)?;
         within(
@@ -513,13 +610,23 @@ impl<F: Float> Limiter<F> {
         Ok(())
     }
 
-    /// As [`retarget`](Self::retarget) with the threshold moved into 400 dB either way
-    /// ([`MAX_THRESHOLD`](crate::MAX_THRESHOLD)), a ceiling that is not finite to the largest or
-    /// smallest finite level and the release to [`MIN_RELEASE`](LimiterControls::MIN_RELEASE) or
-    /// more (an infinite release reads as the longest finite one), so no controls are refused. A
-    /// threshold or ceiling that is NaN reads as 0 dB and a release that is NaN as the shortest.
-    /// Controls that [`retarget`](Self::retarget) accepts take effect as they do there. Allocates
-    /// nothing.
+    /// Changes the settings, moving a bad value into range instead of refusing it.
+    ///
+    /// A NaN threshold or ceiling is 0 dB, and a ceiling that is not finite goes to the largest or
+    /// smallest finite level. A short or NaN release is the shortest one, and an infinite one the
+    /// longest finite. Good settings act as with [`retarget`](Self::retarget).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use tutti_buffers::ChannelCount;
+    /// # use tutti_dsp_dynamics::{Limiter, LimiterControls, Lookahead};
+    /// # use tutti_units::{Db, SampleRate, Seconds};
+    /// # let rate = SampleRate::HZ_48000;
+    /// # let mut limiter = Limiter::<f32>::new(ChannelCount::MONO, rate, Lookahead::DEFAULT);
+    /// let fast = LimiterControls { release: Seconds::new(f64::NAN), ..LimiterControls::DEFAULT };
+    /// limiter.retarget_clamped(&fast); // the release reads as 1 ms
+    /// ```
     pub fn retarget_clamped(&mut self, controls: &LimiterControls) {
         let (threshold, ceiling) =
             LimiterCurve::clamped_levels(controls.threshold, controls.ceiling);
@@ -601,14 +708,16 @@ impl<F: Float> Limiter<F> {
         self.ramp.push(self.window.push(envelope), envelope)
     }
 
-    /// Runs the block's input into its output, delayed by the lookahead and scaled by one gain.
-    /// `signals` offset the threshold, the ceiling and the release frame by frame
-    /// ([`LimiterSignals`]). A call whose offsets are all zero reads no signal. Allocates nothing.
+    /// Turns the block's input into its output, delayed and scaled by one gain.
+    ///
+    /// `signals` moves the settings frame by frame ([`LimiterSignals`]). It does not allocate.
     ///
     /// # Errors
     ///
-    /// [`BlockMismatch`] when the block's channels are not the limiter's width or a signal is shorter
-    /// than the block. Nothing is processed then.
+    /// Returns [`BlockMismatch`] if the block's channels are not the limiter's width or a signal is
+    /// shorter than the block. Nothing is processed then.
+    ///
+    /// See [`Limiter`] for an example.
     pub fn process(
         &mut self,
         signals: LimiterSignals<'_, F>,

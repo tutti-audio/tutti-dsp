@@ -11,33 +11,41 @@ use crate::follower::{DrivenPole, gain_floor};
 use crate::loudness_meter::{LoudnessMeter, SHORT_TERM_HOPS};
 use crate::weights::ChannelWeights;
 
-/// The controls of a [`Leveller`].
+/// The settings of a [`Leveller`].
+///
+/// Loudness is in LKFS (also written LUFS), decibels of loudness as broadcasters measure it. See
+/// [`Leveller`] for an example.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct LevellerControls {
-    /// The short-term loudness, in LKFS, the output is moved to. The default is -23 LKFS, the
-    /// Target Level of EBU R128-2020, recommendation h (-23.0 LUFS).
+    /// The loudness the output is moved toward, in LKFS.
+    ///
+    /// It is the loudness of the last 3 seconds (the *short-term* loudness). The default is -23,
+    /// the target of EBU R128-2020, recommendation h.
     pub target: Db,
     /// The most the gain adds, from 0 to [`MAX_RANGE`](Self::MAX_RANGE) dB.
     pub max_boost: Db,
     /// The most the gain removes, from 0 to [`MAX_RANGE`](Self::MAX_RANGE) dB.
     pub max_cut: Db,
-    /// The short-term loudness, in LKFS, under which the gain does not rise: a silence between
-    /// programmes is not lifted.
+    /// The loudness, in LKFS, under which the gain does not rise.
+    ///
+    /// It stops the leveller from turning up the noise in a pause.
     pub gate: Db,
-    /// `attack` is how quickly the gain is turned down when the programme gets louder; `release`,
-    /// how quickly it is turned up when it gets quieter. Both are time constants.
+    /// How fast the gain moves, as time constants.
+    ///
+    /// The attack is used when the gain turns down, because the sound got louder, and the release
+    /// when it turns up.
     pub times: Ballistics,
 }
 
 impl LevellerControls {
-    /// The most the boost or the cut reaches: 60 dB, a gain of 1000.
+    /// The largest boost or cut: 60 dB, a factor of 1000.
     pub const MAX_RANGE: Db = Db::new(60.0);
 }
 
 impl Default for LevellerControls {
-    /// EBU R128's programme loudness, -23 LKFS, with up to 12 dB of boost and 12 dB of cut, a gate at
-    /// -50 LKFS, a 0.5 s attack and a 2 s release.
+    /// EBU R128's target of -23 LKFS, up to 12 dB of boost and cut, a -50 LKFS gate, a 0.5 s attack
+    /// and a 2 s release.
     fn default() -> Self {
         Self {
             target: Db::new(-23.0),
@@ -50,32 +58,34 @@ impl Default for LevellerControls {
     }
 }
 
-/// The per-frame offsets a [`Leveller`] adds to its controls, in the audio's float. All six are
-/// required: a control that nothing drives takes a signal of zeros, which leaves the control's value
-/// as it is, bit for bit. A signal is at least as long as the frames a call renders:
-/// [`process`](Leveller::process) refuses a shorter one and renders nothing.
+/// Changes to a [`Leveller`]'s settings, one value per frame.
 ///
-/// Each frame's offset is added by its law to the control's value and the sum is clamped into the
-/// control's domain. An offset is never smoothed by itself: the gain still moves toward the aim the
-/// frame's controls give with the frame's times. A frame that is not finite, or whose result is not
-/// finite, is an offset of 0.
+/// All six fields are required. A setting that nothing moves takes a signal of zeros, which leaves
+/// it exactly as it is. A signal must be at least as long as the block.
+///
+/// Each value is added to the setting and the sum is clamped to the setting's range. Values are not
+/// smoothed: the gain still moves at the frame's times. A frame that is not finite, or whose result
+/// is not finite, counts as 0.
 #[derive(Clone, Copy, Debug)]
 pub struct LevellerSignals<'a, F> {
-    /// The offset of the target, in dB ([`Linear`](tutti_dsp_interpolation::Offset::Linear) adds
-    /// it). The sum is clamped into [`MAX_THRESHOLD`] either way.
+    /// The change of the target, in dB with [`Linear`](tutti_dsp_interpolation::Offset::Linear).
+    ///
+    /// The sum stays within [`MAX_THRESHOLD`] either way.
     pub target: Modulation<'a, F>,
-    /// The offset of the most boost, in dB, clamped into 0 to
+    /// The change of the most boost, in dB, kept within 0 to
     /// [`MAX_RANGE`](LevellerControls::MAX_RANGE).
     pub max_boost: Modulation<'a, F>,
-    /// The offset of the most cut, in dB, clamped as `max_boost`.
+    /// The change of the most cut, used as [`max_boost`](Self::max_boost) is.
     pub max_cut: Modulation<'a, F>,
-    /// The offset of the gate, in dB, clamped as `target`.
+    /// The change of the gate, used as [`target`](Self::target) is.
     pub gate: Modulation<'a, F>,
-    /// The offset of the time constant of [`LevellerControls::times`]' `attack` (the gain falling),
-    /// in [`Octaves`](tutti_dsp_interpolation::Offset::Octaves), as
-    /// [`DynamicsSignals::attack`](crate::DynamicsSignals::attack). The sum is clamped to 0 or more.
+    /// The change of the attack time, best given in
+    /// [`Octaves`](tutti_dsp_interpolation::Offset::Octaves).
+    ///
+    /// It is read as [`DynamicsSignals::attack`](crate::DynamicsSignals::attack) is. The sum is
+    /// clamped to 0 or more.
     pub attack: Modulation<'a, F>,
-    /// The offset of the `release` time constant (the gain rising), as for `attack`.
+    /// The change of the release time, used as [`attack`](Self::attack) is.
     pub release: Modulation<'a, F>,
 }
 
@@ -122,42 +132,36 @@ struct Aim<F> {
     may_rise: bool,
 }
 
-/// An automatic gain control of any width that moves the programme to a target loudness: one gain
-/// from the short-term loudness of the K-weighted, channel-weighted sum, applied to every channel.
-/// The gain turns up or down slowly toward the target, within a boost and a cut.
+/// An automatic volume control: it turns the signal up or down toward a target loudness.
 ///
-/// The leveller measures the loudness of its **input** as BS.1770 does (a [`LoudnessMeter`]'s
-/// weighting and hops of 100 ms, over the last 3 s, or fewer in the first 3 s), and at each hop aims the
-/// gain at `target - loudness`, within the boost and the cut. A [`Follower`] moves the gain toward its
-/// aim, in dB: the release while it rises, the attack while it falls, and it does not rise toward an
-/// aim while the loudness is under the gate or before a first reading. The gain is linked across
-/// channels.
+/// Use it to make quiet and loud speakers sound alike, or to bring programmes to the same level. It
+/// works slowly, like a hand on a fader, unlike a compressor which follows each syllable.
 ///
-/// The gain in force and the loudness read are [`gain`](Self::gain) and
-/// [`short_term`](Self::short_term). There is no latency (the measurement is of the signal being
-/// shaped, so the gain lags the programme). Its output is silent as soon as its signal is, but its gain keeps moving
-/// after, and [`tail`](Self::tail) says for how long. A frame whose K-weighted value is not finite
-/// counts for nothing, as in the meter. Nothing allocates after construction.
+/// It measures the loudness of its **input** as ITU-R BS.1770 does, over the last 3 s, ten times a
+/// second. It then moves one gain, for all channels, toward `target - loudness`, within the boost
+/// and the cut.
 ///
 /// # Examples
 ///
+/// A quiet tone is lifted toward the target:
+///
 /// ```
 /// use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
-/// use tutti_dsp_dynamics::{
-///     ChannelWeight, ChannelWeights, Leveller, LevellerControls, LevellerSignals,
-/// };
+/// use tutti_dsp_dynamics::{ChannelWeight, ChannelWeights, Leveller, LevellerSignals};
 /// use tutti_dsp_interpolation::{Modulation, Offset};
 /// use tutti_units::SampleRate;
 ///
 /// let weights = ChannelWeights::new([ChannelWeight::Unity]).unwrap();
 /// let mut leveller = Leveller::<f32>::new(SampleRate::HZ_48000, &weights).unwrap();
-/// leveller.retarget(&LevellerControls::default()).unwrap();
 ///
-/// let input = [0.01f32; 4_800];
-/// let mut output = [0.0f32; 4_800];
+/// // A quarter of a second of a quiet 1 kHz tone.
+/// let input: Vec<f32> = (0..12_000)
+///     .map(|n| 0.01 * (std::f32::consts::TAU * n as f32 / 48.0).sin())
+///     .collect();
+/// let mut output = vec![0.0f32; 12_000];
 /// let mut block = Block::new(Planes::mono(&input), PlanesMut::mono(&mut output)).unwrap();
-/// // Nothing drives the controls.
-/// let zeros = vec![0.0f32; 4_800];
+/// // Nothing moves the settings while this block plays.
+/// let zeros = vec![0.0f32; 12_000];
 /// let still = Modulation { law: Offset::Linear, frames: &zeros };
 /// let signals = LevellerSignals {
 ///     target: still,
@@ -168,9 +172,22 @@ struct Aim<F> {
 ///     release: still,
 /// };
 /// leveller.process(signals, &mut block).unwrap();
-/// // A quiet programme is read after its first 100 ms and lifted from then on.
+///
+/// // The input reads about -43 LKFS, under the -23 target, so the gain rises.
 /// assert!(leveller.short_term().is_some());
+/// assert!(leveller.short_term().unwrap().get() < -40.0);
+/// assert!(leveller.gain().get() > 0.0);
 /// ```
+///
+/// # Settings and timing
+///
+/// [`LevellerControls`] says the target and how far and fast the gain may move. It does not rise
+/// while the loudness is under the gate, or before the first reading.
+///
+/// There is no latency, so the gain lags the programme. The output is silent as soon as the input
+/// is, but the gain keeps moving, and [`tail`](Self::tail) says for how long. A frame that is not
+/// finite after the loudness filter counts for nothing. Only [`new`](Self::new) and cloning
+/// allocate.
 #[derive(Clone, Debug)]
 pub struct Leveller<F: Float> {
     rate: SampleRate,
@@ -181,7 +198,8 @@ pub struct Leveller<F: Float> {
     /// The farthest, in dB, the gain may have to cover where the controls or an offset have left it
     /// outside their boost and cut, since the last reset.
     carried: F,
-    /// The gain the last frame applied, in dB and as an amplitude: a gain that did not move reuses it.
+    /// The gain the last frame applied, in dB and as an amplitude: a gain that did not move reuses
+    /// it.
     applied: (F, F),
     aim: Aim<F>,
     /// The short-term loudness at the last hop, or `None` before the first.
@@ -192,12 +210,16 @@ pub struct Leveller<F: Float> {
 }
 
 impl<F: Float> Leveller<F> {
-    /// A leveller at `rate` over channels weighted by `weights`, at [`LevellerControls::default`] and
-    /// 0 dB. Allocates. Do not call it from the audio thread.
+    /// Creates a leveller at `rate` for the channels of `weights`, with the default settings and 0
+    /// dB.
+    ///
+    /// It allocates, so do not call it from the audio thread.
     ///
     /// # Errors
     ///
-    /// [`DesignError`] when `rate` has no K-weighting (under 3.4 kHz).
+    /// Returns [`DesignError`] if `rate` is under about 3.4 kHz, too low for the loudness filter.
+    ///
+    /// See [`Leveller`] for an example.
     pub fn new(rate: SampleRate, weights: &ChannelWeights) -> Result<Self, DesignError> {
         let mut leveller = Self {
             rate,
@@ -225,16 +247,16 @@ impl<F: Float> Leveller<F> {
         Ok(leveller)
     }
 
-    /// The number of channels.
+    /// Returns the number of channels.
     #[must_use]
     pub fn width(&self) -> ChannelCount {
         self.meter.width()
     }
 
-    /// Back to silence: the weighting's state and the window empty, the gain at 0 dB, no reading.
-    /// The position in the hop of 100 ms keeps its value, so that `reset` and then
-    /// [`advance`](Self::advance) leave the hops on the frames a run of silence puts them.
-    /// Allocates nothing.
+    /// Forgets everything: no loudness reading, and the gain at 0 dB.
+    ///
+    /// The position in the 100 ms step is kept, so [`advance`](Self::advance) still lines up. It
+    /// does not allocate.
     pub fn reset(&mut self) {
         let window = self.meter.window();
         let into = window.hop() - window.frames_to_hop();
@@ -249,19 +271,47 @@ impl<F: Float> Leveller<F> {
         self.modulated = false;
     }
 
-    /// Whether the leveller has come to rest on silence: one more frame of it changes no state but the
-    /// position in the hop of 100 ms ([`advance`](Self::advance) moves that; the head of the window's
-    /// ring is a slot no reading shows), so that a stretch of silence leaves the leveller as it is, bit
-    /// for bit, and a node that has run silence until this is true can report idle and skip, calling
-    /// `advance` with the frames it skipped. The window holds only silence, the weighting's ring has
-    /// ended (every state is 0), the loudness read and the aim are those of the empty
-    /// window, and the gain, with the remainder its pole keeps, is a fixed point of a step toward the
-    /// aim (or does not step: a gain under an aim it may not rise to stays). A gain over its aim
-    /// falls to it for as long as the pole takes ([`tail`](Self::tail)), and is at rest on landing.
-    /// The count of hops the window has completed and the blocks its meter drops move on, and nothing
-    /// reads them here. Costs a pass over the states and the window's 30 hops, and allocates
-    /// nothing. The frames of silence are at offsets of zero ([`LevellerSignals`]); a caller that
-    /// drives a control does not skip.
+    /// Returns `true` if more silence would change nothing, so you may skip it.
+    ///
+    /// The 3 s window is full of silence, the filter has stopped ringing and the gain has arrived,
+    /// or may not move. If you skip silence, call [`advance`](Self::advance) with the number of
+    /// frames skipped. This assumes no per-frame changes.
+    ///
+    /// # Current implementation
+    ///
+    /// A gain above its aim is at rest only once it has landed, for as long as
+    /// [`tail`](Self::tail) says. The call costs a pass over the filter states and the window, and
+    /// does not allocate.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
+    /// use tutti_dsp_dynamics::{ChannelWeight, ChannelWeights, Leveller, LevellerSignals};
+    /// use tutti_dsp_interpolation::{Modulation, Offset};
+    /// use tutti_units::{SampleRate, Samples};
+    ///
+    /// let weights = ChannelWeights::new([ChannelWeight::Unity]).unwrap();
+    /// let mut leveller = Leveller::<f32>::new(SampleRate::HZ_48000, &weights).unwrap();
+    /// assert!(!leveller.is_at_rest()); // it has not heard 3 s of silence yet
+    ///
+    /// let silence = vec![0.0f32; 4 * 48_000];
+    /// let mut output = silence.clone();
+    /// let mut block = Block::new(Planes::mono(&silence), PlanesMut::mono(&mut output)).unwrap();
+    /// let still = Modulation { law: Offset::Linear, frames: &silence };
+    /// let signals = LevellerSignals {
+    ///     target: still,
+    ///     max_boost: still,
+    ///     max_cut: still,
+    ///     gate: still,
+    ///     attack: still,
+    ///     release: still,
+    /// };
+    /// leveller.process(signals, &mut block).unwrap();
+    ///
+    /// assert!(leveller.is_at_rest());
+    /// leveller.advance(Samples::new(48_000)); // one more second, skipped
+    /// ```
     #[must_use]
     pub fn is_at_rest(&self) -> bool {
         let window = self.meter.window();
@@ -279,27 +329,41 @@ impl<F: Float> Leveller<F> {
         next == self.gain
     }
 
-    /// Moves the hop grid on as `frames` frames of silence would, for a leveller that is
-    /// [`at rest`](Self::is_at_rest): the gain, the window and the weighting stay, and the position in
-    /// the hop of 100 ms moves, so that the hops of the sound that comes back fall where a run of that
-    /// silence puts them. A leveller that skips a stretch of silence calls it with the frames it
-    /// skipped. The frames are of offsets of zero, so it takes no signal, whatever the offsets of
-    /// the last call were. Allocates nothing.
+    /// Moves the leveller on by `frames` of silence without processing them.
+    ///
+    /// Only call it when [`is_at_rest`](Self::is_at_rest) is `true`. The loudness is read every 100
+    /// ms, and this keeps those readings on the frames they would have had. It does not allocate.
+    ///
+    /// See [`is_at_rest`](Self::is_at_rest) for an example.
     pub fn advance(&mut self, frames: Samples) {
         self.meter.window_mut().advance(frames.get());
     }
 
-    /// Aims at `controls`: a target or a range that moves takes effect at the next frame, and the
-    /// gain follows it at the new times. Allocates nothing.
+    /// Changes the settings.
+    ///
+    /// A new target or range applies from the next frame, and the gain follows at the new times. It
+    /// does not allocate. [`retarget_clamped`](Self::retarget_clamped) moves bad values into range
+    /// instead.
     ///
     /// # Errors
     ///
-    /// [`ControlsError::NotFinite`] for a target, gate, boost or cut that is not finite and
-    /// [`ControlsError::OutOfRange`] for a target or gate outside 400 dB either way
-    /// ([`MAX_THRESHOLD`]) or a boost or a cut outside 0 to 60 dB
-    /// ([`LevellerControls::MAX_RANGE`]). Nothing changes then.
-    /// [`retarget_clamped`](Self::retarget_clamped) moves the controls into their ranges instead
-    /// of refusing them.
+    /// Returns [`ControlsError::NotFinite`] if the target, gate, boost or cut is not finite.
+    /// Returns [`ControlsError::OutOfRange`] if the target or gate is past [`MAX_THRESHOLD`] either
+    /// way, or the boost or cut is outside 0 to [`MAX_RANGE`](LevellerControls::MAX_RANGE). Nothing
+    /// changes then.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use tutti_dsp_dynamics::{ChannelWeight, ChannelWeights, Leveller, LevellerControls};
+    /// # use tutti_units::{Db, SampleRate, Samples};
+    /// # let weights = ChannelWeights::new([ChannelWeight::Unity]).unwrap();
+    /// # let mut leveller = Leveller::<f32>::new(SampleRate::HZ_48000, &weights).unwrap();
+    /// let wild = LevellerControls { max_boost: Db::new(90.0), ..LevellerControls::default() };
+    /// assert!(leveller.retarget(&wild).is_err());
+    /// let streaming = LevellerControls { target: Db::new(-16.0), ..LevellerControls::default() };
+    /// assert!(leveller.retarget(&streaming).is_ok());
+    /// ```
     pub fn retarget(&mut self, controls: &LevellerControls) -> Result<(), ControlsError> {
         let level = |control, db: Db| {
             within(
@@ -331,11 +395,21 @@ impl<F: Float> Leveller<F> {
         Ok(())
     }
 
-    /// As [`retarget`](Self::retarget) with the target and the gate moved into 400 dB either way
-    /// ([`MAX_THRESHOLD`]) and the boost and the cut into 0 to 60 dB
-    /// ([`LevellerControls::MAX_RANGE`]), so no controls are refused. A control that is NaN reads
-    /// as 0 dB. Controls that [`retarget`](Self::retarget) accepts take effect as they do there.
-    /// Allocates nothing.
+    /// Changes the settings, moving a bad value into range instead of refusing it.
+    ///
+    /// A NaN reads as 0 dB. Good settings act as with [`retarget`](Self::retarget). It does not
+    /// allocate.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use tutti_dsp_dynamics::{ChannelWeight, ChannelWeights, Leveller, LevellerControls};
+    /// # use tutti_units::{Db, SampleRate, Samples};
+    /// # let weights = ChannelWeights::new([ChannelWeight::Unity]).unwrap();
+    /// # let mut leveller = Leveller::<f32>::new(SampleRate::HZ_48000, &weights).unwrap();
+    /// let wild = LevellerControls { max_boost: Db::new(90.0), ..LevellerControls::default() };
+    /// leveller.retarget_clamped(&wild); // the boost stops at 60 dB
+    /// ```
     pub fn retarget_clamped(&mut self, controls: &LevellerControls) {
         let level = |db: Db| clamp_db(db, -MAX_THRESHOLD, MAX_THRESHOLD).get();
         let range = |db: Db| clamp_db(db, Db::UNITY, LevellerControls::MAX_RANGE).get();
@@ -378,49 +452,66 @@ impl<F: Float> Leveller<F> {
         }
     }
 
-    /// The short-term loudness of the input, in LKFS, as of the last completed hop of 100 ms (over
-    /// the last 3 s, or all of the first 3 s); `None` until the first hop. It is the loudness before
-    /// the gain.
+    /// Returns the loudness of the input, in LKFS, before the gain.
+    ///
+    /// It covers the last 3 s, or all of the first 3 s, and is updated every 100 ms. It is `None`
+    /// until the first 100 ms are complete.
+    ///
+    /// See [`Leveller`] for an example.
     #[must_use]
     pub fn short_term(&self) -> Option<Db> {
         self.loudness
     }
 
-    /// The gain in force, in dB.
+    /// Returns the gain now, in dB.
+    ///
+    /// See [`Leveller`] for an example.
     #[must_use]
     pub fn gain(&self) -> Db {
         Db::new(self.gain.get().into())
     }
 
-    /// No latency: the gain follows the programme it measures.
+    /// Returns no latency: the gain follows the sound it measures.
     #[must_use]
     pub fn latency(&self) -> Latency {
         Latency::ZERO
     }
 
-    /// How long after the signal goes silent the gain keeps moving, to `floor`: the 3 s window the
-    /// loudness is read over takes to empty, or the frames the gain takes to cover all but `floor`
-    /// of its distance to its aim, whichever is longer. [`TAIL_FLOOR`] is the usual `floor`.
+    /// Returns how long the gain keeps moving after the input goes silent, to within `floor`.
     ///
-    /// The aim changes at each hop of 100 ms while a hop of the programme is in the window, and
-    /// only upward (the loudness it is read from only falls), until the window is empty: 31 hops,
-    /// the 30 it holds and the one the signal stopped in. A gain that is under its aim rises while
-    /// the loudness is over the gate and stops when the window is empty, whose silence is under any
-    /// gate. A gain that is over its aim (the cut a louder programme asked for, or a boost the
-    /// controls now cap) falls with the follower's release pole, the time of
-    /// [`LevellerControls::times`]' `attack`, whatever the window holds: `ceil(ln(floor) /
-    /// ln(decay))` frames and one more, past `floor` as
-    /// [`Dynamics::tail`](crate::Dynamics::tail) counts a gain's distance: from the boost and the
-    /// cut together, the farthest a gain can be from its aim (more after controls left it outside
-    /// them), with the most boost as the lift at rest. A gain that is nearer its aim takes less.
+    /// It is the longer of the 3 s it takes the loudness window to empty, and the time the gain
+    /// takes to arrive. `floor` is usually [`TAIL_FLOOR`](tutti_dsp_lti::TAIL_FLOOR). The output
+    /// itself is silent as soon as the input is.
     ///
-    /// The tail is of the gain: the output is silent as soon as its input is.
+    /// It returns [`Tail::Unknown`] after a call in which a signal moved a setting, until a call
+    /// whose signals are all zero or a [`reset`](Self::reset).
     ///
-    /// The figure is for offsets of zero. After a call in which an offset moved a control
-    /// ([`LevellerSignals`]) it is [`Tail::Unknown`], until a call whose offsets are all zero or a
-    /// [`reset`](Self::reset): the offsets set the aim and the times frame by frame.
+    /// # Examples
     ///
-    /// [`TAIL_FLOOR`]: tutti_dsp_lti::TAIL_FLOOR
+    /// A new leveller still counts the 3 s window:
+    ///
+    /// ```
+    /// # use tutti_dsp_dynamics::{ChannelWeight, ChannelWeights, Leveller, LevellerControls};
+    /// # use tutti_units::{Db, SampleRate, Samples};
+    /// # let weights = ChannelWeights::new([ChannelWeight::Unity]).unwrap();
+    /// # let mut leveller = Leveller::<f32>::new(SampleRate::HZ_48000, &weights).unwrap();
+    /// use tutti_dsp_lti::TAIL_FLOOR;
+    /// use tutti_units::Tail;
+    ///
+    /// let Tail::Finite(frames) = leveller.tail(TAIL_FLOOR) else { panic!() };
+    /// assert!(frames.get() >= 3 * 48_000);
+    /// ```
+    // The aim changes at each hop of 100 ms while a hop of the programme is in the window, and
+    // only upward (the loudness it is read from only falls), until the window is empty: 31 hops,
+    // the 30 it holds and the one the signal stopped in. A gain that is under its aim rises while
+    // the loudness is over the gate and stops when the window is empty, whose silence is under any
+    // gate. A gain that is over its aim (the cut a louder programme asked for, or a boost the
+    // controls now cap) falls with the follower's release pole, the time of
+    // [`LevellerControls::times`]' `attack`, whatever the window holds: `ceil(ln(floor) /
+    // ln(decay))` frames and one more, past `floor` as
+    // [`Dynamics::tail`](crate::Dynamics::tail) counts a gain's distance: from the boost and the
+    // cut together, the farthest a gain can be from its aim (more after controls left it outside
+    // them), with the most boost as the lift at rest. A gain that is nearer its aim takes less.
     #[must_use]
     pub fn tail(&self, floor: Db) -> Tail {
         if self.modulated {
@@ -457,8 +548,8 @@ impl<F: Float> Leveller<F> {
         }
     }
 
-    /// Where the gain aims at frame `i` of `signals`: the set aim where no offset of the target, the
-    /// range or the gate moves.
+    /// Where the gain aims at frame `i` of `signals`: the set aim where no offset of the target,
+    /// the range or the gate moves.
     #[inline]
     fn aim_at(&self, signals: &LevellerSignals<'_, F>, i: usize) -> Aim<F> {
         let s = &self.settings;
@@ -479,8 +570,8 @@ impl<F: Float> Leveller<F> {
         )
     }
 
-    /// One frame of the gain, as an amplitude: the `follower`'s step toward the `aim`, none where the
-    /// aim is above the gain and may not be risen to.
+    /// One frame of the gain, as an amplitude: the `follower`'s step toward the `aim`, none where
+    /// the aim is above the gain and may not be risen to.
     #[inline]
     fn gain_frame(&mut self, aim: Aim<F>, follower: Follower<F>) -> F {
         let value = self.gain.get();
@@ -495,16 +586,17 @@ impl<F: Float> Leveller<F> {
         self.applied.1
     }
 
-    /// Runs the block's input into its output, scaled by the gain; the meter reads the input, and
-    /// the gain is aimed at each hop of 100 ms, so the output is the same however the signal is
-    /// split into blocks. `signals` offset the target, the range, the gate and the times frame by
-    /// frame ([`LevellerSignals`]). A call whose offsets are all zero reads no signal. Allocates
-    /// nothing.
+    /// Turns the block's input into its output, scaled by the gain.
+    ///
+    /// `signals` moves the settings frame by frame ([`LevellerSignals`]). The result is the same
+    /// however the sound is cut into blocks. It does not allocate.
     ///
     /// # Errors
     ///
-    /// [`BlockMismatch`] when the block's channels are not the weights' or a signal is shorter than
-    /// the block. Nothing is processed then.
+    /// Returns [`BlockMismatch`] if the block's channels are not those of the weights, or a signal
+    /// is shorter than the block. Nothing is processed then.
+    ///
+    /// See [`Leveller`] for an example.
     pub fn process(
         &mut self,
         signals: LevellerSignals<'_, F>,

@@ -4,21 +4,18 @@ use tutti_units::{Amplitude, CompressionRatio, Db};
 use crate::common::{MAX_KNEE, MAX_RANGE, MAX_THRESHOLD, clamp_db};
 use crate::error::{ControlsError, finite, within};
 
-/// The static gain computer of a [`Dynamics`](crate::Dynamics) processor: a level in dB maps to a gain
-/// change in dB, the middle of the three stages of a feed-forward dynamics processor, between the
-/// level detector and the gain smoothing.
+/// A rule that turns a signal level into a change of gain.
 ///
-/// The gain change is at most 0 dB for a curve that cuts ([`CompressorCurve`]) and at least 0 dB for
-/// one that lifts ([`UpwardCompressorCurve`], [`UpwardExpanderCurve`]); the processor smooths it with
-/// the attack while it moves away from 0 dB and the release while it moves back. The curve is a
-/// value, checked when it is built, and has a threshold that a processor can drive per frame.
+/// This is the middle step of a compressor: the processor measures the level, asks the curve how
+/// many dB to turn up or down, and then smooths the answer. A curve that cuts returns 0 dB or
+/// less, and one that lifts returns 0 dB or more.
 ///
-/// The curves are [`CompressorCurve`], the compressor's, [`UpwardCompressorCurve`] and
-/// [`UpwardExpanderCurve`], their upward counterparts, and [`LimiterCurve`], the limiter's.
+/// [`CompressorCurve`] is the usual one. [`UpwardCompressorCurve`] and [`UpwardExpanderCurve`] lift
+/// instead of cutting, and [`LimiterCurve`] is what a limiter uses.
 ///
 /// # Examples
 ///
-/// A curve of one's own, a fixed cut of 6 dB over a threshold:
+/// A curve of your own, which turns anything over the threshold down by 6 dB:
 ///
 /// ```
 /// use tutti_buffers::Float;
@@ -40,17 +37,22 @@ use crate::error::{ControlsError, finite, within};
 /// assert_eq!(Duck(Db::new(-20.0)).gain_change(-10.0f64, -20.0), -6.0);
 /// ```
 pub trait GainCurve: Copy {
-    /// The level, in dB, at which the curve starts to act: the one a processor's per-frame threshold
-    /// signal stands in for.
+    /// Returns the level, in dB, where the curve starts to act.
+    ///
+    /// A per-frame threshold signal of a processor is added to this value.
     fn threshold(&self) -> Db;
 
-    /// The gain change in dB the curve asks for at the level `level` dB when its threshold is
-    /// `threshold` dB (the curve's own, or the frame's from a signal): at most 0 for a cut, at least
-    /// 0 for a lift. `level` is finite; a processor's level is at least [`Db::FLOOR`].
+    /// Returns the gain change, in dB, for a signal at `level` dB.
     ///
-    /// Under [`Db::FLOOR`] `gain_change` must be monotone in `level`: a
-    /// [tail](crate::Dynamics::tail) is read from its value there, which tells whether a key filter
-    /// still ringing under the floor can move the gain.
+    /// `threshold` is the curve's own threshold, or the frame's when a signal moves it. Return 0 or
+    /// less to cut and 0 or more to lift. `level` is finite, and a processor's level is at least
+    /// [`Db::FLOOR`].
+    ///
+    /// Below [`Db::FLOOR`] the result must be monotone in `level`. A [tail](crate::Dynamics::tail)
+    /// is read from the value there, to tell whether a key filter that is still ringing can move
+    /// the gain.
+    ///
+    /// See [`GainCurve`] for an example.
     fn gain_change<F: Float>(&self, level: F, threshold: F) -> F;
 }
 
@@ -66,11 +68,11 @@ pub(crate) fn gain_reduction<F: Float>(input_db: F, threshold: F, ratio: F, knee
     knee_ramp(input_db, threshold, knee, F::ONE - F::ONE / ratio)
 }
 
-/// The ramp `slope * max(x - T, 0)` of a level `x` over a threshold `T`, with its corner rounded into
-/// a quadratic over the knee `W` centred on `T`: 0 for `2 (x - T) < -W`, `slope (x - T + W/2)^2 /
-/// (2 W)` inside the knee and `slope (x - T)` above it. The quadratic leaves 0 at the knee's lower
-/// edge with slope 0 and reaches the line at the upper edge with slope `slope`, so the ramp and its
-/// slope are continuous.
+/// The ramp `slope * max(x - T, 0)` of a level `x` over a threshold `T`, with its corner rounded
+/// into a quadratic over the knee `W` centred on `T`: 0 for `2 (x - T) < -W`,
+/// `slope (x - T + W/2)^2 / (2 W)` inside the knee and `slope (x - T)` above it. The quadratic
+/// leaves 0 at the knee's lower edge with slope 0 and reaches the line at the upper edge with slope
+/// `slope`, so the ramp and its slope are continuous.
 #[inline]
 pub(crate) fn knee_ramp<F: Float>(input_db: F, threshold: F, knee: F, slope: F) -> F {
     if knee <= F::ZERO {
@@ -98,40 +100,50 @@ pub(crate) fn upward_gain_lift<F: Float>(input_db: F, threshold: F, ratio: F, kn
     gain_reduction(F::lit(2.0) * threshold - input_db, threshold, ratio, knee)
 }
 
-/// The static curve of a downward compressor: the output level for an input level, from a
-/// threshold, a ratio and a knee. For compressor design in general see Giannoulis, Massberg and
-/// Reiss, "Digital dynamic range compressor design: a tutorial and analysis", *J. Audio Eng. Soc.*
-/// 60(6), 2012.
+/// The curve of a compressor: above a threshold, the output rises more slowly than the input.
 ///
-/// With `T` the threshold, `R` the ratio and `W` the knee, the output `y` for the input `x` is
-///
-/// ```text
-///   y = x                                   for x < T - W/2
-///   y = x + (1/R - 1) (x - T + W/2)^2 / 2W  for T - W/2 <= x <= T + W/2
-///   y = T + (x - T) / R                     for x > T + W/2
-/// ```
-///
-/// The middle piece is the quadratic that leaves the first line at `T - W/2` with its slope 1 and
-/// reaches the last line at `T + W/2` with its slope `1/R`, so the curve and its slope are
-/// continuous. A hard knee (`W = 0`) is the first and the last line.
+/// The *threshold* is the level where it starts to act. The *ratio* says how much it holds back: at
+/// 4:1, a signal 12 dB over the threshold comes out 3 dB over it. The *knee* rounds the corner, and
+/// 0 dB is a sharp corner.
 ///
 /// # Examples
+///
+/// A 4:1 curve over -20 dB leaves a quiet signal alone and turns a loud one down:
 ///
 /// ```
 /// use tutti_dsp_dynamics::CompressorCurve;
 /// use tutti_units::{CompressionRatio, Db};
 ///
-/// // 4:1 over -20 dB, a hard knee: 12 dB over the threshold comes out 3 dB over it.
-/// let curve = CompressorCurve::new(Db::new(-20.0), Some(CompressionRatio::new(4.0).unwrap()), Db::new(0.0)).unwrap();
+/// let ratio = Some(CompressionRatio::new(4.0).unwrap());
+/// let curve = CompressorCurve::new(Db::new(-20.0), ratio, Db::new(0.0)).unwrap();
+/// // Loud: 12 dB over the threshold comes out 3 dB over it.
 /// assert_eq!(curve.output(Db::new(-8.0)), Db::new(-17.0));
 /// assert_eq!(curve.reduction(Db::new(-8.0)), Db::new(9.0));
+/// // Quiet: under the threshold, unchanged.
 /// assert_eq!(curve.output(Db::new(-30.0)), Db::new(-30.0));
 /// ```
 ///
-/// With the `serde` feature a curve saves as its threshold, ratio and knee (a ratio of `None` as
-/// `null`) and is read back through [`new`](Self::new), which refuses a threshold outside 400 dB
-/// either way and a knee outside 0 to 400 dB; the ratio is a [`CompressionRatio`], so a ratio under 1,
-/// NaN or infinite is refused as it is read.
+/// # The formula
+///
+/// With threshold `T`, ratio `R` and knee `W`, the output `y` for the input `x` is:
+///
+/// ```text
+/// y = x                                   for x < T - W/2
+/// y = x + (1/R - 1) (x - T + W/2)^2 / 2W  for T - W/2 <= x <= T + W/2
+/// y = T + (x - T) / R                     for x > T + W/2
+/// ```
+///
+/// The middle piece keeps the curve and its slope continuous. For compressor design in general see
+/// Giannoulis, Massberg and Reiss, "Digital dynamic range compressor design: a tutorial and
+/// analysis", *J. Audio Eng. Soc.* 60(6), 2012.
+///
+/// # Saving
+///
+/// With the `serde` feature a curve saves as its threshold, ratio and knee, and a ratio of `None`
+/// as `null`. It is read back through [`new`](Self::new), so a value out of range is refused.
+// The middle piece is the quadratic that leaves the first line at `T - W/2` with its slope 1 and
+// reaches the last line at `T + W/2` with its slope `1/R`, so the curve and its slope are
+// continuous. A hard knee (`W = 0`) is the first and the last line.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(
     feature = "serde",
@@ -145,18 +157,20 @@ pub struct CompressorCurve {
 }
 
 impl CompressorCurve {
-    /// The curve over `threshold` at `ratio`, with a soft knee `knee` wide centred on the
-    /// threshold (0 dB is a hard knee). A `ratio` of `None` has no limit: every dB over the
-    /// threshold is cut, so the output stays at the threshold (a limiter's).
+    /// Creates the curve over `threshold` at `ratio`, with a knee `knee` dB wide.
+    ///
+    /// The knee is centred on the threshold, and 0 dB is a sharp corner. A `ratio` of `None` has no
+    /// limit: everything over the threshold is cut away, as a limiter does.
+    ///
+    /// [`clamped`](Self::clamped) takes the same values and moves bad ones into range.
     ///
     /// # Errors
     ///
-    /// [`ControlsError::NotFinite`] for a threshold or a knee that is not finite and
-    /// [`ControlsError::OutOfRange`] for a threshold outside 400 dB either way
-    /// ([`MAX_THRESHOLD`]) or a knee outside 0 to 400 dB
-    /// ([`MAX_KNEE`]). A ratio needs no check: a [`CompressionRatio`] is finite and
-    /// at least 1. [`clamped`](Self::clamped) takes the same values and moves what is outside into
-    /// the ranges.
+    /// Returns [`ControlsError::NotFinite`] if the threshold or the knee is not finite. Returns
+    /// [`ControlsError::OutOfRange`] if the threshold is past [`MAX_THRESHOLD`] either way, or if
+    /// the knee is outside 0 to [`MAX_KNEE`].
+    ///
+    /// See [`CompressorCurve`] for an example.
     pub fn new(
         threshold: Db,
         ratio: Option<CompressionRatio>,
@@ -183,13 +197,15 @@ impl CompressorCurve {
         })
     }
 
-    /// The curve [`new`](Self::new) builds, with a threshold moved into 400 dB either way
-    /// ([`MAX_THRESHOLD`]) and a knee into 0 to 400 dB
-    /// ([`MAX_KNEE`]), so no value is refused. A threshold or a knee that is NaN
-    /// reads as 0 dB. A ratio is already in its range by its type; use
-    /// [`CompressionRatio::clamped`] to bring a plain number into it.
+    /// Creates the curve of [`new`](Self::new), moving a bad value into range instead of refusing
+    /// it.
+    ///
+    /// A threshold or a knee that is NaN reads as 0 dB. A ratio is always in range by its type, and
+    /// [`CompressionRatio::clamped`] makes one from any number.
     ///
     /// # Examples
+    ///
+    /// A threshold that is not a number becomes 0 dB, and a huge knee the widest one:
     ///
     /// ```
     /// use tutti_dsp_dynamics::{CompressorCurve, MAX_KNEE};
@@ -215,8 +231,11 @@ impl CompressorCurve {
         (self.gain_change(0.0f64, threshold) != 0.0).then(|| Db::new(threshold - 0.5 * knee))
     }
 
-    /// The gain reduction at the input level `input`: how many dB under `input` the output is, 0
-    /// or more.
+    /// Returns how many dB quieter than `input` the output is.
+    ///
+    /// It is 0 for a signal under the threshold. A compressor's meter shows this figure.
+    ///
+    /// See [`CompressorCurve`] for an example.
     #[must_use]
     pub fn reduction(&self, input: Db) -> Db {
         Db::new(gain_reduction(
@@ -227,7 +246,9 @@ impl CompressorCurve {
         ))
     }
 
-    /// The output level for the input level `input`.
+    /// Returns the level that comes out for a signal at `input` dB.
+    ///
+    /// See [`CompressorCurve`] for an example.
     #[must_use]
     pub fn output(&self, input: Db) -> Db {
         input - self.reduction(input)
@@ -235,7 +256,7 @@ impl CompressorCurve {
 }
 
 impl Default for CompressorCurve {
-    /// The curve that does nothing: threshold 0 dB, ratio 1 and a hard knee.
+    /// The curve that does nothing: threshold 0 dB, ratio 1 and a sharp knee.
     fn default() -> Self {
         Self {
             threshold: Db::UNITY,
@@ -250,7 +271,7 @@ impl GainCurve for CompressorCurve {
         self.threshold
     }
 
-    /// The negative of the [`reduction`](CompressorCurve::reduction).
+    /// Returns the [`reduction`](CompressorCurve::reduction) as a negative change.
     #[inline]
     fn gain_change<F: Float>(&self, level: F, threshold: F) -> F {
         -gain_reduction(
@@ -262,50 +283,49 @@ impl GainCurve for CompressorCurve {
     }
 }
 
-/// The static curve of an upward compressor: it lifts the levels under a threshold toward it and
-/// leaves the levels over it as they are. The ratio acts below the threshold.
+/// The curve of an upward compressor: it lifts quiet sounds toward a threshold.
 ///
-/// This is the downward curve ([`CompressorCurve`]) turned half a turn about the point `(T, T)`,
-/// `y(x) = 2 T - y_down(2 T - x)`. There is no standard upward curve; this form is derived here
-/// from the half turn. With `T` the threshold, `R` the ratio and `W` the knee, the output `y` for
-/// the input `x` is
+/// A normal compressor turns loud parts down. This one leaves them alone and turns up what is
+/// *under* the threshold, so a whisper comes closer to the voice. At 2:1, a signal 20 dB under the
+/// threshold comes out 10 dB under it.
 ///
-/// ```text
-///   y = x                                    for x > T + W/2
-///   y = x + (1 - 1/R) (T + W/2 - x)^2 / 2W   for T - W/2 <= x <= T + W/2
-///   y = T - (T - x) / R                      for x < T - W/2
-/// ```
-///
-/// The lift `y - x` is 0 over the knee, rises along the quadratic and then by `1 - 1/R` dB for each dB
-/// the input falls under the threshold, with no bound: a level far under the threshold is lifted
-/// far, so the curve has a `range`, the most it lifts, 0 to 400 dB: the lift is the line's or the
-/// range, whichever is less. A ratio of 1 lifts nothing. An input that is not finite is left as it
-/// is.
+/// A very quiet sound would be lifted very far, so the curve has a `range`, the most it lifts (0 to
+/// 400 dB). A ratio of 1 lifts nothing, and an input that is not finite is left as it is.
 ///
 /// # Examples
+///
+/// 2:1 under -40 dB, lifting by at most 12 dB:
 ///
 /// ```
 /// use tutti_dsp_dynamics::UpwardCompressorCurve;
 /// use tutti_units::{CompressionRatio, Db};
 ///
-/// // 2:1 under -40 dB, a hard knee, lifting at most 12 dB: a signal 20 dB under the threshold comes
-/// // out 10 dB under it, and one 60 dB under it is lifted by the range and no more.
-/// let curve = UpwardCompressorCurve::new(
-///     Db::new(-40.0),
-///     Some(CompressionRatio::new(2.0).unwrap()),
-///     Db::new(0.0),
-///     Db::new(12.0),
-/// )
-/// .unwrap();
+/// let ratio = Some(CompressionRatio::new(2.0).unwrap());
+/// let curve = UpwardCompressorCurve::new(Db::new(-40.0), ratio, Db::new(0.0), Db::new(12.0)).unwrap();
+/// // Quiet: 20 dB under the threshold is lifted by 10 dB.
 /// assert_eq!(curve.output(Db::new(-60.0)), Db::new(-50.0));
 /// assert_eq!(curve.lift(Db::new(-60.0)), Db::new(10.0));
+/// // Very quiet: the range is the limit.
 /// assert_eq!(curve.lift(Db::new(-100.0)), Db::new(12.0));
+/// // Loud: over the threshold, unchanged.
 /// assert_eq!(curve.output(Db::new(-20.0)), Db::new(-20.0));
 /// ```
 ///
-/// With the `serde` feature a curve saves as its threshold, ratio, knee and range (a ratio of `None`
-/// as `null`) and is read back through [`new`](Self::new), which refuses what the curve's checks
-/// refuse.
+/// # The formula
+///
+/// This is the [`CompressorCurve`] turned half a turn about the point `(T, T)`. There is no
+/// standard upward curve, so this form is our own. With threshold `T`, ratio `R` and knee `W`:
+///
+/// ```text
+/// y = x                                    for x > T + W/2
+/// y = x + (1 - 1/R) (T + W/2 - x)^2 / 2W   for T - W/2 <= x <= T + W/2
+/// y = T - (T - x) / R                      for x < T - W/2
+/// ```
+///
+/// # Saving
+///
+/// With the `serde` feature a curve saves as its threshold, ratio, knee and range, and a ratio of
+/// `None` as `null`. It is read back through [`new`](Self::new), which checks them.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(
     feature = "serde",
@@ -320,19 +340,20 @@ pub struct UpwardCompressorCurve {
 }
 
 impl UpwardCompressorCurve {
-    /// The curve under `threshold` at `ratio`, with a soft knee `knee` wide centred on the
-    /// threshold (0 dB is a hard knee), lifting by at most `range`. A `ratio` of `None` has no
-    /// limit: every level under the threshold is lifted to it, up to the range.
+    /// Creates the curve under `threshold` at `ratio`, lifting by at most `range`.
+    ///
+    /// The knee is `knee` dB wide, centred on the threshold, and 0 dB is a sharp corner. A `ratio`
+    /// of `None` lifts every level under the threshold up to it, as far as the range allows.
+    ///
+    /// [`clamped`](Self::clamped) takes the same values and moves bad ones into range.
     ///
     /// # Errors
     ///
-    /// [`ControlsError::NotFinite`] for a threshold, a knee or a range that is not finite and
-    /// [`ControlsError::OutOfRange`] for a threshold outside 400 dB either way
-    /// ([`MAX_THRESHOLD`]), a knee outside 0 to 400 dB
-    /// ([`MAX_KNEE`]) or a range outside 0 to 400 dB
-    /// ([`MAX_RANGE`]). A ratio needs no check: a [`CompressionRatio`] is finite
-    /// and at least 1, and `None` lifts every level under the threshold to it.
-    /// [`clamped`](Self::clamped) takes the same values and moves what is outside into the ranges.
+    /// Returns [`ControlsError::NotFinite`] if the threshold, knee or range is not finite. Returns
+    /// [`ControlsError::OutOfRange`] if the threshold is past [`MAX_THRESHOLD`] either way, or if
+    /// the knee is outside 0 to [`MAX_KNEE`] or the range outside 0 to [`MAX_RANGE`].
+    ///
+    /// See [`UpwardCompressorCurve`] for an example.
     pub fn new(
         threshold: Db,
         ratio: Option<CompressionRatio>,
@@ -349,13 +370,14 @@ impl UpwardCompressorCurve {
         })
     }
 
-    /// The curve [`new`](Self::new) builds, with a threshold moved into 400 dB either way
-    /// ([`MAX_THRESHOLD`]), a knee into 0 to 400 dB
-    /// ([`MAX_KNEE`]) and a range into 0 to 400 dB
-    /// ([`MAX_RANGE`]), so no value is refused. A threshold, knee or range that
-    /// is NaN reads as 0 dB.
+    /// Creates the curve of [`new`](Self::new), moving a bad value into range instead of refusing
+    /// it.
+    ///
+    /// A threshold, knee or range that is NaN reads as 0 dB.
     ///
     /// # Examples
+    ///
+    /// A huge range becomes the largest one:
     ///
     /// ```
     /// use tutti_dsp_dynamics::{MAX_RANGE, UpwardCompressorCurve};
@@ -375,13 +397,15 @@ impl UpwardCompressorCurve {
         }
     }
 
-    /// The most the curve lifts a level, in dB.
+    /// Returns the most the curve lifts, in dB.
     #[must_use]
     pub fn range(&self) -> Db {
         self.range
     }
 
-    /// The gain lift at the input level `input`: how many dB over `input` the output is, 0 or more.
+    /// Returns how many dB louder than `input` the output is.
+    ///
+    /// See [`UpwardCompressorCurve`] for an example.
     #[must_use]
     pub fn lift(&self, input: Db) -> Db {
         if !input.get().is_finite() {
@@ -390,7 +414,9 @@ impl UpwardCompressorCurve {
         Db::new(self.gain_change(input.get(), self.threshold.get()))
     }
 
-    /// The output level for the input level `input`.
+    /// Returns the level that comes out for a signal at `input` dB.
+    ///
+    /// See [`UpwardCompressorCurve`] for an example.
     #[must_use]
     pub fn output(&self, input: Db) -> Db {
         input + self.lift(input)
@@ -402,7 +428,7 @@ impl GainCurve for UpwardCompressorCurve {
         self.threshold
     }
 
-    /// The lift, capped at the range.
+    /// Returns the lift, no more than the range.
     #[inline]
     fn gain_change<F: Float>(&self, level: F, threshold: F) -> F {
         upward_gain_lift(
@@ -415,50 +441,53 @@ impl GainCurve for UpwardCompressorCurve {
     }
 }
 
-/// The static curve of an upward expander: it lifts the levels over a threshold by more than they
-/// rise, and leaves the levels under it as they are. The ratio acts above the threshold.
+/// The curve of an upward expander: it makes loud sounds louder still.
 ///
-/// Each dB of the input over the threshold comes out `R` dB over it, so the dynamic range over the
-/// threshold grows by the ratio. There is no standard upward expander curve; the form is
-/// derived here, the quadratic by the argument [`CompressorCurve`]'s comment makes. With `T`
-/// the threshold, `R` the ratio and `W` the knee, the output `y` for the input `x` is
+/// Each dB over the threshold comes out `R` dB over it, where `R` is the ratio, so the contrast
+/// above the threshold grows. Sounds under it are left alone.
 ///
-/// ```text
-///   y = x                                    for x < T - W/2
-///   y = x + (R - 1) (x - T + W/2)^2 / 2W     for T - W/2 <= x <= T + W/2
-///   y = T + R (x - T)                        for x > T + W/2
-/// ```
-///
-/// The middle piece is the quadratic that leaves the first line at `T - W/2` with slope 1 and reaches
-/// the last at `T + W/2` with slope `R`, so the curve and its slope are continuous. The lift `y - x`
-/// is 0 under the knee and `(R - 1)` dB for each dB over the threshold, with no bound: the curve has a
-/// `range`, the most it lifts, 0 to 400 dB, which holds a loud level from being lifted without limit.
-/// A ratio of 1 lifts nothing. An input that is not finite is left as it is.
+/// The lift has a `range`, its limit (0 to 400 dB), so a loud level is not lifted without end. A
+/// ratio of 1 lifts nothing, and an input that is not finite is left as it is.
 ///
 /// # Examples
+///
+/// 2:1 over -30 dB, lifting by at most 12 dB:
 ///
 /// ```
 /// use tutti_dsp_dynamics::UpwardExpanderCurve;
 /// use tutti_units::{CompressionRatio, Db};
 ///
-/// // 2:1 over -30 dB, a hard knee, lifting at most 12 dB: a signal 10 dB over the threshold comes
-/// // out 20 dB over it, and one 30 dB over it is lifted by the range and no more.
-/// let curve = UpwardExpanderCurve::new(
-///     Db::new(-30.0),
-///     CompressionRatio::new(2.0).unwrap(),
-///     Db::new(0.0),
-///     Db::new(12.0),
-/// )
-/// .unwrap();
+/// let ratio = CompressionRatio::new(2.0).unwrap();
+/// let curve = UpwardExpanderCurve::new(Db::new(-30.0), ratio, Db::new(0.0), Db::new(12.0)).unwrap();
+/// // Loud: 10 dB over the threshold comes out 20 dB over it.
 /// assert_eq!(curve.output(Db::new(-20.0)), Db::new(-10.0));
 /// assert_eq!(curve.lift(Db::new(-20.0)), Db::new(10.0));
+/// // Very loud: the range is the limit.
 /// assert_eq!(curve.lift(Db::new(0.0)), Db::new(12.0));
+/// // Quiet: under the threshold, unchanged.
 /// assert_eq!(curve.output(Db::new(-50.0)), Db::new(-50.0));
 /// ```
 ///
-/// With the `serde` feature a curve saves as its threshold, ratio, knee and range, and is read back
-/// through [`new`](Self::new), which refuses what the curve's checks refuse; the ratio is a
-/// [`CompressionRatio`], so a ratio that is not finite or is under 1 is refused as it is read.
+/// # The formula
+///
+/// There is no standard upward expander curve, so this form is our own. With threshold `T`, ratio
+/// `R` and knee `W`:
+///
+/// ```text
+/// y = x                                    for x < T - W/2
+/// y = x + (R - 1) (x - T + W/2)^2 / 2W     for T - W/2 <= x <= T + W/2
+/// y = T + R (x - T)                        for x > T + W/2
+/// ```
+///
+/// # Saving
+///
+/// With the `serde` feature a curve saves as its threshold, ratio, knee and range. It is read back
+/// through [`new`](Self::new), so a ratio under 1 or not finite is refused.
+// The middle piece is the quadratic that leaves the first line at `T - W/2` with slope 1 and reaches
+// the last at `T + W/2` with slope `R`, so the curve and its slope are continuous. The lift `y - x`
+// is 0 under the knee and `(R - 1)` dB for each dB over the threshold, with no bound: the curve has a
+// `range`, the most it lifts, 0 to 400 dB, which holds a loud level from being lifted without limit.
+// A ratio of 1 lifts nothing. An input that is not finite is left as it is.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(
     feature = "serde",
@@ -473,18 +502,20 @@ pub struct UpwardExpanderCurve {
 }
 
 impl UpwardExpanderCurve {
-    /// The curve over `threshold` at `ratio`, with a soft knee `knee` wide centred on the
-    /// threshold (0 dB is a hard knee), lifting by at most `range`.
+    /// Creates the curve over `threshold` at `ratio`, lifting by at most `range`.
+    ///
+    /// The knee is `knee` dB wide, centred on the threshold, and 0 dB is a sharp corner. The ratio
+    /// is not an `Option`, because a ratio with no limit would lift without end.
+    ///
+    /// [`clamped`](Self::clamped) takes the same values and moves bad ones into range.
     ///
     /// # Errors
     ///
-    /// [`ControlsError::NotFinite`] for a threshold, a knee or a range that is not finite and
-    /// [`ControlsError::OutOfRange`] for a threshold outside 400 dB either way
-    /// ([`MAX_THRESHOLD`]), a knee outside 0 to 400 dB
-    /// ([`MAX_KNEE`]) or a range outside 0 to 400 dB
-    /// ([`MAX_RANGE`]). A ratio with no limit would lift without bound, so the
-    /// ratio is not an `Option`. [`clamped`](Self::clamped) takes the same values and moves what
-    /// is outside into the ranges.
+    /// Returns [`ControlsError::NotFinite`] if the threshold, knee or range is not finite. Returns
+    /// [`ControlsError::OutOfRange`] if the threshold is past [`MAX_THRESHOLD`] either way, or if
+    /// the knee is outside 0 to [`MAX_KNEE`] or the range outside 0 to [`MAX_RANGE`].
+    ///
+    /// See [`UpwardExpanderCurve`] for an example.
     pub fn new(
         threshold: Db,
         ratio: CompressionRatio,
@@ -502,13 +533,14 @@ impl UpwardExpanderCurve {
         })
     }
 
-    /// The curve [`new`](Self::new) builds, with a threshold moved into 400 dB either way
-    /// ([`MAX_THRESHOLD`]), a knee into 0 to 400 dB
-    /// ([`MAX_KNEE`]) and a range into 0 to 400 dB
-    /// ([`MAX_RANGE`]), so no value is refused. A threshold, knee or range that
-    /// is NaN reads as 0 dB.
+    /// Creates the curve of [`new`](Self::new), moving a bad value into range instead of refusing
+    /// it.
+    ///
+    /// A threshold, knee or range that is NaN reads as 0 dB.
     ///
     /// # Examples
+    ///
+    /// A threshold far out of range stops at -400 dB, and a NaN knee is sharp:
     ///
     /// ```
     /// use tutti_dsp_dynamics::UpwardExpanderCurve;
@@ -529,13 +561,15 @@ impl UpwardExpanderCurve {
         }
     }
 
-    /// The most the curve lifts a level, in dB.
+    /// Returns the most the curve lifts, in dB.
     #[must_use]
     pub fn range(&self) -> Db {
         self.range
     }
 
-    /// The gain lift at the input level `input`: how many dB over `input` the output is, 0 or more.
+    /// Returns how many dB louder than `input` the output is.
+    ///
+    /// See [`UpwardExpanderCurve`] for an example.
     #[must_use]
     pub fn lift(&self, input: Db) -> Db {
         if !input.get().is_finite() {
@@ -544,7 +578,9 @@ impl UpwardExpanderCurve {
         Db::new(self.gain_change(input.get(), self.threshold.get()))
     }
 
-    /// The output level for the input level `input`.
+    /// Returns the level that comes out for a signal at `input` dB.
+    ///
+    /// See [`UpwardExpanderCurve`] for an example.
     #[must_use]
     pub fn output(&self, input: Db) -> Db {
         input + self.lift(input)
@@ -556,7 +592,7 @@ impl GainCurve for UpwardExpanderCurve {
         self.threshold
     }
 
-    /// The lift, capped at the range.
+    /// Returns the lift, no more than the range.
     #[inline]
     fn gain_change<F: Float>(&self, level: F, threshold: F) -> F {
         knee_ramp(
@@ -581,46 +617,54 @@ fn check_range(range: Db) -> Result<(), ControlsError> {
     .map(|_| ())
 }
 
-/// The static gain of a limiter: the gain applied to a signal with a given peak, from a threshold and
-/// a ceiling. The curve is this crate's own design, not a textbook's.
+/// The curve of a limiter: how much gain a peak gets so that nothing passes the ceiling.
 ///
-/// A peak at or under the threshold gets a fixed gain of `ceiling - threshold` in dB, a boost when
-/// the ceiling is above the threshold and a cut when below. A louder peak gets the gain that takes
-/// it exactly to the ceiling, `ceiling / peak`. In all, the gain at a peak is
-/// `min(drive, ceiling / peak)` with `drive = ceiling - threshold`, so the output peak is
-/// `min(peak * drive, ceiling)`. The two parts meet at the threshold, so the curve is continuous
-/// and monotonic whatever the ordering of the ceiling and the threshold.
+/// The *ceiling* is the loudest level the output may reach. A peak under the *threshold* gets one
+/// fixed gain of `ceiling - threshold` dB, called the drive. A peak over it gets the gain that
+/// takes it exactly to the ceiling.
 ///
-/// To keep every gain finite in `f32`, the narrowest float a processor runs in, the figures are
-/// limited:
-///
-/// - the gap `ceiling - threshold` to 760 dB;
-/// - the threshold's amplitude to at least `f32::MIN_POSITIVE`;
-/// - the ceiling's amplitude to at most 1e37 and to `f32::MAX` times the threshold's.
-///
-/// A curve whose ceiling is under 740 dB and no more than about 770 dB over its threshold is not
-/// moved by these limits.
+/// So a ceiling above the threshold makes quiet material louder, and one below makes it quieter. To
+/// leave quiet material alone, set the two to the same level.
 ///
 /// # Examples
+///
+/// With the threshold at -6 dB and the ceiling at 0 dB, quiet material gains 6 dB:
 ///
 /// ```
 /// use tutti_dsp_dynamics::LimiterCurve;
 /// use tutti_units::{Amplitude, Db};
 ///
+/// assert!(LimiterCurve::new(Db::new(f64::NAN), Db::new(0.0)).is_err());
 /// let curve = LimiterCurve::new(Db::new(-6.0), Db::new(0.0))?;
-/// // A peak over the threshold is brought to the ceiling, 0 dB.
+/// // Loud: a peak of 2.0 is brought down to the ceiling, 1.0.
 /// let peak = Amplitude::new(2.0).unwrap();
 /// assert!((curve.gain(peak).get() * peak.get() - 1.0).abs() < 1e-12);
-/// assert!(LimiterCurve::new(Db::new(f64::NAN), Db::new(0.0)).is_err());
+/// // Quiet: a peak of 0.1 is raised by the 6 dB drive.
+/// let quiet = curve.gain(Amplitude::new(0.1).unwrap()).get();
+/// assert!((quiet - 10f64.powf(6.0 / 20.0)).abs() < 1e-9);
 /// # Ok::<(), tutti_dsp_dynamics::ControlsError>(())
 /// ```
 ///
-/// With the `serde` feature a curve saves as the three amplitudes it holds and is read back through a
-/// check of what [`new`](Self::new) guarantees of them: a threshold of at least the smallest normal
-/// `f32` and finite, a level over it that is not negative and at most `1e37` and `f32::MAX` times
-/// the threshold, and a gain below it that is not negative and at most the level over the threshold
-/// (each bound to within a relative `1e-9`, which a text format's rounding can move them by). A
-/// curve read back therefore gives a finite gain for any peak, in `f32` or `f64`.
+/// # The formula
+///
+/// The gain at a peak is `min(drive, ceiling / peak)`, so the output peak is
+/// `min(peak * drive, ceiling)`. The curve is continuous and rises with the peak. It is our own
+/// design, not a textbook's.
+///
+/// # Limits
+///
+/// To keep every gain finite in `f32`, three figures are limited:
+///
+/// - the gap from threshold to ceiling, to 760 dB;
+/// - the threshold's amplitude, to at least `f32::MIN_POSITIVE`;
+/// - the ceiling's amplitude, to at most 1e37 and to `f32::MAX` times the threshold's.
+///
+/// A ceiling under 740 dB and no more than about 770 dB over the threshold is not moved.
+///
+/// # Saving
+///
+/// With the `serde` feature a curve saves as the three amplitudes it holds. Reading it back checks
+/// them against what [`new`](Self::new) guarantees, so the gain stays finite for any peak.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(
     feature = "serde",
@@ -640,15 +684,17 @@ impl LimiterCurve {
     const MAX_GAP: f64 = 760.0;
     const MAX_OVER: f64 = 1.0e37;
 
-    /// The curve for `threshold` and `ceiling`.
+    /// Creates the curve for `threshold` and `ceiling`.
+    ///
+    /// The ceiling has no range of its own: the [limits](LimiterCurve#limits) of the type apply to
+    /// it. [`clamped`](Self::clamped) takes the same values and moves bad ones into range.
     ///
     /// # Errors
     ///
-    /// [`ControlsError::NotFinite`] for a threshold or a ceiling that is not finite and
-    /// [`ControlsError::OutOfRange`] for a threshold outside 400 dB either way
-    /// ([`MAX_THRESHOLD`]). A ceiling has no range of its own: the figures
-    /// above limit what it reaches. [`clamped`](Self::clamped) takes the same values and moves
-    /// what is outside the range.
+    /// Returns [`ControlsError::NotFinite`] if the threshold or the ceiling is not finite. Returns
+    /// [`ControlsError::OutOfRange`] if the threshold is past [`MAX_THRESHOLD`] either way.
+    ///
+    /// See [`LimiterCurve`] for an example.
     pub fn new(threshold: Db, ceiling: Db) -> Result<Self, ControlsError> {
         let threshold = within(
             "threshold",
@@ -661,10 +707,11 @@ impl LimiterCurve {
         Ok(Self::from_db(threshold, ceiling))
     }
 
-    /// The curve [`new`](Self::new) builds, with a threshold moved into 400 dB either way
-    /// ([`MAX_THRESHOLD`]) and a ceiling that is not finite moved to the
-    /// largest or smallest finite level, so no value is refused. A threshold or a ceiling that is
-    /// NaN reads as 0 dB.
+    /// Creates the curve of [`new`](Self::new), moving a bad value into range instead of refusing
+    /// it.
+    ///
+    /// An infinite ceiling becomes the largest or smallest finite level. A threshold or ceiling
+    /// that is NaN reads as 0 dB.
     ///
     /// # Examples
     ///
@@ -708,8 +755,9 @@ impl LimiterCurve {
         }
     }
 
-    /// The gain for a peak amplitude. It divides by `peak` only when `peak` is over the threshold,
-    /// which is above 0, so the divisor is never zero.
+    /// Returns the gain, as a factor, for a signal whose peak is `peak`.
+    ///
+    /// See [`LimiterCurve`] for an example.
     #[must_use]
     pub fn gain(&self, peak: Amplitude) -> Amplitude {
         Amplitude::clamped(self.in_float::<f64>().gain(peak.get()))

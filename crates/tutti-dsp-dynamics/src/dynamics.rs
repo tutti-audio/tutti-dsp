@@ -17,22 +17,26 @@ use crate::follower::gain_floor;
 use crate::key::expect_key;
 use crate::key_filter::{KeyFilter, KeyPath};
 
-/// The controls of a [`Dynamics`] processor: what its curve is, and how the gain it asks for is
-/// smoothed, made up and keyed.
+/// The settings of a [`Dynamics`] processor.
 ///
-/// The threshold, the ratio, the knee and, for an upward curve, the range are the curve's own
-/// ([`GainCurve`]): a curve is checked when it is built, so these controls only check what is theirs.
+/// The threshold, ratio and knee are not here: they belong to the curve, which is checked when it
+/// is built. See [`Dynamics`] for an example.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct DynamicsControls<C> {
-    /// The static curve: the level in dB against the gain change in dB.
+    /// The curve that says how much to turn up or down at each level.
     pub curve: C,
-    /// The attack and release time constants of the gain change: the attack while the processing
-    /// deepens (the gain moves farther from 0 dB), the release while it eases.
+    /// How fast the gain reacts: the *attack* and the *release*, as time constants.
+    ///
+    /// The attack applies while the gain moves farther from 0 dB, as when a loud note starts. The
+    /// release applies while it moves back. A time constant is the time to cover about 63 % of the
+    /// way.
     pub times: Ballistics,
-    /// Gain added after the gain change, within 400 dB either way. It ramps to a new value.
+    /// A gain added after compression, to make up the loudness it took away.
+    ///
+    /// It may be up to [`MAX_MAKEUP`] either way. A new value glides in so it does not click.
     pub makeup: Db,
-    /// The filter the detector reads the key through.
+    /// A filter on the signal the level is measured from, not on the sound.
     pub key_filter: KeyFilter,
 }
 
@@ -42,7 +46,19 @@ pub(crate) fn instant() -> Ballistics {
 }
 
 impl<C> DynamicsControls<C> {
-    /// The controls of `curve` with instant times, no makeup and no key filter.
+    /// Creates the settings of `curve` with no attack or release time, no makeup and no key filter.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_dynamics::{CompressorCurve, DynamicsControls, KeyFilter};
+    /// use tutti_units::{Db, Seconds};
+    ///
+    /// let settings = DynamicsControls::new(CompressorCurve::default());
+    /// assert_eq!(settings.times.attack(), Seconds::ZERO);
+    /// assert_eq!(settings.makeup, Db::new(0.0));
+    /// assert_eq!(settings.key_filter, KeyFilter::Off);
+    /// ```
     #[must_use]
     pub fn new(curve: C) -> Self {
         Self {
@@ -55,38 +71,41 @@ impl<C> DynamicsControls<C> {
 }
 
 impl<C: Default> Default for DynamicsControls<C> {
-    /// The controls of the curve's default (a compressor's does nothing), with instant times, no
-    /// makeup and no key filter.
+    /// The settings of the curve's default, with no times, makeup or key filter.
     fn default() -> Self {
         Self::new(C::default())
     }
 }
 
-/// The per-frame offsets a [`Dynamics`] adds to its controls, in the audio's float. All four are
-/// required: a control that nothing drives takes a signal of zeros, which leaves the control's value
-/// as it is, bit for bit. A signal is at least as long as the frames a call renders:
-/// [`process`](Dynamics::process) refuses a shorter one and renders nothing.
+/// Changes to a [`Dynamics`] processor's settings, one value per frame.
 ///
-/// Each frame's offset is added by its law to the control's value at that frame (the makeup's after
-/// its ramp) and the sum is clamped into the control's domain. An offset is never smoothed. A frame
-/// that is not finite, or whose result is not finite, is an offset of 0.
+/// Use it to *modulate* a setting, to move it sample by sample. All four fields are required. A
+/// setting that nothing moves takes a signal of zeros, which leaves it exactly as it is.
 ///
-/// The ratio and the knee are the curve's and have no signal.
+/// Each value is added to the setting (the makeup's after its glide), by the signal's *law*, and
+/// the sum is clamped to the setting's range. Values are not smoothed. A frame that is not finite,
+/// or whose result is not finite, counts as 0. A signal must be at least as long as the block.
+///
+/// See [`Dynamics`] for an example.
 #[derive(Clone, Copy, Debug)]
 pub struct DynamicsSignals<'a, F> {
-    /// The offset of the curve's threshold, in dB ([`Linear`](tutti_dsp_interpolation::Offset::Linear)
-    /// adds it). The sum is clamped into [`MAX_THRESHOLD`] either way.
+    /// The change of the threshold, in dB with [`Linear`](tutti_dsp_interpolation::Offset::Linear).
+    ///
+    /// The sum stays within [`MAX_THRESHOLD`] either way.
     pub threshold: Modulation<'a, F>,
-    /// The offset of the makeup, in dB ([`Linear`](tutti_dsp_interpolation::Offset::Linear) adds
-    /// it). The sum is clamped into [`MAX_MAKEUP`] either way.
+    /// The change of the makeup, in dB with [`Linear`](tutti_dsp_interpolation::Offset::Linear).
+    ///
+    /// The sum stays within [`MAX_MAKEUP`] either way.
     pub makeup: Modulation<'a, F>,
-    /// The offset of the attack time constant. The law to give it is
-    /// [`Octaves`](tutti_dsp_interpolation::Offset::Octaves): a time constant is a positive scale,
-    /// so +1 doubles it and -1 halves it whatever it is, and no offset takes it below 0, where a
-    /// [`Linear`](tutti_dsp_interpolation::Offset::Linear) offset in seconds that suits a 100 ms
-    /// time wipes out a 1 ms one. A time of 0 stays 0 in octaves. The sum is clamped to 0 or more.
+    /// The change of the attack time.
+    ///
+    /// Use [`Octaves`](tutti_dsp_interpolation::Offset::Octaves): +1 doubles the time and -1 halves
+    /// it, whatever it is, and it never goes below 0. A time of 0 stays 0.
+    ///
+    /// A [`Linear`](tutti_dsp_interpolation::Offset::Linear) change in seconds that suits a 100 ms
+    /// time would wipe out a 1 ms one. The sum is clamped to 0 or more.
     pub attack: Modulation<'a, F>,
-    /// The offset of the release time constant, as for `attack`.
+    /// The change of the release time, used as [`attack`](Self::attack) is.
     pub release: Modulation<'a, F>,
 }
 
@@ -142,41 +161,22 @@ struct Design<F, C> {
     makeup: F,
 }
 
-/// A dynamics processor of any width, generic over its gain computer: the stages of a feed-forward
-/// compressor (a level detector, a gain computer and a gain smoothing) with the static curve left to
-/// the type `C`.
+/// A compressor, or an expander: it turns the volume up or down to follow how loud the sound is.
 ///
-/// 1. **The detector.** The level of the key (the loudest channel at each frame, after the key
-///    filter) becomes decibels.
-/// 2. **The static gain computer.** The curve ([`GainCurve`]) turns that level into the gain change
-///    it asks for, in dB: a cut from a [`CompressorCurve`](crate::CompressorCurve), a lift from an
-///    [`UpwardCompressorCurve`](crate::UpwardCompressorCurve) or an
-///    [`UpwardExpanderCurve`](crate::UpwardExpanderCurve).
-/// 3. **The gain smoothing.** A [`Follower`] smooths the gain change, in dB, with the attack while the
-///    processing deepens (the change moves farther from 0 dB) and the release while it eases.
+/// A [`CompressorCurve`](crate::CompressorCurve) evens out a voice: loud words are turned down and
+/// quiet ones left alone. An [`UpwardCompressorCurve`](crate::UpwardCompressorCurve) lifts the
+/// quiet ones instead. An [`UpwardExpanderCurve`](crate::UpwardExpanderCurve) makes loud ones
+/// louder.
 ///
-/// The gain `makeup + change` multiplies **every** channel, so the stereo image does not move when
-/// one side is louder. The kind of processor is the curve's type: `Dynamics<F, CompressorCurve>` is
-/// a compressor and `Dynamics<F, UpwardCompressorCurve>` an upward compressor. The gate keeps its own
-/// type ([`Gate`](crate::Gate)): it smooths a fraction of the way open, not a gain in dB, and holds.
+/// The level comes from the *key*, the signal that is measured: the sound itself, or another one
+/// (a *side-chain*). One gain is applied to every channel, so the stereo image does not shift.
 ///
-/// The key is the side-chain, or the input itself for a processor on its own signal: pass
-/// `block.input()`. A key with no channels is not connected and reads as silence (the level floor,
-/// [`Db::FLOOR`]), which a downward curve leaves alone and an upward curve lifts as far as its
-/// range. The threshold, the makeup, the attack and the release take per-frame offsets
-/// ([`DynamicsSignals`]); the ratio, the knee and the rest are block-rate, and the follower smooths
-/// what they move. The makeup multiplies the output directly,
-/// so a step in it would click: it ramps over the `steps` the processor was built with
-/// ([`GAIN_RAMP`](crate::GAIN_RAMP) is the default length), or over the frames of a
-/// [`retarget_clamped_in`](Self::retarget_clamped_in).
-///
-/// A processor has no latency (the detector is on the signal and the key, never ahead of them). Its
-/// output is silent as soon as its signal is, but its gain keeps moving after the key goes
-/// silent, and [`tail`](Self::tail) says for how long. A key sample that is not finite reads as quiet, so one bad sample cannot hold the gain
-/// change, and one in the signal reaches the output only as itself, scaled. Nothing allocates after
-/// construction. A release of any length keeps its time constant at every float, `f32` included.
+/// To silence noise between words use a [`Gate`](crate::Gate). To stop peaks use a
+/// [`Limiter`](crate::Limiter).
 ///
 /// # Examples
+///
+/// A quiet part and a loud part through a 4:1 compressor over -20 dB:
 ///
 /// ```
 /// use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
@@ -185,28 +185,70 @@ struct Design<F, C> {
 /// use tutti_units::{CompressionRatio, Db, SampleRate};
 ///
 /// let rate = SampleRate::HZ_48000;
-/// let curve =
-///     CompressorCurve::new(Db::new(-20.0), Some(CompressionRatio::new(4.0).unwrap()), Db::new(0.0)).unwrap();
-/// let mut compressor = Dynamics::<f32, _>::new(
-///     ChannelCount::MONO,
-///     rate,
-///     GAIN_RAMP.to_samples_ceil(rate),
-///     curve,
-/// );
+/// let ratio = Some(CompressionRatio::new(4.0).unwrap());
+/// let curve = CompressorCurve::new(Db::new(-20.0), ratio, Db::new(0.0)).unwrap();
+/// let ramp = GAIN_RAMP.to_samples_ceil(rate);
+/// let mut compressor = Dynamics::<f32, _>::new(ChannelCount::MONO, rate, ramp, curve);
 ///
-/// let input = [1.0f32; 64]; // 0 dB, 20 dB over the threshold
+/// // 32 loud samples at 0 dB, then 32 quiet ones at -26 dB.
+/// let mut input = [1.0f32; 64];
+/// input[32..].fill(0.05);
 /// let mut output = [0.0f32; 64];
 /// let mut block = Block::new(Planes::mono(&input), PlanesMut::mono(&mut output)).unwrap();
-/// // The processor listens to its own input.
-/// // Nothing drives the controls.
+/// // Nothing moves the settings while this block plays.
 /// let zeros = [0.0f32; 64];
 /// let still = Modulation { law: Offset::Linear, frames: &zeros };
 /// let signals = DynamicsSignals { threshold: still, makeup: still, attack: still, release: still };
+/// // The compressor listens to the sound it compresses.
 /// compressor.process(signals, block.input(), &mut block).unwrap();
-/// // An instant attack reduces by (1 - 1/4) * 20 = 15 dB at once.
+///
+/// // Loud is 20 dB over the threshold: 4:1 leaves 5 dB, a cut of 15 dB.
 /// let want = 10f32.powf(-15.0 / 20.0);
 /// assert!((output[0] - want).abs() < 1e-5);
+/// // Quiet is under the threshold: unchanged.
+/// assert_eq!(output[63], 0.05);
 /// ```
+///
+/// # Attack and release
+///
+/// The gain does not jump. The *attack* time is how fast it turns down when a loud part starts, and
+/// the *release* how fast it comes back. A new processor has both at 0, so it reacts at once.
+///
+/// Set them with [`retarget`](Self::retarget), in [`DynamicsControls::times`]. A release of any
+/// length keeps its time, even in `f32`.
+///
+/// # Changing settings while playing
+///
+/// A new curve or new times take effect at once, and the release or attack smooths the result. A
+/// new makeup glides over the `steps` given to [`new`](Self::new), and
+/// [`jump_to_target`](Self::jump_to_target) skips the glide.
+///
+/// Per-frame changes go in [`DynamicsSignals`]. The ratio and the knee cannot be moved per frame.
+///
+/// # How it works
+///
+/// Each frame goes through three steps:
+///
+/// 1. The level of the key (its loudest channel, after the key filter) is read in dB.
+/// 2. The [curve](crate::GainCurve) gives the gain change for that level.
+/// 3. A [`Follower`] smooths the change, attack while it grows and release while it shrinks.
+///
+/// The gain `makeup + change` then multiplies every channel.
+///
+/// # Keys and bad input
+///
+/// To compress the sound by itself, pass `block.input()` as the key. A key with no channels is not
+/// connected and reads as silence: a compressor leaves the sound alone, and an upward curve lifts
+/// it as far as its range.
+///
+/// A key sample that is not finite reads as quiet. One in the signal comes out as itself, scaled,
+/// and spoils nothing else.
+///
+/// # Latency, tail and memory
+///
+/// There is no latency. The output is silent as soon as the input is, but the gain keeps moving
+/// after the key falls silent, and [`tail`](Self::tail) says for how long. Only [`new`](Self::new)
+/// and cloning allocate.
 #[derive(Clone, Debug)]
 pub struct Dynamics<F: Float, C> {
     width: ChannelCount,
@@ -220,9 +262,9 @@ pub struct Dynamics<F: Float, C> {
     ramp: Samples,
     /// The smoothed gain change, in dB.
     change: OnePoleState<F>,
-    /// The farthest, in dB, the gain change was from a curve's rest when the curve, the threshold or
-    /// an offset left it there, since the last reset: what the [tail](Self::tail) counts from where
-    /// it is more than the curve itself can reach.
+    /// The farthest, in dB, the gain change was from a curve's rest when the curve, the threshold
+    /// or an offset left it there, since the last reset: what the [tail](Self::tail) counts from
+    /// where it is more than the curve itself can reach.
     carried: F,
     /// The farthest the smoothed gain change has been from 0 dB since the last
     /// [`take_deepest`](Self::take_deepest), as a magnitude.
@@ -245,10 +287,13 @@ struct TailSet<'a, F: Float, C> {
 }
 
 impl<F: Float, C: GainCurve> Dynamics<F, C> {
-    /// A processor of `width` channels at `rate` on `curve`, with instant times, no makeup and no key
-    /// filter until [`retarget`](Self::retarget), whose makeup ramps over `steps` frames and whose
-    /// key filter covers `width` key channels (key channels past `width` are not read through it).
-    /// Allocates. Do not call it from the audio thread.
+    /// Creates a processor of `width` channels at `rate` with `curve`.
+    ///
+    /// It has no attack or release time, no makeup and no key filter until
+    /// [`retarget`](Self::retarget). A new makeup glides over `steps` frames. The key filter covers
+    /// `width` key channels, and it does not filter channels past that.
+    ///
+    /// It allocates, so do not call it from the audio thread. See [`Dynamics`] for an example.
     #[must_use]
     pub fn new(width: ChannelCount, rate: SampleRate, steps: Samples, curve: C) -> Self {
         let mut processor = Self {
@@ -275,15 +320,18 @@ impl<F: Float, C: GainCurve> Dynamics<F, C> {
         processor
     }
 
-    /// The number of channels.
+    /// Returns the number of channels.
     #[must_use]
     pub fn width(&self) -> ChannelCount {
         self.width
     }
 
-    /// Back to silence: no gain change (0 dB, which is not where a curve that acts on silence rests:
-    /// see [`rest`](Self::rest) and [`is_at_rest`](Self::is_at_rest)), nothing metered, and the makeup at rest on its
-    /// target. No allocation.
+    /// Forgets the past, as if the processor had heard only silence.
+    ///
+    /// The gain change goes back to 0 dB and the meter to nothing. A makeup that was gliding
+    /// arrives. It does not allocate.
+    ///
+    /// For a curve that acts on silence, 0 dB is not where it ends up: see [`rest`](Self::rest).
     pub fn reset(&mut self) {
         self.change = OnePoleState::ZERO;
         self.carried = F::ZERO;
@@ -293,20 +341,35 @@ impl<F: Float, C: GainCurve> Dynamics<F, C> {
         self.modulated = false;
     }
 
-    /// Whether the processor has come to rest on a silent key: one more frame of it changes no
-    /// state, so that a stretch of silence leaves the processor as it is, bit for bit, and a node
-    /// that has run silence until this is true can report idle and skip. The makeup is not moving,
-    /// the key filter's ring has ended (it is off, or every state is 0) and the
-    /// gain change, with the remainder its pole keeps, is a fixed point of a step toward
-    /// [`rest`](Self::rest). The pole lands exactly on a rest that is not 0 dB (later than
-    /// [`tail`](Self::tail) at -120 dB says); toward a rest of 0 dB it falls to the smallest floats
-    /// and is at rest only once the renderer's flush-to-zero has taken it to 0. The reading of
-    /// [`take_deepest`](Self::take_deepest) is not state in this sense. Costs one step of the follower
-    /// and a pass over the key filter's states, and allocates nothing.
+    /// Returns `true` if more silence would change nothing, so you may skip it.
     ///
-    /// The frames of silence are at offsets of zero ([`DynamicsSignals`]): the answer is of the
-    /// controls, whatever the offsets of the last call were. A caller that drives a control does
-    /// not skip.
+    /// The makeup is not gliding, the key filter has stopped ringing, and the gain change has
+    /// arrived at [`rest`](Self::rest). It is for frames with no per-frame changes: if a signal
+    /// moves a setting, do not skip.
+    ///
+    /// # Current implementation
+    ///
+    /// A gain change falling toward 0 dB arrives only when flush-to-zero (which turns tiny numbers
+    /// into 0) has taken it there. A rest that is not 0 dB is reached exactly, later than
+    /// [`tail`](Self::tail) at -120 dB says. The [`take_deepest`](Self::take_deepest) reading does
+    /// not count. The call costs one step of the follower and a pass over the filter's states.
+    ///
+    /// # Examples
+    ///
+    /// A new compressor has nothing to do on silence:
+    ///
+    /// ```
+    /// # use tutti_buffers::ChannelCount;
+    /// # use tutti_dsp_dynamics::{CompressorCurve, Dynamics, DynamicsControls, GAIN_RAMP};
+    /// # use tutti_units::{CompressionRatio, Db, SampleRate};
+    /// # let rate = SampleRate::HZ_48000;
+    /// # let ratio = Some(CompressionRatio::new(4.0).unwrap());
+    /// # let curve = CompressorCurve::new(Db::new(-20.0), ratio, Db::new(0.0)).unwrap();
+    /// # let mut compressor =
+    /// #     Dynamics::<f32, _>::new(ChannelCount::MONO, rate, GAIN_RAMP.to_samples_ceil(rate), curve);
+    /// assert!(compressor.is_at_rest());
+    /// assert_eq!(compressor.rest(), Db::new(0.0));
+    /// ```
     #[must_use]
     pub fn is_at_rest(&self) -> bool {
         if self.makeup.is_moving() || !self.key.is_at_rest() {
@@ -319,11 +382,12 @@ impl<F: Float, C: GainCurve> Dynamics<F, C> {
         next == self.change
     }
 
-    /// The gain change, in dB, the curve asks for while the key is silent (at the level
-    /// [`Db::FLOOR`], which a key with no channels and a signal of zeros both read as), at the
-    /// curve's own threshold: where the gain change comes to rest once the key stays silent. A
-    /// downward curve whose threshold is over the floor gives 0 dB; an upward curve that lifts silence
-    /// gives its lift.
+    /// Returns the gain change the curve asks for while the key is silent.
+    ///
+    /// It is where the gain ends up once the key stays silent: 0 dB for a compressor whose
+    /// threshold is above silence, and the lift for an upward curve that lifts silence.
+    ///
+    /// See [`is_at_rest`](Self::is_at_rest) for an example.
     #[must_use]
     pub fn rest(&self) -> Db {
         Db::new(self.rest_change().into())
@@ -333,26 +397,42 @@ impl<F: Float, C: GainCurve> Dynamics<F, C> {
         rest_change(&self.design.curve, self.design.threshold)
     }
 
-    /// Whether the makeup is still ramping toward its target, so that a frame of silence moves it.
+    /// Returns `true` while the makeup is still gliding to its new value.
     ///
-    /// [`reset`](Self::reset) takes a ramping makeup to its target: a caller that would replay the
-    /// ramp over frames it skips ([`advance`](Self::advance)) does not reset while this is true.
+    /// [`reset`](Self::reset) ends a glide at once. So do not reset while this is `true` if you
+    /// mean to replay it over frames you skip with [`advance`](Self::advance).
     #[must_use]
     pub fn is_makeup_ramping(&self) -> bool {
         self.makeup.is_moving()
     }
 
-    /// Moves the processor on as `frames` frames of a silent key at offsets of zero
-    /// ([`DynamicsSignals`]) would, bit for bit, without running them, in constant time: the makeup
-    /// goes along its ramp, and a gain change that rests off 0 dB is read by the next
+    /// Moves the processor on by `frames` of silent key without processing them.
+    ///
+    /// It is the same as processing them with no per-frame changes, in constant time: the makeup
+    /// moves along its glide. A gain that rests off 0 dB is read by the next
     /// [`take_deepest`](Self::take_deepest).
     ///
-    /// The gain change and the key filter have to be where silence leaves them: the key filter's
-    /// ring ended and the gain change on [`rest`](Self::rest). That is so after
-    /// [`reset`](Self::reset) with a curve whose rest is 0 dB, and once
-    /// [`is_at_rest`](Self::is_at_rest) has been true and only the makeup has been retargeted
-    /// since. A gain change still on its way and a key filter still ringing are not moved on: they
-    /// have no figure in constant time, and a caller with either runs the frames.
+    /// Only call it when the gain and the key filter are already where silence leaves them. That is
+    /// so after [`reset`](Self::reset) with a curve that rests at 0 dB, and while
+    /// [`is_at_rest`](Self::is_at_rest) has been true and only the makeup has changed since. A gain
+    /// or filter still on its way has no shortcut, so process those frames.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use tutti_buffers::ChannelCount;
+    /// # use tutti_dsp_dynamics::{CompressorCurve, Dynamics, DynamicsControls, GAIN_RAMP};
+    /// # use tutti_units::{CompressionRatio, Db, SampleRate};
+    /// # let rate = SampleRate::HZ_48000;
+    /// # let ratio = Some(CompressionRatio::new(4.0).unwrap());
+    /// # let curve = CompressorCurve::new(Db::new(-20.0), ratio, Db::new(0.0)).unwrap();
+    /// # let mut compressor =
+    /// #     Dynamics::<f32, _>::new(ChannelCount::MONO, rate, GAIN_RAMP.to_samples_ceil(rate), curve);
+    /// # use tutti_units::Samples;
+    /// compressor.reset();
+    /// compressor.advance(Samples::new(48_000)); // one second of silence, skipped
+    /// assert!(compressor.is_at_rest());
+    /// ```
     pub fn advance(&mut self, frames: Samples) {
         if frames == Samples::ZERO {
             return;
@@ -362,22 +442,49 @@ impl<F: Float, C: GainCurve> Dynamics<F, C> {
         self.modulated = false;
     }
 
-    /// Sets the makeup to its target at once, without a ramp, so the first block uses the new value
-    /// and not a ramp from the default.
+    /// Ends a makeup glide at once.
+    ///
+    /// Call it after the first [`retarget`](Self::retarget), so the first block does not glide from
+    /// the default.
     pub fn jump_to_target(&mut self) {
         self.makeup.jump_to_target();
     }
 
-    /// Aims at `controls`. The curve and the times take effect at once (the follower smooths the
-    /// result); the makeup changes over the ramp length. Allocates nothing.
+    /// Changes the settings.
+    ///
+    /// The curve and the times take effect at once, and the makeup glides. It does not allocate.
+    ///
+    /// [`retarget_clamped`](Self::retarget_clamped) moves bad values into range instead of refusing
+    /// them. The curve and the times are checked where they are built.
     ///
     /// # Errors
     ///
-    /// [`ControlsError::NotFinite`] or [`ControlsError::OutOfRange`] for a makeup that is not within
-    /// 400 dB either way ([`MAX_MAKEUP`]), and [`ControlsError::Design`] for a key filter the rate
-    /// cannot design. Nothing changes when a control is refused. The curve and the times are
-    /// checked where they are built; [`retarget_clamped`](Self::retarget_clamped) moves the
-    /// makeup and the key filter into their ranges instead of refusing them.
+    /// Returns [`ControlsError::NotFinite`] or [`ControlsError::OutOfRange`] if the makeup is not
+    /// within [`MAX_MAKEUP`] either way, and [`ControlsError::Design`] if the rate cannot build the
+    /// key filter. Nothing changes then.
+    ///
+    /// # Examples
+    ///
+    /// A makeup that is too large is refused:
+    ///
+    /// ```
+    /// # use tutti_buffers::ChannelCount;
+    /// # use tutti_dsp_dynamics::{CompressorCurve, Dynamics, DynamicsControls, GAIN_RAMP};
+    /// # use tutti_units::{CompressionRatio, Db, SampleRate};
+    /// # let rate = SampleRate::HZ_48000;
+    /// # let ratio = Some(CompressionRatio::new(4.0).unwrap());
+    /// # let curve = CompressorCurve::new(Db::new(-20.0), ratio, Db::new(0.0)).unwrap();
+    /// # let mut compressor =
+    /// #     Dynamics::<f32, _>::new(ChannelCount::MONO, rate, GAIN_RAMP.to_samples_ceil(rate), curve);
+    /// let loud = DynamicsControls { makeup: Db::new(1_000.0), ..DynamicsControls::new(curve) };
+    /// assert!(compressor.retarget(&loud).is_err());
+    ///
+    /// let fine = DynamicsControls { makeup: Db::new(6.0), ..DynamicsControls::new(curve) };
+    /// assert!(compressor.retarget(&fine).is_ok());
+    /// assert!(compressor.is_makeup_ramping());
+    /// compressor.jump_to_target();
+    /// assert!(!compressor.is_makeup_ramping());
+    /// ```
     pub fn retarget(&mut self, controls: &DynamicsControls<C>) -> Result<(), ControlsError> {
         let makeup = self.check(controls)?;
         self.key.retarget(controls.key_filter)?;
@@ -385,20 +492,55 @@ impl<F: Float, C: GainCurve> Dynamics<F, C> {
         Ok(())
     }
 
-    /// As [`retarget`](Self::retarget) with the makeup moved into 400 dB either way (a NaN makeup
-    /// reads as 0 dB) and the key filter's cutoff and `Q` into the ranges of
-    /// [`Svf::lowpass_clamped`](tutti_dsp_section::Svf::lowpass_clamped), so no controls are
-    /// refused: a caller that has built its curve and times from clamped values has nothing left
-    /// to handle. Controls that [`retarget`](Self::retarget) accepts take effect as they do
-    /// there. Allocates nothing.
+    /// Changes the settings, moving a bad value into range instead of refusing it.
+    ///
+    /// A makeup past [`MAX_MAKEUP`] stops there, and a NaN makeup is 0 dB. The key filter's cutoff
+    /// and `Q` move into the ranges of
+    /// [`Svf::lowpass_clamped`](tutti_dsp_section::Svf::lowpass_clamped). Good settings act as with
+    /// [`retarget`](Self::retarget).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use tutti_buffers::ChannelCount;
+    /// # use tutti_dsp_dynamics::{CompressorCurve, Dynamics, DynamicsControls, GAIN_RAMP};
+    /// # use tutti_units::{CompressionRatio, Db, SampleRate};
+    /// # let rate = SampleRate::HZ_48000;
+    /// # let ratio = Some(CompressionRatio::new(4.0).unwrap());
+    /// # let curve = CompressorCurve::new(Db::new(-20.0), ratio, Db::new(0.0)).unwrap();
+    /// # let mut compressor =
+    /// #     Dynamics::<f32, _>::new(ChannelCount::MONO, rate, GAIN_RAMP.to_samples_ceil(rate), curve);
+    /// let odd = DynamicsControls { makeup: Db::new(f64::NAN), ..DynamicsControls::new(curve) };
+    /// compressor.retarget_clamped(&odd); // the NaN reads as 0 dB
+    /// assert!(!compressor.is_makeup_ramping());
+    /// ```
     pub fn retarget_clamped(&mut self, controls: &DynamicsControls<C>) {
         self.retarget_clamped_in(controls, self.steps);
     }
 
-    /// As [`retarget_clamped`](Self::retarget_clamped), with a makeup that moves reaching its new
-    /// value in `steps` frames and not in the ramp the processor was built with, as
-    /// [`Ramp::retarget_in`] does: a caller that sends a makeup every block ramps each over the
-    /// block. A makeup that is already the target leaves its ramp as it is. Allocates nothing.
+    /// Changes the settings as [`retarget_clamped`](Self::retarget_clamped) does, with a glide of
+    /// `steps` frames for a makeup that moves.
+    ///
+    /// A program that sends a new makeup every block can make each glide last one block. A makeup
+    /// that is already the target keeps the glide it has. It does not allocate.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use tutti_buffers::ChannelCount;
+    /// # use tutti_dsp_dynamics::{CompressorCurve, Dynamics, DynamicsControls, GAIN_RAMP};
+    /// # use tutti_units::{CompressionRatio, Db, SampleRate};
+    /// # let rate = SampleRate::HZ_48000;
+    /// # let ratio = Some(CompressionRatio::new(4.0).unwrap());
+    /// # let curve = CompressorCurve::new(Db::new(-20.0), ratio, Db::new(0.0)).unwrap();
+    /// # let mut compressor =
+    /// #     Dynamics::<f32, _>::new(ChannelCount::MONO, rate, GAIN_RAMP.to_samples_ceil(rate), curve);
+    /// # use tutti_units::Samples;
+    /// let louder = DynamicsControls { makeup: Db::new(6.0), ..DynamicsControls::new(curve) };
+    /// compressor.retarget_clamped_in(&louder, Samples::new(64));
+    /// compressor.advance(Samples::new(64));
+    /// assert!(!compressor.is_makeup_ramping());
+    /// ```
     pub fn retarget_clamped_in(&mut self, controls: &DynamicsControls<C>, steps: Samples) {
         let makeup = clamp_db(controls.makeup, -MAX_MAKEUP, MAX_MAKEUP).get();
         self.key.retarget_clamped(controls.key_filter);
@@ -429,8 +571,8 @@ impl<F: Float, C: GainCurve> Dynamics<F, C> {
         self.carried = self.carried.max(away);
     }
 
-    /// Checks `controls` as [`retarget`](Self::retarget) does, changing nothing: the makeup in dB when
-    /// they can run.
+    /// Checks `controls` as [`retarget`](Self::retarget) does, changing nothing: the makeup in dB
+    /// when they can run.
     pub(crate) fn check(&self, controls: &DynamicsControls<C>) -> Result<f64, ControlsError> {
         let makeup = within(
             "makeup",
@@ -443,64 +585,121 @@ impl<F: Float, C: GainCurve> Dynamics<F, C> {
         Ok(makeup)
     }
 
-    /// The farthest the smoothed gain change reached from 0 dB at any frame since the last call (or
-    /// since [`reset`](Self::reset)), in dB and as a magnitude (a cut of 6 dB and a lift of 6 dB
-    /// are both 6 dB); 0 dB is none. Reading it clears it, so call it once per display refresh to
-    /// drive a gain meter. Allocates nothing.
+    /// Returns the largest gain change since the last call, in dB, and clears it.
+    ///
+    /// It is a size: a cut of 6 dB and a lift of 6 dB are both 6 dB, and 0 dB is no change. Call it
+    /// once per screen refresh to drive a gain meter. It does not allocate.
+    ///
+    /// # Examples
+    ///
+    /// A loud block 20 dB over the threshold is cut by 15 dB, once:
+    ///
+    /// ```
+    /// use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
+    /// use tutti_dsp_dynamics::{CompressorCurve, Dynamics, DynamicsSignals};
+    /// use tutti_dsp_interpolation::{Modulation, Offset};
+    /// use tutti_units::{CompressionRatio, Db, SampleRate, Samples};
+    ///
+    /// let ratio = Some(CompressionRatio::new(4.0).unwrap());
+    /// let curve = CompressorCurve::new(Db::new(-20.0), ratio, Db::new(0.0)).unwrap();
+    /// let mut compressor =
+    ///     Dynamics::<f32, _>::new(ChannelCount::MONO, SampleRate::HZ_48000, Samples::new(240), curve);
+    /// let input = [1.0f32; 64];
+    /// let mut output = [0.0f32; 64];
+    /// let mut block = Block::new(Planes::mono(&input), PlanesMut::mono(&mut output)).unwrap();
+    /// let zeros = [0.0f32; 64];
+    /// let still = Modulation { law: Offset::Linear, frames: &zeros };
+    /// let signals = DynamicsSignals { threshold: still, makeup: still, attack: still, release: still };
+    /// compressor.process(signals, block.input(), &mut block).unwrap();
+    ///
+    /// assert!((compressor.take_deepest().get() - 15.0).abs() < 1e-4);
+    /// assert_eq!(compressor.take_deepest(), Db::new(0.0)); // cleared by the first call
+    /// ```
     pub fn take_deepest(&mut self) -> Db {
         Db::new(core::mem::replace(&mut self.deepest, F::ZERO).into())
     }
 
-    /// No latency: the detector is never ahead of the signal.
+    /// Returns no latency: the level is read from the same frame it changes.
     #[must_use]
     pub fn latency(&self) -> Latency {
         Latency::ZERO
     }
 
-    /// How long after the key goes silent the gain takes to come within `floor` of where it rests:
-    /// the key filter's ring, then the frames the follower's gain change takes to cover all but
-    /// `floor` of its distance to the curve's value at silence; or the makeup ramp, if that is
-    /// longer. [`TAIL_FLOOR`] is the usual `floor`.
+    /// Returns how long the gain keeps moving after the key goes silent, to within `floor`.
     ///
-    /// A key that is silent has the level [`Db::FLOOR`]. For a curve that cuts, such as
-    /// [`CompressorCurve`](crate::CompressorCurve), the gain change at that level is 0 dB: the
-    /// follower eases back with the release time, and the figure is `ceil(ln(floor) / ln(decay))`
-    /// frames of the release pole (the release time constant in frames times the natural log of
-    /// the floor's amplitude ratio) and one frame more. For a curve that lifts, or a cut whose
-    /// threshold lies at or under the floor, the gain change at silence is not 0 dB and the
-    /// follower may move either way, so the slower of the attack and the release counts.
+    /// The *tail* is the time a processor still changes after its input stops. It counts the key
+    /// filter's ring-out, then the release, or the makeup glide if that is longer. `floor` is how
+    /// close is close enough, usually [`TAIL_FLOOR`](tutti_dsp_lti::TAIL_FLOOR).
     ///
-    /// The figure is of the output: past it, a signal resumed comes out within `floor` of the
-    /// input's peak of what a processor already at rest makes of it. The follower counts a
-    /// fraction of its distance, and a distance of `d` dB leaves the gain off by `d ln 10 / 20` of
-    /// itself for each part left, so where `d ln 10 / 20`, times the gain the output has at rest
-    /// (a lift and the makeup, where over 0 dB), is above 1 the follower is counted that much past
-    /// `floor`. `d` is the farthest the gain change can be from its rest: what the curve asks of a
-    /// key at full scale, or what an earlier curve or offset left, whichever is more. A gain change
-    /// that is already near its rest takes less.
+    /// The output itself is silent as soon as the input is. A signal that comes back after the tail
+    /// comes out within `floor` of what a processor at rest would make of it.
     ///
-    /// The figure is for offsets of zero. After a call in which an offset moved a control
-    /// ([`DynamicsSignals`]) it is [`Tail::Unknown`], until a call whose offsets are all zero or a
-    /// [`reset`](Self::reset): the offsets set the threshold and the times frame by frame, and no
-    /// figure of the controls bounds them.
+    /// # Unknown
     ///
-    /// The two add because the gain can start easing for good only once the key filter's output
-    /// reads as silence. Its ring is the section's tail to `floor` or to [`Db::FLOOR`], whichever is
-    /// lower: the sum of the section's impulse response past that frame is under the floor
-    /// ([`Section::tail`](tutti_dsp_section::Section::tail)), so past it every key within full
-    /// scale comes out at or under the level of silence, however high the filter's `Q`. From then
-    /// on the curve asks for its value at silence and the follower's figure counts from any gain
-    /// change it has reached. That takes a curve that asks the same at every level under
-    /// [`Db::FLOOR`] as at it, monotone there: the figure is [`Tail::Unknown`] with a key filter on
-    /// and a curve whose gain change still moves under the floor (an upward range or a threshold
-    /// not reached by then), since the filter's ring reads levels under the floor before it is 0.
+    /// It returns [`Tail::Unknown`] after a call in which a signal moved a setting, until a call
+    /// whose signals are all zero or a [`reset`](Self::reset).
     ///
-    /// The tail is of the gain: the output is silent as soon as its input is. The
-    /// makeup ramp counts its full length (the built one, or that of
-    /// [`retarget_clamped_in`](Self::retarget_clamped_in)) while it is moving and nothing once it has arrived (or
-    /// [`jump_to_target`](Self::jump_to_target) took it there).
+    /// It is also `Unknown` with a key filter on, when the curve still changes below [`Db::FLOOR`].
     ///
-    /// [`TAIL_FLOOR`]: tutti_dsp_lti::TAIL_FLOOR
+    /// # Examples
+    ///
+    /// With no attack or release there is nothing to wait for, and a release makes a finite tail:
+    ///
+    /// ```
+    /// # use tutti_buffers::ChannelCount;
+    /// # use tutti_dsp_dynamics::{CompressorCurve, Dynamics, DynamicsControls, GAIN_RAMP};
+    /// # use tutti_units::{CompressionRatio, Db, SampleRate};
+    /// # let rate = SampleRate::HZ_48000;
+    /// # let ratio = Some(CompressionRatio::new(4.0).unwrap());
+    /// # let curve = CompressorCurve::new(Db::new(-20.0), ratio, Db::new(0.0)).unwrap();
+    /// # let mut compressor =
+    /// #     Dynamics::<f32, _>::new(ChannelCount::MONO, rate, GAIN_RAMP.to_samples_ceil(rate), curve);
+    /// use tutti_dsp_lti::TAIL_FLOOR;
+    /// use tutti_units::{Ballistics, Seconds, Tail};
+    ///
+    /// assert_eq!(compressor.tail(TAIL_FLOOR), Tail::None);
+    /// let times = Ballistics::new(Seconds::ZERO, Seconds::new(0.1)).unwrap();
+    /// let slow = DynamicsControls { times, ..DynamicsControls::new(curve) };
+    /// compressor.retarget(&slow).unwrap();
+    /// assert!(matches!(compressor.tail(TAIL_FLOOR), Tail::Finite(_)));
+    /// ```
+    // A key that is silent has the level [`Db::FLOOR`]. For a curve that cuts, such as
+    // [`CompressorCurve`](crate::CompressorCurve), the gain change at that level is 0 dB: the
+    // follower eases back with the release time, and the figure is `ceil(ln(floor) / ln(decay))`
+    // frames of the release pole (the release time constant in frames times the natural log of
+    // the floor's amplitude ratio) and one frame more. For a curve that lifts, or a cut whose
+    // threshold lies at or under the floor, the gain change at silence is not 0 dB and the
+    // follower may move either way, so the slower of the attack and the release counts.
+    //
+    // The figure is of the output: past it, a signal resumed comes out within `floor` of the
+    // input's peak of what a processor already at rest makes of it. The follower counts a
+    // fraction of its distance, and a distance of `d` dB leaves the gain off by `d ln 10 / 20` of
+    // itself for each part left, so where `d ln 10 / 20`, times the gain the output has at rest
+    // (a lift and the makeup, where over 0 dB), is above 1 the follower is counted that much past
+    // `floor`. `d` is the farthest the gain change can be from its rest: what the curve asks of a
+    // key at full scale, or what an earlier curve or offset left, whichever is more. A gain change
+    // that is already near its rest takes less.
+    //
+    // The two add because the gain can start easing for good only once the key filter's output
+    // reads as silence. Its ring is the section's tail to `floor` or to [`Db::FLOOR`], whichever is
+    // lower: the sum of the section's impulse response past that frame is under the floor
+    // ([`Section::tail`](tutti_dsp_section::Section::tail)), so past it every key within full
+    // scale comes out at or under the level of silence, however high the filter's `Q`. From then
+    // on the curve asks for its value at silence and the follower's figure counts from any gain
+    // change it has reached. That takes a curve that asks the same at every level under
+    // [`Db::FLOOR`] as at it, monotone there: the figure is [`Tail::Unknown`] with a key filter on
+    // and a curve whose gain change still moves under the floor (an upward range or a threshold
+    // not reached by then), since the filter's ring reads levels under the floor before it is 0.
+    //
+    // The figure is for offsets of zero. After a call in which an offset moved a control
+    // ([`DynamicsSignals`]) it is [`Tail::Unknown`], until a call whose offsets are all zero or a
+    // [`reset`](Self::reset): the offsets set the threshold and the times frame by frame, and no
+    // figure of the controls bounds them.
+    //
+    // The tail is of the gain: the output is silent as soon as its input is. The
+    // makeup ramp counts its full length (the built one, or that of
+    // [`retarget_clamped_in`](Self::retarget_clamped_in)) while it is moving and nothing once it has arrived (or
+    // [`jump_to_target`](Self::jump_to_target) took it there).
     #[must_use]
     pub fn tail(&self, floor: Db) -> Tail {
         let d = &self.design;
@@ -599,22 +798,20 @@ impl<F: Float, C: GainCurve> Dynamics<F, C> {
         Into::<f64>::into(self.makeup.now()).max(self.makeup.target().into())
     }
 
-    /// Runs the block's input into its output, scaled by one gain from the loudest channel of
-    /// `key`, through the key filter while it is on (the signal it gains is never filtered).
-    /// Channel `c` of the input feeds channel `c` of the output. The makeup moves along its ramp,
-    /// one step a frame.
+    /// Turns the block's input into its output, with one gain from the loudest channel of `key`.
     ///
-    /// `signals` offset the threshold, the makeup, the attack and the release frame by frame
-    /// ([`DynamicsSignals`]). A call whose offsets are all zero runs the loop that reads no signal.
-    /// `key` is the signal the level is measured on:
-    /// pass `block.input()` to measure the input itself, or an empty [`Planes::default()`] for none
-    /// (silence). Allocates nothing.
+    /// The key is the signal to measure. Pass `block.input()` to compress the sound by itself, or
+    /// [`Planes::default`] for no key at all. The sound is never filtered, only the key.
+    ///
+    /// `signals` moves the settings frame by frame ([`DynamicsSignals`]). It does not allocate.
     ///
     /// # Errors
     ///
-    /// [`BlockMismatch`] when the block's channels are not the processor's width, the key has
-    /// channels at another frame count than the block or a signal is shorter than the block.
-    /// Nothing is processed then.
+    /// Returns [`BlockMismatch`] if the block's channels are not the processor's width, the key has
+    /// another number of frames than the block, or a signal is shorter than the block. Nothing is
+    /// processed then.
+    ///
+    /// See [`Dynamics`] for an example.
     pub fn process(
         &mut self,
         signals: DynamicsSignals<'_, F>,

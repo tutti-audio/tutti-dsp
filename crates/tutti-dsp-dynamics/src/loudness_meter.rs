@@ -42,54 +42,51 @@ const BIN: f64 = 0.1;
 /// top lands in the last bin.
 const BINS: usize = 1000;
 
-/// A loudness meter over `K`-weighted, channel-weighted power: the measurement of ITU-R BS.1770-5
-/// (Annex 1) for the channels of a [`ChannelWeights`].
+/// A loudness meter, as broadcasters and streaming services use: ITU-R BS.1770 and EBU R128.
 ///
-/// Each channel runs through the [`KWeighting`]; the mean square of a gating block of 400 ms, in
-/// steps of 100 ms (75% overlap), is summed over the channels with their weights `G`, and a block's
-/// loudness is `-0.691 + 10 log10 (sum G z)` LKFS (eq. 2 to 4). The loudness of a signal is then:
-///
-/// - [`integrated`](Self::integrated): the gated loudness of everything since the start (BS.1770-5,
-///   eq. 5 to 7): the blocks over an absolute gate of -70 LKFS, then those within 10 LU of their own
-///   loudness;
-/// - [`momentary`](Self::momentary): the last gating block, 400 ms, and
-///   [`short_term`](Self::short_term): the last 3 s. BS.1770-5 defines neither; the two windows are
-///   those of EBU Tech 3341 V4 (the Momentary Loudness is a sliding rectangular window of 0.4 s,
-///   the Short-term Loudness of 3 s, neither gated);
-/// - [`loudness_range`](Self::loudness_range): the spread of the short-term loudness (EBU Tech 3342
-///   V4, November 2023), over a histogram of fixed size.
-///
-/// A 997 Hz sine at 0 dBFS in one channel reads -3.01 LKFS (Annex 1), and the same sine in both
-/// channels of a stereo pair reads 3.01 LKFS more: each channel's power is summed.
-///
-/// The integrated measurement and the loudness range are read from histograms of 1000 bins of
-/// 0.1 LU, so the meter's memory is fixed when it is built whatever the length of the signal, and
-/// nothing is left out of a long one. A finite sample louder than `2^100` (600 dB over full scale)
-/// is read as `2^100`, so no sum of squares overflows. A frame whose K-weighted value is not finite counts for
-/// nothing, and the weighting's state of that channel resets after the call, so a NaN shows in the
-/// reading for at most one call.
+/// *Loudness* is how loud a sound seems, in LKFS (also written LUFS). The meter filters each
+/// channel as the ear weighs it ([`KWeighting`]), takes the mean square and sums the channels with
+/// their [weights](ChannelWeights).
 ///
 /// # Examples
 ///
+/// A full-scale 997 Hz sine in one channel reads -3.01 LKFS:
+///
 /// ```
-/// use tutti_buffers::{ChannelCount, Planes};
+/// use tutti_buffers::Planes;
 /// use tutti_dsp_dynamics::{ChannelWeight, ChannelWeights, LoudnessMeter};
 /// use tutti_units::SampleRate;
 ///
-/// let rate = SampleRate::HZ_48000;
 /// let weights = ChannelWeights::new([ChannelWeight::Unity]).unwrap();
-/// let mut meter = LoudnessMeter::<f32>::new(rate, &weights).unwrap();
+/// let mut meter = LoudnessMeter::<f32>::new(SampleRate::HZ_48000, &weights).unwrap();
 ///
-/// // Three seconds of a 997 Hz sine at full scale in one channel.
-/// let sine: Vec<f32> = (0..144_000)
+/// let sine: Vec<f32> = (0..144_000) // three seconds
 ///     .map(|n| (core::f64::consts::TAU * 997.0 * f64::from(n) / 48_000.0).sin() as f32)
 ///     .collect();
-/// assert_eq!(meter.momentary(), None); // nothing has been measured yet
+/// assert_eq!(meter.momentary(), None); // nothing measured yet
 /// meter.process(&Planes::mono(&sine)).unwrap();
 /// assert!((meter.momentary().unwrap().get() + 3.01).abs() < 0.01);
 /// assert!((meter.short_term().unwrap().get() + 3.01).abs() < 0.01);
 /// assert!((meter.integrated().unwrap().get() + 3.01).abs() < 0.01);
 /// ```
+///
+/// The same sine in both channels of a stereo pair reads 3.01 LKFS more, since their powers add.
+///
+/// # The four readings
+///
+/// - [`momentary`](Self::momentary): the last 400 ms.
+/// - [`short_term`](Self::short_term): the last 3 s.
+/// - [`integrated`](Self::integrated): the whole programme, with silence gated out.
+/// - [`loudness_range`](Self::loudness_range): how much the loudness varies (LRA).
+///
+/// The first two windows are those of EBU Tech 3341 V4. The gating is BS.1770-5 Annex 1, and the
+/// range is EBU Tech 3342 V4.
+///
+/// # Memory and bad input
+///
+/// The memory is fixed when the meter is built, however long the programme. A sample louder than
+/// `2^100` is read as `2^100`. A frame that is not finite after the filter counts for nothing, and
+/// resets that channel's filter after the call.
 #[derive(Clone, Debug)]
 pub struct LoudnessMeter<F: Float> {
     weights: Box<[f64]>,
@@ -249,10 +246,10 @@ impl HopWindow {
         self.completed = 0;
     }
 
-    /// Moves the hop in progress on by `frames` of silence: its position. The ring holds only silence,
-    /// and the sum over it runs from the oldest hop to the newest whichever slot is the head, so
-    /// neither the head's slot nor the count of hops completed (which only the leveller's own count of
-    /// them is compared with) is a bit a reading shows.
+    /// Moves the hop in progress on by `frames` of silence: its position. The ring holds only
+    /// silence, and the sum over it runs from the oldest hop to the newest whichever slot is the
+    /// head, so neither the head's slot nor the count of hops completed (which only the leveller's
+    /// own count of them is compared with) is a bit a reading shows.
     pub(crate) fn advance(&mut self, frames: usize) {
         self.frames = (self.frames + frames % self.hop) % self.hop;
     }
@@ -325,13 +322,24 @@ fn loudness(power: f64) -> Db {
 }
 
 impl<F: Float> LoudnessMeter<F> {
-    /// A meter at `rate` over the channels of `weights`. Allocates, a fixed size whatever the
-    /// signal's length. Do not call it from the audio thread.
+    /// Creates a meter at `rate` for the channels of `weights`.
+    ///
+    /// It allocates, so do not call it from the audio thread.
     ///
     /// # Errors
     ///
-    /// [`DesignError`] when `rate` is too low for the K-weighting's shelf: its corner, 1.68 kHz, must
-    /// be under half the rate, so rates under about 3.4 kHz are refused.
+    /// Returns [`DesignError`] if `rate` is under about 3.4 kHz, too low for the loudness filter.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_dynamics::{ChannelWeight, ChannelWeights, LoudnessMeter};
+    /// use tutti_units::SampleRate;
+    ///
+    /// let weights = ChannelWeights::new([ChannelWeight::Unity]).unwrap();
+    /// let slow = SampleRate::new(2_000.0).unwrap();
+    /// assert!(LoudnessMeter::<f32>::new(slow, &weights).is_err());
+    /// ```
     pub fn new(rate: SampleRate, weights: &ChannelWeights) -> Result<Self, DesignError> {
         let weighting = KWeighting::new(rate)?.sections::<F>();
         let weights: Box<[f64]> = weights
@@ -350,14 +358,13 @@ impl<F: Float> LoudnessMeter<F> {
         })
     }
 
-    /// The channels the meter measures.
+    /// Returns the number of channels the meter measures.
     #[must_use]
     pub fn width(&self) -> ChannelCount {
         ChannelCount::clamped(self.weights.len())
     }
 
-    /// Back to the start: the weighting's state, the windows and the histograms empty. No
-    /// allocation.
+    /// Forgets everything measured. It does not allocate.
     pub fn reset(&mut self) {
         self.states.fill([SvfState::default(); 2]);
         self.window.reset();
@@ -365,12 +372,14 @@ impl<F: Float> LoudnessMeter<F> {
         self.range.reset();
     }
 
-    /// Measures `input`: its frames advance the windows. Allocates nothing.
+    /// Measures `input`. It does not allocate.
     ///
     /// # Errors
     ///
-    /// [`BlockMismatch::Input`] when `input` is not the channels of the weights; nothing is measured
-    /// then.
+    /// Returns [`BlockMismatch::Input`] if `input` does not have the channels of the weights.
+    /// Nothing is measured then.
+    ///
+    /// See [`LoudnessMeter`] for an example.
     pub fn process(&mut self, input: &Planes<'_, F>) -> Result<(), BlockMismatch> {
         if input.channels() != self.width() {
             return Err(BlockMismatch::Input {
@@ -456,8 +465,11 @@ impl<F: Float> LoudnessMeter<F> {
                 .all(|state| state.iter().all(|s| s.get() == [F::ZERO; 2]))
     }
 
-    /// The momentary loudness in LKFS: the last gating block of 400 ms; `None` before one has
-    /// completed. Silence is `-inf`.
+    /// Returns the loudness of the last 400 ms, in LKFS.
+    ///
+    /// It is `None` until 400 ms have been measured, and `-inf` for silence.
+    ///
+    /// See [`LoudnessMeter`] for an example.
     #[must_use]
     pub fn momentary(&self) -> Option<Db> {
         (self.window.filled >= BLOCK_HOPS)
@@ -465,7 +477,9 @@ impl<F: Float> LoudnessMeter<F> {
             .flatten()
     }
 
-    /// The short-term loudness in LKFS: the last 3 s; `None` before 3 s have completed.
+    /// Returns the loudness of the last 3 s, in LKFS, or `None` until 3 s have been measured.
+    ///
+    /// See [`LoudnessMeter`] for an example.
     #[must_use]
     pub fn short_term(&self) -> Option<Db> {
         (self.window.filled >= SHORT_TERM_HOPS)
@@ -473,29 +487,52 @@ impl<F: Float> LoudnessMeter<F> {
             .flatten()
     }
 
-    /// The gated integrated loudness in LKFS of every gating block since the start (BS.1770-4 and
-    /// -5, Annex 1, eq. 5 to 7): the blocks over -70 LKFS, then those over the relative gate 10 LU
-    /// under the loudness of the first set. `None` when no block is over the absolute gate.
+    /// Returns the loudness of everything measured, in LKFS, leaving out silence.
     ///
-    /// The blocks are counted in bins of 0.1 LU with their summed power, so the mean is exact and
-    /// only the blocks within a bin of the relative gate can fall on the other side of it. The
-    /// work is a pass over the 1000 bins; it allocates nothing.
+    /// This is the figure a delivery spec asks for. Blocks under -70 LKFS are dropped, and then
+    /// blocks more than 10 LU under the average of the rest (BS.1770-5, Annex 1, eq. 5 to 7). It is
+    /// `None` when no block is over -70 LKFS. It does not allocate.
+    ///
+    /// See [`LoudnessMeter`] for an example.
+    // The blocks are counted in bins of 0.1 LU with their summed power, so the mean is exact and
+    // only the blocks within a bin of the relative gate can fall on the other side of it. The
+    // work is a pass over the 1000 bins; it allocates nothing.
     #[must_use]
     pub fn integrated(&self) -> Option<Db> {
         self.blocks.integrated()
     }
 
-    /// The loudness range (LRA) in LU of everything since the start, as EBU Tech 3342 V4 defines it
-    /// (section 3.1): the short-term loudness, a 3 s window every 100 ms (the standard asks for at
-    /// least 10 Hz), is gated at -70 LUFS and then 20 LU under the power mean of what passed, and
-    /// the range is the 95th percentile less the 10th of what is left. `None` when no short-term
-    /// loudness is over the absolute gate, which includes the first 2.9 s.
+    /// Returns the loudness range (LRA) in LU: how much the loudness varies over the programme.
     ///
-    /// The values are counted in bins of 0.1 LU from -70 LUFS to +30 LUFS, so the store is fixed in
-    /// size whatever the length of the signal and each percentile is read to the middle of its bin,
-    /// within 0.05 LU. The work is a pass over the 1000 bins; it allocates nothing. The standard's
-    /// own test signals end with 1.5 s of silence for the window's latency; feed it before reading
-    /// a file's range.
+    /// A *LU* is a loudness unit, the same size as a dB. The range is the 95th percentile of the
+    /// short-term loudness less the 10th, after dropping quiet parts (EBU Tech 3342 V4, section
+    /// 3.1). Each percentile is read to within 0.05 LU. It does not allocate.
+    ///
+    /// It is `None` when no 3 s window is over -70 LUFS. The standard's test signals end with 1.5 s
+    /// of silence for the window's delay, so feed that before reading a file's range.
+    ///
+    /// # Examples
+    ///
+    /// A steady tone has no range:
+    ///
+    /// ```
+    /// # use tutti_buffers::Planes;
+    /// # use tutti_dsp_dynamics::{ChannelWeight, ChannelWeights, LoudnessMeter};
+    /// # use tutti_units::SampleRate;
+    /// # let weights = ChannelWeights::new([ChannelWeight::Unity]).unwrap();
+    /// # let mut meter = LoudnessMeter::<f32>::new(SampleRate::HZ_48000, &weights).unwrap();
+    /// # // Four seconds of a 997 Hz sine at full scale.
+    /// # let sine: Vec<f32> = (0..192_000)
+    /// #     .map(|n| (core::f64::consts::TAU * 997.0 * f64::from(n) / 48_000.0).sin() as f32)
+    /// #     .collect();
+    /// meter.process(&Planes::mono(&sine)).unwrap();
+    /// assert!(meter.loudness_range().unwrap().get() < 0.1);
+    /// ```
+    // The values are counted in bins of 0.1 LU from -70 LUFS to +30 LUFS, so the store is fixed in
+    // size whatever the length of the signal and each percentile is read to the middle of its bin,
+    // within 0.05 LU. The work is a pass over the 1000 bins; it allocates nothing. The standard's
+    // own test signals end with 1.5 s of silence for the window's latency; feed it before reading
+    // a file's range.
     #[must_use]
     pub fn loudness_range(&self) -> Option<Db> {
         self.range.range()

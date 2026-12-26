@@ -3,27 +3,26 @@ use alloc::boxed::Box;
 use tutti_buffers::{ChannelCount, ChannelMap, SoundSystem};
 use tutti_units::Direction;
 
-/// What one channel counts for in the loudness sum (ITU-R BS.1770-5, Annex 3, Table 4): the weight
-/// `G` its mean square is multiplied by.
+/// How much a channel counts in a loudness measurement (ITU-R BS.1770-5, Annex 3, Table 4).
 ///
-/// A speaker beside the listener (elevation under 30 degrees, azimuth 60 to 120 degrees either
-/// side) weighs 1.41, about +1.5 dB, every other speaker 1.0, and the low-frequency effects (LFE)
-/// channel adds no loudness.
+/// The weight multiplies the channel's mean square. Speakers beside the listener count a little
+/// more, and the bass effects channel (LFE) not at all.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum ChannelWeight {
-    /// Counts for nothing: the LFE.
+    /// Counts for nothing: the LFE (low-frequency effects) channel.
     Silent,
-    /// Weighs 1.0: the front, the back and every upper speaker.
+    /// Weighs 1.0: the front, back and upper speakers.
     Unity,
-    /// Weighs 1.41: a speaker beside the listener (BS.1770 calls these the surround channels).
+    /// Weighs 1.41 (about +1.5 dB): a speaker beside the listener.
     Surround,
 }
 
-/// The weight `G` of a speaker standing at `direction`: [`Surround`](ChannelWeight::Surround) when
-/// its elevation is within 30 degrees (exclusive) of the horizontal and its azimuth is 60 to 120
-/// degrees (inclusive) to either side, else [`Unity`](ChannelWeight::Unity). A direction never
-/// weighs [`Silent`](ChannelWeight::Silent): that is the LFE channel, which has no direction.
+/// The weight of a speaker standing at `direction`.
+///
+/// It is [`Surround`](ChannelWeight::Surround) for a speaker within 30 degrees of level and 60 to
+/// 120 degrees to either side, and [`Unity`](ChannelWeight::Unity) otherwise. A direction never
+/// gives [`Silent`](ChannelWeight::Silent), since the LFE has no direction.
 ///
 /// ```
 /// use tutti_dsp_dynamics::ChannelWeight;
@@ -43,7 +42,15 @@ impl From<Direction> for ChannelWeight {
 }
 
 impl ChannelWeight {
-    /// The weight `G` a mean square is multiplied by: 0, 1.0 or 1.41, a power ratio.
+    /// Returns the factor on the channel's mean square: 0, 1.0 or 1.41.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_dynamics::ChannelWeight;
+    ///
+    /// assert_eq!(ChannelWeight::Surround.power(), 1.41);
+    /// ```
     #[must_use]
     pub const fn power(self) -> f64 {
         match self {
@@ -54,11 +61,11 @@ impl ChannelWeight {
     }
 }
 
-/// The weights of a set of channels, at least one: what a loudness measurement over them is built
-/// from.
+/// The weights of a set of channels, at least one, in channel order.
 ///
-/// With the `serde` feature the weights save as the list of weights and are read back through
-/// [`new`](Self::new), which refuses an empty list.
+/// [`channel_weights`] makes one for a speaker layout.
+///
+/// With the `serde` feature they save as a list, and an empty list is refused when read back.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(
     feature = "serde",
@@ -68,14 +75,24 @@ impl ChannelWeight {
 pub struct ChannelWeights(Box<[ChannelWeight]>);
 
 impl ChannelWeights {
-    /// The weights `weights` in channel order, or `None` for no channel.
+    /// Creates the weights in channel order, or returns `None` if there are none.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_dynamics::{ChannelWeight, ChannelWeights};
+    ///
+    /// let stereo = ChannelWeights::new([ChannelWeight::Unity; 2]).unwrap();
+    /// assert_eq!(stereo.as_slice().len(), 2);
+    /// assert!(ChannelWeights::new([]).is_none());
+    /// ```
     #[must_use]
     pub fn new(weights: impl IntoIterator<Item = ChannelWeight>) -> Option<Self> {
         let weights: Box<[ChannelWeight]> = weights.into_iter().collect();
         (!weights.is_empty()).then_some(Self(weights))
     }
 
-    /// The weights in channel order, never empty.
+    /// Returns the weights in channel order. The slice is never empty.
     #[must_use]
     pub fn as_slice(&self) -> &[ChannelWeight] {
         &self.0
@@ -97,39 +114,40 @@ impl<'a> IntoIterator for &'a ChannelWeights {
     }
 }
 
-/// A channel map [`channel_weights`] cannot weigh.
+/// The error returned when [`channel_weights`] cannot weigh a channel layout.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, thiserror::Error)]
 #[non_exhaustive]
 pub enum ChannelWeightError {
-    /// An ambisonic signal has no speaker angles to weigh by.
+    /// The layout is ambisonic, whose channels are not speakers and have no angles.
     #[error("an ambisonic signal has no speaker placement to weigh loudness by")]
     Ambisonic,
-    /// Channels that are not a known sound system's speakers have no angles to weigh by.
+    /// The channels are not the speakers of a known sound system.
     #[error("{channels:?} are not a known sound system, so their placement is unknown")]
     Unplaced {
-        /// The channel count of the refused map.
+        /// The number of channels of the refused layout.
         channels: ChannelCount,
     },
 }
 
-/// The [`ChannelWeight`] of every channel of `map`, in channel order: the LFE
-/// [`Silent`](ChannelWeight::Silent), every other speaker by [`ChannelWeight::from`] the direction
-/// its [`SoundSystem`] gives it. A side or back speaker the system spells the other way stands for
-/// the system's own (a VST3 quad's `FL FR SL SR` is the system's `M+-135` backs, weight 1.0).
+/// Returns the weight of every channel of the speaker layout `map`.
+///
+/// The LFE is [`Silent`](ChannelWeight::Silent), and every other speaker weighs by its
+/// [`SoundSystem`] direction.
 ///
 /// # Errors
 ///
-/// [`ChannelWeightError::Ambisonic`] for an ambisonic map and
-/// [`ChannelWeightError::Unplaced`] for channels that are not the speakers of a [`SoundSystem`]
-/// (a discrete map, an unnamed speaker, no channel at all).
+/// Returns [`ChannelWeightError::Ambisonic`] for an ambisonic layout, and
+/// [`ChannelWeightError::Unplaced`] if the channels are not the speakers of a [`SoundSystem`] (a
+/// discrete layout, an unnamed speaker or no channel).
 ///
 /// # Examples
+///
+/// 5.1 surround, in the order FL FR FC LFE SL SR:
 ///
 /// ```
 /// use tutti_buffers::{ChannelMap, SoundSystem};
 /// use tutti_dsp_dynamics::{ChannelWeight::{Silent, Surround, Unity}, channel_weights};
 ///
-/// // FL FR FC LFE SL SR
 /// let weights = channel_weights(&ChannelMap::from(SoundSystem::Surround51))?;
 /// assert_eq!(weights.as_slice(), &[Unity, Unity, Unity, Silent, Surround, Surround]);
 /// # Ok::<(), tutti_dsp_dynamics::ChannelWeightError>(())

@@ -69,42 +69,40 @@ const PHASES: [[f64; TAPS]; 4] = [
 /// The taps of a phase.
 const TAPS: usize = 12;
 
-/// The true-peak meter of ITU-R BS.1770-5, Annex 2: the signal is oversampled four times by a
-/// 48-tap interpolating FIR, and the largest magnitude of the oversampled signal is the true peak,
-/// which a meter shows as dB TP, decibels relative to full scale. The taps are the example filter the
-/// standard gives, which satisfies its requirements; the standard does not make them normative.
+/// A meter for the *true peak*: the highest point of the wave, including between the samples.
 ///
-/// The peak of a sampled signal usually falls between the samples. A tone at a quarter of the sample
-/// rate whose samples all fall 45 degrees from its peaks reads 3 dB low on a sample meter (Annex 2,
-/// Attachment 1); four times oversampled it is within `20 log10 cos(pi f / 4)` of the truth, 0.17
-/// dB for that tone and at most 0.69 dB for a component at half the rate.
-///
-/// The standard's 12.04 dB of attenuation is for integer arithmetic and is not needed in floating
-/// point. The standard's coefficients assume 48 kHz, and it says a meter at 96 kHz would be met by
-/// two times oversampling and one at 192 kHz or more by an oversampled rate of at least 192 kHz; this
-/// crate's reading is that four times is on the safe side at every rate, so the meter takes no rate.
-///
-/// The meter keeps the largest value of each channel since the last [`reset`](Self::reset), which
-/// [`channel_peak`](Self::channel_peak) reads, and [`peak`](Self::peak) reads the largest of them.
-/// A NaN in the input is ignored: it does not count as a peak. An
-/// infinity makes the peak the largest amplitude an `f64` has (about 6165 dB TP) until the next
-/// reset. The FIR has no recursion, so nothing else latches.
+/// A sound can rise higher between two samples than at either, and then clip when played. A sample
+/// meter misses this. This meter computes four times as many points and takes the largest, as
+/// ITU-R BS.1770-5 Annex 2 says. The reading is in dB TP, decibels relative to full scale.
 ///
 /// # Examples
+///
+/// A tone at a quarter of the sample rate whose samples all miss its peaks:
 ///
 /// ```
 /// use tutti_buffers::{ChannelCount, Planes};
 /// use tutti_dsp_dynamics::TruePeakMeter;
 ///
-/// // The tone of Annex 2: a quarter of the sample rate, samples at 45 degrees from the peaks.
 /// let tone: Vec<f32> = (0..4_800)
 ///     .map(|n| (core::f64::consts::FRAC_PI_2 * f64::from(n) + core::f64::consts::FRAC_PI_4).sin() as f32)
 ///     .collect();
 /// let mut meter = TruePeakMeter::<f32>::new(ChannelCount::MONO);
 /// meter.process(&Planes::mono(&tone)).unwrap();
-/// // The samples peak at -3.01 dBFS; the true peak is 0 dB TP.
+/// // The samples peak at -3.01 dB; the true peak is 0 dB TP.
 /// assert!(meter.peak().get().abs() < 0.1);
 /// ```
+///
+/// # Accuracy
+///
+/// A reading is low by at most `20 log10 cos(pi f / 4)` for a tone at `f` times the sample rate:
+/// 0.69 dB at half the rate. It uses the standard's example filter at every sample rate.
+///
+/// The meter keeps the largest value since the last [`reset`](Self::reset). A NaN is ignored. An
+/// infinity reads about 6165 dB TP until the next reset.
+// The standard's 12.04 dB of attenuation is for integer arithmetic and is not needed in floating
+// point. The standard's coefficients assume 48 kHz, and it says a meter at 96 kHz would be met by
+// two times oversampling and one at 192 kHz or more by an oversampled rate of at least 192 kHz; this
+// crate's reading is that four times is on the safe side at every rate, so the meter takes no rate.
 #[derive(Clone, Debug)]
 pub struct TruePeakMeter<F: Float> {
     width: ChannelCount,
@@ -114,7 +112,11 @@ pub struct TruePeakMeter<F: Float> {
 }
 
 impl<F: Float> TruePeakMeter<F> {
-    /// A meter of `width` channels reading nothing. Allocates. Do not call it from the audio thread.
+    /// Creates a meter of `width` channels that has read nothing.
+    ///
+    /// It allocates, so do not call it from the audio thread.
+    ///
+    /// See [`TruePeakMeter`] for an example.
     #[must_use]
     pub fn new(width: ChannelCount) -> Self {
         Self {
@@ -124,37 +126,53 @@ impl<F: Float> TruePeakMeter<F> {
         }
     }
 
-    /// The number of channels.
+    /// Returns the number of channels.
     #[must_use]
     pub fn width(&self) -> ChannelCount {
         self.width
     }
 
-    /// Forgets the peak and the filters' state. Allocates nothing.
+    /// Forgets the peak and the filters' history. It does not allocate.
     pub fn reset(&mut self) {
         self.peaks.fill(F::ZERO);
         self.history.fill([F::ZERO; TAPS - 1]);
     }
 
-    /// The largest true peak of any channel since the start or the last [`reset`](Self::reset), in dB
-    /// TP; silence reads `-inf`.
+    /// Returns the largest true peak of any channel since the last reset, in dB TP.
+    ///
+    /// Silence reads `-inf`.
+    ///
+    /// See [`TruePeakMeter`] for an example.
     #[must_use]
     pub fn peak(&self) -> Db {
         decibels(self.peaks.iter().fold(F::ZERO, |max, &p| max.max(p)))
     }
 
-    /// The largest true peak of `channel` since the start or the last [`reset`](Self::reset), in
-    /// dB TP; silence reads `-inf`. `None` for a channel past the meter's [`width`](Self::width).
+    /// Returns the largest true peak of `channel`, or `None` if there is no such channel.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_buffers::{ChannelCount, ChannelIndex};
+    /// use tutti_dsp_dynamics::TruePeakMeter;
+    ///
+    /// let meter = TruePeakMeter::<f32>::new(ChannelCount::MONO);
+    /// assert!(meter.channel_peak(ChannelIndex::new(0).unwrap()).is_some());
+    /// assert!(meter.channel_peak(ChannelIndex::new(1).unwrap()).is_none());
+    /// ```
     #[must_use]
     pub fn channel_peak(&self, channel: ChannelIndex) -> Option<Db> {
         self.peaks.get(channel.get()).map(|&p| decibels(p))
     }
 
-    /// Oversamples `input` four times and takes the largest magnitude. Allocates nothing.
+    /// Measures `input`. It does not allocate.
     ///
     /// # Errors
     ///
-    /// [`BlockMismatch::Input`] when `input` is not the meter's width; nothing is measured then.
+    /// Returns [`BlockMismatch::Input`] if `input` does not have the meter's channels. Nothing is
+    /// measured then.
+    ///
+    /// See [`TruePeakMeter`] for an example.
     pub fn process(&mut self, input: &Planes<'_, F>) -> Result<(), BlockMismatch> {
         if input.channels() != self.width {
             return Err(BlockMismatch::Input {

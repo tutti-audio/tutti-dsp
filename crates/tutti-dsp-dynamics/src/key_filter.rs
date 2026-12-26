@@ -12,13 +12,13 @@ use crate::key::{key_level, key_levels, largest_level};
 /// Half a level, as 20 log10(2) dB.
 pub(crate) const HALF_DB: f64 = 6.020_599_913_279_624;
 
-/// A filter applied to the signal a dynamics processor measures, not to the signal it processes.
+/// A filter on the signal a processor listens to, not on the sound it changes.
 ///
-/// A high-pass keeps a bass note from driving a compressor, and a band-pass makes a de-esser. The
-/// filter is a state-variable filter ([`Svf`]) at the cutoff and `Q`; a running processor that
-/// switches from [`Off`](Self::Off) starts it from silence, and one that switches between the
-/// two responses keeps the state, since both read the same two integrators. A change of cutoff or
-/// `Q` takes effect at once: the filter only feeds a detector, which smooths what it reads.
+/// A high-pass stops a bass note from driving a compressor. A band-pass lets only one band drive
+/// it, which makes a *de-esser*, a compressor for the harsh "s" sounds of a voice.
+///
+/// A change of cutoff or `Q` takes effect at once, since the filter only feeds a level detector.
+/// Turning a filter on starts it from silence, and switching between the two keeps its state.
 ///
 /// # Examples
 ///
@@ -34,27 +34,29 @@ pub(crate) const HALF_DB: f64 = 6.020_599_913_279_624;
 #[non_exhaustive]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum KeyFilter {
-    /// No filtering: the processor measures its key unchanged.
+    /// No filter: the processor measures its key unchanged.
     #[default]
     Off,
     /// A second-order high-pass: the key without its low frequencies.
     HighPass {
-        /// The corner, above 0 Hz and below Nyquist.
+        /// The corner frequency, above 0 Hz and below half the sample rate.
         cutoff: Hz,
-        /// The quality at the corner; [`Q::BUTTERWORTH`] is the flattest.
+        /// How sharp the corner is. [`Q::BUTTERWORTH`] is the flattest.
         q: Q,
     },
-    /// A second-order band-pass of unity gain at its centre: only the band around the cutoff.
+    /// A second-order band-pass with unity gain at its centre: only the band around it.
     BandPass {
-        /// The centre, above 0 Hz and below Nyquist.
+        /// The centre frequency, above 0 Hz and below half the sample rate.
         cutoff: Hz,
-        /// The quality: the narrower, the higher.
+        /// The quality: the higher it is, the narrower the band.
         q: Q,
     },
 }
 
 impl KeyFilter {
-    /// A Butterworth high-pass at `cutoff`.
+    /// Creates a Butterworth (flattest) high-pass at `cutoff`.
+    ///
+    /// See [`KeyFilter`] for an example.
     #[must_use]
     pub const fn high_pass(cutoff: Hz) -> Self {
         Self::HighPass {

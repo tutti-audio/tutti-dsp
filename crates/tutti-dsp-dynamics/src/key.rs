@@ -2,8 +2,8 @@ use core::ops::Range;
 
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float, Planes};
 
-/// The level an infinite sample is limited to: `f32::MAX` (770 dB) at both widths, so the level's dB,
-/// and the gain over it, stay finite at the narrowest float.
+/// The level an infinite sample is limited to: `f32::MAX` (770 dB) at both widths, so the level's
+/// dB, and the gain over it, stay finite at the narrowest float.
 #[inline]
 pub(crate) fn largest_level<F: Float>() -> F {
     F::from_f32(f32::MAX)
@@ -26,34 +26,35 @@ pub(crate) fn level<F: Float>(x: F) -> F {
 }
 
 /// `x`'s magnitude as the level of a key: a NaN or an infinity reads as quiet (0), a finite sample
-/// as its magnitude, at most the largest `f32`. A key sample that is not a number says nothing about
-/// the level, so it cannot push a follower to a state that takes seconds to leave.
+/// as its magnitude, at most the largest `f32`. A key sample that is not a number says nothing
+/// about the level, so it cannot push a follower to a state that takes seconds to leave.
 #[inline]
 pub(crate) fn key_level<F: Float>(x: F) -> F {
     if x.is_finite() { level(x) } else { F::ZERO }
 }
 
-/// Writes the key's level at each frame of `frames` into `out`: the loudest channel of `key`, as
-/// per-sample levels in `F`.
+/// Writes the level of `key` at each frame of `frames` into `out`: its loudest channel.
 ///
-/// A level is a magnitude, never NaN and never infinite: a sample that is not finite (a NaN or an
-/// infinity) reads as 0, quiet, and a finite one is limited to `f32::MAX`. A key with no channels
-/// gives zeros.
+/// A *key* is the signal a processor listens to. A level is a size, never NaN and never infinite.
+/// A sample that is not finite reads as 0, and a finite one is at most `f32::MAX`. A key with no
+/// channels gives zeros.
 ///
-/// `out` is as long as `frames`; a longer one is zeroed past them, and a shorter one gets the
-/// levels that fit.
+/// `out` should be as long as `frames`. A longer one is zeroed past them, and a shorter one gets
+/// the levels that fit.
 ///
 /// # Panics
 ///
-/// If `frames` is not within the key's frames.
+/// Panics if `frames` is not within the key's frames.
 ///
 /// # Examples
+///
+/// Two channels of three frames:
 ///
 /// ```
 /// use tutti_buffers::{ChannelCount, Planes};
 /// use tutti_dsp_dynamics::key_levels;
 ///
-/// let key = [0.5f32, -0.25, 0.0, 2.0, 0.1, -0.75]; // two planes of three frames
+/// let key = [0.5f32, -0.25, 0.0, 2.0, 0.1, -0.75]; // the left plane, then the right
 /// let key = Planes::new(&key, ChannelCount::STEREO)?;
 /// let mut out = [0.0f32; 3];
 /// key_levels(&key, 0..3, &mut out);
@@ -70,32 +71,28 @@ pub fn key_levels<F: Float>(key: &Planes<'_, F>, frames: Range<usize>, out: &mut
     }
 }
 
-/// Checks that `key`, the signal a processor's detector listens to beside its block, is at the
-/// block's frame count.
+/// Checks that `key` has as many frames as `block`.
 ///
-/// A key with no channels is not connected: it passes, and the processor reads it as silence (a
-/// compressor compresses nothing, a gate stays closed). Only a key with channels is checked, with
-/// [`Block::check_frames`].
+/// A key with no channels is not connected: it passes, and a processor reads it as silence, so a
+/// compressor compresses nothing and a gate stays closed.
 ///
 /// # Errors
 ///
-/// [`BlockMismatch::Frames`] when the key has channels at another frame count than the block.
+/// Returns [`BlockMismatch::Frames`] if the key has channels and another number of frames than the
+/// block.
 ///
 /// # Examples
 ///
 /// ```
-/// use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
+/// use tutti_buffers::{Block, Planes, PlanesMut};
 /// use tutti_dsp_dynamics::expect_key;
 ///
 /// let input = [0.0f32; 8];
 /// let mut output = [0.0f32; 8];
-/// let block = Block::new(
-///     Planes::mono(&input),
-///     PlanesMut::mono(&mut output),
-/// )?;
-/// let key = [0.0f32; 5];
+/// let block = Block::new(Planes::mono(&input), PlanesMut::mono(&mut output))?;
+/// let key = [0.0f32; 5]; // shorter than the block
 /// assert!(expect_key(&block, &Planes::mono(&key)).is_err());
-/// assert!(expect_key(&block, &Planes::default()).is_ok());
+/// assert!(expect_key(&block, &Planes::default()).is_ok()); // no key: fine
 /// # Ok::<(), tutti_buffers::BufferError>(())
 /// ```
 pub fn expect_key<F: Float>(

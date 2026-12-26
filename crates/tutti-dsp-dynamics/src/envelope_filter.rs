@@ -16,15 +16,15 @@ use crate::key::key_levels;
 /// its pole at Nyquist.
 const NYQUIST_MARGIN: f64 = 0.998;
 
-/// The response of the filter an [`EnvelopeFilter`] sweeps.
+/// Which filter an [`EnvelopeFilter`] sweeps.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum FilterResponse {
-    /// A second-order low-pass: the wah's usual sweep.
+    /// A second-order low-pass, the usual sound of a wah.
     #[default]
     LowPass,
-    /// A second-order band-pass of unity gain at its centre.
+    /// A second-order band-pass with unity gain at its centre.
     BandPass,
     /// A second-order high-pass.
     HighPass,
@@ -50,41 +50,39 @@ impl FilterResponse {
     }
 }
 
-/// The per-frame offsets an [`EnvelopeFilter`] adds to its controls, in the audio's float. All five
-/// are required: a control that nothing drives takes a signal of zeros, which leaves the control's
-/// value as it is, bit for bit. A signal is at least as long as the frames a call renders:
-/// [`process`](EnvelopeFilter::process) refuses a shorter one and renders nothing.
+/// Changes to an [`EnvelopeFilter`]'s settings, one value per frame.
 ///
-/// Each offset is added by its law to the control's value and the sum is clamped into the
-/// control's domain. An offset is never smoothed. A frame that is not finite, or whose result is
-/// not finite, is an offset of 0.
+/// All five fields are required. A setting that nothing moves takes a signal of zeros, which leaves
+/// it exactly as it is. A signal must be at least as long as the block.
 ///
-/// **The filter's offsets** (`base`, `depth`, `q`) are read every
-/// [`ModulatedSvf::STRIDE`](tutti_dsp_section::ModulatedSvf::STRIDE) frames, at the frames that are
-/// a multiple of it counted from [`new`](EnvelopeFilter::new), and last up to the next one. A
-/// design of the filter costs several frames of it. The design of a driven stride is of the base,
-/// the depth, `Q` and the level as they stand at its first frame (each moving toward the newest one
-/// over the `interval`, as the coefficients do): the cutoff is `base * 2^(depth * level / 12)` of
-/// the offset base and depth. **The follower's offsets** (`attack`, `release`) are read at every
-/// frame.
+/// Each value is added to the setting and the sum is clamped to the setting's range. Values are not
+/// smoothed. A frame that is not finite, or whose result is not finite, counts as 0.
+///
+/// `attack` and `release` are read at every frame. `base`, `depth` and `q` are read only every
+/// [`ModulatedSvf::STRIDE`](tutti_dsp_section::ModulatedSvf::STRIDE) frames, counted from
+/// [`new`](EnvelopeFilter::new), and last until the next. See [`EnvelopeFilter`] for an example.
+// The design of a driven stride is of the base, the depth, `Q` and the level as they stand at its
+// first frame (each moving toward the newest one over the `interval`, as the coefficients do): the
+// cutoff is `base * 2^(depth * level / 12)` of the offset base and depth.
 #[derive(Clone, Copy, Debug)]
 pub struct EnvelopeFilterSignals<'a, F> {
-    /// The offset of the base cutoff, in Hz by its law
-    /// ([`Octaves`](tutti_dsp_interpolation::Offset::Octaves) for a cutoff in octaves). The sum is
-    /// clamped into [`cutoff_range`](tutti_dsp_section::cutoff_range).
+    /// The change of the base cutoff, best in
+    /// [`Octaves`](tutti_dsp_interpolation::Offset::Octaves).
+    ///
+    /// The sum stays within [`cutoff_range`](tutti_dsp_section::cutoff_range).
     pub base: Modulation<'a, F>,
-    /// The offset of the depth, in semitones
-    /// ([`Linear`](tutti_dsp_interpolation::Offset::Linear) adds it). The sum is clamped into
+    /// The change of the depth, in semitones, kept within
     /// [`MAX_DEPTH`](EnvelopeFilterControls::MAX_DEPTH) either way.
     pub depth: Modulation<'a, F>,
-    /// The offset of `Q`. The sum is clamped into [`MIN_Q`] up to
-    /// [`MAX_Q`].
+    /// The change of `Q`, kept within [`MIN_Q`] to [`MAX_Q`].
     pub q: Modulation<'a, F>,
-    /// The offset of the attack time constant. The law to give it is
-    /// [`Octaves`](tutti_dsp_interpolation::Offset::Octaves), as for a compressor's
-    /// ([`DynamicsSignals::attack`](crate::DynamicsSignals)). The sum is clamped to 0 or more.
+    /// The change of the attack time, best in
+    /// [`Octaves`](tutti_dsp_interpolation::Offset::Octaves).
+    ///
+    /// It is read as [`DynamicsSignals::attack`](crate::DynamicsSignals::attack) is. The sum is
+    /// clamped to 0 or more.
     pub attack: Modulation<'a, F>,
-    /// The offset of the release time constant, as for `attack`.
+    /// The change of the release time, used as [`attack`](Self::attack) is.
     pub release: Modulation<'a, F>,
 }
 
@@ -144,44 +142,45 @@ fn swept(base: f64, depth: f64, level: f64, rate: SampleRate) -> Hz {
     (Hz::new(base) * ratio).clamp(Hz::new(1.0), Hz::new(rate.get() / 2.0 * NYQUIST_MARGIN))
 }
 
-/// The controls of an [`EnvelopeFilter`].
+/// The settings of an [`EnvelopeFilter`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct EnvelopeFilterControls {
-    /// The cutoff of a silent input, above 0 Hz and below Nyquist.
+    /// The cutoff while the input is silent, above 0 Hz and below half the sample rate.
     pub base: Hz,
-    /// How far the cutoff rises, in semitones, for an input at full scale: it is `base` times
-    /// `2^(depth * level / 12)`. Within [`MAX_DEPTH`](Self::MAX_DEPTH) either way; negative sweeps
-    /// down.
+    /// How far the cutoff rises for an input at full scale, in semitones (12 is an octave).
+    ///
+    /// The cutoff is `base * 2^(depth * level / 12)`. A negative depth sweeps down. It lies within
+    /// [`MAX_DEPTH`](Self::MAX_DEPTH) either way.
     pub depth: Semitones,
-    /// The quality of the filter.
+    /// The resonance of the filter: the higher, the sharper.
     pub q: Q,
     /// How fast the level rises (attack) and falls (release), as time constants.
     pub times: Ballistics,
 }
 
 impl EnvelopeFilterControls {
-    /// The largest depth either way: ten octaves.
+    /// The largest depth either way: 120 semitones, ten octaves.
     pub const MAX_DEPTH: Semitones = Semitones::new(120.0);
 
-    /// The controls with every value moved into what [`EnvelopeFilter::retarget`] accepts at `rate`,
-    /// so none is refused: the base into [`Svf::cutoff_range`] (a NaN is its lower edge), the depth
-    /// into [`MAX_DEPTH`](Self::MAX_DEPTH) either way (a NaN is 0) and the `Q` into
-    /// [`Svf::MIN_Q`] up to [`Svf::MAX_Q`] (a NaN is [`Q::BUTTERWORTH`]). The times are valid by
-    /// their type. Controls that `retarget` accepts come back unchanged.
+    /// Returns these settings with every value moved into what [`EnvelopeFilter::retarget`] accepts
+    /// at `rate`.
+    ///
+    /// The base goes into [`Svf::cutoff_range`] (a NaN to its low edge), the depth into
+    /// [`MAX_DEPTH`](Self::MAX_DEPTH) (a NaN is 0) and `Q` into [`Svf::MIN_Q`] to [`Svf::MAX_Q`] (a
+    /// NaN is [`Q::BUTTERWORTH`]). Good settings come back unchanged.
     ///
     /// # Examples
     ///
     /// ```
     /// use tutti_dsp_dynamics::EnvelopeFilterControls;
     /// use tutti_dsp_section::Svf;
-    /// use tutti_units::{Hz, Q, SampleRate, Semitones};
+    /// use tutti_units::{Hz, SampleRate, Semitones};
     ///
     /// let rate = SampleRate::HZ_48000;
     /// let wild = EnvelopeFilterControls {
     ///     base: Hz::new(1e9),
     ///     depth: Semitones::new(f64::NAN),
-    ///     q: Q::BUTTERWORTH,
     ///     ..EnvelopeFilterControls::default()
     /// };
     /// let tame = wild.clamped(rate);
@@ -220,7 +219,7 @@ impl EnvelopeFilterControls {
 }
 
 impl Default for EnvelopeFilterControls {
-    /// A cutoff of 1 kHz, an octave of depth, Butterworth `Q`, a 10 ms attack and a 100 ms release.
+    /// A 1 kHz base, an octave of depth, Butterworth `Q`, a 10 ms attack and a 100 ms release.
     fn default() -> Self {
         Self {
             base: Hz::new(1_000.0),
@@ -232,25 +231,16 @@ impl Default for EnvelopeFilterControls {
     }
 }
 
-/// A filter whose cutoff follows the level of its input: the envelope follower of a compressor
-/// ([`Follower`]) on the loudest channel (limited to 1: a level over full scale is full scale) moves the
-/// corner of a state-variable filter, as an auto-wah does.
+/// A filter whose cutoff follows how loud the input is, the "auto-wah" effect.
 ///
-/// The cutoff is `base * 2^(depth * level / 12)`, limited between 1 Hz and 0.998 of Nyquist. The filter
-/// is a state-variable section ([`Svf`]), which is safe under a moving cutoff where a direct form can
-/// diverge (see [`Filter`]); the cutoff is designed every `interval` frames and the coefficients ramp
-/// between the designs, so the output is the same however the signal is split into blocks. The level
-/// is of the input, so there is no feedback.
-///
-/// There is no latency; the [`tail`](Self::tail) is the longer of the filter's longest ring-out over the cutoffs it can reach and the cutoff coming to rest.
-/// A NaN or an infinity in the signal resets the filter's channel after the block that had it; in the
-/// level it reads as quiet.
-///
-/// With the sweep still or slowly moving, the output peaks within the resonance's gain times the
-/// input's; a base or `Q` that jumps between far designs is not bounded by that: see
-/// [coefficient jumps](tutti_dsp_section#coefficient-jumps).
+/// A louder note opens the filter and a quieter one closes it. The level comes from the loudest
+/// channel (over full scale counts as full scale), followed with an attack and a release. It moves
+/// the *cutoff*, the frequency where the filter starts to cut: `base * 2^(depth * level / 12)`,
+/// between 1 Hz and just under half the sample rate.
 ///
 /// # Examples
+///
+/// A low-pass always passes a constant, so the output converges to it:
 ///
 /// ```
 /// use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
@@ -264,22 +254,38 @@ impl Default for EnvelopeFilterControls {
 ///     ChannelCount::MONO,
 ///     SampleRate::HZ_48000,
 ///     FilterResponse::LowPass,
-///     Samples::new(16),
+///     Samples::new(16), // redesign the filter every 16 frames
 /// )
 /// .unwrap();
 /// wah.retarget(&EnvelopeFilterControls::default()).unwrap();
-/// // A constant 0.5 is the lowest frequency there is: a low-pass passes it whatever its cutoff, and
-/// // the output converges to it.
+///
 /// let input = vec![0.5f32; 960];
 /// let mut output = vec![0.0f32; 960];
 /// let mut block = Block::new(Planes::mono(&input), PlanesMut::mono(&mut output)).unwrap();
-/// // Nothing drives the controls.
+/// // Nothing moves the settings while this block plays.
 /// let zeros = [0.0f32; 960];
 /// let still = Modulation { law: Offset::Linear, frames: &zeros };
-/// let signals = EnvelopeFilterSignals { base: still, depth: still, q: still, attack: still, release: still };
+/// let signals =
+///     EnvelopeFilterSignals { base: still, depth: still, q: still, attack: still, release: still };
 /// wah.process(signals, &mut block).unwrap();
 /// assert!((output[959] - 0.5).abs() < 1e-3);
 /// ```
+///
+/// # How it works
+///
+/// The filter is a state-variable filter ([`Svf`]), which stays stable while its cutoff moves (see
+/// [`Filter`]). It is redesigned every `interval` frames and glides between designs, so the output
+/// does not depend on how the sound is cut into blocks.
+///
+/// # Latency, tail and bad input
+///
+/// There is no latency, and [`tail`](Self::tail) says how long the filter keeps moving. A NaN or
+/// infinity in the signal resets that channel's filter after the block, and reads as quiet in the
+/// level.
+///
+/// With the sweep still or slow, the output peak is at most the input peak times the resonance's
+/// gain. A base or `Q` that jumps is not bounded that way: see
+/// [coefficient jumps](tutti_dsp_section#coefficient-jumps).
 #[derive(Clone, Debug)]
 pub struct EnvelopeFilter<F: Float> {
     response: FilterResponse,
@@ -302,13 +308,17 @@ pub struct EnvelopeFilter<F: Float> {
 }
 
 impl<F: Float> EnvelopeFilter<F> {
-    /// A filter of `width` channels at `rate` and `response`, at [`EnvelopeFilterControls::default`],
-    /// whose cutoff is designed every `interval` frames (16 is a good figure) and ramped between.
-    /// Allocates. Do not call it from the audio thread.
+    /// Creates a filter of `width` channels at `rate` that sweeps a `response` filter, with the
+    /// default settings.
+    ///
+    /// The filter is redesigned every `interval` frames (16 is a good start). It allocates, so do
+    /// not call it from the audio thread.
     ///
     /// # Errors
     ///
-    /// [`ControlsError::OutOfRange`] for an interval of 0 or one over 64 frames.
+    /// Returns [`ControlsError::OutOfRange`] if `interval` is 0 or over 64.
+    ///
+    /// See [`EnvelopeFilter`] for an example.
     pub fn new(
         width: ChannelCount,
         rate: SampleRate,
@@ -350,7 +360,7 @@ impl<F: Float> EnvelopeFilter<F> {
         Ok(wah)
     }
 
-    /// The number of channels.
+    /// Returns the number of channels.
     #[must_use]
     pub fn width(&self) -> ChannelCount {
         self.filter.width()
@@ -400,11 +410,10 @@ impl<F: Float> EnvelopeFilter<F> {
         Ok(())
     }
 
-    /// Back to silence: the level at 0, the state empty, the filter at the base cutoff. The signal
-    /// state alone is cleared: the position in the design interval and the count of frames the
-    /// offsets' stride is taken in keep their values, so that `reset` and then
-    /// [`advance`](Self::advance) leave the designs on the frames a run of silence puts them.
-    /// Allocates nothing.
+    /// Forgets the past: the level at 0, the filter empty and at the base cutoff.
+    ///
+    /// The position in the design interval is kept, so [`advance`](Self::advance) still lines up.
+    /// It does not allocate.
     pub fn reset(&mut self) {
         self.level = OnePoleState::ZERO;
         self.driven = None;
@@ -413,13 +422,30 @@ impl<F: Float> EnvelopeFilter<F> {
         self.jump_to_target();
     }
 
-    /// Moves the filter on as `frames` frames of silence at offsets of zero would, bit for bit,
-    /// without running them, in constant time: the design interval and the offsets' stride, and
-    /// where [`retarget`](Self::retarget) gave new controls, the design that takes them and its
-    /// ramp. The filter has to be at rest as [`reset`](Self::reset) leaves it, with nothing but
-    /// silence since. A caller that resets the filter and skips a stretch of silence calls it with
-    /// the frames it skipped, so that the designs of the sound that comes back fall on the frames
-    /// they would have. Allocates nothing.
+    /// Moves a reset filter on by `frames` of silence without processing them, in constant time.
+    ///
+    /// The filter has to be as [`reset`](Self::reset) left it, with only silence since. Call it
+    /// after resetting and skipping a stretch of silence, so the designs fall on the frames they
+    /// would have. New settings given by [`retarget`](Self::retarget) are taken on the way. It does
+    /// not allocate.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use tutti_buffers::ChannelCount;
+    /// # use tutti_dsp_dynamics::{EnvelopeFilter, EnvelopeFilterControls, FilterResponse};
+    /// # use tutti_units::{Hz, SampleRate, Samples, Semitones};
+    /// # let mut wah = EnvelopeFilter::<f32>::new(
+    /// #     ChannelCount::MONO,
+    /// #     SampleRate::HZ_48000,
+    /// #     FilterResponse::LowPass,
+    /// #     Samples::new(16),
+    /// # )?;
+    /// wah.reset();
+    /// wah.advance(Samples::new(48_000)); // a second of silence, skipped
+    ///
+    /// # Ok::<(), tutti_dsp_dynamics::ControlsError>(())
+    /// ```
     pub fn advance(&mut self, frames: Samples) {
         if frames == Samples::ZERO {
             return;
@@ -450,8 +476,12 @@ impl<F: Float> EnvelopeFilter<F> {
         self.sweep.advance(frames);
     }
 
-    /// Sets the filter to the cutoff of the current level at once, so the first block starts there
-    /// and not from the default.
+    /// Sets the filter to the cutoff of the current level at once.
+    ///
+    /// Call it after [`retarget`](Self::retarget), so the first block does not sweep from the
+    /// default.
+    ///
+    /// See [`tail_at`](Self::tail_at) for an example.
     pub fn jump_to_target(&mut self) {
         self.aim();
         self.filter.jump_to_target();
@@ -471,24 +501,63 @@ impl<F: Float> EnvelopeFilter<F> {
         });
     }
 
-    /// Aims at `controls`: the times and the sweep land at the next design. Allocates nothing.
+    /// Changes the settings. It does not allocate.
+    ///
+    /// The new settings take effect at the next design.
+    /// [`retarget_clamped`](Self::retarget_clamped) moves bad values into range instead of refusing
+    /// them.
     ///
     /// # Errors
     ///
-    /// [`ControlsError::Design`] for a base that is not above 0 Hz and below Nyquist,
-    /// [`ControlsError::NotFinite`] or [`ControlsError::OutOfRange`] for a depth that is not finite or
-    /// is past 120 semitones either way. Nothing changes then.
-    /// [`retarget_clamped`](Self::retarget_clamped) moves the controls into range instead of
-    /// refusing them.
+    /// Returns [`ControlsError::Design`] if the base is not between 0 Hz and half the sample rate.
+    /// Returns [`ControlsError::NotFinite`] or [`ControlsError::OutOfRange`] if the depth is not
+    /// finite or past 120 semitones either way. Nothing changes then.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use tutti_buffers::ChannelCount;
+    /// # use tutti_dsp_dynamics::{EnvelopeFilter, EnvelopeFilterControls, FilterResponse};
+    /// # use tutti_units::{Hz, SampleRate, Samples, Semitones};
+    /// # let mut wah = EnvelopeFilter::<f32>::new(
+    /// #     ChannelCount::MONO,
+    /// #     SampleRate::HZ_48000,
+    /// #     FilterResponse::LowPass,
+    /// #     Samples::new(16),
+    /// # )?;
+    /// let deep = EnvelopeFilterControls { depth: Semitones::new(500.0), ..EnvelopeFilterControls::default() };
+    /// assert!(wah.retarget(&deep).is_err());
+    ///
+    /// # Ok::<(), tutti_dsp_dynamics::ControlsError>(())
+    /// ```
     pub fn retarget(&mut self, controls: &EnvelopeFilterControls) -> Result<(), ControlsError> {
         self.check(controls)?;
         self.adopt(controls);
         Ok(())
     }
 
-    /// As [`retarget`](Self::retarget) with the controls moved into range first
-    /// ([`EnvelopeFilterControls::clamped`]), so none are refused. Controls that `retarget` accepts
-    /// take effect as they do there. Allocates nothing.
+    /// Changes the settings, moving a bad value into range instead of refusing it.
+    ///
+    /// The values are moved as [`EnvelopeFilterControls::clamped`] does. Good settings act as with
+    /// [`retarget`](Self::retarget). It does not allocate.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use tutti_buffers::ChannelCount;
+    /// # use tutti_dsp_dynamics::{EnvelopeFilter, EnvelopeFilterControls, FilterResponse};
+    /// # use tutti_units::{Hz, SampleRate, Samples, Semitones};
+    /// # let mut wah = EnvelopeFilter::<f32>::new(
+    /// #     ChannelCount::MONO,
+    /// #     SampleRate::HZ_48000,
+    /// #     FilterResponse::LowPass,
+    /// #     Samples::new(16),
+    /// # )?;
+    /// let deep = EnvelopeFilterControls { depth: Semitones::new(500.0), ..EnvelopeFilterControls::default() };
+    /// wah.retarget_clamped(&deep); // the depth stops at 120 semitones
+    ///
+    /// # Ok::<(), tutti_dsp_dynamics::ControlsError>(())
+    /// ```
     pub fn retarget_clamped(&mut self, controls: &EnvelopeFilterControls) {
         self.adopt(&controls.clamped(self.rate));
     }
@@ -499,40 +568,30 @@ impl<F: Float> EnvelopeFilter<F> {
         self.follower = Follower::new(controls.times, self.rate);
     }
 
-    /// No latency.
+    /// Returns no latency.
     #[must_use]
     pub fn latency(&self) -> Latency {
         Latency::ZERO
     }
 
-    /// How long after the signal goes silent the filter keeps moving, to `floor`: the longer of
-    /// its ring-out, the longest over the cutoff at silence and at full scale (the ring-out is
-    /// longest at the lowest cutoff, and a one-pole state decays toward the cutoff the level then
-    /// sets), and the cutoff coming to rest. [`TAIL_FLOOR`] is the usual `floor`.
+    /// Returns how long the filter keeps moving after the input goes silent, to within `floor`.
     ///
-    /// The cutoff follows the level, which falls from at most 1 (the level is limited to full
-    /// scale) to 0 with the follower's release: `ceil(ln(floor) / ln(decay))` frames and one more
-    /// (see [`Dynamics::tail`](crate::Dynamics::tail)), and the two intervals the filter takes to
-    /// design the cutoff and ramp to it. A level that was lower takes less.
+    /// It is the longer of the filter's ringing, at its longest over the cutoffs of silence and
+    /// full scale, and the cutoff coming to rest. A quieter input takes less. `floor` is usually
+    /// [`TAIL_FLOOR`](tutti_dsp_lti::TAIL_FLOOR).
     ///
-    /// The answer is [`Tail::Unknown`] while the cutoff can still move on silence: while the
-    /// coefficients ramp, before new controls are designed, and while the level is high enough
-    /// that its design differs from the design at silence. A section whose coefficients change from
-    /// frame to frame is a different system at each frame, and no frozen design bounds its
-    /// ring-out. On silence the level only falls, so once it designs the coefficients of silence,
-    /// bit for bit, they stay and the figure is given. That takes up to about 40 release time
-    /// constants in `f64` and fewer in `f32`; a depth of 0 takes none.
+    /// # Unknown
     ///
-    /// States made by earlier designs, a resonance left in them when `Q` is lowered or the cutoff
-    /// moved, can ring past the figure of the design in force, so it is at least the filter's own,
-    /// as [`Filter::tail`](tutti_dsp_section::Filter::tail) says. Asking once a block costs under
-    /// a microsecond in release, mostly the designs; the states are read once after they changed.
+    /// It returns [`Tail::Unknown`] while the cutoff can still move on silence: while the filter
+    /// glides, and while the level is high enough to design another filter than silence does. A
+    /// depth of 0 takes no time, and otherwise it takes up to about 40 release times in `f64`,
+    /// fewer in `f32`. It also does after a call in which a signal moved a setting, until a call
+    /// whose signals are all zero or a [`reset`](Self::reset).
     ///
-    /// The figure is for offsets of zero. After a call in which an offset moved a control
-    /// ([`EnvelopeFilterSignals`]), or ran the design of one up to the end of its stride, it is
-    /// [`Tail::Unknown`], until a call whose offsets are all zero or a [`reset`](Self::reset).
+    /// Ringing left by an earlier higher `Q` or other cutoff can last longer than the current
+    /// settings say, so the figure is at least that of the filter's state.
     ///
-    /// [`TAIL_FLOOR`]: tutti_dsp_lti::TAIL_FLOOR
+    /// See [`tail_at`](Self::tail_at) for an example.
     #[must_use]
     pub fn tail(&self, floor: Db) -> Tail {
         if self.modulated || !self.is_cutoff_still(floor) {
@@ -555,18 +614,16 @@ impl<F: Float> EnvelopeFilter<F> {
         self.filter.target() == silent && self.design(self.level.get()) == silent
     }
 
-    /// The tail [`tail`](Self::tail) reports once `controls` are taken and the cutoff has come to
-    /// rest, without changing the filter: the longer of the longest ring-out over the cutoffs `controls` can reach and the
-    /// cutoff coming to rest at their release, and of what the states as they are give
-    /// through the design at silence ([`Filter::tail_at`](tutti_dsp_section::Filter::tail_at)).
-    /// [`Tail::Unknown`] for controls that
-    /// [`retarget`](Self::retarget) would refuse.
+    /// Returns what [`tail`](Self::tail) would say once `controls` are applied, without applying
+    /// them.
+    ///
+    /// It returns [`Tail::Unknown`] for settings that [`retarget`](Self::retarget) would refuse.
     ///
     /// # Examples
     ///
     /// ```
-    /// use tutti_dsp_dynamics::{EnvelopeFilter, EnvelopeFilterControls, FilterResponse};
     /// use tutti_buffers::ChannelCount;
+    /// use tutti_dsp_dynamics::{EnvelopeFilter, EnvelopeFilterControls, FilterResponse};
     /// use tutti_dsp_lti::TAIL_FLOOR;
     /// use tutti_units::{Hz, SampleRate, Samples};
     ///
@@ -605,15 +662,18 @@ impl<F: Float> EnvelopeFilter<F> {
         ring.max(moving)
     }
 
-    /// Runs the block's input into its output through the filter, the cutoff following the level of
-    /// the input, with the offsets of `signals` ([`EnvelopeFilterSignals`]), frame `i` of a signal
-    /// at frame `i` of the block. A call whose offsets are all zero runs the loop that reads no
-    /// signal. Allocates nothing.
+    /// Turns the block's input into its output through the filter, with the cutoff following the
+    /// input.
+    ///
+    /// `signals` moves the settings frame by frame ([`EnvelopeFilterSignals`]). It does not
+    /// allocate.
     ///
     /// # Errors
     ///
-    /// [`BlockMismatch`] when the block's channels are not the filter's width, or a signal is
+    /// Returns [`BlockMismatch`] if the block's channels are not the filter's width, or a signal is
     /// shorter than the block. Nothing is processed then.
+    ///
+    /// See [`EnvelopeFilter`] for an example.
     pub fn process(
         &mut self,
         signals: EnvelopeFilterSignals<'_, F>,

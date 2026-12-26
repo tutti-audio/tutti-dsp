@@ -1,12 +1,12 @@
 use tutti_dsp_section::DesignError;
 
-/// A control value that a processor refuses: one that is not finite, one outside the range the
-/// control has, or a filter the rate cannot design.
+/// The error returned when a processor or a curve refuses a setting.
 ///
-/// A processor checks all of its controls before it changes any, so a refused set leaves it as it
-/// was.
+/// Every setting is checked before any is changed, so a refused set leaves the processor as it was.
 ///
 /// # Examples
+///
+/// A threshold that is not a number is refused, and the error names it:
 ///
 /// ```
 /// use tutti_dsp_dynamics::{CompressorCurve, ControlsError};
@@ -20,27 +20,29 @@ use tutti_dsp_section::DesignError;
 #[derive(Clone, Copy, Debug, PartialEq, thiserror::Error)]
 #[non_exhaustive]
 pub enum ControlsError {
-    /// A control that must be a number is NaN or infinite.
+    /// A setting that must be a number is NaN or infinite.
     #[error("the control `{control}` is {value}, which is not a finite number")]
     NotFinite {
-        /// The name of the control, as its field is named.
+        /// The name of the field that was refused.
         control: &'static str,
         /// The value given.
         value: f64,
     },
-    /// A control outside the range it has.
+    /// A setting is outside the range it has.
     #[error("the control `{control}` is {value}: it must be {requirement}")]
     OutOfRange {
-        /// The name of the control, as its field is named.
+        /// The name of the field that was refused.
         control: &'static str,
         /// The value given.
         value: f64,
         /// A description of the allowed range, for the message.
         requirement: &'static str,
     },
-    /// A filter in the controls (a key filter, a bell, an envelope filter) cannot be built at this
-    /// sample rate, usually because its frequency is not between 0 Hz and the Nyquist frequency;
-    /// [`DesignError`] says which.
+    /// A filter in the settings cannot be built at this sample rate.
+    ///
+    /// This happens to a key filter, a bell or an envelope filter, usually because its frequency is
+    /// not between 0 Hz and the Nyquist frequency (half the sample rate). The [`DesignError`] says
+    /// which.
     #[error("a filter cannot be designed at the rate: {0}")]
     Design(#[from] DesignError),
 }
