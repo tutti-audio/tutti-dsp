@@ -39,6 +39,8 @@ impl KernelLength {
     pub const ONE: Self = Self(1);
 
     /// Returns how many values lie on each side of the middle one.
+    ///
+    /// See [`KernelLength`] for an example.
     #[must_use]
     pub const fn half(self) -> usize {
         self.0 / 2
@@ -128,6 +130,8 @@ pub enum MaskRule {
 
 impl MaskRule {
     /// Returns which kind of rule this is.
+    ///
+    /// See [`MaskKind`] for an example.
     #[must_use]
     pub const fn kind(self) -> MaskKind {
         match self {

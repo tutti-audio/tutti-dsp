@@ -93,6 +93,7 @@ impl SearchWindow {
     ///
     /// let window = SearchWindow::new(8, 12)?;
     /// assert_eq!(window, SearchWindow::default());
+    /// assert_eq!((window.sub_windows(), window.sub_window_frames()), (8, 12));
     /// assert_eq!(window.frames(), FrameCount::new(96));
     /// assert!(SearchWindow::new(1, 12).is_err());
     /// # Ok::<(), tutti_dsp_spectral_mask::SearchWindowError>(())
@@ -120,18 +121,24 @@ impl SearchWindow {
     }
 
     /// Returns the number of sub-windows, `U`.
+    ///
+    /// See [`new`](Self::new) for an example.
     #[must_use]
     pub const fn sub_windows(self) -> usize {
         self.sub_windows
     }
 
     /// Returns the frames in a sub-window, `V`.
+    ///
+    /// See [`new`](Self::new) for an example.
     #[must_use]
     pub const fn sub_window_frames(self) -> usize {
         self.sub_window_frames
     }
 
     /// Returns the frames in the whole window, `U * V`.
+    ///
+    /// See [`new`](Self::new) for an example.
     #[must_use]
     pub const fn frames(self) -> FrameCount {
         FrameCount::new(self.sub_windows * self.sub_window_frames)
