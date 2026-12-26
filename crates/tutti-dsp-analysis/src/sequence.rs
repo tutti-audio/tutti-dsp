@@ -5,7 +5,8 @@ use core::ops::Range;
 /// For an even count it is the mean of the middle two. It reorders `values` and does not allocate.
 /// A single wild value does not move a median, which is why it is used to smooth curves.
 ///
-/// A NaN sorts above every number, so a median that lands on one is NaN.
+/// Values are ordered by [`f64::total_cmp`], which puts a NaN below or above every number,
+/// depending on its sign bit. A median that lands on a NaN is NaN.
 ///
 /// # Examples
 ///
