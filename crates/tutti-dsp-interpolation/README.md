@@ -26,10 +26,12 @@ A gain that rises over four frames, so that switching a sound on does not click:
 use tutti_dsp_interpolation::Ramp;
 use tutti_units::Samples;
 
-let mut gain = Ramp::new(0.0f32).with_steps(Samples::new(4));
-gain.retarget(1.0);
-let values: Vec<f32> = gain.block(Samples::new(6)).collect();
-assert_eq!(values, [0.25, 0.5, 0.75, 1.0, 1.0, 1.0]);
+fn main() {
+    let mut gain = Ramp::new(0.0f32).with_steps(Samples::new(4));
+    gain.retarget(1.0);
+    let values: Vec<f32> = gain.block(Samples::new(6)).collect();
+    assert_eq!(values, [0.25, 0.5, 0.75, 1.0, 1.0, 1.0]);
+}
 ```
 
 The [documentation of the crate](https://github.com/tutti-audio/tutti-dsp/blob/main/crates/tutti-dsp-interpolation/src/lib.rs) says which type to use for what. Build it with `cargo doc --open -p tutti-dsp-interpolation`.
