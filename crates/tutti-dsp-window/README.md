@@ -3,26 +3,39 @@
 [![license](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
 [![rust 1.100+](https://img.shields.io/badge/rust-1.100%2B-orange.svg)](https://github.com/tutti-audio/tutti-dsp/blob/main/Cargo.toml)
 
-Spectrum analysis windows (Julius O. Smith, *Spectral Audio Signal Processing*, chapter 4): the generalized cosine family (rectangular, Hann, Hamming, Blackman, Blackman-Harris, Nuttall, flat-top) as one type at different coefficients, the Tukey window (a rectangle at a taper fraction of 0, Hann at 1), the Gaussian window with its range-checked width `GaussianSigma`, the Kaiser window with its range-checked shape `KaiserBeta` and the `kaiser_beta` design formula, and `Dpss`, a set of Slepian tapers with their concentrations (not a `Window`: a taper is a vector of samples). A `Window` is a function of a position in `[0, 1)`; its coefficients, its coherent gain (the mean of the window) and the overlap at which its squares add to a constant are derived from it. The cosine windows are the periodic forms, so a table of them tiles.
+Window functions, which fade the edges of a block of samples before you analyse or filter it.
+
+- Hann, Hamming, Blackman, Blackman-Harris, Nuttall and flat-top windows.
+- Kaiser windows, with the leakage chosen in decibels.
+- Tukey and Gaussian windows.
+- Slepian (DPSS) tapers, for steadier spectrum estimates.
+
+## Example
+
+```toml
+[dependencies]
+tutti-dsp-window = { git = "https://github.com/tutti-audio/tutti-dsp" }
+```
+
+Fade a block before measuring its spectrum:
 
 ```rust
 use tutti_dsp_window::{CosineWindow, Window};
 
-let hann = CosineWindow::HANN.coefficients(8);
-assert!(hann[0].abs() < 1e-15);
-assert!((hann[4] - 1.0).abs() < 1e-15);
-assert_eq!(CosineWindow::HANN.cola_overlap(), 4);
+let mut block = [1.0f64; 8];
+for (sample, weight) in block.iter_mut().zip(CosineWindow::HANN.coefficients(8)) {
+    *sample *= weight;
+}
+
+// The ends are silent, the middle is untouched, and the mean is half of what it was.
+assert!(block[0].abs() < 1e-15);
+assert!((block[4] - 1.0).abs() < 1e-15);
+assert!((block.iter().sum::<f64>() / 8.0 - 0.5).abs() < 1e-15);
 ```
 
-The crate is `no_std` (with `alloc` for the coefficients), has no `unsafe`, builds for `wasm32-unknown-unknown`, and depends on [`tutti-units`](https://github.com/tutti-audio/tutti-units) only. `tutti-units` is a git dependency pinned by revision until it is on crates.io.
+The [documentation of the crate](https://github.com/tutti-audio/tutti-dsp/blob/main/crates/tutti-dsp-window/src/lib.rs) says which window to use for what. Build it with `cargo doc --open -p tutti-dsp-window`.
 
-## Features
-
-- `serde` (off by default): `Serialize` and `Deserialize` of the Gaussian, Tukey and Kaiser windows and their range-checked values. It enables no `std`.
-
-## Minimum Rust version
-
-Requires Rust 1.100 or later. The minimum is raised only in a minor release.
+The crate is `no_std` (with `alloc`). The optional `serde` feature saves and loads windows. It needs Rust 1.100 or later; that minimum is raised only in a minor release.
 
 ## License
 

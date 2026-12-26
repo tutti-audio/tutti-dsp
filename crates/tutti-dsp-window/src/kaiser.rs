@@ -25,13 +25,14 @@ fn bessel_i0(x: f64) -> f64 {
     bessel_i0_terms(x).0
 }
 
-/// The shape parameter `β` of a Kaiser window: finite, from 0 to 700.
+/// How strongly a Kaiser window fades its ends, written `β`: finite, from 0 to 700.
 ///
-/// [`new`](Self::new) refuses anything else and never clamps. The upper end keeps `I₀(β)`, which
-/// grows like `e^β`, below the largest `f64`: a window of `β` = 700 has a weight of about `1e-304`
-/// at its ends. [`kaiser_beta`] gives the `β` for a stopband attenuation.
+/// At 0 nothing fades. A larger `β` leaks less and blurs a tone more. [`kaiser_beta`] gives the `β`
+/// for a chosen leakage in decibels.
 ///
 /// # Examples
+///
+/// [`new`](Self::new) refuses a value outside the range and never clamps:
 ///
 /// ```
 /// use tutti_dsp_window::KaiserBeta;
@@ -45,21 +46,14 @@ fn bessel_i0(x: f64) -> f64 {
 #[unit(range(min = 0.0, max = 700.0))]
 pub struct KaiserBeta(f64);
 
-/// The Kaiser window of shape `β` (after J. F. Kaiser, 1974):
-/// `w(t) = I₀(β √(1 − (2t − 1)²)) / I₀(β)` for `t` in `[0, 1]`, where `I₀` is the zeroth-order
-/// modified Bessel function of the first kind.
+/// A window whose leakage you choose with one number.
 ///
-/// The peak is 1 at the middle and `1 / I₀(β)` at the ends. `β = 0` gives the rectangular window,
-/// and a larger `β` lowers the sidelobes and widens the main lobe. Choose `β` for a stopband
-/// attenuation with [`kaiser_beta`], the design formula. The shape `β` is a [`KaiserBeta`].
-///
-/// The window is symmetric. As a [`Window`] its [`value_at`](Window::value_at) is that curve over `[0, 1)`;
-/// [`centred`](Self::centred) is the same curve over `[−0.5, 0.5]`, which a filter design takes.
-/// The default [`coherent_gain`](Window::coherent_gain) and [`cola_overlap`](Window::cola_overlap)
-/// apply: a Kaiser window of `β > 0` is not constant-overlap-add at any power of two up to 16, so
-/// its overlap is the default's 16, which does not mean that 16 is flat.
+/// Use it when you know how far down the leakage must be, as in filter design. Get the shape from
+/// [`kaiser_beta`].
 ///
 /// # Examples
+///
+/// A shape of 0 is no window at all, and a larger one fades toward the ends:
 ///
 /// ```
 /// use tutti_dsp_window::{KaiserBeta, KaiserWindow, Window};
@@ -73,15 +67,27 @@ pub struct KaiserBeta(f64);
 /// assert_eq!(kaiser.value_at(0.5), kaiser.centred(0.0));
 /// ```
 ///
-/// # Real-time
+/// # The formula
 ///
-/// [`value_at`](Window::value_at) and [`centred`](Self::centred) do not allocate and sum at most 1024 terms of
-/// a series. The default methods that sample the window allocate, as the trait says.
+/// `w(t) = I₀(β √(1 − (2t − 1)²)) / I₀(β)`, where `I₀` is the zeroth-order modified Bessel function
+/// of the first kind (after J. F. Kaiser, 1974).
+///
+/// The peak is 1 in the middle and `1 / I₀(β)` at the ends. The window is symmetric.
+///
+/// # Overlap-add
+///
+/// A Kaiser window with `β > 0` does not add to a constant at any overlap up to 16. So
+/// [`cola_overlap`](Window::cola_overlap) returns 16, which does not mean that 16 is flat.
+///
+/// # Real-time use
+///
+/// [`value_at`](Window::value_at) and [`centred`](Self::centred) do not allocate, and sum at most
+/// 1024 terms of a series.
 ///
 /// # Serde
 ///
-/// With the `serde` feature it saves as its `beta` alone; the normalisation `I₀(β)` is not saved
-/// and is computed on read, so a saved window cannot disagree with its shape.
+/// With the `serde` feature the window saves as its `beta` alone, so a saved window cannot disagree
+/// with its shape.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct KaiserWindow {
     beta: KaiserBeta,
@@ -90,7 +96,9 @@ pub struct KaiserWindow {
 }
 
 impl KaiserWindow {
-    /// Builds the window of shape `beta`.
+    /// Creates the window of shape `beta`.
+    ///
+    /// See [`KaiserWindow`] for an example.
     #[must_use]
     pub fn new(beta: KaiserBeta) -> Self {
         Self {
@@ -99,16 +107,17 @@ impl KaiserWindow {
         }
     }
 
-    /// Returns the shape the window was built with.
+    /// Returns the shape.
     #[must_use]
     pub fn beta(&self) -> KaiserBeta {
         self.beta
     }
 
-    /// Returns the weight at `x`, where `x` runs over `[−0.5, 0.5]` and the peak is at `x = 0`.
+    /// Returns the weight at `x`, counted from the middle of the window instead of its start.
     ///
-    /// The weight is 1 at `x = 0` and `1 / I₀(β)` at `x = ±0.5`. Outside `[−0.5, 0.5]` it stays at
-    /// the end value. An `x` that is NaN gives a NaN weight.
+    /// `x` runs over `[−0.5, 0.5]`, and a filter design takes the window this way. The weight is 1
+    /// at 0 and `1 / I₀(β)` at `±0.5`, and stays there outside that range. A NaN `x` gives a NaN
+    /// weight.
     ///
     /// # Examples
     ///
@@ -163,12 +172,20 @@ impl<'de> serde::Deserialize<'de> for KaiserWindow {
     }
 }
 
-/// Returns the Kaiser shape `β` for a stopband attenuation of `attenuation`, after Kaiser (1974):
-/// `0.1102 (A − 8.7)` above 50 dB, `0.5842 (A − 21)^0.4 + 0.07886 (A − 21)` from 21 to 50 dB, and
-/// 0 below 21 dB, where `A` is the attenuation in dB.
+/// Returns the Kaiser shape for a leakage that stays `attenuation` decibels down.
 ///
-/// An attenuation so large that `β` passes [`KaiserBeta::MAX`] gives `KaiserBeta::MAX`, and a NaN
-/// attenuation gives 0.
+/// In a filter, that is how quiet the removed frequencies are.
+///
+/// Below 21 dB the answer is 0, as it is for a NaN. An attenuation so large that the shape would
+/// pass 700 gives [`KaiserBeta::MAX`].
+///
+/// # The formula
+///
+/// For an attenuation of `A` dB, after Kaiser (1974):
+///
+/// - above 50 dB, `0.1102 (A − 8.7)`;
+/// - from 21 to 50 dB, `0.5842 (A − 21)^0.4 + 0.07886 (A − 21)`;
+/// - below 21 dB, 0.
 ///
 /// # Examples
 ///

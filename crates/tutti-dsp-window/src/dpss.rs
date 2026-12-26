@@ -4,12 +4,12 @@ use core::fmt;
 
 use tutti_units::{Real, Unit};
 
-/// The time-half-bandwidth product `NW` of a set of Slepian tapers: finite and above 0.
+/// How wide a band of frequencies the Slepian tapers gather: finite and above 0.
 ///
-/// `N` is the taper length in samples and `W` the half bandwidth in cycles per sample, so `NW` is the
-/// half bandwidth of the band in bins of a transform of length `N`. About `2NW` tapers have a
-/// concentration near 1. [`new`](Self::new) refuses anything else and never clamps. That `W` stays
-/// under `1/2` depends on the length too, and [`Dpss::new`] refuses a product that breaks it.
+/// It is written `NW`, the *time-half-bandwidth product*. The band reaches `NW` points of the
+/// spectrum to each side of a frequency. About `2NW` tapers fit it well; 4 is a common choice.
+///
+/// [`Dpss::new`] also refuses an `NW` of half the taper length or more.
 ///
 /// # Examples
 ///
@@ -28,7 +28,7 @@ use tutti_units::{Real, Unit};
 ))]
 pub struct TimeHalfBandwidth(f64);
 
-/// Why [`Dpss::new`] refused its arguments.
+/// The error returned by [`Dpss::new`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum DpssError {
@@ -36,14 +36,15 @@ pub enum DpssError {
     EmptyLength,
     /// The count of tapers is 0.
     NoTapers,
-    /// More tapers than the length: a length `N` has `N` tapers.
+    /// More tapers than samples were asked for.
     TooManyTapers {
         /// The count asked for.
         count: usize,
         /// The length.
         length: usize,
     },
-    /// The half bandwidth `W = NW / N` is not below `1/2` cycle per sample, the Nyquist frequency.
+    /// `NW / N` is not below 1/2, so the band would pass half the sample rate (the *Nyquist
+    /// frequency*).
     BandwidthTooWide {
         /// The length.
         length: usize,
@@ -71,46 +72,18 @@ impl fmt::Display for DpssError {
 
 impl core::error::Error for DpssError {}
 
-/// The first `count` discrete prolate spheroidal sequences (Slepian tapers) of a length and a
-/// time-half-bandwidth product `NW`, with the concentration of each. The product is a
-/// [`TimeHalfBandwidth`].
+/// A set of Slepian tapers: several windows for one block, each giving a separate view of it.
 ///
-/// Among the sequences of `N` samples, the `k`-th taper `v_k` is the one of largest spectral
-/// concentration `λ_k`, the fraction of its energy in the band `|f| < W` (cycles per sample,
-/// `W = NW / N`), among those orthogonal to the first `k`. The tapers are the eigenvectors of the
-/// `N x N` sinc kernel `A[m, n] = sin(2πW(m - n)) / (π(m - n))` (`A[n, n] = 2W`) and the
-/// concentrations are its eigenvalues, `1 > λ_0 > λ_1 > ... > 0` (Slepian 1978, eq. 3 as restated
-/// in Hristopulos, "Discrete Prolate Spheroidal Sequence", in the *Encyclopedia of Mathematical
-/// Geosciences*, 2021, "Formulation of the Concentration Problem"). About `2NW` of the
-/// concentrations are close to 1 and the rest fall toward 0.
+/// A spectrum measured from one window is noisy. Measuring it once with each taper and averaging
+/// gives a steadier one (the *multitaper* estimate). The tapers are orthogonal, so the views are
+/// independent.
 ///
-/// A taper is not a [`Window`](crate::Window): a [`Window`](crate::Window) is a function of a
-/// continuous position, and a Slepian taper exists only at its `N` samples. The multitaper
-/// spectrum estimate uses several tapers of one set, which is why the set is the value.
-///
-/// # Method
-///
-/// The sinc kernel is not solved directly. Its eigenvectors are those of a symmetric tridiagonal
-/// matrix `T` that commutes with it, with the diagonal `((N - 1 - 2n) / 2)² cos(2πW)` for
-/// `n = 0..N` and the off-diagonal `t (N - t) / 2` between samples `t - 1` and `t`, the method of
-/// Percival and Walden, *Spectral Analysis for Physical Applications*, 1993, chapter 8 (the
-/// matrix is from Slepian's paper; this crate checks in its tests that `T` commutes with the
-/// kernel, and does not rest on a reading of either text). The off-diagonal is positive, so the
-/// `k`-th largest eigenvalue of `T` has an eigenvector with `k` sign changes whatever the sign of
-/// `cos(2πW)`, which is the `k`-th taper. The eigenvalues come by bisection on the Sturm count and
-/// the eigenvectors by inverse iteration, both in `O(N)` for each step; the eigenvalues of `T` are
-/// distinct, so the eigenvectors are orthogonal. The concentration is the kernel applied to the
-/// taper, read at the sample of its largest magnitude, `λ = (A v)[n] / v[n]`, clamped into `[0, 1]` against
-/// rounding. A concentration under about `1e-12` is below the rounding of that sum: it is
-/// near 0, not exact, and the order of such values is not meaningful.
-///
-/// # Properties
-///
-/// The tapers have unit energy and are mutually orthogonal. Taper `k` has exactly `k` sign changes
-/// and is symmetric about the middle for even `k`, antisymmetric for odd `k`. The sign is fixed:
-/// an even taper has a positive sum, an odd one a positive moment about the middle.
+/// A taper is a table of samples, not a curve, so `Dpss` is not a [`Window`](crate::Window).
 ///
 /// # Examples
+///
+/// Seven tapers for blocks of 64 samples. The first gathers almost all of its energy inside the
+/// band:
 ///
 /// ```
 /// use tutti_dsp_window::{Dpss, TimeHalfBandwidth};
@@ -118,14 +91,41 @@ impl core::error::Error for DpssError {}
 /// let dpss = Dpss::new(64, TimeHalfBandwidth::new(4.0).unwrap(), 7).unwrap();
 /// assert_eq!(dpss.count(), 7);
 /// assert_eq!(dpss.taper(0).unwrap().len(), 64);
-/// // The first tapers of NW = 4 are almost entirely inside the band.
 /// assert!(dpss.concentration(0).unwrap() > 0.999_999);
 /// ```
 ///
-/// # Real-time
+/// # Properties
 ///
-/// [`new`](Self::new) allocates and runs in `O(N · count)` steps: build the set on the control
-/// side. The accessors allocate nothing.
+/// Each taper has unit energy, and any two are orthogonal. Taper `k` changes sign `k` times. It is
+/// symmetric for even `k` and antisymmetric for odd `k`.
+///
+/// The sign is fixed: an even taper has a positive sum, an odd one a positive moment about the
+/// middle.
+///
+/// # Concentration
+///
+/// The *concentration* `λₖ` is the share of a taper's energy inside the band `|f| < NW / N` (in
+/// cycles per sample). Taper `k` has the largest one among those orthogonal to the tapers before
+/// it.
+///
+/// So `1 > λ₀ > λ₁ > … > 0`. About `2NW` are close to 1 and the rest fall toward 0.
+///
+/// Under about `1e-12` a concentration is lost in rounding: read it as near 0, and do not rely on
+/// the order of such values.
+///
+/// # Algorithm
+///
+/// The tapers are the eigenvectors of the `N × N` kernel `A[m, n] = sin(2πW(m − n)) / (π(m − n))`,
+/// with `A[n, n] = 2W` and `W = NW / N`. The concentrations are its eigenvalues (Slepian 1978, eq.
+/// 3, as restated by Hristopulos, "Discrete Prolate Spheroidal Sequence", *Encyclopedia of
+/// Mathematical Geosciences*, 2021).
+///
+/// They are computed from a tridiagonal matrix with the same eigenvectors, the method of Percival
+/// and Walden, *Spectral Analysis for Physical Applications*, 1993, chapter 8.
+///
+/// # Real-time use
+///
+/// [`new`](Self::new) allocates, and its work grows as `N × count`. The accessors allocate nothing.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Dpss {
     length: usize,
@@ -143,12 +143,23 @@ const BISECTION_STEPS: usize = 1100;
 const INVERSE_ITERATIONS: usize = 4;
 
 impl Dpss {
-    /// Returns the first `count` tapers of `length` samples at the half bandwidth `bandwidth`.
+    /// Creates the first `count` tapers of `length` samples.
     ///
     /// # Errors
     ///
-    /// [`DpssError`] when `length` or `count` is 0, `count` exceeds `length`, or `NW / length` is
-    /// not below 1/2.
+    /// Returns [`DpssError`] if `length` or `count` is 0, `count` exceeds `length`, or
+    /// `bandwidth / length` is not below 1/2.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_window::{Dpss, DpssError, TimeHalfBandwidth};
+    ///
+    /// let bandwidth = TimeHalfBandwidth::new(4.0).unwrap();
+    /// assert!(Dpss::new(64, bandwidth, 7).is_ok());
+    /// // NW = 4 on a block of 8 samples reaches the Nyquist frequency.
+    /// assert_eq!(Dpss::new(8, bandwidth, 1), Err(DpssError::BandwidthTooWide { length: 8 }));
+    /// ```
     pub fn new(
         length: usize,
         bandwidth: TimeHalfBandwidth,
@@ -188,39 +199,62 @@ impl Dpss {
         })
     }
 
-    /// The length of each taper in samples.
+    /// Returns the number of samples in each taper.
     #[must_use]
     pub const fn length(&self) -> usize {
         self.length
     }
 
-    /// The number of tapers.
+    /// Returns the number of tapers.
     #[must_use]
     pub fn count(&self) -> usize {
         self.concentrations.len()
     }
 
-    /// The time-half-bandwidth product the set was built with.
+    /// Returns the `NW` the set was built with.
     #[must_use]
     pub const fn bandwidth(&self) -> TimeHalfBandwidth {
         self.bandwidth
     }
 
-    /// Returns taper `k`, `length` samples of unit energy, or `None` when `k` is not below
-    /// [`count`](Self::count).
+    /// Returns taper `k`, or `None` if `k` is not below [`count`](Self::count).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_window::{Dpss, TimeHalfBandwidth};
+    ///
+    /// let dpss = Dpss::new(64, TimeHalfBandwidth::new(4.0).unwrap(), 2).unwrap();
+    /// let energy: f64 = dpss.taper(1).unwrap().iter().map(|x| x * x).sum();
+    /// assert!((energy - 1.0).abs() < 1e-12);
+    /// assert!(dpss.taper(2).is_none());
+    /// ```
     #[must_use]
     pub fn taper(&self, k: usize) -> Option<&[f64]> {
         (k < self.count()).then(|| &self.tapers[k * self.length..(k + 1) * self.length])
     }
 
-    /// Returns the concentration `λ_k` of taper `k`, the fraction of its energy in the band
-    /// `|f| < NW / N`, or `None` when `k` is not below [`count`](Self::count).
+    /// Returns the concentration of taper `k`, or `None` if `k` is not below
+    /// [`count`](Self::count).
+    ///
+    /// It is the share of the taper's energy inside the band.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_window::{Dpss, TimeHalfBandwidth};
+    ///
+    /// let dpss = Dpss::new(64, TimeHalfBandwidth::new(4.0).unwrap(), 2).unwrap();
+    /// // The first taper keeps more of its energy in the band than the second.
+    /// assert!(dpss.concentration(0).unwrap() > dpss.concentration(1).unwrap());
+    /// assert_eq!(dpss.concentration(2), None);
+    /// ```
     #[must_use]
     pub fn concentration(&self, k: usize) -> Option<f64> {
         self.concentrations.get(k).copied()
     }
 
-    /// The concentrations of all the tapers, in order of `k`.
+    /// Returns the concentrations of all the tapers, in order.
     #[must_use]
     pub fn concentrations(&self) -> &[f64] {
         &self.concentrations

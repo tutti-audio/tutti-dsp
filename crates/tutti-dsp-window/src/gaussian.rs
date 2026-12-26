@@ -2,9 +2,7 @@ use tutti_units::{Real, Unit};
 
 use crate::Window;
 
-/// The width `σ` of a Gaussian window, as a fraction of the window's length: finite and above 0.
-///
-/// [`new`](Self::new) refuses anything else and never clamps.
+/// The width of a Gaussian window, `σ`, as a share of the block: finite and above 0.
 ///
 /// # Examples
 ///
@@ -23,23 +21,10 @@ use crate::Window;
 ))]
 pub struct GaussianSigma(f64);
 
-/// The Gaussian window `w(t) = exp(-((t - 1/2) / σ)² / 2)` for `t` in `[0, 1)`, truncated at the ends of
-/// the window: a bell of standard deviation `σ` window lengths about the middle. The width `σ` is a
-/// [`GaussianSigma`].
+/// A bell-shaped window, centred on the block.
 ///
-/// Julius O. Smith, *Spectral Audio Signal Processing*, "Gaussian Window and Transform": the Gaussian
-/// is the one smooth function, known in closed form, that transforms to a function of its own shape:
-/// `exp(-t² / 2σ²)` has the transform `exp(-ω² σ² / 2)`, a Gaussian of standard deviation `1/σ`, and
-/// it has the least product of the widths of the function and its transform. Its transform has no
-/// sidelobes until the truncation shows: the window is cut at `t = 0` and `t = 1`, where its weight
-/// is `exp(-1 / 8σ²)`, so a narrow window (`σ` of 0.1 or less, a weight of 4e-6 or under at the ends)
-/// is close to the ideal one and a wide window has the sidelobes of the cut. The weight is 1 at the
-/// middle, `exp(-1/2)` at `σ` either side and a half at `σ √(2 ln 2)` (the full width at half
-/// maximum is `2.355 σ`).
-///
-/// The window is symmetric about the middle, so, as the Kaiser window, `value_at(i / size)` tiles
-/// without repeating a point. The default [`coherent_gain`](Window::coherent_gain) (the sum of 4096
-/// samples) and [`cola_overlap`](Window::cola_overlap) apply; the mean is `σ √(2π)` for a narrow window.
+/// A tone's spectrum through it is a bell too, with no side peaks while the window is narrow. A
+/// narrow window looks short in time and blurred in frequency; a wide one the reverse.
 ///
 /// # Examples
 ///
@@ -52,7 +37,25 @@ pub struct GaussianSigma(f64);
 /// assert!((gaussian.value_at(0.6) - (-0.5f64).exp()).abs() < 1e-12);
 /// ```
 ///
-/// With the `serde` feature it saves as its `sigma`, which refuses a value outside the range on read.
+/// # The shape
+///
+/// `w(t) = exp(-((t - 1/2) / σ)² / 2)` for `t` in `[0, 1)`. The weight is a half at `σ √(2 ln 2)`
+/// from the middle, so the full width at half maximum is `2.355 σ`.
+///
+/// The window is cut off at both ends, where its weight is `exp(-1 / 8σ²)`. At a `σ` of 0.1 or less
+/// that is 4e-6 or under, close to the ideal bell. A wide window has the side peaks of the cut.
+///
+/// The window is symmetric, as the Kaiser window is. Its
+/// [`coherent_gain`](Window::coherent_gain) is `σ √(2π)` for a narrow window.
+///
+/// # Background
+///
+/// Julius O. Smith, *Spectral Audio Signal Processing*, "Gaussian Window and Transform":
+/// `exp(-t² / 2σ²)` has the transform `exp(-ω² σ² / 2)`. No other function has a smaller product of
+/// the width of the function and the width of its transform.
+///
+/// With the `serde` feature it saves as its `sigma`, and a value outside the range is refused on
+/// read.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct GaussianWindow {
@@ -60,13 +63,15 @@ pub struct GaussianWindow {
 }
 
 impl GaussianWindow {
-    /// The Gaussian window of width `sigma`.
+    /// Creates the window of width `sigma`.
+    ///
+    /// See [`GaussianWindow`] for an example.
     #[must_use]
     pub const fn new(sigma: GaussianSigma) -> Self {
         Self { sigma }
     }
 
-    /// The width the window was built with.
+    /// Returns the width.
     #[must_use]
     pub const fn sigma(&self) -> GaussianSigma {
         self.sigma

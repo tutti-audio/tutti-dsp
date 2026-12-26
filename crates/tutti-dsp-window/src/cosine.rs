@@ -1,26 +1,31 @@
 use crate::Window;
 use tutti_units::Real;
 
-/// A window of the generalized cosine family, `w(t) = Σₖ (−1)ᵏ aₖ cos(2πkt)` for `t` in `[0, 1)`.
+/// A window made of a few cosines: Hann, Hamming, Blackman, flat-top and their relatives.
 ///
-/// The rectangular, Hann, Hamming, Blackman, Blackman-Harris, Nuttall and flat-top windows are this one
-/// formula with different coefficients `a₀, a₁, …`; each is an associated constant ([`HANN`](Self::HANN), …),
-/// and [`new`](Self::new) builds any other member. They are the periodic forms, divided by the
-/// size and not by the size minus one.
-///
-/// `CosineWindow` is `Copy` and `PartialEq`, so a type that derives them can hold a window by
-/// value. Two windows are equal when their coefficients are, wherever the slices live. It is not
-/// `Eq` or `Hash`, because `f64` is neither.
+/// These are the windows of everyday analysis. Each is a constant, such as [`HANN`](Self::HANN),
+/// and [`new`](Self::new) builds another from its coefficients.
 ///
 /// # Examples
 ///
 /// ```
 /// use tutti_dsp_window::{CosineWindow, Window};
 ///
-/// assert_eq!(CosineWindow::HANN.value_at(0.5), 1.0);
 /// assert_eq!(CosineWindow::HANN.value_at(0.0), 0.0);
+/// assert_eq!(CosineWindow::HANN.value_at(0.5), 1.0);
+///
+/// // Every member is one formula with other numbers.
 /// assert_eq!(CosineWindow::HANN, CosineWindow::new(&[0.5, 0.5]));
 /// ```
+///
+/// # The formula
+///
+/// `w(t) = Σₖ (−1)ᵏ aₖ cos(2πkt)` for `t` in `[0, 1)`, with the coefficients `a₀, a₁, …`.
+///
+/// These are the *periodic* forms: a table divides by its size, not by the size minus one.
+///
+/// Two windows are equal when their coefficients are. The type is `Copy`, but not `Eq` or `Hash`,
+/// because `f64` is neither.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CosineWindow {
     /// `a₀, a₁, …`, applied with alternating sign. Never empty, every term finite.
@@ -28,6 +33,9 @@ pub struct CosineWindow {
 }
 
 /// The coefficients of the product of Blackman-Harris with itself.
+// The product of `aⱼ cos(jθ)` and `aₖ cos(kθ)` is `½ aⱼ aₖ [cos((j+k)θ) + cos((j−k)θ)]`. The terms
+// collect these by harmonic, and the sign `(−1)ᵐ` of harmonic `m` is the product of its factors'
+// signs.
 const SQUARED_BLACKMAN_HARRIS: [f64; 7] = {
     let a = [0.35875f64, 0.48829, 0.14128, 0.01168];
     let mut b = [0.0f64; 7];
@@ -46,14 +54,13 @@ const SQUARED_BLACKMAN_HARRIS: [f64; 7] = {
 };
 
 impl CosineWindow {
-    /// Builds the window with the coefficients `terms`, `a₀, a₁, …`.
+    /// Creates the window with the coefficients `terms`, in the order `a₀, a₁, …`.
     ///
-    /// `const`, so a bad constant fails the build.
+    /// It is `const`, so a bad constant fails the build.
     ///
     /// # Panics
     ///
-    /// If `terms` is empty (a window with no terms is the zero function, which silences the signal
-    /// instead of tapering it), or if a term is NaN or an infinity.
+    /// Panics if `terms` is empty, which would silence the signal, or if a term is NaN or infinite.
     ///
     /// # Examples
     ///
@@ -77,50 +84,59 @@ impl CosineWindow {
         Self { terms }
     }
 
-    /// The periodic Hann window, `[0.5, 0.5]`.
+    /// The Hann window, the usual choice for analysis: `[0.5, 0.5]`.
     pub const HANN: Self = Self::new(&[0.5, 0.5]);
 
-    /// The periodic Hamming window, `[0.54, 0.46]`: the raised cosine on a pedestal, which lowers
-    /// the first sidelobe and slows the roll-off of the far ones.
+    /// The Hamming window: `[0.54, 0.46]`.
+    ///
+    /// It is a Hann window that does not quite reach zero. That lowers the nearest leakage (the
+    /// *first sidelobe*), and the far leakage falls more slowly.
     pub const HAMMING: Self = Self::new(&[0.54, 0.46]);
 
-    /// The periodic Blackman window, `[0.42, 0.5, 0.08]`: three terms, a wider main lobe and
-    /// deeper sidelobes than the raised cosines. Its [`cola_overlap`](Window::cola_overlap) is 8.
+    /// The Blackman window, which leaks less than Hann and blurs a tone more: `[0.42, 0.5, 0.08]`.
+    ///
+    /// Its [`cola_overlap`](Window::cola_overlap) is 8.
     pub const BLACKMAN: Self = Self::new(&[0.42, 0.5, 0.08]);
 
-    /// The periodic four-term Blackman-Harris window,
-    /// `[0.35875, 0.48829, 0.14128, 0.01168]`, with lower sidelobes than Blackman. Its
+    /// The four-term Blackman-Harris window, which leaks less than Blackman.
+    ///
+    /// Its coefficients are `[0.35875, 0.48829, 0.14128, 0.01168]`, and its
     /// [`cola_overlap`](Window::cola_overlap) is 8.
     pub const BLACKMAN_HARRIS: Self = Self::new(&[0.35875, 0.48829, 0.14128, 0.01168]);
 
-    /// The periodic Blackman-Harris window squared: seven terms, the product of
-    /// [`BLACKMAN_HARRIS`](Self::BLACKMAN_HARRIS) with itself, with far sidelobes below those of
-    /// the window it squares and a wider main lobe. A windowed-sinc low-pass pays that width as a
-    /// wider transition band.
+    /// Blackman-Harris multiplied by itself, which leaks still less far from a tone.
     ///
-    /// The product of `aⱼ cos(jθ)` and `aₖ cos(kθ)` is `½ aⱼ aₖ [cos((j+k)θ) + cos((j−k)θ)]`; the
-    /// terms collect these by harmonic, and the sign `(−1)ᵐ` of harmonic `m` is the product of its
-    /// factors' signs.
+    /// It has seven terms. A tone looks wider than with [`BLACKMAN_HARRIS`](Self::BLACKMAN_HARRIS),
+    /// so a filter designed with it has a wider transition from passed to removed frequencies.
     pub const BLACKMAN_HARRIS_SQUARED: Self = Self::new(&SQUARED_BLACKMAN_HARRIS);
 
-    /// The periodic minimum four-term Nuttall window, `[0.3635819, 0.4891775, 0.1365995,
-    /// 0.0106411]` (A. H. Nuttall, "Some windows with very good sidelobe behavior", IEEE
-    /// Transactions on Acoustics, Speech, and Signal Processing 29(1), 1981, pp. 84-91; the
-    /// coefficients as scipy gives them, who call this variation "Nuttall4c" after G. Heinzel et al.,
-    /// 2002). The four-term window of the lowest sidelobes: the highest is 98 dB under the main lobe's
-    /// peak, where [`BLACKMAN_HARRIS`](Self::BLACKMAN_HARRIS) has 92 dB, and the main lobe is as
-    /// wide, eight bins from null to null. Its [`cola_overlap`](Window::cola_overlap) is 8.
+    /// The Nuttall window, the four-term window that leaks least.
+    ///
+    /// Its highest leakage is 98 dB below the tone, against 92 dB for
+    /// [`BLACKMAN_HARRIS`](Self::BLACKMAN_HARRIS). Both blur a tone equally: eight points of the
+    /// spectrum wide. Its [`cola_overlap`](Window::cola_overlap) is 8.
+    ///
+    /// The coefficients are `[0.3635819, 0.4891775, 0.1365995, 0.0106411]` (A. H. Nuttall, "Some
+    /// windows with very good sidelobe behavior", IEEE Transactions on Acoustics, Speech, and
+    /// Signal Processing 29(1), 1981, pp. 84-91). They are the ones scipy gives, which calls this
+    /// variation "Nuttall4c" after G. Heinzel et al., 2002.
     pub const NUTTALL: Self = Self::new(&[0.363_581_9, 0.489_177_5, 0.136_599_5, 0.010_641_1]);
 
-    /// The periodic five-term flat-top window, `[0.21557895, 0.41663158, 0.277263158, 0.083578947,
-    /// 0.006947368]` (G. D'Antona and A. Ferrero, *Digital Signal Processing for Measurement
-    /// Systems*, Springer, 2006, p. 70; the coefficients as scipy gives them): the five terms are
-    /// chosen to make the main lobe flat, so the level of a sinusoid reads to within 0.01 dB wherever
-    /// it falls between two bins, a scalloping loss that Hann has 1.4 dB of. The price is a main lobe
-    /// ten bins wide from null to null (3.8 bins at -3 dB) and weights that dip below 0 (to -0.07)
-    /// beside the ends, so it suits a measurement of amplitude and not a window to overlap-add. The weight is 1 at the middle and
-    /// about `-4.2e-4` at the ends, and the [`coherent_gain`](Window::coherent_gain) is 0.2156.
-    /// Its [`cola_overlap`](Window::cola_overlap), the rule's, is 16.
+    /// The flat-top window, for reading how loud a tone is.
+    ///
+    /// Its reading is within 0.01 dB wherever the tone falls between two points of the spectrum. A
+    /// Hann window can read 1.4 dB low (the *scalloping loss*).
+    ///
+    /// The price is that a tone looks wide: ten points from null to null, 3.8 at -3 dB. Some
+    /// weights are negative, down to -0.07, so it is not a window for overlap-add.
+    ///
+    /// The weight is 1 in the middle and about `-4.2e-4` at the ends. The
+    /// [`coherent_gain`](Window::coherent_gain) is 0.2156 and the
+    /// [`cola_overlap`](Window::cola_overlap) 16.
+    ///
+    /// The coefficients are `[0.21557895, 0.41663158, 0.277263158, 0.083578947, 0.006947368]` (G.
+    /// D'Antona and A. Ferrero, *Digital Signal Processing for Measurement Systems*, Springer,
+    /// 2006, p. 70), as scipy gives them.
     pub const FLAT_TOP: Self = Self::new(&[
         0.215_578_95,
         0.416_631_58,
@@ -129,16 +145,15 @@ impl CosineWindow {
         0.006_947_368,
     ]);
 
-    /// The rectangular window, `[1.0]`: every weight is 1, for samples that are already windowed.
+    /// The rectangular window, every weight 1, for a block that needs no fading.
+    ///
     /// Its [`cola_overlap`](Window::cola_overlap) is 1.
     pub const RECTANGULAR: Self = Self::new(&[1.0]);
 
-    /// Returns the weight at `x`, where `x` runs over `[−0.5, 0.5]` and the peak is at `x = 0`.
+    /// Returns the weight at `x`, counted from the middle of the window instead of its start.
     ///
-    /// This is the window shifted by half a period, `Σₖ aₖ cos(2πkx)`, for a kernel that is
-    /// symmetric about its centre: [`value_at`](Window::value_at) over `[0, 1)` would put the centre at
-    /// `0.5` and round an offset from it. Hann and Blackman are zero at `x = ±0.5`. Outside
-    /// `[−0.5, 0.5]` the window repeats with period 1.
+    /// `x` runs over `[−0.5, 0.5]` and the peak is at 0. Use it to weigh a filter that is symmetric
+    /// about its centre. Outside that range the window repeats.
     ///
     /// # Examples
     ///
@@ -147,6 +162,7 @@ impl CosineWindow {
     ///
     /// assert_eq!(CosineWindow::HANN.centred(0.0), 1.0);
     /// assert!(CosineWindow::HANN.centred(0.5).abs() < 1e-15);
+    /// // One whole window further on is the same weight.
     /// assert!((CosineWindow::HANN.centred(0.25) - CosineWindow::HANN.centred(1.25)).abs() < 1e-12);
     /// ```
     #[inline]
@@ -160,7 +176,7 @@ impl CosineWindow {
             .sum()
     }
 
-    /// Returns the number of cosine terms, the length of the coefficient list.
+    /// Returns the number of coefficients.
     #[inline]
     #[must_use]
     pub const fn term_count(&self) -> usize {
@@ -215,9 +231,10 @@ impl CosineName {
     }
 }
 
-/// A window saves by its name (`"Hann"`, `"FlatTop"`, …), one of the associated constants. The
-/// coefficients are `&'static`, so a window built by [`new`](CosineWindow::new) from other terms
-/// has no name and refuses to serialize with an error; it has no saved form to read back.
+/// A window saves as its name, such as `"Hann"` or `"FlatTop"`.
+///
+/// A window made by [`new`](CosineWindow::new) from other coefficients has no name, so serializing
+/// it is an error.
 #[cfg(feature = "serde")]
 impl serde::Serialize for CosineWindow {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
@@ -229,7 +246,7 @@ impl serde::Serialize for CosineWindow {
     }
 }
 
-/// Reads a name and gives the window it names; an unknown name is an error.
+/// Reads a name and returns that window; an unknown name is an error.
 #[cfg(feature = "serde")]
 impl<'de> serde::Deserialize<'de> for CosineWindow {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
@@ -258,26 +275,15 @@ impl Window for CosineWindow {
             .sum()
     }
 
-    /// Returns `a₀`: every cosine term above the first integrates to zero over a period.
+    /// Returns `a₀`, the mean of the window: the other cosines average to zero.
     #[inline]
     fn coherent_gain(&self) -> f64 {
         self.terms[0]
     }
 
-    /// Returns the power of two at or above `2K − 1` for a window of `K` terms.
+    /// Returns the first power of two at or above `2K − 1`, for a window of `K` coefficients.
     ///
-    /// Squaring a `K`-term window gives harmonics up to `2(K − 1)`. Overlap-adding at overlap `R`
-    /// cancels every harmonic that is not a multiple of `R`, so the sum is flat exactly when
-    /// `R > 2(K − 1)`, that is `R ≥ 2K − 1`. The result is rounded up to a power of two, as the
-    /// default method's is, so it can be larger than that exact bound.
-    ///
-    /// | terms | `2K − 1` | overlap |
-    /// |---|---|---|
-    /// | 1 (rectangular) | 1 | 1 |
-    /// | 2 (Hann, Hamming) | 3 | 4 |
-    /// | 3 (Blackman) | 5 | 8 |
-    /// | 4 (Blackman-Harris) | 7 | 8 |
-    /// | 7 (Blackman-Harris squared) | 13 | 16 |
+    /// It is exact, where the trait's default tests samples.
     ///
     /// # Examples
     ///
@@ -287,6 +293,19 @@ impl Window for CosineWindow {
     /// assert_eq!(CosineWindow::HANN.cola_overlap(), 4);
     /// assert_eq!(CosineWindow::BLACKMAN.cola_overlap(), 8);
     /// ```
+    ///
+    /// # Background
+    ///
+    /// Squaring a window of `K` terms gives harmonics up to `2(K − 1)`. Adding it at an overlap `R`
+    /// cancels every harmonic that is not a multiple of `R`. So the sum is flat when `R ≥ 2K − 1`.
+    ///
+    /// | terms | `2K − 1` | overlap |
+    /// |---|---|---|
+    /// | 1 (rectangular) | 1 | 1 |
+    /// | 2 (Hann, Hamming) | 3 | 4 |
+    /// | 3 (Blackman) | 5 | 8 |
+    /// | 4 (Blackman-Harris) | 7 | 8 |
+    /// | 7 (Blackman-Harris squared) | 13 | 16 |
     #[inline]
     fn cola_overlap(&self) -> usize {
         (2 * self.terms.len() - 1).next_power_of_two()
