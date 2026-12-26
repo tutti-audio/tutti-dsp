@@ -92,9 +92,9 @@ fn softsign_f2_magnitude<F: Real>(w: F) -> F {
 /// The mean of `Softsign`'s `F1` over the segment from `q` to `p`: `(F2(p) - F2(q)) / (p - q)`.
 ///
 /// Where the ends have one sign, with `P = |p|` and `Q = |q|`, it is
-/// `(P + Q) / 2 + 1 - ln(1 + Q) - (1 + P) ln_1p((P - Q) / (1 + Q)) / (P - Q)`, the logarithms
-/// taken as a ratio of differences; where they straddle zero the two `F2` add, `(F2(P) + F2(Q)) / (P + Q)`, which has no
-/// subtraction.
+/// `(P + Q) / 2 + 1 - ln(1 + Q) - (1 + P) ln_1p((P - Q) / (1 + Q)) / (P - Q)`, the logarithms taken
+/// as a ratio of differences; where they straddle zero the two `F2` add,
+/// `(F2(P) + F2(Q)) / (P + Q)`, which has no subtraction.
 #[inline(always)]
 fn softsign_mean_f1<F: Real>(p: F, q: F) -> F {
     let (big_p, big_q) = (p.abs(), q.abs());

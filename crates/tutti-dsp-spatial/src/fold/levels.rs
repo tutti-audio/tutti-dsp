@@ -3,11 +3,12 @@ use tutti_units::Amplitude;
 /// The gains a fold applies where a speaker the destination lacks folds into the nearest ones.
 ///
 /// An [`Amplitude`] is a finite gain that is not negative, so a level that is not a gain cannot be
-/// written. The defaults are the ITU-R BS.775-2 downmix coefficients (Annex 4, Table 2): in the stereo downmix
-/// `L' = L + 0.7071 C + 0.7071 LS`, and in the mono downmix `C' = 0.7071 L + 0.7071 R + C + 0.5 LS + 0.5 RS`,
-/// where 0.7071 is -3 dB (`1/√2`, the half power), with no LFE. The recommendation has no overhead
-/// speakers; this crate folds them at -3 dB into the layer below. A deliverable that states its own (-4.5 or -6 dB, the LFE in)
-/// builds the fold with [`Fold::with_levels`](super::Fold::with_levels).
+/// written. The defaults are the ITU-R BS.775-2 downmix coefficients (Annex 4, Table 2): in the
+/// stereo downmix `L' = L + 0.7071 C + 0.7071 LS`, and in the mono downmix
+/// `C' = 0.7071 L + 0.7071 R + C + 0.5 LS + 0.5 RS`, where 0.7071 is -3 dB (`1/√2`, the half
+/// power), with no LFE. The recommendation has no overhead speakers; this crate folds them at -3 dB
+/// into the layer below. A deliverable that states its own (-4.5 or -6 dB, the LFE in) builds the
+/// fold with [`Fold::with_levels`](super::Fold::with_levels).
 ///
 /// # Examples
 ///
@@ -33,16 +34,16 @@ use tutti_units::Amplitude;
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct FoldLevels {
-    /// The front centre (and the centre pair) folded into the front pair, or a missing front speaker
-    /// into its neighbour.
+    /// The front centre (and the centre pair) folded into the front pair, or a missing front
+    /// speaker into its neighbour.
     pub centre: Amplitude,
     /// A side or rear speaker the destination lacks, folded into the speakers it has. A pure
     /// reposition (5.1 to quad) stays at unity.
     pub surround: Amplitude,
     /// An overhead speaker the destination lacks, folded into the layer below.
     pub height: Amplitude,
-    /// `None` omits the LFE where the destination has none. `Some(g)` feeds it to the front left and
-    /// right at `g`, or to the one channel of a mono destination at `g`.
+    /// `None` omits the LFE where the destination has none. `Some(g)` feeds it to the front left
+    /// and right at `g`, or to the one channel of a mono destination at `g`.
     pub lfe: Option<Amplitude>,
 }
 

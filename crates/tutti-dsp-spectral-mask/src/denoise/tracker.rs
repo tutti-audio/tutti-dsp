@@ -33,10 +33,9 @@ const INVERSE_DEGREES_MIN: f64 = 1e-3;
 
 /// The length of the minimum search of [`MinimumStatistics`]: `D = U V` frames, in `U` sub-windows
 /// of `V` frames each. The estimate keeps the smallest smoothed power of the last `U` sub-windows
-/// and the current one: a rise in the noise is followed with a delay of `D + V` frames (Sec. VI, "Efficient
-/// implementation of the minimum search").
-/// A longer window rides over the pauses of a speaker longer; a shorter one follows a changing
-/// noise sooner.
+/// and the current one: a rise in the noise is followed with a delay of `D + V` frames (Sec. VI,
+/// "Efficient implementation of the minimum search"). A longer window rides over the pauses of a
+/// speaker longer; a shorter one follows a changing noise sooner.
 ///
 /// The default is Martin's, `U = 8` and `V = 12` (`D = 96`).
 ///
@@ -186,7 +185,8 @@ const M_TABLE: [(f64, f64); 14] = [
     (160.0, 0.91),
 ];
 
-/// `M(D)`: the table's value, interpolated linearly in `D` between its rows and clamped at the ends.
+/// `M(D)`: the table's value, interpolated linearly in `D` between its rows and clamped at the
+/// ends.
 fn table_m(frames: f64) -> f64 {
     let mut previous = M_TABLE[0];
     for &(d, m) in &M_TABLE[1..] {
@@ -257,8 +257,8 @@ fn noise_slope_max(mean_inverse_degrees: f64) -> f64 {
 ///    is 8, 4, 2 or 1.2 as the mean `1/Q_eq` is under 0.03, 0.05, 0.06 or above (Fig. 5).
 ///    The estimate is the smaller of the overall minimum and the sub-window's.
 ///
-/// A rise in the noise is followed with a delay of `D + V` frames (Sec. VI, the minimum search), sooner where a
-/// local minimum is found. The window `D = U V` is the [`SearchWindow`].
+/// A rise in the noise is followed with a delay of `D + V` frames (Sec. VI, the minimum search),
+/// sooner where a local minimum is found. The window `D = U V` is the [`SearchWindow`].
 ///
 /// Choices of this tracker, where the paper is silent or one value is needed:
 ///
@@ -332,8 +332,8 @@ pub struct MinimumStatistics<F> {
 }
 
 impl<F: Real> MinimumStatistics<F> {
-    /// A tracker of frames of `bins` bins over `window`, whose frames are `frame_period` apart
-    /// (the hop of the transform, which sets how fast the smoothed power may fall: the `alpha_min` of
+    /// A tracker of frames of `bins` bins over `window`, whose frames are `frame_period` apart (the
+    /// hop of the transform, which sets how fast the smoothed power may fall: the `alpha_min` of
     /// eq. 12, Sec. III-B). It allocates.
     #[must_use]
     pub fn new(bins: ColumnCount<Bin>, window: SearchWindow, frame_period: Seconds) -> Self {

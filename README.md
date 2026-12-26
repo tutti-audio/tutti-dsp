@@ -37,8 +37,8 @@ assert!(audio.iter().any(|&sample| sample != 0.0));
 | Echo and ping-pong delay, comb and all-pass filters, raw delay lines | [`tutti-dsp-delay-line`](crates/tutti-dsp-delay-line) |
 | Chorus, flanger, vibrato and phaser | [`tutti-dsp-time-varying-delay`](crates/tutti-dsp-time-varying-delay) |
 | Reverb: room, plate and spring sounds | [`tutti-dsp-reverb`](crates/tutti-dsp-reverb) |
-| Compressor, limiter, gate, multiband, dynamic EQ and loudness meters | [`tutti-dsp-dynamics`](crates/tutti-dsp-dynamics) |
-| Distortion and saturation: waveshaping, diode clipper, tube stage, magnetic hysteresis | [`tutti-dsp-nonlinear`](crates/tutti-dsp-nonlinear) |
+| Compressor, limiter, gate, multiband, dynamic EQ, transient shaper, auto-wah and loudness meters | [`tutti-dsp-dynamics`](crates/tutti-dsp-dynamics) |
+| Distortion and saturation: waveshaping, wavefolding, diode clipper, tube stage, magnetic hysteresis | [`tutti-dsp-nonlinear`](crates/tutti-dsp-nonlinear) |
 | Tremolo, auto-pan, ring modulator and frequency shifter | [`tutti-dsp-modulator`](crates/tutti-dsp-modulator) |
 | Fewer bits, with dither and noise shaping, or a bit crusher | [`tutti-dsp-quantization`](crates/tutti-dsp-quantization) |
 | Panning, stereo width, surround and ambisonics, distance and Doppler, 3D sound on headphones or speakers | [`tutti-dsp-spatial`](crates/tutti-dsp-spatial) |
@@ -74,7 +74,7 @@ assert!(audio.iter().any(|&sample| sample != 0.0));
 
 | Looking for | Use |
 |---|---|
-| Onsets, tempo, beats, timbre features and waveform outlines for drawing | [`tutti-dsp-analysis`](crates/tutti-dsp-analysis) |
+| Level (RMS), stereo position, silence, onsets, tempo, beats, timbre and waveform outlines for drawing | [`tutti-dsp-analysis`](crates/tutti-dsp-analysis) |
 | The key and chords of music | [`tutti-dsp-tonal`](crates/tutti-dsp-tonal) |
 | The pitch of a single voice or instrument | [`tutti-dsp-pitch`](crates/tutti-dsp-pitch) |
 | A spectrum over time, time-stretch and pitch shift | [`tutti-dsp-stft`](crates/tutti-dsp-stft) |

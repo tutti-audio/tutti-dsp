@@ -174,9 +174,9 @@ impl StftGeometry {
     }
 
     /// Whether the squared window sums to a constant at this hop: the hop divides the length and
-    /// the overlap `length / hop` reaches the window's
-    /// [`cola_overlap`](Window::cola_overlap) (after Smith, "Weighted Overlap Add": with the analysis
-    /// and the synthesis window the same, the condition is on the squared window).
+    /// the overlap `length / hop` reaches the window's [`cola_overlap`](Window::cola_overlap)
+    /// (after Smith, "Weighted Overlap Add": with the analysis and the synthesis window the same,
+    /// the condition is on the squared window).
     ///
     /// A Kaiser window has no overlap of its own: it is constant to rounding (a
     /// [`ripple`](Self::ripple) under `1e-9`) at a hop that divides the length, or not at all.
@@ -320,8 +320,8 @@ impl StftGeometry {
     /// the length, the magnitude of a DC input of amplitude one.
     ///
     /// A real sinusoid of amplitude `A` on a bin centre has magnitude `A / 2` times this (after
-    /// Smith, *Spectral Audio Signal Processing*, "Spectrum Analysis of Sinusoids"), so dividing by it puts every window and length on one
-    /// scale.
+    /// Smith, *Spectral Audio Signal Processing*, "Spectrum Analysis of Sinusoids"), so dividing by
+    /// it puts every window and length on one scale.
     #[must_use]
     pub fn magnitude_gain(self) -> f64 {
         self.window.coherent_gain() * self.length().get() as f64
@@ -333,11 +333,11 @@ impl StftGeometry {
 ///
 /// After Smith, "Weighted Overlap Add" and "PSF and Weighted Overlap Add" (a window `w` applied
 /// twice, to analyse and to synthesise, adds up to a constant when the squared window does): the
-/// window `w` at hop `R` satisfies `sum_m w^2(n - mR) = constant` when the hop divides the length and the overlap `length / hop`
-/// reaches the window's [`cola_overlap`](Window::cola_overlap). Then the overlap-add of frames
-/// that were windowed twice, once to analyse and once to synthesise, is the input.
-/// `ColaGeometry::try_from(geometry)` checks it, and [`StftGeometry::from`] gives the geometry
-/// back.
+/// window `w` at hop `R` satisfies `sum_m w^2(n - mR) = constant` when the hop divides the length
+/// and the overlap `length / hop` reaches the window's [`cola_overlap`](Window::cola_overlap). Then
+/// the overlap-add of frames that were windowed twice, once to analyse and once to synthesise, is
+/// the input. `ColaGeometry::try_from(geometry)` checks it, and [`StftGeometry::from`] gives the
+/// geometry back.
 ///
 /// # Errors
 ///
@@ -368,9 +368,9 @@ impl StftGeometry {
 /// # Serde
 ///
 /// With the `serde` feature a geometry saves as the [`StftGeometry`] and the ripple bound it keeps:
-/// its [`ripple`](StftGeometry::ripple), not below `1e-9`, the width of an exact overlap. It is read
-/// back through [`within`](Self::within) with that bound, so a hop that does not divide the length
-/// or exceeds it, or a ripple above the bound, is refused with the error of `within`. Saving
+/// its [`ripple`](StftGeometry::ripple), not below `1e-9`, the width of an exact overlap. It is
+/// read back through [`within`](Self::within) with that bound, so a hop that does not divide the
+/// length or exceeds it, or a ripple above the bound, is refused with the error of `within`. Saving
 /// allocates a hop of sums, as the ripple does.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ColaGeometry(StftGeometry);

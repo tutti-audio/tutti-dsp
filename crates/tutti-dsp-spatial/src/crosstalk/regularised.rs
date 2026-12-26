@@ -16,9 +16,9 @@ use crate::hrtf::{HrtfMeasurement, resample};
 const MAX_LENGTH: usize = 1 << 16;
 
 /// The weight `β` of the loudspeakers' effort against the error at the ears in the cost
-/// `|w - e|² + β |v|²` of a [`CrosstalkFilters`] design, above 0. The plant is taken at the level of
-/// the measurement (a head-related response peaks near 1), so `β` is a power ratio to that: 0.001 is
-/// light regularisation and 0.1 is heavy.
+/// `|w - e|² + β |v|²` of a [`CrosstalkFilters`] design, above 0. The plant is taken at the level
+/// of the measurement (a head-related response peaks near 1), so `β` is a power ratio to that:
+/// 0.001 is light regularisation and 0.1 is heavy.
 ///
 /// # Examples
 ///
@@ -58,9 +58,9 @@ pub struct CrosstalkDesign {
     /// The weight of the effort. A design takes one below `1e-100` as `1e-100` and one above
     /// `1e100` as `1e100`.
     pub regularisation: Regularisation,
-    /// The modelling delay `m` in frames, at most `length - 1`: the inverse is of the plant followed by
-    /// `m` frames of delay, so the part of the inverse that precedes the impulse falls in the
-    /// filter instead of wrapping to its end.
+    /// The modelling delay `m` in frames, at most `length - 1`: the inverse is of the plant
+    /// followed by `m` frames of delay, so the part of the inverse that precedes the impulse falls
+    /// in the filter instead of wrapping to its end.
     pub delay: Samples,
 }
 
@@ -153,21 +153,21 @@ pub enum CrosstalkError {
 /// C(ω) K(ω) e^{jωm} = I - β (C Cᴴ + β I)⁻¹
 /// ```
 ///
-/// whose largest singular value is `β / (σ² + β)` for `σ` the plant's smallest singular value there:
-/// the cancellation is exact where the plant is well conditioned (`σ² >> β`) and gives way where it
-/// is not, in exchange for an effort `‖K‖ <= σ / (σ² + β) <= 1 / (2 √β)`, which is what keeps the
-/// feeds from the huge gains the exact inverse has at the frequencies where the plant is nearly
-/// singular. The effort falls as `β` rises. The error is that of the transform's bins: the response
-/// between bins is that of the filter's `length` taps, and the parts of the inverse beyond them have
-/// wrapped round.
+/// whose largest singular value is `β / (σ² + β)` for `σ` the plant's smallest singular value
+/// there: the cancellation is exact where the plant is well conditioned (`σ² >> β`) and gives way
+/// where it is not, in exchange for an effort `‖K‖ <= σ / (σ² + β) <= 1 / (2 √β)`, which is what
+/// keeps the feeds from the huge gains the exact inverse has at the frequencies where the plant is
+/// nearly singular. The effort falls as `β` rises. The error is that of the transform's bins: the
+/// response between bins is that of the filter's `length` taps, and the parts of the inverse beyond
+/// them have wrapped round.
 ///
 /// A symmetric plant (`C₀₀ = C₁₁`, `C₀₁ = C₁₀`) has a symmetric inverse.
 ///
 /// **Running it.** [`response`](Self::response) makes the [`MatrixResponse`] a `MatrixConvolver`
-/// applies the filters to a stereo block with: input `i` (ear `i`) to output `o` (loudspeaker `o`) is the filter `K[o][i]`,
-/// [`taps`](Self::taps)`(i, o)`. The output is the input delayed by the design's modelling delay,
-/// [`delay`](Self::delay) frames, once the plant has been through it. The convolver has no latency
-/// of its own beyond that delay (a zero-latency partitioned response).
+/// applies the filters to a stereo block with: input `i` (ear `i`) to output `o` (loudspeaker `o`)
+/// is the filter `K[o][i]`, [`taps`](Self::taps)`(i, o)`. The output is the input delayed by the
+/// design's modelling delay, [`delay`](Self::delay) frames, once the plant has been through it. The
+/// convolver has no latency of its own beyond that delay (a zero-latency partitioned response).
 ///
 /// # Examples
 ///
@@ -200,10 +200,10 @@ pub enum CrosstalkError {
 /// ```
 ///
 /// With the `serde` feature the filters save as their four impulse responses and their modelling
-/// delay, so a design made from a measurement is kept without it: the measured plant is not kept, and
-/// the design cannot be made again from the filters. A read refuses what no [`design`](Self::design)
-/// gives: responses of unequal lengths or of a length outside `2` to `65536`, a sample that is not
-/// finite, and a delay not inside the filter.
+/// delay, so a design made from a measurement is kept without it: the measured plant is not kept,
+/// and the design cannot be made again from the filters. A read refuses what no
+/// [`design`](Self::design) gives: responses of unequal lengths or of a length outside `2` to
+/// `65536`, a sample that is not finite, and a delay not inside the filter.
 #[derive(Clone, Debug)]
 #[cfg_attr(
     feature = "serde",
@@ -240,16 +240,16 @@ fn regularised_inverse(c: [[Complex64; 2]; 2], beta: f64) -> [[Complex64; 2]; 2]
 
 impl CrosstalkFilters {
     /// The filters for the pair of loudspeakers measured by `left_speaker` and `right_speaker`,
-    /// whose responses were measured at the rate `measured` and are brought to `rate` by windowed-sinc
-    /// interpolation when the two differ, as [`HrtfSet::new`](crate::HrtfSet::new) does. This allocates;
-    /// design while setting up.
+    /// whose responses were measured at the rate `measured` and are brought to `rate` by
+    /// windowed-sinc interpolation when the two differ, as [`HrtfSet::new`](crate::HrtfSet::new)
+    /// does. This allocates; design while setting up.
     ///
     /// # Errors
     ///
     /// [`CrosstalkError::Empty`], [`CrosstalkError::Length`] and [`CrosstalkError::NotFinite`] for
     /// responses with no frames, of unequal length or with a sample that is not finite;
-    /// [`CrosstalkError::FilterLength`] for a filter shorter than the plant (at `rate`) or longer than
-    /// 65536 taps; [`CrosstalkError::Delay`] for a modelling delay outside the filter.
+    /// [`CrosstalkError::FilterLength`] for a filter shorter than the plant (at `rate`) or longer
+    /// than 65536 taps; [`CrosstalkError::Delay`] for a modelling delay outside the filter.
     pub fn design<S: Sample>(
         left_speaker: &HrtfMeasurement<'_, S>,
         right_speaker: &HrtfMeasurement<'_, S>,
@@ -376,9 +376,9 @@ impl CrosstalkFilters {
         (input < 2 && output < 2).then(|| self.paths[2 * input + output].as_slice())
     }
 
-    /// The matrix of responses a `MatrixConvolver` applies the filters to a stereo block with, cut into
-    /// partitions of `partition` frames with the first `partition` taps run directly, so it has no
-    /// latency of its own. This allocates; build it while setting up.
+    /// The matrix of responses a `MatrixConvolver` applies the filters to a stereo block with, cut
+    /// into partitions of `partition` frames with the first `partition` taps run directly, so it
+    /// has no latency of its own. This allocates; build it while setting up.
     /// `MatrixConvolver::new(&response)` is the runner.
     ///
     /// # Errors

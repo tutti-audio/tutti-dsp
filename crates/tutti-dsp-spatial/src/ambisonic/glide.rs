@@ -5,7 +5,8 @@ use tutti_units::Samples;
 pub(super) const CHUNK: usize = 64;
 
 /// `N` coefficients and the blend from the old ones to the new: coefficient `i` at step `k` of the
-/// blend is `from[i] + (to[i] - from[i]) k / steps`. A new target starts from the blend where it is.
+/// blend is `from[i] + (to[i] - from[i]) k / steps`. A new target starts from the blend where it
+/// is.
 #[derive(Clone, Debug)]
 pub(super) struct Glide<const N: usize> {
     from: [f64; N],
@@ -50,9 +51,9 @@ impl<const N: usize> Glide<N> {
         self.blend = Ramp::new(1.0).with_steps(self.steps);
     }
 
-    /// Takes `frames` steps of the blend and calls `each` with the chunks of them: the frame the chunk
-    /// starts at, its blend per frame, and the two ends. Read in closed form, so any cut of a stream
-    /// gives the same blend at the same frame.
+    /// Takes `frames` steps of the blend and calls `each` with the chunks of them: the frame the
+    /// chunk starts at, its blend per frame, and the two ends. Read in closed form, so any cut of a
+    /// stream gives the same blend at the same frame.
     pub(super) fn chunks(
         &mut self,
         frames: Samples,

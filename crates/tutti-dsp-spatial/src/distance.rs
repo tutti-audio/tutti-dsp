@@ -93,19 +93,20 @@ pub struct DistanceDesign {
     /// The cutoff of the air's low-pass at the reference distance, which falls in proportion as the
     /// level does, or `None` for no air absorption.
     pub air_cutoff: Option<Hz>,
-    /// The fewest frames a new distance takes to be reached. A distance sent once a block moves in a
-    /// straight line when this is the block's length or more.
+    /// The fewest frames a new distance takes to be reached. A distance sent once a block moves in
+    /// a straight line when this is the block's length or more.
     pub glide: Samples,
     /// The fastest the delay may move, in frames of delay per frame: it bends the pitch by at most
-    /// this factor of the rate (Doppler: a delay that grows by `s` frames a frame plays at `1 - s`).
-    /// [`DELAY_SLEW`] by default, which allows 43 m/s of Doppler. A source whose path length changes
-    /// at `u` metres a second needs `u / c` or more (a source at 150 m/s approaching needs about 0.78).
+    /// this factor of the rate (Doppler: a delay that grows by `s` frames a frame plays at
+    /// `1 - s`). [`DELAY_SLEW`] by default, which allows 43 m/s of Doppler. A source whose path
+    /// length changes at `u` metres a second needs `u / c` or more (a source at 150 m/s approaching
+    /// needs about 0.78).
     pub slew: f64,
 }
 
 impl DistanceDesign {
-    /// A distance of up to `max_distance`, a reference of 1 m, the speed of sound in air at 20 degrees
-    /// Celsius, no air cutoff, a glide of 64 frames and the slew [`DELAY_SLEW`].
+    /// A distance of up to `max_distance`, a reference of 1 m, the speed of sound in air at 20
+    /// degrees Celsius, no air cutoff, a glide of 64 frames and the slew [`DELAY_SLEW`].
     #[must_use]
     pub fn new(max_distance: Metres) -> Self {
         Self {
@@ -128,21 +129,22 @@ fn air_cutoff_at(air_cutoff: Option<Hz>, reference: f64, rate: SampleRate, r: f6
     })
 }
 
-/// Simulates a sound source at a changing distance from the listener, per channel: the input delayed by
-/// `r / c` (the distance over the speed of the wave), scaled by `r_ref / max(r, r_ref)` (the
-/// inverse-distance law, 6 dB a doubling, limited to 1 inside the reference so a near source is not
-/// boosted), and optionally low-passed by the air. Moving the distance produces the Doppler effect.
+/// Simulates a sound source at a changing distance from the listener, per channel: the input
+/// delayed by `r / c` (the distance over the speed of the wave), scaled by `r_ref / max(r, r_ref)`
+/// (the inverse-distance law, 6 dB a doubling, limited to 1 inside the reference so a near source
+/// is not boosted), and optionally low-passed by the air. Moving the distance produces the Doppler
+/// effect.
 ///
 /// **Absorption** is a one-pole low-pass (DC gain 1) whose cutoff at distance `r` is
-/// `fc_ref r_ref / max(r, r_ref)`: the cutoff `fc_ref` at the reference, and falling with the level.
-/// That law is this crate's design; it is not taken from a standard.
+/// `fc_ref r_ref / max(r, r_ref)`: the cutoff `fc_ref` at the reference, and falling with the
+/// level. That law is this crate's design; it is not taken from a standard.
 ///
 /// **Doppler is the delay's own motion** (Julius O. Smith, *Physical Audio Signal Processing*,
 /// "Doppler Effect"). The distance is the length of the path of the sound that arrives now, and the
-/// delay follows it, so a path that grows at `u` metres a second reads the input at `1 - u / c` of its
-/// rate and a sine of `f` comes out at `f (1 - u / c)`. A source receding at `v` along the line of
-/// sight has, at the listener, `u = v c / (c + v)` and plays at `f c / (c + v)`; one approaching has
-/// `u = -v c / (c - v)` and plays at `f c / (c - v)`.
+/// delay follows it, so a path that grows at `u` metres a second reads the input at `1 - u / c` of
+/// its rate and a sine of `f` comes out at `f (1 - u / c)`. A source receding at `v` along the line
+/// of sight has, at the listener, `u = v c / (c + v)` and plays at `f c / (c + v)`; one approaching
+/// has `u = -v c / (c - v)` and plays at `f c / (c - v)`.
 ///
 /// **Moving.** [`retarget`](Self::retarget) takes the distance a block ends at and reaches it in
 /// [`glide`](DistanceDesign::glide) frames or, if the delay would move faster than the
@@ -152,8 +154,8 @@ fn air_cutoff_at(air_cutoff: Option<Hz>, reference: f64, rate: SampleRate, r: f6
 ///
 /// The delay is part of the effect and is not reported as latency: the latency is none.
 ///
-/// If a NaN or an infinity enters a channel's delay line, the line and the air are cleared at the end
-/// of that block, so the damage is limited to that block. Everything is allocated in
+/// If a NaN or an infinity enters a channel's delay line, the line and the air are cleared at the
+/// end of that block, so the damage is limited to that block. Everything is allocated in
 /// [`new`](Self::new); [`process`](Self::process) allocates nothing.
 ///
 /// # Denormals
@@ -314,10 +316,11 @@ impl<F: Float> Distance<F> {
     }
 
     /// Whether the distance has reached its target: no frame of the glide or of the slew's longer
-    /// move is left. It is true for a source at rest, after [`jump_to_target`](Self::jump_to_target)
-    /// and after a [`retarget`](Self::retarget) to the target already set; it turns false at a
-    /// retarget that moves the distance and true once as many frames as that move takes have been
-    /// processed. The output still rings after it by the [`tail`](Self::tail).
+    /// move is left. It is true for a source at rest, after
+    /// [`jump_to_target`](Self::jump_to_target) and after a [`retarget`](Self::retarget) to the
+    /// target already set; it turns false at a retarget that moves the distance and true once as
+    /// many frames as that move takes have been processed. The output still rings after it by the
+    /// [`tail`](Self::tail).
     #[must_use]
     pub fn is_arrived(&self) -> bool {
         !self.distance.is_moving()

@@ -63,9 +63,9 @@ pub enum ZoomError {
     NonFinite(#[from] NonFiniteAngle),
 }
 
-/// The dominance control of first-order ambisonics (Gerzon): the four channels `w y z x` are boosted
-/// along a direction, so a source in the direction gets louder and moves toward it, and a source
-/// opposite gets quieter and moves toward it too.
+/// The dominance control of first-order ambisonics (Gerzon): the four channels `w y z x` are
+/// boosted along a direction, so a source in the direction gets louder and moves toward it, and a
+/// source opposite gets quieter and moves toward it too.
 ///
 /// With `u` the unit vector of the direction and `v = (y, z, x)` the three directional channels in
 /// SN3D, the boost of rapidity `p` is the Lorentz transformation
@@ -75,18 +75,18 @@ pub enum ZoomError {
 /// v' = v + (cosh p - 1) (u·v) u + sinh p · w u
 /// ```
 ///
-/// of the metric `w² - |v|²`, with `p = ln λ` for the dominance gain `λ = 10^(dB/20)`. The patent of
-/// Gerzon and Barton (US 5,757,927, "Surround sound apparatus") calls the forward dominance
+/// of the metric `w² - |v|²`, with `p = ln λ` for the dominance gain `λ = 10^(dB/20)`. The patent
+/// of Gerzon and Barton (US 5,757,927, "Surround sound apparatus") calls the forward dominance
 /// transformation a Lorentz transformation that raises the front gain by `λ` and alters the rear
 /// gain by `1/λ` (its Summary of the Invention); the matrix above is that boost written out. The
 /// tests pin the formulas, not the patent.
 ///
-/// A plane wave from the direction `d` has `(w, v) = (1, d)`, a null vector `w² - |v|² = 0`, and the
-/// boost keeps it null, so the result is a plane wave too: of the gain `cosh p + sinh p c` with
+/// A plane wave from the direction `d` has `(w, v) = (1, d)`, a null vector `w² - |v|² = 0`, and
+/// the boost keeps it null, so the result is a plane wave too: of the gain `cosh p + sinh p c` with
 /// `c = u·d`, from the direction `d'` that the aberration of light gives. With `β = tanh p` the
 /// component of `d'` along `u` is `(c + β) / (1 + β c)` and its component across `u` is that of `d`
-/// divided by `cosh p (1 + β c)`. A source at `c = 1` gets the gain `e^p` and one at `c = -1` the gain
-/// `e^-p`; every source moves toward `u`.
+/// divided by `cosh p (1 + β c)`. A source at `c = 1` gets the gain `e^p` and one at `c = -1` the
+/// gain `e^-p`; every source moves toward `u`.
 ///
 /// In N3D the three directional channels are `√3` times the SN3D ones. The boost is the same
 /// transformation on the SN3D values, and `w² - |v|²/3` is the invariant there.
@@ -160,7 +160,8 @@ fn boost(directional: f64, p: f64, u: [f64; 3]) -> [f64; CHANNELS * CHANNELS] {
 }
 
 impl AmbisonicZoom {
-    /// A zoom of `format` toward `direction` at `dominance`, which glides to another in `steps` frames.
+    /// A zoom of `format` toward `direction` at `dominance`, which glides to another in `steps`
+    /// frames.
     ///
     /// # Errors
     ///

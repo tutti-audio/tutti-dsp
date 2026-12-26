@@ -159,15 +159,15 @@ struct Position {
 /// [`Transients::Off`] an attack can come out anywhere within `window / (2 speed) + window / 2`
 /// of where the path puts it: that far are the frames that read it, and their ends.
 ///
-/// Transients less than a window apart in the signal are taken as one: each keeps its distance
-/// from the first in the output as in the signal, not where the path puts it. A series of them longer
+/// Transients less than a window apart in the signal are taken as one: each keeps its distance from
+/// the first in the output as in the signal, not where the path puts it. A series of them longer
 /// than that is not followed to its end: what is a window or more after the first and less than a
 /// window after the last is read as any other sound ([`TransientError::TooClose`]), so the path is
-/// never left for longer. From a window apart each lands where the path puts it, once. Where they are less than a window and two
-/// hops apart, in the signal or in the output, they divide the frames between them: the position
-/// of each may then be out by less than a hop, and, at a speed over 1, where they are less than a
-/// window apart in the output, no frame can hold both as they are, so each loses the level of the
-/// frames it gives up.
+/// never left for longer. From a window apart each lands where the path puts it, once. Where they
+/// are less than a window and two hops apart, in the signal or in the output, they divide the
+/// frames between them: the position of each may then be out by less than a hop, and, at a speed
+/// over 1, where they are less than a window apart in the output, no frame can hold both as they
+/// are, so each loses the level of the frames it gives up.
 ///
 /// **Holding.** The same position again measures nothing, so each partial runs on at the frequency
 /// last measured, or at its bin's where none has been.

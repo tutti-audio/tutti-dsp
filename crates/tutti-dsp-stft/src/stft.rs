@@ -124,11 +124,11 @@ impl<'a, 'b, F: Float + FftFloat> Feed<'a, 'b, F> {
 ///
 /// Julius O. Smith, *Spectral Audio Signal Processing*, "Overlap-Add (OLA) STFT Processing": each
 /// frame of the input is windowed, transformed, handed to a hook, inverse-transformed, windowed
-/// again and added at the geometry's hop; each output frame is divided by the squared window
-/// summed over the frames that cover it. The analysis hop equals the synthesis hop, so a hook
-/// that leaves the bins alone returns the input, [`latency`](Self::latency) frames late (the
-/// squared window sums to a constant: [`ColaGeometry`]); a hook that changes them is a spectral effect
-/// (a filter, a gate, a freeze, a denoiser) whose figures are the bins'.
+/// again and added at the geometry's hop; each output frame is divided by the squared window summed
+/// over the frames that cover it. The analysis hop equals the synthesis hop, so a hook that leaves
+/// the bins alone returns the input, [`latency`](Self::latency) frames late (the squared window
+/// sums to a constant: [`ColaGeometry`]); a hook that changes them is a spectral effect (a filter,
+/// a gate, a freeze, a denoiser) whose figures are the bins'.
 ///
 /// The hook sees each frame once, as a [`GridViewMut`] whose rows are the channels (each row a
 /// [`SpectrumMut`](tutti_spectrum::SpectrumMut) of [`bins`](StftGeometry::bins) bins), between
@@ -367,8 +367,8 @@ impl<F: Float + FftFloat> Stft<F> {
     /// leaves the bins or scales them returns the impulse at `p` alone; the figure is the
     /// ceiling over every hook, the response a hook with no memory of its own can give.
     ///
-    /// A hook with a state of its own (a smoothing, a frozen spectrum) rings as that state does, which
-    /// this figure does not cover. A single-sample window has no tail.
+    /// A hook with a state of its own (a smoothing, a frozen spectrum) rings as that state does,
+    /// which this figure does not cover. A single-sample window has no tail.
     #[must_use]
     pub fn tail(&self) -> Tail {
         match self.geometry.length().get() - 1 {
@@ -458,15 +458,16 @@ impl<F: Float + FftFloat> Stft<F> {
     }
 
     /// Reads `input`, writes `output`, and calls `hook(frame, spectra)` once for every analysis
-    /// frame, between the forward and the inverse transform, as far as the input reaches.
-    /// `frame` counts the frames since the last [`reset`](Self::reset); `spectra` has one row per
-    /// channel ([`with_outputs`](Self::with_outputs) says which when the two sides differ), and the edits the hook makes to it are what the inverse transform sees.
+    /// frame, between the forward and the inverse transform, as far as the input reaches. `frame`
+    /// counts the frames since the last [`reset`](Self::reset); `spectra` has one row per channel
+    /// ([`with_outputs`](Self::with_outputs) says which when the two sides differ), and the edits
+    /// the hook makes to it are what the inverse transform sees.
     ///
     /// Frames are taken from `input` as the output needs them; what the output does not need is
     /// kept up to the ring's room (about three windows) and counted in
     /// [`consumed`](StreamCounts::consumed), so the caller advances the input by `consumed` frames
-    /// before the next call, and by no more. When the input is short of what `output` needs, the output is
-    /// written as far as it reaches, the rest is silence, and
+    /// before the next call, and by no more. When the input is short of what `output` needs, the
+    /// output is written as far as it reaches, the rest is silence, and
     /// [`produced`](StreamCounts::produced) says how far.
     ///
     /// The hook runs once per frame, with the frame's index counted from the last
@@ -545,18 +546,18 @@ impl<F: Float + FftFloat> Stft<F> {
     }
 
     /// Runs the stream `output` frames on as [`process`](Self::process) would, calling `hook` on
-    /// each frame, without the synthesis: nothing is inverse-transformed, windowed, overlap-added or
-    /// read out. As far as the input reaches, as `process`.
+    /// each frame, without the synthesis: nothing is inverse-transformed, windowed, overlap-added
+    /// or read out. As far as the input reaches, as `process`.
     ///
     /// After `discard` the cursors, the clock and the hook's frames are those `process` over the
     /// same input leaves, wherever in a stream it is called. What differs is the overlap-add: the
     /// frames run here added nothing to it, and the hops they would have finished are cleared (so
     /// nothing from earlier frames wraps into a later hop), so the output of the next
     /// [`window`](StftGeometry::length) frames is short of the frames that would have overlapped
-    /// it, and from there on it is `process`'s. A caller that [starts](Self::start_at_history) a stream on
-    /// history discards the frames whose output lies wholly inside the ramp, and a hook with
-    /// a state of its own (a phase history) has been through them as if they had been synthesised.
-    /// The counts are `process`'s: `produced` is the output frames discarded.
+    /// it, and from there on it is `process`'s. A caller that [starts](Self::start_at_history) a
+    /// stream on history discards the frames whose output lies wholly inside the ramp, and a hook
+    /// with a state of its own (a phase history) has been through them as if they had been
+    /// synthesised. The counts are `process`'s: `produced` is the output frames discarded.
     ///
     /// # Errors
     ///
@@ -636,14 +637,14 @@ impl<F: Float + FftFloat> Stft<F> {
     /// into `output`, as far as `output` reaches: the last window of the input comes out.
     ///
     /// Call it once the last input frame has been taken ([`consumed`](StreamCounts::consumed) has
-    /// counted every frame the caller has), with `output` of at least [`finish_len`](Self::finish_len)
-    /// frames. The hook runs for the frames the silence completes. Returns the frames written, at
-    /// most `finish_len`; what follows them is silence.
+    /// counted every frame the caller has), with `output` of at least
+    /// [`finish_len`](Self::finish_len) frames. The hook runs for the frames the silence completes.
+    /// Returns the frames written, at most `finish_len`; what follows them is silence.
     ///
     /// # Errors
     ///
-    /// [`BlockMismatch::Output`] when `output` is not [`output_width`](Self::output_width) channels. Nothing is
-    /// processed then.
+    /// [`BlockMismatch::Output`] when `output` is not [`output_width`](Self::output_width)
+    /// channels. Nothing is processed then.
     pub fn finish<H>(
         &mut self,
         output: PlanesMut<'_, F>,

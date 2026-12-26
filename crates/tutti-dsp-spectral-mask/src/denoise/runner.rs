@@ -30,7 +30,8 @@ use crate::hpss::MaskError;
 /// nothing after allocates.
 ///
 /// A non-finite input sample reaches the output for the frames whose windows hold it, and the
-/// rule's and the noise source's state is cleared after the frame that read it: nothing latches and no reset is needed.
+/// rule's and the noise source's state is cleared after the frame that read it: nothing latches and
+/// no reset is needed.
 ///
 /// # Examples
 ///

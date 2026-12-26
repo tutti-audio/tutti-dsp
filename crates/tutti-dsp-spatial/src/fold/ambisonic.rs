@@ -115,10 +115,10 @@ impl Scale {
 /// The two formats list their own [`components`](AmbisonicFormat::components), so a mixed-order
 /// format, which leaves some harmonics of its order out, is placed like any other.
 ///
-/// A 2D normalization ([`Sn2d`](AmbisonicNormalization::Sn2d), [`N2d`](AmbisonicNormalization::N2d)) is
-/// defined for the horizontal harmonics only, while the set holds every channel of its order; it
-/// converts to itself (a reorder, drop or zero-fill) and to nothing else, and any other pairing is
-/// [`FoldError::PlanarNormalization`].
+/// A 2D normalization ([`Sn2d`](AmbisonicNormalization::Sn2d),
+/// [`N2d`](AmbisonicNormalization::N2d)) is defined for the horizontal harmonics only, while the
+/// set holds every channel of its order; it converts to itself (a reorder, drop or zero-fill) and
+/// to nothing else, and any other pairing is [`FoldError::PlanarNormalization`].
 pub(super) fn rows(src: AmbisonicFormat, dst: AmbisonicFormat) -> Result<Rows, FoldError> {
     let (from, to) = (src.normalization(), dst.normalization());
     // `None` is one scale on both sides, a plain reorder; `Some` holds both full-sphere scales.

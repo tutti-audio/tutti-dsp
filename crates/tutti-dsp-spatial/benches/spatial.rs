@@ -1,6 +1,7 @@
-//! The per-sample cost of the processors: one block of 512 frames at `f32` for the mid/side coder, the
-//! widening, a stereo distance with and without air, the third-order ambisonic encoder, rotator and
-//! decoders, and the binaural renderer (with the `fft` feature); and the cost of a VBAP direction.
+//! The per-sample cost of the processors: one block of 512 frames at `f32` for the mid/side coder,
+//! the widening, a stereo distance with and without air, the third-order ambisonic encoder, rotator
+//! and decoders, and the binaural renderer (with the `fft` feature); and the cost of a VBAP
+//! direction.
 
 use std::hint::black_box;
 

@@ -1,8 +1,8 @@
 //! The helpers the tests of this crate share that are about statistics.
 
 /// How many standard deviations a statistic of `n` values may stray before a test calls it a
-/// difference: `1.5 sqrt(2 ln n)`, the width at which a Gaussian tail over `n` draws is under one in
-/// a million, widened by half.
+/// difference: `1.5 sqrt(2 ln n)`, the width at which a Gaussian tail over `n` draws is under one
+/// in a million, widened by half.
 pub(crate) fn sigmas(n: usize) -> f64 {
     1.5 * f64::sqrt(2.0 * f64::ln(n as f64))
 }

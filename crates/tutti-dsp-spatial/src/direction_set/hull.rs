@@ -69,8 +69,8 @@ impl Face {
     }
 }
 
-/// The triangles of the hull of `vectors`, each counter-clockwise from outside (the normal away from
-/// the centre of the hull).
+/// The triangles of the hull of `vectors`, each counter-clockwise from outside (the normal away
+/// from the centre of the hull).
 pub(super) fn facets(vectors: &[[f64; 3]]) -> Result<Vec<[u32; 3]>, HullError> {
     let seed = tetrahedron(vectors)?;
     let mut faces: Vec<Face> = Vec::with_capacity(2 * vectors.len() + 8);
@@ -199,8 +199,8 @@ fn insert(
 }
 
 /// Four of the vectors that are not in one plane, spread widely so the first faces are well
-/// conditioned: the two farthest apart from the first, the one farthest from their line, and the one
-/// farthest from their plane.
+/// conditioned: the two farthest apart from the first, the one farthest from their line, and the
+/// one farthest from their plane.
 fn tetrahedron(vectors: &[[f64; 3]]) -> Result<[u32; 4], HullError> {
     let far = |score: &dyn Fn(&[f64; 3]) -> f64| -> (u32, f64) {
         vectors

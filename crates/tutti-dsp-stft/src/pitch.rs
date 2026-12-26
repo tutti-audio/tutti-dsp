@@ -73,19 +73,19 @@ impl PitchShift {
 /// After Julius O. Smith, *Spectral Audio Signal Processing*, "Time Scale Modification", which
 /// notes that its Fourier dual, frequency scaling, can be done as time-scale modification preceded
 /// or followed by sampling-rate conversion: a shift by the ratio `r` is a time-scale modification
-/// by `r` followed by a resampling at `r`, which restores the duration and moves the pitch. The vocoder stretches
-/// by `stretch * r` and each output frame reads the finished output `r` frames on (a cubic
-/// Hermite read through four frames, [`cubic_hermite`]), so the two controls combine: the output
-/// is `stretch` times as long as the input and `shift` higher.
+/// by `r` followed by a resampling at `r`, which restores the duration and moves the pitch. The
+/// vocoder stretches by `stretch * r` and each output frame reads the finished output `r` frames on
+/// (a cubic Hermite read through four frames, [`cubic_hermite`]), so the two controls combine: the
+/// output is `stretch` times as long as the input and `shift` higher.
 ///
 /// The stream is led with a fixed [`lead`](Self::lead) of silence beyond the vocoder's window,
 /// which makes the input the stream holds enough for the output it is asked for. The position of
-/// each frame in the input follows the output frames read, `1 / stretch` input frames each
-/// whatever the shift and however the controls change between calls, so the input
+/// each frame in the input follows the output frames read, `1 / stretch` input frames each whatever
+/// the shift and however the controls change between calls, so the input
 /// [`input_needed`](Self::input_needed) asks for never runs more than `lead` ahead of that
 /// integral. A source whose input arrives as the integral of `1 / stretch` over the output it has
-/// asked for (a processor that is given `n` input frames and asks for `n * stretch` output frames, at
-/// unity stretch `n`) is never starved, at any shift, however either control moves.
+/// asked for (a processor that is given `n` input frames and asks for `n * stretch` output frames,
+/// at unity stretch `n`) is never starved, at any shift, however either control moves.
 /// [`latency`](Self::latency) is the window and the lead: the delay of an impulse at no shift and
 /// no stretch.
 ///
@@ -310,8 +310,8 @@ impl<F: Float + FftFloat> PitchShifter<F> {
 
     /// Moves a silent stream on by `frames` frames, as [`process`](Self::process) with `frames`
     /// frames of silent input and as many of output would, without the transforms: what follows is
-    /// what it would be, bit for bit. For a shifter at a stretch of 1, given nothing but silence for at least
-    /// [`latency`](Self::latency) and [`tail`](Self::tail) frames (or since a
+    /// what it would be, bit for bit. For a shifter at a stretch of 1, given nothing but silence
+    /// for at least [`latency`](Self::latency) and [`tail`](Self::tail) frames (or since a
     /// [`reset`](Self::reset)), so that all it was given has come out; on one that still rings what
     /// is left is lost. Allocates nothing, and takes time linear in `frames`.
     pub fn advance(&mut self, frames: Samples) {

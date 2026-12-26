@@ -50,14 +50,13 @@ pub enum Part {
 /// construction ([`with_longest_time`](Self::with_longest_time); the window it is built with,
 /// unless a longer one is asked for). The centre frame and so the latency stay where they are,
 /// whatever the window: a node is told the latency once. The change is the mask's alone and takes
-/// effect at the next analysis frame, so the overlap-add fades from the old window's frames to
-/// the new one's by the synthesis window: within one [window](tutti_dsp_stft::StftGeometry::length) of output
-/// after the frames already made, the output is, bit for bit, that of a processor which had the
-/// new window all along.
-/// A short window on a long ring costs the ring's latency; a processor that will never change it
-/// keeps the ring as long as its window. Harmonic plus percussive (under a soft rule) is the input, so
-/// the two halves of [`Part::HarmonicAndPercussive`], or two processors on one geometry, one for
-/// each part, sum to the delayed input.
+/// effect at the next analysis frame, so the overlap-add fades from the old window's frames to the
+/// new one's by the synthesis window: within one [window](tutti_dsp_stft::StftGeometry::length) of
+/// output after the frames already made, the output is, bit for bit, that of a processor which had
+/// the new window all along. A short window on a long ring costs the ring's latency; a processor
+/// that will never change it keeps the ring as long as its window. Harmonic plus percussive (under
+/// a soft rule) is the input, so the two halves of [`Part::HarmonicAndPercussive`], or two
+/// processors on one geometry, one for each part, sum to the delayed input.
 ///
 /// Built on the control side: the rings and the scratch are sized there and nothing after
 /// allocates.
@@ -249,10 +248,10 @@ impl<F: Float + FftFloat> Hpss<F> {
     /// on. It is the transform's ([`Stft::tail`]), a window less one frame.
     ///
     /// The median along time reads the frames around the centre frame to choose its mask, and the
-    /// centre frame's own spectrum is what is written, `longest_time.half()` hops late, which the latency
-    /// counts. So a centre frame of silence comes out as silence whatever the ring holds, and the
-    /// medians add no length. A mask that differs from bin to bin does spread the centre frame's
-    /// sound over its whole window, which is what the figure covers.
+    /// centre frame's own spectrum is what is written, `longest_time.half()` hops late, which the
+    /// latency counts. So a centre frame of silence comes out as silence whatever the ring holds,
+    /// and the medians add no length. A mask that differs from bin to bin does spread the centre
+    /// frame's sound over its whole window, which is what the figure covers.
     #[must_use]
     pub fn tail(&self) -> Tail {
         self.stft.tail()
@@ -335,9 +334,9 @@ impl<F: Float + FftFloat> Hpss<F> {
         Samples::new(self.stft.finish_len().get() + self.state.longest.half() * hop)
     }
 
-    /// Feeds silence after the last input frame and writes the output it completes into
-    /// `output`, as far as `output` reaches: the last window of the input comes out, and the
-    /// last `longest_time.half()` frames of the ring go through the median with the frames after them
+    /// Feeds silence after the last input frame and writes the output it completes into `output`,
+    /// as far as `output` reaches: the last window of the input comes out, and the last
+    /// `longest_time.half()` frames of the ring go through the median with the frames after them
     /// read as silence, as the frames before the stream's start are.
     ///
     /// Call it once the last input frame has been taken ([`consumed`](StreamCounts::consumed) has

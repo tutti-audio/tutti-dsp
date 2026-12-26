@@ -25,8 +25,8 @@ use lock::PhaseLock;
 ///
 /// Built on the control side: every buffer is sized there, and nothing after allocates. One phase
 /// solution serves every channel, so a stereo image survives the stretch and identical channels
-/// stay identical, bit for bit. The stretch applies from the next output frame read, with no restart: the
-/// phase history carries on across a change.
+/// stay identical, bit for bit. The stretch applies from the next output frame read, with no
+/// restart: the phase history carries on across a change.
 ///
 /// A non-finite input sample reaches the output for the frames whose windows hold it, and the
 /// vocoder's phase history is forgotten after the frame that read it: nothing latches and no reset

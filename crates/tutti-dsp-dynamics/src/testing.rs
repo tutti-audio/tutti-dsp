@@ -53,9 +53,9 @@ pub(crate) fn amplitude(db: f64) -> f64 {
 /// length that is not a multiple of one, and the whole signal.
 pub(crate) const CUTS: [usize; 5] = [1, 7, 64, 100, usize::MAX];
 
-/// The true peak of `x` between the frames `skip` and `x.len() - skip`: the largest magnitude of the
-/// band-limited reconstruction, found by evaluating a Hann-windowed sinc of 64 taps either side at
-/// sixteen points between every two frames. A reference that does not use the crate's
+/// The true peak of `x` between the frames `skip` and `x.len() - skip`: the largest magnitude of
+/// the band-limited reconstruction, found by evaluating a Hann-windowed sinc of 64 taps either side
+/// at sixteen points between every two frames. A reference that does not use the crate's
 /// oversampler, so a limiter built on it is checked against something else.
 pub(crate) fn true_peak(x: &[f64], skip: usize) -> f64 {
     const HALF: isize = 32;
@@ -84,8 +84,8 @@ pub(crate) fn true_peak(x: &[f64], skip: usize) -> f64 {
     peak
 }
 
-/// The floor, in dB under a distance, at which a one-pole's approach has left nothing a float of `F`
-/// can show: twice its mantissa's bits at 6.02 dB a bit (-277 dB in `f32`, -626 dB in `f64`).
+/// The floor, in dB under a distance, at which a one-pole's approach has left nothing a float of
+/// `F` can show: twice its mantissa's bits at 6.02 dB a bit (-277 dB in `f32`, -626 dB in `f64`).
 pub(crate) fn exact_floor<F: Float>() -> Db {
     let half = F::lit(0.5);
     let mut step = F::ONE;
@@ -105,9 +105,9 @@ pub(crate) fn silence_frames(tail: Tail) -> usize {
     }
 }
 
-/// The frames a one-pole of the slower of `attack` and `release` seconds at 48 kHz takes to fall from
-/// a value of 1 to the smallest floats, where the renderer's flush-to-zero takes it to 0: 745 time
-/// constants.
+/// The frames a one-pole of the slower of `attack` and `release` seconds at 48 kHz takes to fall
+/// from a value of 1 to the smallest floats, where the renderer's flush-to-zero takes it to 0: 745
+/// time constants.
 pub(crate) fn flush_frames(attack: f64, release: f64) -> usize {
     (745.0 * 48_000.0 * attack.max(release)).ceil() as usize + 64
 }
@@ -134,9 +134,9 @@ pub(crate) enum Rested {
     Longer(usize),
 }
 
-/// A runner that plays `before`, is then silent for the tail it states to `floor`, and hears `after`
-/// answers it as one that `rested` does: their outputs differ by at most `floor`
-/// of the peak of `before`.
+/// A runner that plays `before`, is then silent for the tail it states to `floor`, and hears
+/// `after` answers it as one that `rested` does: their outputs differ by at most `floor` of the
+/// peak of `before`.
 ///
 /// `play(runner, input, key)` runs the frames through a runner and returns its output; a runner
 /// with no key input ignores `key`. `before` is its own key, and `after` is heard with `key`. A

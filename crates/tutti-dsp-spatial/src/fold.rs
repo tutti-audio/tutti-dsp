@@ -32,8 +32,8 @@ pub enum FoldError {
         /// Which end.
         end: FoldEnd,
     },
-    /// Source channel `channel` (speaker `speaker`) has no place in the destination and no rule folds
-    /// it elsewhere.
+    /// Source channel `channel` (speaker `speaker`) has no place in the destination and no rule
+    /// folds it elsewhere.
     #[error("source channel {} ({speaker:?}) has no place in the destination", channel.get())]
     Unplaced {
         /// The source channel index.
@@ -50,17 +50,17 @@ pub enum FoldError {
         /// Its channel index.
         channel: ChannelIndex,
     },
-    /// Speakers meet an ambisonic set. An ambisonic signal is not speaker feeds: going either way needs
-    /// an ambisonic encoder or decoder, which a fold is not.
+    /// Speakers meet an ambisonic set. An ambisonic signal is not speaker feeds: going either way
+    /// needs an ambisonic encoder or decoder, which a fold is not.
     #[error(
         "speakers and an ambisonic set fold into each other only through an ambisonic encoder or decoder"
     )]
     AmbisonicMismatch,
     /// A conversion between ambisonic formats where one normalization is 2D
-    /// ([`Sn2d`](AmbisonicNormalization::Sn2d) or [`N2d`](AmbisonicNormalization::N2d)) and the other
-    /// differs. A 2D scale is defined for the horizontal harmonics alone, while the set holds every
-    /// channel of its order, so 2D to 3D (or 3D to 2D) has no coefficient for the rest. 2D to the other
-    /// 2D scale is not converted either.
+    /// ([`Sn2d`](AmbisonicNormalization::Sn2d) or [`N2d`](AmbisonicNormalization::N2d)) and the
+    /// other differs. A 2D scale is defined for the horizontal harmonics alone, while the set holds
+    /// every channel of its order, so 2D to 3D (or 3D to 2D) has no coefficient for the rest. 2D to
+    /// the other 2D scale is not converted either.
     #[error("no conversion between the {input:?} and {output:?} normalizations is defined")]
     PlanarNormalization {
         /// The source normalization.
@@ -68,8 +68,9 @@ pub enum FoldError {
         /// The destination normalization.
         output: AmbisonicNormalization,
     },
-    /// An unassigned side meets another at a different width. The only rule is a one to one relabelling
-    /// of equal widths; a caller that wants channels by index says so with [`Fold::from_routes`].
+    /// An unassigned side meets another at a different width. The only rule is a one to one
+    /// relabelling of equal widths; a caller that wants channels by index says so with
+    /// [`Fold::from_routes`].
     #[error(
         "cannot fold {input:?} into {output:?}: unassigned channels only relabel at equal width"
     )]
@@ -118,7 +119,8 @@ pub struct Route {
     pub gain: f64,
 }
 
-/// The rows of a fold in `f64`: row `j` is destination channel `j`'s `(source channel, gain)` pairs.
+/// The rows of a fold in `f64`: row `j` is destination channel `j`'s `(source channel, gain)`
+/// pairs.
 type Rows = Vec<Vec<(usize, f64)>>;
 
 /// The one way a signal of one [`ChannelMap`] becomes another's.
@@ -127,12 +129,12 @@ type Rows = Vec<Vec<(usize, f64)>>;
 /// BS.775's downmix of a speaker layout and its upmix, the fold of one speaker layout into another,
 /// and the conversion of one ambisonic format into another.
 ///
-/// A fold is a matrix: destination channel `j` is `Σ gain_i · source_i` over the `(i, gain_i)` pairs
-/// of its row, summed in ascending source channel, each product rounded as it is formed. [`between`]
-/// builds it from two maps, once, ahead of real-time use (it allocates), and [`process`] applies it to
-/// a [`Block`], allocating nothing. A fold places channels by *speaker*, never by width: a width alone
-/// is not a placement (see [`ChannelMap`]); [`ChannelMap::default_for`] says what a bare width is taken
-/// to mean.
+/// A fold is a matrix: destination channel `j` is `Σ gain_i · source_i` over the `(i, gain_i)`
+/// pairs of its row, summed in ascending source channel, each product rounded as it is formed.
+/// [`between`] builds it from two maps, once, ahead of real-time use (it allocates), and
+/// [`process`] applies it to a [`Block`], allocating nothing. A fold places channels by *speaker*,
+/// never by width: a width alone is not a placement (see [`ChannelMap`]);
+/// [`ChannelMap::default_for`] says what a bare width is taken to mean.
 ///
 /// `F` is the float the gains and the sums are in.
 ///
@@ -142,51 +144,53 @@ type Rows = Vec<Vec<(usize, f64)>>;
 /// - **Same speakers, any order:** a pure permutation, gain exactly 1.
 /// - **A speaker in both:** it goes straight across at gain 1.
 /// - **A speaker the destination lacks** folds into the nearest ones the destination has, at -3 dB
-///   (`1/√2`, [`FoldLevels`]), by a fixed table: the centre into front left and right; a side or rear
-///   speaker into its counterpart (side for rear and back) or else the front speaker on its side; a
-///   top-back speaker into the back, else the side surround, else the front speaker on its side; the
-///   top-front centre and the left/right of centre pair into the centre if the destination has one,
-///   else the front pair; any other overhead speaker into the front speaker on its side. The LFE is
-///   omitted unless the destination has one or [`FoldLevels::lfe`] sends it to the front pair. This is
-///   the ITU-R BS.775 downmix for a stereo destination. For any other destination (5.1 to quad, 7.1.4
-///   to 7.1) the same table applies, and the choice of nearest speaker is a convention of this crate.
-///   BS.775 covers only the stereo downmix of 5.1. A side or rear speaker whose counterpart the *source* lacks and the destination has is
-///   moved there at gain 1 (a pure reposition, so 5.1 to quad keeps its surrounds at full level).
-/// - **A lone centre channel** (a mono source) feeds the destination's centre if it has one, else its
-///   front left and right, each at gain 1.
-/// - **A destination with one channel** is a mono mix, whatever it is called: a one-channel source is
-///   copied, front left and right alone are averaged (`(L + R) / 2`), and anything else is the stereo
-///   fold times -3 dB. The two rules do not meet (`[0.1, 0.2]` gives `0.15`, `[0.1, 0.2, 0.0]` gives
-///   `0.212`).
+///   (`1/√2`, [`FoldLevels`]), by a fixed table: the centre into front left and right; a side or
+///   rear speaker into its counterpart (side for rear and back) or else the front speaker on its
+///   side; a top-back speaker into the back, else the side surround, else the front speaker on its
+///   side; the top-front centre and the left/right of centre pair into the centre if the
+///   destination has one, else the front pair; any other overhead speaker into the front speaker on
+///   its side. The LFE is omitted unless the destination has one or [`FoldLevels::lfe`] sends it to
+///   the front pair. This is the ITU-R BS.775 downmix for a stereo destination. For any other
+///   destination (5.1 to quad, 7.1.4 to 7.1) the same table applies, and the choice of nearest
+///   speaker is a convention of this crate. BS.775 covers only the stereo downmix of 5.1. A side or
+///   rear speaker whose counterpart the *source* lacks and the destination has is moved there at
+///   gain 1 (a pure reposition, so 5.1 to quad keeps its surrounds at full level).
+/// - **A lone centre channel** (a mono source) feeds the destination's centre if it has one, else
+///   its front left and right, each at gain 1.
+/// - **A destination with one channel** is a mono mix, whatever it is called: a one-channel source
+///   is copied, front left and right alone are averaged (`(L + R) / 2`), and anything else is the
+///   stereo fold times -3 dB. The two rules do not meet (`[0.1, 0.2]` gives `0.15`,
+///   `[0.1, 0.2, 0.0]` gives `0.212`).
 /// - **Upmix zero-fills.** A destination speaker nothing feeds is silent; nothing is invented.
 /// - **Unassigned channels** (a [`Discrete`](ChannelMap::Discrete) map, or a speaker named
-///   [`Unassigned`](Speaker::Unassigned)) never pass through a surround matrix, and are never padded or
-///   dropped by a guess. An unassigned side against any other at the same width is a relabelling,
-///   channel `i` to channel `i`; at another width it is [`FoldError::Unassigned`], since a channel that
-///   names no speaker says nothing about where it goes. A caller that wants channels by index says so
-///   with [`from_routes`](Self::from_routes).
-/// - **Ambisonic** sets are not speaker feeds. One converts into another by harmonic, by the AmbiX and
-///   Furse-Malham conventions. A channel is one real spherical harmonic, named by its ACN number
-///   `n = l² + l + m` (degree `l`, `m` in `-l..=l`). A format lists the harmonics it stores, in channel
-///   order ([`AmbisonicFormat::components`](tutti_buffers::AmbisonicFormat::components)), and scales
-///   each by a normalization ([`AmbisonicNormalization`]). A conversion reads every destination channel
+///   [`Unassigned`](Speaker::Unassigned)) never pass through a surround matrix, and are never
+///   padded or dropped by a guess. An unassigned side against any other at the same width is a
+///   relabelling, channel `i` to channel `i`; at another width it is [`FoldError::Unassigned`],
+///   since a channel that names no speaker says nothing about where it goes. A caller that wants
+///   channels by index says so with [`from_routes`](Self::from_routes).
+/// - **Ambisonic** sets are not speaker feeds. One converts into another by harmonic, by the AmbiX
+///   and Furse-Malham conventions. A channel is one real spherical harmonic, named by its ACN
+///   number `n = l² + l + m` (degree `l`, `m` in `-l..=l`). A format lists the harmonics it stores,
+///   in channel order
+///   ([`AmbisonicFormat::components`](tutti_buffers::AmbisonicFormat::components)), and scales each
+///   by a normalization ([`AmbisonicNormalization`]). A conversion reads every destination channel
 ///   from the source channel that holds its harmonic, times the ratio of the two scales, or silence
 ///   where the source has no such harmonic; a source harmonic the destination does not store is
-///   dropped. That covers an order above or below the other's and the mixed-order Furse-Malham formats
-///   ([`AmbisonicFormat::fuma_mixed`](tutti_buffers::AmbisonicFormat::fuma_mixed)), which above their
-///   vertical order store only the two horizontal harmonics (`|m| = l`) of each order. SN3D, N3D, MaxN
-///   and FuMa scales are rescaled (N3D is SN3D times `√(2l+1)` for degree `l`; MaxN peaks at one per
-///   harmonic; FuMa is MaxN with W at -3 dB). A 2D normalization
-///   ([`Sn2d`](AmbisonicNormalization::Sn2d), [`N2d`](AmbisonicNormalization::N2d)) converts only to
-///   itself, otherwise [`FoldError::PlanarNormalization`]. Speakers to ambisonic or back is
+///   dropped. That covers an order above or below the other's and the mixed-order Furse-Malham
+///   formats ([`AmbisonicFormat::fuma_mixed`](tutti_buffers::AmbisonicFormat::fuma_mixed)), which
+///   above their vertical order store only the two horizontal harmonics (`|m| = l`) of each order.
+///   SN3D, N3D, MaxN and FuMa scales are rescaled (N3D is SN3D times `√(2l+1)` for degree `l`; MaxN
+///   peaks at one per harmonic; FuMa is MaxN with W at -3 dB). A 2D normalization
+///   ([`Sn2d`](AmbisonicNormalization::Sn2d), [`N2d`](AmbisonicNormalization::N2d)) converts only
+///   to itself, otherwise [`FoldError::PlanarNormalization`]. Speakers to ambisonic or back is
 ///   [`FoldError::AmbisonicMismatch`].
-/// - **Not silent.** A source channel the destination has no place for is [`FoldError::Unplaced`]; an
-///   [`Unknown`](Speaker::Unknown) speaker is [`FoldError::UnknownSpeaker`] (unless the two maps are
-///   identical, which is an identity).
+/// - **Not silent.** A source channel the destination has no place for is [`FoldError::Unplaced`];
+///   an [`Unknown`](Speaker::Unknown) speaker is [`FoldError::UnknownSpeaker`] (unless the two maps
+///   are identical, which is an identity).
 ///
 /// The matrix is **not normalised**: full scale on every 5.1 channel gives `1 + 2/√2 = 2.414` per
-/// side. Headroom is the caller's. A fold has no state: a NaN or an infinity stays in the frame that
-/// carried it, in the channels it reaches.
+/// side. Headroom is the caller's. A fold has no state: a NaN or an infinity stays in the frame
+/// that carried it, in the channels it reaches.
 ///
 /// # Examples
 ///
@@ -214,9 +218,9 @@ type Rows = Vec<Vec<(usize, f64)>>;
 ///
 /// With the `serde` feature a fold saves as its source and destination widths and its routes (every
 /// non-empty entry of its matrix, as `f64`), and is read back through
-/// [`from_routes`](Self::from_routes), so a route to a channel that is not in a width, a gain that is
-/// not finite and a width of no channels are refused. A fold read has at most as many rows as the
-/// widest [`ChannelCount`] has channels, whatever the routes say.
+/// [`from_routes`](Self::from_routes), so a route to a channel that is not in a width, a gain that
+/// is not finite and a width of no channels are refused. A fold read has at most as many rows as
+/// the widest [`ChannelCount`] has channels, whatever the routes say.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Fold<F: Float> {
     src: ChannelCount,
@@ -263,9 +267,10 @@ impl Gains {
     }
 }
 
-/// Where a speaker the destination lacks folds, in order of preference: the first list whose speakers
-/// the destination all has. Every entry is at the level of its class except a pure reposition (see
-/// [`Fold`]); the stereo destination uses only the front pair, which is the ITU-R BS.775 downmix.
+/// Where a speaker the destination lacks folds, in order of preference: the first list whose
+/// speakers the destination all has. Every entry is at the level of its class except a pure
+/// reposition (see [`Fold`]); the stereo destination uses only the front pair, which is the ITU-R
+/// BS.775 downmix.
 const fn fallbacks(missing: Speaker) -> &'static [&'static [Speaker]] {
     use Speaker::*;
     match missing {
@@ -427,8 +432,8 @@ fn is_unassigned(map: &ChannelMap) -> bool {
 }
 
 impl<F: Float> Fold<F> {
-    /// The fold from `src` into `dst` at ITU-R BS.775's levels ([`FoldLevels::default`]). Allocates, so
-    /// build it ahead of real-time use. The rules are on [`Fold`].
+    /// The fold from `src` into `dst` at ITU-R BS.775's levels ([`FoldLevels::default`]).
+    /// Allocates, so build it ahead of real-time use. The rules are on [`Fold`].
     ///
     /// # Errors
     ///
@@ -437,8 +442,8 @@ impl<F: Float> Fold<F> {
         Self::with_levels(src, dst, FoldLevels::default())
     }
 
-    /// The fold from `src` into `dst` at the downmix levels `levels`. Allocates, so build it ahead of
-    /// real-time use.
+    /// The fold from `src` into `dst` at the downmix levels `levels`. Allocates, so build it ahead
+    /// of real-time use.
     ///
     /// # Errors
     ///
@@ -502,17 +507,18 @@ impl<F: Float> Fold<F> {
         Ok(Self::from_rows(src.channels(), rows))
     }
 
-    /// The fold of a list of routes, the one way to place channels by index: destination channel `output`
-    /// is the sum over the routes into it of `gain` times source channel `input`, and a destination
-    /// channel no route reaches is silent. A destination wider than the source with a route `(i, i,
-    /// 1)` for each source channel is a zero-filling widening; a list of routes with distinct `input`
-    /// that all have gain 1 is a selection or a routing. Routes into one destination channel from one
-    /// source channel add. Allocates, so build it ahead of real-time use.
+    /// The fold of a list of routes, the one way to place channels by index: destination channel
+    /// `output` is the sum over the routes into it of `gain` times source channel `input`, and a
+    /// destination channel no route reaches is silent. A destination wider than the source with a
+    /// route `(i, i, 1)` for each source channel is a zero-filling widening; a list of routes with
+    /// distinct `input` that all have gain 1 is a selection or a routing. Routes into one
+    /// destination channel from one source channel add. Allocates, so build it ahead of real-time
+    /// use.
     ///
     /// # Errors
     ///
-    /// [`FoldError::NoChannels`] for an end of no channel, [`FoldError::NoSuchChannel`] for a route at
-    /// or past an end's width and [`FoldError::NotFinite`] for a gain that is NaN or infinite.
+    /// [`FoldError::NoChannels`] for an end of no channel, [`FoldError::NoSuchChannel`] for a route
+    /// at or past an end's width and [`FoldError::NotFinite`] for a gain that is NaN or infinite.
     ///
     /// # Examples
     ///
@@ -617,10 +623,11 @@ impl<F: Float> Fold<F> {
     }
 
     /// The `(source channel, gain)` pairs destination channel `dst` is the weighted sum of:
-    /// `out[dst] = Σ gain · src[channel]`, in ascending source channel, one pair per source channel (a
-    /// channel the fold reaches by two paths has them added). A source channel that does not feed `dst`
-    /// (the LFE a stereo destination drops, a channel a route list left out) is absent, and a silent
-    /// destination channel has no pairs. `None` for a channel past the destination's width.
+    /// `out[dst] = Σ gain · src[channel]`, in ascending source channel, one pair per source channel
+    /// (a channel the fold reaches by two paths has them added). A source channel that does not
+    /// feed `dst` (the LFE a stereo destination drops, a channel a route list left out) is absent,
+    /// and a silent destination channel has no pairs. `None` for a channel past the destination's
+    /// width.
     ///
     /// The fold as a matrix, for a caller that wants each coefficient. It is the same fold exactly:
     /// the appliers sum these products in this order.
@@ -654,11 +661,11 @@ impl<F: Float> Fold<F> {
     /// The fold that does `self` and then `next`: its coefficients are the matrix product,
     /// `(self then next)[o][i] = Σ_m next[o][m] · self[m][i]`.
     ///
-    /// The product is exact matrix semantics, not the two folds applied in sequence: a coefficient is
-    /// the sum of the products of the gains along each path, so the result rounds differently from
-    /// running both (by a few ulps) and agrees with the product of the coefficients each fold states
-    /// ([`contributions`](Self::contributions)). An identity on either side returns the other
-    /// unchanged, bit for bit. Allocates, so build it ahead of real-time use.
+    /// The product is exact matrix semantics, not the two folds applied in sequence: a coefficient
+    /// is the sum of the products of the gains along each path, so the result rounds differently
+    /// from running both (by a few ulps) and agrees with the product of the coefficients each fold
+    /// states ([`contributions`](Self::contributions)). An identity on either side returns the
+    /// other unchanged, bit for bit. Allocates, so build it ahead of real-time use.
     ///
     /// # Errors
     ///
@@ -700,13 +707,14 @@ impl<F: Float> Fold<F> {
         })
     }
 
-    /// Folds the block's input into its output: output channel `j` is the sum of its row's gains times
-    /// the input channels, each frame. Every sample of the output is written. Allocates nothing.
+    /// Folds the block's input into its output: output channel `j` is the sum of its row's gains
+    /// times the input channels, each frame. Every sample of the output is written. Allocates
+    /// nothing.
     ///
     /// # Errors
     ///
-    /// [`BlockMismatch`] when the block's input is not [`inputs`](Self::inputs) wide or its output not
-    /// [`outputs`](Self::outputs) wide. Nothing is written then.
+    /// [`BlockMismatch`] when the block's input is not [`inputs`](Self::inputs) wide or its output
+    /// not [`outputs`](Self::outputs) wide. Nothing is written then.
     pub fn process(&self, block: &mut Block<'_, F>) -> Result<(), BlockMismatch> {
         block.check_channels(self.src, self.outputs())?;
         let (input, mut output) = block.split();

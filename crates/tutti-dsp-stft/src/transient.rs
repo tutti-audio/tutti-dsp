@@ -116,16 +116,17 @@ impl<F: Float + FftFloat> Resolution<F> {
     }
 }
 
-/// Finds the attacks of a signal, for [`PlacedVocoder::transient`](crate::PlacedVocoder::transient).
+/// Finds the attacks of a signal, for
+/// [`PlacedVocoder::transient`](crate::PlacedVocoder::transient).
 ///
 /// It reads the signal from [`start`](Self::start) on, in order, in blocks of any length, and
 /// transforms one window of each channel every hop. A frame has an attack when more than 45 % of
 /// its bins have risen by 3 dB or more since the frame before, counting the bins within 60 dB of
-/// its strongest (the broadband rise of an onset: Röbel, "A new approach to transient processing
-/// in the phase vocoder", DAFx 2003, and the percussive detector of Rubber Band). The position
-/// given is the first of the last two hops' frames where the signal bends (its second difference)
-/// at least a quarter as sharply as at its sharpest there, and it is given for the first frame that has
-/// the attack, not for the ones after.
+/// its strongest (the broadband rise of an onset: Röbel, "A new approach to transient processing in
+/// the phase vocoder", DAFx 2003, and the percussive detector of Rubber Band). The position given
+/// is the first of the last two hops' frames where the signal bends (its second difference) at
+/// least a quarter as sharply as at its sharpest there, and it is given for the first frame that
+/// has the attack, not for the ones after.
 ///
 /// A second attack less than a window after one is hidden from that frame by the first. So for a
 /// window after each, frames of a quarter of the size, a quarter as far apart (256 and 64 frames
@@ -341,8 +342,8 @@ impl<F: Float + FftFloat> TransientDetector<F> {
 }
 
 /// How far back from the `read` frames of the ring `input` the onset among its last `recent` is:
-/// the first of them whose second difference is at least a quarter of the largest. The difference takes
-/// out most of a tone under the attack, which its samples would not.
+/// the first of them whose second difference is at least a quarter of the largest. The difference
+/// takes out most of a tone under the attack, which its samples would not.
 fn onset_back<F: Float>(input: &[F], read: usize, recent: usize) -> Option<usize> {
     let size = |back: usize| {
         // The frame `behind` frames before the one `back` from the end.

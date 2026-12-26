@@ -40,28 +40,28 @@ const DEGREES: usize = MAX_POLES + 1;
 #[cfg_attr(feature = "serde", unit(Serde))]
 pub struct NearFieldRadius(f64);
 
-/// The distance coding filter of one ambisonic degree, `F_m(c / (r s)) / F_m(c / (R s))` for a source
-/// at the radius `r` and loudspeakers at the radius `R`, as digital sections.
+/// The distance coding filter of one ambisonic degree, `F_m(c / (r s)) / F_m(c / (R s))` for a
+/// source at the radius `r` and loudspeakers at the radius `R`, as digital sections.
 ///
 /// **The filter.** A point source at the distance `r` makes a field whose degree-`m` part is the
 /// plane-wave one times the spherical Hankel function `h_m(k r)`, with `k = omega / c`. Daniel
 /// (*Spatial sound encoding including near field effect*, AES 23rd International Conference, 2003,
 /// equation 5, as Adriaensen prints it in *Near Field filters for Higher Order Ambisonics*,
 /// equations 1 to 3) writes that function's `x e^{jx} / j^(m+1)` (`x = k r`) as the polynomial in
-/// `X = c / (s r)` (the same polynomial is the sum of DLMF 10.49.7 for `h_m^(2)`, whose coefficients
-/// are DLMF 10.49.1)
+/// `X = c / (s r)` (the same polynomial is the sum of DLMF 10.49.7 for `h_m^(2)`, whose
+/// coefficients are DLMF 10.49.1)
 ///
 /// `F_m(s) = sum over i in 0..=m of (m + i)! / ((m - i)! i! 2^i) X^i`,
 ///
 /// whose coefficients are those of the reverse Bessel polynomial: its zeros are the roots of
 /// `theta_m` times `c / r` ([`Bessel`] of [`NormalizedBy::Delay`] has them as poles), and its `m`
-/// poles are all at `s = 0`. Encoding a source at `r` multiplies degree `m` by `F_m` at `r`; decoding
-/// to loudspeakers at `R` divides it by `F_m` at `R`. This filter is the pair as one,
+/// poles are all at `s = 0`. Encoding a source at `r` multiplies degree `m` by `F_m` at `r`;
+/// decoding to loudspeakers at `R` divides it by `F_m` at `R`. This filter is the pair as one,
 ///
 /// `H_m(s) = prod over the roots rho of theta_m of (s - rho c / r) / (s - rho c / R)`:
 ///
-/// `m` zeros at `rho c / r` and `m` poles at `rho c / R`, all in the left half plane, with gain 1 at
-/// high frequencies and `(R / r)^m` at DC. The poles are the stable ones of the decoder, so the
+/// `m` zeros at `rho c / r` and `m` poles at `rho c / R`, all in the left half plane, with gain 1
+/// at high frequencies and `(R / r)^m` at DC. The poles are the stable ones of the decoder, so the
 /// filter is stable for every finite `R`. Alone, `F_m` has `m` poles at DC and no stable image; a
 /// source at `r` with no loudspeaker radius is the limit `R -> infinity`, where the gain at the
 /// frequencies between `c / R` and `c / r` is `(2m - 1)!! (c / (omega r))^m`, `6 m` dB an octave
@@ -78,8 +78,8 @@ pub struct NearFieldRadius(f64);
 ///
 /// # Examples
 ///
-/// A first-order filter for a source at 1 m and loudspeakers at 2 m: `(s + c) / (s + c / 2)`, a gain
-/// of 2 at DC and 1 at high frequencies.
+/// A first-order filter for a source at 1 m and loudspeakers at 2 m: `(s + c) / (s + c / 2)`, a
+/// gain of 2 at DC and 1 at high frequencies.
 ///
 /// ```
 /// use tutti_buffers::AmbisonicOrder;
@@ -97,8 +97,8 @@ pub struct NearFieldRadius(f64);
 /// assert!((filter.response(Hz::new(24_000.0)).re - 1.0).abs() < 1e-9);
 /// ```
 ///
-/// With the `serde` feature a filter saves as the arguments of [`new`](Self::new): its degree, the two
-/// radii, the speed of sound and the sample rate. Its sections are designed again on read, so a
+/// With the `serde` feature a filter saves as the arguments of [`new`](Self::new): its degree, the
+/// two radii, the speed of sound and the sample rate. Its sections are designed again on read, so a
 /// filter read back is the one `new` makes of them.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(
@@ -193,8 +193,8 @@ impl Section {
 }
 
 impl NearFieldFilter {
-    /// The filter of ambisonic degree `degree` for a source at `source` and loudspeakers at `speaker`,
-    /// for waves of `speed`, at `rate`.
+    /// The filter of ambisonic degree `degree` for a source at `source` and loudspeakers at
+    /// `speaker`, for waves of `speed`, at `rate`.
     #[must_use]
     pub fn new(
         degree: AmbisonicOrder,
@@ -321,10 +321,10 @@ impl NearFieldFilter {
     }
 
     /// How long the output rings after the input stops: the frame past which it stays under
-    /// [`TAIL_FLOOR`] of the input's peak for every input, one of a single sign included. The sum of
-    /// the impulse response past it is bounded in closed form from the poles and residues of the
-    /// sections ([`cascade_tail`]), with no run of the filter and no allocation: about a microsecond
-    /// a section in a release build.
+    /// [`TAIL_FLOOR`] of the input's peak for every input, one of a single sign included. The sum
+    /// of the impulse response past it is bounded in closed form from the poles and residues of the
+    /// sections ([`cascade_tail`]), with no run of the filter and no allocation: about a
+    /// microsecond a section in a release build.
     #[must_use]
     pub fn tail(&self) -> Tail {
         let mut sections = [SecondOrder::IDENTITY; MAX_SECTIONS];

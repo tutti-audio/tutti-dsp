@@ -1,7 +1,7 @@
 use tutti_units::{Pan, Real};
 
-/// How a [`Pan`] position splits one source over a left and a right speaker: how the two gains trade
-/// off between the ends.
+/// How a [`Pan`] position splits one source over a left and a right speaker: how the two gains
+/// trade off between the ends.
 ///
 /// With `p` the position from -1 (left) to 1 (right), the laws are
 ///
@@ -12,11 +12,11 @@ use tutti_units::{Pan, Real};
 /// | [`Sine`](Self::Sine) | `cos(π (1 + p) / 4)` | `sin(π (1 + p) / 4)` | power: `left² + right² = 1` |
 /// | [`Compromise`](Self::Compromise) | `sqrt(cos(π (1 + p) / 4) (1 - p) / 2)` | `sqrt(sin(π (1 + p) / 4) (1 + p) / 2)` | neither: the geometric mean of the two above |
 ///
-/// A law that holds the amplitude constant puts the centre 6 dB down on each side, which is the level
-/// of two coherent signals summing in the air (`Linear` is the "-6 dB" pan law of a mixer); a law that
-/// holds the power constant puts it 3 dB down, which is the level of two uncorrelated ones. A mixer's
-/// "-4.5 dB" law is the compromise between the two. The hard ends are `(1, 0)` and `(0, 1)` in every
-/// law.
+/// A law that holds the amplitude constant puts the centre 6 dB down on each side, which is the
+/// level of two coherent signals summing in the air (`Linear` is the "-6 dB" pan law of a mixer); a
+/// law that holds the power constant puts it 3 dB down, which is the level of two uncorrelated
+/// ones. A mixer's "-4.5 dB" law is the compromise between the two. The hard ends are `(1, 0)` and
+/// `(0, 1)` in every law.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -26,15 +26,16 @@ pub enum PanLaw {
     /// Constant power by the square root of the linear gains: the centre is `sqrt(1/2)` on each
     /// side.
     SquareRoot,
-    /// Constant power by a quarter turn of sine and cosine, the MIDI Default Pan Formula (RP-036, the
-    /// MIDI Recommended Practice for the default pan law): the centre is `cos(π/4)` on each side.
+    /// Constant power by a quarter turn of sine and cosine, the MIDI Default Pan Formula (RP-036,
+    /// the MIDI Recommended Practice for the default pan law): the centre is `cos(π/4)` on each
+    /// side.
     Sine,
     /// The compromise between constant power and constant amplitude that mixers call the "-4.5 dB"
-    /// law: each gain is the geometric mean of [`Sine`](Self::Sine)'s and [`Linear`](Self::Linear)'s,
-    /// so the centre is `2^(-3/4)` on each side, 4.515 dB down: half way in decibels between the -3.01
-    /// dB of the power laws and the -6.02 dB of `Linear`. It holds neither the power nor the
-    /// amplitude constant: at the centre the squares of the gains sum to 0.71, 1.5 dB under the power
-    /// laws, and the gains themselves to 1.19.
+    /// law: each gain is the geometric mean of [`Sine`](Self::Sine)'s and
+    /// [`Linear`](Self::Linear)'s, so the centre is `2^(-3/4)` on each side, 4.515 dB down: half
+    /// way in decibels between the -3.01 dB of the power laws and the -6.02 dB of `Linear`. It
+    /// holds neither the power nor the amplitude constant: at the centre the squares of the gains
+    /// sum to 0.71, 1.5 dB under the power laws, and the gains themselves to 1.19.
     Compromise,
 }
 
@@ -95,8 +96,8 @@ pub fn pan_gains<F: Real>(pan: Pan, law: PanLaw) -> (F, F) {
     }
 }
 
-/// The `(left, right)` gains of the balance `b` of a mixer strip, in the float `F` the signal runs in:
-/// `left = min(1, 1 - b)` and `right = min(1, 1 + b)`.
+/// The `(left, right)` gains of the balance `b` of a mixer strip, in the float `F` the signal runs
+/// in: `left = min(1, 1 - b)` and `right = min(1, 1 + b)`.
 ///
 /// A balance attenuates the side it moves away from and leaves the other at unity, where a pan
 /// ([`pan_gains`]) places a mono source and trades the two sides off; it is evaluated at the width

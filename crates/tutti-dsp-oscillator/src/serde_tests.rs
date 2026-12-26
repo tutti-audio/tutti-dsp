@@ -1,5 +1,5 @@
-//! The `serde` feature: the wave choices and the unison law round-trip, and a minBLEP table is read back through its
-//! constructor, so an invalid table is refused.
+//! The `serde` feature: the wave choices and the unison law round-trip, and a minBLEP table is read
+//! back through its constructor, so an invalid table is refused.
 
 use core::num::NonZeroUsize;
 

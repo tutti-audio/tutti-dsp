@@ -1,8 +1,7 @@
-//! The per-sample cost of each synthesizer: one block of 512 frames of a bank of 64 partials, a modal
-//! bank of 8 and of 64 modes, an
-//! FM voice of three operators at each oversampling factor, a wavetable oscillator (with the `fft`
-//! feature), a cloud of 32 grains, the envelope's per-block advance, and 512 frames of a bank's per-frame
-//! stage step for each kind of motion.
+//! The per-sample cost of each synthesizer: one block of 512 frames of a bank of 64 partials, a
+//! modal bank of 8 and of 64 modes, an FM voice of three operators at each oversampling factor, a
+//! wavetable oscillator (with the `fft` feature), a cloud of 32 grains, the envelope's per-block
+//! advance, and 512 frames of a bank's per-frame stage step for each kind of motion.
 
 use std::hint::black_box;
 use std::sync::Arc;
@@ -144,8 +143,8 @@ fn envelope(c: &mut Criterion) {
     });
 }
 
-/// A bank's per-frame step of one stage in `f32`, 512 frames: an add for a line, a multiply for a dB
-/// line, and a law read at a progress for a curve.
+/// A bank's per-frame step of one stage in `f32`, 512 frames: an add for a line, a multiply for a
+/// dB line, and a law read at a progress for a curve.
 fn envelope_step(c: &mut Criterion) {
     let power = |p| Exponent::new(p).unwrap();
     let curves: [(&str, EnvelopeCurve); 6] = [

@@ -31,9 +31,9 @@ pub enum MirrorAxis {
 /// - `z -> -z` is `θ -> -θ`: `P(n, |m|)(-s) = (-1)^(n-|m|) P(n, |m|)(s)`, so the channels with
 ///   `n - |m|` odd flip.
 ///
-/// The signs are the same in SN3D and N3D, whose channels differ by a factor per degree. The mirror is
-/// memoryless and its matrix is diagonal with entries of magnitude 1, so it preserves the energy of
-/// every degree, and mirroring twice is the identity. A NaN or an infinity in the input is the
+/// The signs are the same in SN3D and N3D, whose channels differ by a factor per degree. The mirror
+/// is memoryless and its matrix is diagonal with entries of magnitude 1, so it preserves the energy
+/// of every degree, and mirroring twice is the identity. A NaN or an infinity in the input is the
 /// frame it is in the output and nothing more.
 ///
 /// # Examples
@@ -101,8 +101,8 @@ impl AmbisonicMirror {
         self.axis
     }
 
-    /// Whether the reflection flips the sign of ACN channel `channel`; `false` for a channel the order
-    /// lacks.
+    /// Whether the reflection flips the sign of ACN channel `channel`; `false` for a channel the
+    /// order lacks.
     #[must_use]
     pub fn is_flipped(&self, channel: ChannelIndex) -> bool {
         channel.get() < MAX_CHANNELS && self.flipped >> channel.get() & 1 == 1
@@ -124,8 +124,8 @@ impl AmbisonicMirror {
     ///
     /// # Errors
     ///
-    /// [`BlockMismatch`] when the block's input or output is not the channels of the order. Nothing is
-    /// processed then.
+    /// [`BlockMismatch`] when the block's input or output is not the channels of the order. Nothing
+    /// is processed then.
     pub fn process<F: Float>(&self, block: &mut Block<'_, F>) -> Result<(), BlockMismatch> {
         let channels = self.order.channels();
         block.check_channels(channels, channels)?;

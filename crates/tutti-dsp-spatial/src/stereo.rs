@@ -5,8 +5,9 @@ use tutti_units::{Latency, Samples, StereoWidth, Tail};
 /// Converts a stereo pair between left/right and mid/side coding.
 ///
 /// The mid is the half sum and the side the half difference, `M = (L + R) / 2` and
-/// `S = (L - R) / 2`, so `L = M + S` and `R = M - S`: mono is the mid alone, and the pair's width is
-/// the side. Both directions are memoryless, so a block renders the same wherever the stream is cut.
+/// `S = (L - R) / 2`, so `L = M + S` and `R = M - S`: mono is the mid alone, and the pair's width
+/// is the side. Both directions are memoryless, so a block renders the same wherever the stream is
+/// cut.
 ///
 /// # Examples
 ///
@@ -46,11 +47,12 @@ impl MidSide {
         Tail::None
     }
 
-    /// Converts the two channels of the block's input into the two of its output. Allocates nothing.
+    /// Converts the two channels of the block's input into the two of its output. Allocates
+    /// nothing.
     ///
     /// Decoding what encoding wrote returns each channel exactly where the sum, the difference and
-    /// their halves are exact (the halving is always exact), and otherwise within one rounding of the
-    /// larger of `|L|` and `|R|` times the width's epsilon.
+    /// their halves are exact (the halving is always exact), and otherwise within one rounding of
+    /// the larger of `|L|` and `|R|` times the width's epsilon.
     ///
     /// # Errors
     ///
@@ -88,8 +90,8 @@ impl MidSide {
 /// stream into blocks renders the same bits.
 ///
 /// A frame read at a width of exactly 1 is the input bit for bit: it is passed on and not rebuilt
-/// from a mid and a side, whose sum and difference round. So a widening at the natural width, or one
-/// whose ramp has arrived there, changes nothing.
+/// from a mid and a side, whose sum and difference round. So a widening at the natural width, or
+/// one whose ramp has arrived there, changes nothing.
 ///
 /// # Examples
 ///
@@ -118,8 +120,8 @@ pub struct StereoWidening<F> {
 }
 
 impl<F: Float> StereoWidening<F> {
-    /// A widening at the natural width (the pair as it is), whose width reaches a new one in `steps`
-    /// frames.
+    /// A widening at the natural width (the pair as it is), whose width reaches a new one in
+    /// `steps` frames.
     #[must_use]
     pub fn new(steps: Samples) -> Self {
         Self {

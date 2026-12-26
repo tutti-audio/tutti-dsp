@@ -108,7 +108,8 @@ impl MaskKind {
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum MaskRule {
-    /// Each mask is 0 or 1 (FitzGerald, 2010; with a margin above 1, Driedger et al., 2014, Sec. 2).
+    /// Each mask is 0 or 1 (FitzGerald, 2010; with a margin above 1, Driedger et al., 2014, Sec.
+    /// 2).
     Binary(Margin),
     /// The masks are `H^p / (H^p + P^p)` and `P^p / (H^p + P^p)`: they sum to 1 at every bin. A
     /// bin with no magnitude in either is split in half.
@@ -166,8 +167,8 @@ mod param {
 
 /// The settings of a separation: the two median windows and the mask rule.
 ///
-/// The default is the setting of FitzGerald's examples (Sec. 3): 17 frames along time, 17 bins along
-/// frequency, the Wiener mask with the power 2.
+/// The default is the setting of FitzGerald's examples (Sec. 3): 17 frames along time, 17 bins
+/// along frequency, the Wiener mask with the power 2.
 ///
 /// With the `serde` feature the settings save as their three fields, each read back through its own
 /// check: a window that is even and a margin or power outside its range are refused.

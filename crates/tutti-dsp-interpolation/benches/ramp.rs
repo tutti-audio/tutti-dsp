@@ -1,6 +1,6 @@
 //! The ramp's per-frame read, in the loop of a stereo width (mid/side with a ramped width): the
-//! open-coded read of one step per frame, the same read through `RampBlock::value_at`, and the iterator.
-//! The three must cost the same for `RampBlock` to replace the open-coded protocol.
+//! open-coded read of one step per frame, the same read through `RampBlock::value_at`, and the
+//! iterator. The three must cost the same for `RampBlock` to replace the open-coded protocol.
 
 use std::hint::black_box;
 

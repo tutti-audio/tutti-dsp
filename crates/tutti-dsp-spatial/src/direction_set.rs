@@ -37,8 +37,8 @@ pub enum DirectionSetError {
         /// The index of the second.
         second: usize,
     },
-    /// Directions all on one line through the listener (two opposite each other, say): no base has a
-    /// direction to pan between.
+    /// Directions all on one line through the listener (two opposite each other, say): no base has
+    /// a direction to pan between.
     #[error("the directions lie on one line through the listener")]
     Degenerate,
 }
@@ -129,9 +129,9 @@ struct Base {
     vertices: [u32; 3],
     arity: u8,
     inverse: [[f64; 3]; 3],
-    /// The unit vector at the middle of a triplet and the cosine of the angle from it to the farthest
-    /// vertex, less the tolerance: a direction farther from the middle is not in the base. A pair has
-    /// no cap (the cosine is below any dot product).
+    /// The unit vector at the middle of a triplet and the cosine of the angle from it to the
+    /// farthest vertex, less the tolerance: a direction farther from the middle is not in the base.
+    /// A pair has no cap (the cosine is below any dot product).
     centre: [f64; 3],
     reach: f64,
 }
@@ -172,9 +172,9 @@ pub(crate) struct Solution {
 ///
 /// A set whose directions all lie in one plane through the listener (a horizontal ring) is cut into
 /// *pairs* of neighbours and a source is placed by its direction in that plane (a source above a
-/// horizontal ring is at its bearing). A set on one plane that does not pass through the listener (a
-/// ring raised above the horizon) is one polygon, cut into triangles from its first corner. Any other
-/// set is cut into *triplets*.
+/// horizontal ring is at its bearing). A set on one plane that does not pass through the listener
+/// (a ring raised above the horizon) is one polygon, cut into triangles from its first corner. Any
+/// other set is cut into *triplets*.
 ///
 /// A *base* is the pair (in a plane) or triplet (on a sphere) of directions that a source direction
 /// lies between.
@@ -191,9 +191,9 @@ pub(crate) struct Solution {
 /// (`hull`), so the cost of building is quadratic in the set and nothing is searched at a source's
 /// direction but the bases themselves.
 ///
-/// A set holds up to [`MAX`](Self::MAX) directions, enough for the largest published HRTF measurement
-/// sets (440 to 2818 directions, as tabulated in "HRTF Field: Unifying Measured HRTF Magnitude
-/// Representation with Neural Fields", arXiv:2210.15196).
+/// A set holds up to [`MAX`](Self::MAX) directions, enough for the largest published HRTF
+/// measurement sets (440 to 2818 directions, as tabulated in "HRTF Field: Unifying Measured HRTF
+/// Magnitude Representation with Neural Fields", arXiv:2210.15196).
 ///
 /// # Examples
 ///
@@ -237,8 +237,8 @@ impl DirectionSet {
     ///
     /// # Errors
     ///
-    /// [`DirectionSetError`] for none, more than [`MAX`](Self::MAX), two that are one, or all on one
-    /// line.
+    /// [`DirectionSetError`] for none, more than [`MAX`](Self::MAX), two that are one, or all on
+    /// one line.
     pub fn new(directions: &[Direction]) -> Result<Self, DirectionSetError> {
         Self::with_limit(directions, Self::MAX)
     }
@@ -373,8 +373,8 @@ impl DirectionSet {
         Ok(bases)
     }
 
-    /// The vectors in one plane that does not pass through the listener: a fan of triangles over the
-    /// polygon they are the corners of, in order around it.
+    /// The vectors in one plane that does not pass through the listener: a fan of triangles over
+    /// the polygon they are the corners of, in order around it.
     fn polygon(vectors: &[[f64; 3]]) -> Result<Vec<[u32; 3]>, DirectionSetError> {
         let a = vectors[0];
         let b = vectors[1];
@@ -418,8 +418,8 @@ impl DirectionSet {
             .collect())
     }
 
-    /// The two axes of the plane of a set on one plane through the listener, `None` for a set on the
-    /// sphere.
+    /// The two axes of the plane of a set on one plane through the listener, `None` for a set on
+    /// the sphere.
     pub(crate) fn plane(&self) -> Option<[[f64; 3]; 2]> {
         self.plane
     }
@@ -449,10 +449,11 @@ impl DirectionSet {
         self.plane.is_some()
     }
 
-    /// The base the direction lies inside and its coordinates, each at least zero and not scaled; the
-    /// base of the most inside (the largest smallest coordinate) when several contain it. `None` when
-    /// no base contains it, or its azimuth is NaN or infinite. Allocates nothing; the cost is one dot
-    /// product for each base and a matrix product for each base the direction is near.
+    /// The base the direction lies inside and its coordinates, each at least zero and not scaled;
+    /// the base of the most inside (the largest smallest coordinate) when several contain it.
+    /// `None` when no base contains it, or its azimuth is NaN or infinite. Allocates nothing; the
+    /// cost is one dot product for each base and a matrix product for each base the direction is
+    /// near.
     pub(crate) fn covered(&self, direction: Direction) -> Option<Solution> {
         if !direction.azimuth.get().is_finite() {
             return None;

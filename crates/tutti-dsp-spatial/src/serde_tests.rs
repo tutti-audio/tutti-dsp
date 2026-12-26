@@ -25,8 +25,8 @@ fn refused<T: for<'de> Deserialize<'de>>(json: &str) -> bool {
     serde_json::from_str::<T>(json).is_err()
 }
 
-/// A value handed to a deserializer as it is, so a test can give a number JSON cannot hold: a NaN or
-/// an infinity.
+/// A value handed to a deserializer as it is, so a test can give a number JSON cannot hold: a NaN
+/// or an infinity.
 #[derive(Clone)]
 #[cfg_attr(
     not(feature = "fft"),

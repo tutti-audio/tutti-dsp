@@ -14,9 +14,10 @@ pub struct ChannelOutOfRange {
 /// A set of channels whose sign is flipped (`y = -x`, exactly) when a block is processed, and which
 /// are copied unchanged otherwise.
 ///
-/// The inversion is a multiplication by -1 and nothing else: a zero stays a zero (of the other sign)
-/// and a NaN stays a NaN, and it is memoryless, so a block renders the same wherever the stream is
-/// cut. A channel the width lacks is refused when the set is built, never wrapped or dropped.
+/// The inversion is a multiplication by -1 and nothing else: a zero stays a zero (of the other
+/// sign) and a NaN stays a NaN, and it is memoryless, so a block renders the same wherever the
+/// stream is cut. A channel the width lacks is refused when the set is built, never wrapped or
+/// dropped.
 ///
 /// # Examples
 ///

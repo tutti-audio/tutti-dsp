@@ -12,18 +12,20 @@ type Matrix = [[f64; MAX_CHANNELS]; MAX_CHANNELS];
 
 /// A rotation of an ambisonic sound field about the listener, stored as the matrix on ambisonic
 /// channels that carries a source at `d` to a source at `R d`: for every direction `d`,
-/// `Harmonics(R d) = M Harmonics(d)`. Construct it from the direction the front moves to and a roll.
+/// `Harmonics(R d) = M Harmonics(d)`. Construct it from the direction the front moves to and a
+/// roll.
 ///
 /// `R = Rz(azimuth) Ry(-elevation) Rx(roll)`, each a right-handed rotation about an axis of the
-/// listener's frame (`x` ahead, `y` left, `z` up): it carries a source straight ahead to the `front`
-/// direction, and `roll` first turns the field about the front axis (positive from `y` toward `z`). A
-/// turn of the front along the horizon by `t` carries a source at bearing `φ` to `φ + t`.
+/// listener's frame (`x` ahead, `y` left, `z` up): it carries a source straight ahead to the
+/// `front` direction, and `roll` first turns the field about the front axis (positive from `y`
+/// toward `z`). A turn of the front along the horizon by `t` carries a source at bearing `φ` to
+/// `φ + t`.
 ///
 /// The matrix is block diagonal by degree, built from `R` by the recursion of Ivanic and Ruedenberg
 /// ("Rotation Matrices for Real Spherical Harmonics. Direct Determination by Recursion", J. Phys.
 /// Chem. 100, 1996, with the corrections of J. Phys. Chem. A 102, 1998). It is the same in SN3D and
-/// N3D, whose channels differ by a factor per degree, and it is orthogonal: it preserves the energy of
-/// every degree.
+/// N3D, whose channels differ by a factor per degree, and it is orthogonal: it preserves the energy
+/// of every degree.
 ///
 /// # Examples
 ///
@@ -55,8 +57,8 @@ pub struct Rotation {
 }
 
 impl Rotation {
-    /// The rotation that carries the front to `front`, after a `roll` about the front. An azimuth or
-    /// a roll that is NaN or infinite is 0.
+    /// The rotation that carries the front to `front`, after a `roll` about the front. An azimuth
+    /// or a roll that is NaN or infinite is 0.
     #[must_use]
     pub fn new(order: AmbisonicOrder, front: Direction, roll: ArcDegrees) -> Self {
         let front = finite_direction(front);
@@ -116,8 +118,8 @@ impl Rotation {
         self.order
     }
 
-    /// The entry at output channel `row`, input channel `column` (ACN), zero outside the channels of
-    /// the order.
+    /// The entry at output channel `row`, input channel `column` (ACN), zero outside the channels
+    /// of the order.
     #[must_use]
     pub fn get(&self, row: usize, column: usize) -> f64 {
         self.matrix
@@ -228,17 +230,17 @@ fn recurse(n: usize, below: &DegreeBlock, first: &DegreeBlock, block: &mut Degre
     }
 }
 
-/// The rotator of an ambisonic signal: a [`Rotation`] that glides to a new one over the `steps` it was
-/// built with.
+/// The rotator of an ambisonic signal: a [`Rotation`] that glides to a new one over the `steps` it
+/// was built with.
 ///
 /// Each frame is the blend of the glide's two matrices applied to it, `(M0 + t (M1 - M0)) x`; the
 /// matrix is block diagonal by degree, so each degree's block is applied to its own channels. The
-/// glide is read in closed form, so any cut of the stream into blocks renders the same bits. There is
-/// no state but the glide.
+/// glide is read in closed form, so any cut of the stream into blocks renders the same bits. There
+/// is no state but the glide.
 ///
 /// A [`Rotation`] is orthogonal and preserves energy, but a blend of two orthogonal matrices is not
-/// orthogonal: while the glide is under way the energy of the field can dip below that of its input,
-/// and it is the input's again once the glide has landed.
+/// orthogonal: while the glide is under way the energy of the field can dip below that of its
+/// input, and it is the input's again once the glide has landed.
 ///
 /// # Examples
 ///
@@ -279,8 +281,8 @@ impl AmbisonicRotator {
     }
 
     /// Glides to the rotation that carries the front to `front`, after a `roll` about it
-    /// ([`Rotation::new`], of the rotator's order), from where the glide is now. An azimuth or a roll
-    /// that is NaN or infinite is 0. Allocates nothing.
+    /// ([`Rotation::new`], of the rotator's order), from where the glide is now. An azimuth or a
+    /// roll that is NaN or infinite is 0. Allocates nothing.
     pub fn retarget(&mut self, front: Direction, roll: ArcDegrees) {
         self.glide
             .retarget(Rotation::new(self.order, front, roll).flat());
@@ -328,8 +330,8 @@ impl AmbisonicRotator {
     ///
     /// # Errors
     ///
-    /// [`BlockMismatch`] when the block's input or output is not the channels of the order. Nothing is
-    /// processed then, and the glide does not move.
+    /// [`BlockMismatch`] when the block's input or output is not the channels of the order. Nothing
+    /// is processed then, and the glide does not move.
     pub fn process<F: Float>(&mut self, block: &mut Block<'_, F>) -> Result<(), BlockMismatch> {
         let channels = self.order.channels();
         block.check_channels(channels, channels)?;

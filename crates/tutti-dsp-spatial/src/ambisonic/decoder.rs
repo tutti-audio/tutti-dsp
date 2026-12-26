@@ -9,19 +9,19 @@ use super::{AmbisonicFormatError, degree_of, scale};
 use crate::direction_set::elevation_of;
 use crate::speaker_layout::SpeakerLayout;
 
-/// Latitudes of the virtual speakers of [`AmbisonicDecoder::allrad`]: the 4-point Gauss-Legendre rule,
-/// exact for polynomials of degree 7 in the sine of the elevation.
+/// Latitudes of the virtual speakers of [`AmbisonicDecoder::allrad`]: the 4-point Gauss-Legendre
+/// rule, exact for polynomials of degree 7 in the sine of the elevation.
 const LATITUDES: usize = 4;
 
-/// Bearings per latitude of the virtual speakers: 16 equal steps, exact for trigonometric polynomials
-/// to degree 15 and a multiple of the 8-fold symmetry of a speaker ring.
+/// Bearings per latitude of the virtual speakers: 16 equal steps, exact for trigonometric
+/// polynomials to degree 15 and a multiple of the 8-fold symmetry of a speaker ring.
 const BEARINGS: usize = 16;
 
 /// Decodes an ambisonic signal to the speakers of a [`SpeakerLayout`]. There are two constructors,
-/// [`sampling`](Self::sampling) and [`allrad`](Self::allrad); each builds a fixed matrix before audio
-/// processing starts, so decoding is memoryless: speaker `s` is the sum over ambisonic channels `c`
-/// of `matrix[s][c] a_c`. Any cut of the stream renders the same bits and a NaN or an infinity stays
-/// in the frame that carried it.
+/// [`sampling`](Self::sampling) and [`allrad`](Self::allrad); each builds a fixed matrix before
+/// audio processing starts, so decoding is memoryless: speaker `s` is the sum over ambisonic
+/// channels `c` of `matrix[s][c] a_c`. Any cut of the stream renders the same bits and a NaN or an
+/// infinity stays in the frame that carried it.
 ///
 /// # Examples
 ///
@@ -66,17 +66,17 @@ pub struct AmbisonicDecoder {
 }
 
 impl AmbisonicDecoder {
-    /// The sampling decoder: speaker `s` takes `(2n + 1) Y(n, m)(direction s) / (speakers scale)` of
-    /// channel `(n, m)`, with `Y` SN3D and `scale` the format's factor over SN3D in degree `n`: the
-    /// harmonics sampled at the speaker, weighted by the degree.
+    /// The sampling decoder: speaker `s` takes `(2n + 1) Y(n, m)(direction s) / (speakers scale)`
+    /// of channel `(n, m)`, with `Y` SN3D and `scale` the format's factor over SN3D in degree `n`:
+    /// the harmonics sampled at the speaker, weighted by the degree.
     ///
     /// A plane wave decodes to `g_s = (1 / speakers) sum_n (2n + 1) P_n(cos γ_s)` with `γ_s` the
     /// angle between the source and speaker `s` and `P_n` the Legendre polynomial. For a layout
     /// whose speakers form a spherical `2 order + 1`-design (the vertices of a cube are a 3-design,
-    /// of an icosahedron a 5-design) the gains sum to 1 and the *energy vector* of the speaker feeds,
-    /// `Σ g² u / Σ g²` with `u` a speaker's unit vector, points at the source with length
-    /// `order / (order + 1)` (Gerzon). A layout that is not regular decodes with a level and a width that
-    /// depend on the direction: [`allrad`](Self::allrad) is the decoder for those.
+    /// of an icosahedron a 5-design) the gains sum to 1 and the *energy vector* of the speaker
+    /// feeds, `Σ g² u / Σ g²` with `u` a speaker's unit vector, points at the source with length
+    /// `order / (order + 1)` (Gerzon). A layout that is not regular decodes with a level and a
+    /// width that depend on the direction: [`allrad`](Self::allrad) is the decoder for those.
     ///
     /// # Errors
     ///
@@ -98,26 +98,28 @@ impl AmbisonicDecoder {
     }
 
     /// All-round ambisonic decoding, after Zotter and Frank, "All-Round Ambisonic Panning and
-    /// Decoding", JAES 60(10), 2012: the signal is decoded to a dense set of virtual speakers by the sampling rule, with the weights
-    /// of a quadrature, and each virtual speaker is panned to the speakers by the layout's VBAP gains.
+    /// Decoding", JAES 60(10), 2012: the signal is decoded to a dense set of virtual speakers by
+    /// the sampling rule, with the weights of a quadrature, and each virtual speaker is panned to
+    /// the speakers by the layout's VBAP gains.
     ///
-    /// The virtual speakers are 4 Gauss-Legendre latitudes by 16 bearings, offset by half a step from
-    /// the front so none sits on a bearing of a regular ring: the quadrature is exact through the
-    /// products of two harmonics of order 3, so the virtual decode is exact and every irregularity of
-    /// the array is the panner's alone.
+    /// The virtual speakers are 4 Gauss-Legendre latitudes by 16 bearings, offset by half a step
+    /// from the front so none sits on a bearing of a regular ring: the quadrature is exact through
+    /// the products of two harmonics of order 3, so the virtual decode is exact and every
+    /// irregularity of the array is the panner's alone.
     ///
-    /// **Imaginary speakers** ([`SpeakerLayout::mdap_gains`] closes its layout the same way). A layout whose speakers do not surround the listener (a ring and a top
-    /// with nothing below, a stereo pair) has virtual speakers that no pair or triplet contains. The
-    /// triangulation is closed by imaginary speakers, which Zotter, Riedel and Frank ("All-Round
-    /// Ambisonic Decoding: Spread and Correlation", DAGA 2022) describe at the zenith and nadir of a
-    /// horizontal layout and whose signals they say to discard. Here, while some virtual speaker is
-    /// uncovered, one is added at the
-    /// candidate direction farthest from the speakers so far (a zenith, a nadir or a horizon axis, or
-    /// a cube's diagonal; for a layout on one plane, a direction of that plane). The virtual
-    /// speakers are panned over the real and imaginary speakers together and the imaginary speakers'
-    /// gains are dropped: the energy a field has where no speaker is goes nowhere, it is not moved to
-    /// the nearest speaker. A layout of the most speakers a layout holds has no room for an imaginary one,
-    /// and a virtual speaker it does not contain is dropped likewise.
+    /// **Imaginary speakers** ([`SpeakerLayout::mdap_gains`] closes its layout the same way). A
+    /// layout whose speakers do not surround the listener (a ring and a top with nothing below, a
+    /// stereo pair) has virtual speakers that no pair or triplet contains. The triangulation is
+    /// closed by imaginary speakers, which Zotter, Riedel and Frank ("All-Round Ambisonic Decoding:
+    /// Spread and Correlation", DAGA 2022) describe at the zenith and nadir of a horizontal layout
+    /// and whose signals they say to discard. Here, while some virtual speaker is uncovered, one is
+    /// added at the candidate direction farthest from the speakers so far (a zenith, a nadir or a
+    /// horizon axis, or a cube's diagonal; for a layout on one plane, a direction of that plane).
+    /// The virtual speakers are panned over the real and imaginary speakers together and the
+    /// imaginary speakers' gains are dropped: the energy a field has where no speaker is goes
+    /// nowhere, it is not moved to the nearest speaker. A layout of the most speakers a layout
+    /// holds has no room for an imaginary one, and a virtual speaker it does not contain is dropped
+    /// likewise.
     ///
     /// # Errors
     ///
@@ -205,9 +207,9 @@ impl AmbisonicDecoder {
     }
 }
 
-/// The virtual speakers of [`AmbisonicDecoder::allrad`] and their weights, which sum to 1: the product
-/// rule of [`LATITUDES`] Gauss-Legendre latitudes and [`BEARINGS`] equal bearings, offset by half a
-/// step from the front.
+/// The virtual speakers of [`AmbisonicDecoder::allrad`] and their weights, which sum to 1: the
+/// product rule of [`LATITUDES`] Gauss-Legendre latitudes and [`BEARINGS`] equal bearings, offset
+/// by half a step from the front.
 fn quadrature() -> Vec<(Direction, f64)> {
     let root = <f64 as Real>::sqrt(6.0 / 5.0);
     let inner = <f64 as Real>::sqrt(3.0 / 7.0 - 2.0 / 7.0 * root);

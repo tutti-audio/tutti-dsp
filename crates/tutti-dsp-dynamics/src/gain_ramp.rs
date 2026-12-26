@@ -38,8 +38,8 @@ impl Sum {
 /// The sum is never taken apart again (van Herk, "A fast algorithm for local minimum and maximum
 /// filters on rectangular and octagonal kernels", 1992, run for the sum): the values are counted in
 /// blocks of `length`, and the mean of a window is the running sum of the block being filled plus
-/// the sum of the last values of the block before it. Only additions of values that are not negative
-/// make it, so no error outlives two blocks and a small value after a large one keeps its
+/// the sum of the last values of the block before it. Only additions of values that are not
+/// negative make it, so no error outlives two blocks and a small value after a large one keeps its
 /// precision. The sums are two `f64` words each, so the mean is of the values in the window alone
 /// and not of where the blocks fall: a ramp cleared during a silence gives the bits of one that ran
 /// through it. A frame costs a few additions, and the frame that ends a block `length` more, to sum

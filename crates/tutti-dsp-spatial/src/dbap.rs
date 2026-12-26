@@ -7,8 +7,9 @@ use crate::VbapGains;
 
 /// A point in space, in metres: where a speaker is and where a source is.
 ///
-/// The axes are the listener's: the unit is the metre and the origin is wherever the caller puts it, as
-/// the gains depend on distances alone. `new` refuses a coordinate that is not finite and never clamps.
+/// The axes are the listener's: the unit is the metre and the origin is wherever the caller puts
+/// it, as the gains depend on distances alone. `new` refuses a coordinate that is not finite and
+/// never clamps.
 ///
 /// # Examples
 ///
@@ -53,9 +54,9 @@ impl Position {
     }
 }
 
-/// The rolloff `R` of DBAP in decibels per doubling of distance, `0` to `24`: how fast a speaker falls
-/// as the source leaves it. `6` is the inverse-distance law of a free field; the paper gives 3 to 5
-/// for closed rooms.
+/// The rolloff `R` of DBAP in decibels per doubling of distance, `0` to `24`: how fast a speaker
+/// falls as the source leaves it. `6` is the inverse-distance law of a free field; the paper gives
+/// 3 to 5 for closed rooms.
 ///
 /// `new` refuses a value outside the range and never clamps.
 ///
@@ -118,9 +119,9 @@ pub enum DbapError {
 /// onto the hull) is not part of this type; the gains are those of equations 1 to 10 for the
 /// position given.
 ///
-/// A weight `w_i` (the paper's extension, equations 9 and 10) scales one speaker's share: `0` takes a speaker out
-/// of the panning, `1` is the plain method. The weights are in [`Amplitude`], so they are never
-/// negative.
+/// A weight `w_i` (the paper's extension, equations 9 and 10) scales one speaker's share: `0` takes
+/// a speaker out of the panning, `1` is the plain method. The weights are in [`Amplitude`], so they
+/// are never negative.
 ///
 /// # Examples
 ///
@@ -138,9 +139,9 @@ pub enum DbapError {
 /// ```
 ///
 /// With the `serde` feature a layout saves as its positions and weights and is read back through
-/// [`new`](Self::new) and [`with_weights`](Self::with_weights), so a count of speakers outside `1` to
-/// the most channels, a weight for each speaker missing or extra, a weight that is not an amplitude
-/// and weights that are all zero are refused.
+/// [`new`](Self::new) and [`with_weights`](Self::with_weights), so a count of speakers outside `1`
+/// to the most channels, a weight for each speaker missing or extra, a weight that is not an
+/// amplitude and weights that are all zero are refused.
 #[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(
     feature = "serde",
@@ -172,8 +173,8 @@ impl DbapLayout {
     ///
     /// # Errors
     ///
-    /// [`DbapError::Weights`] when the count is not the speakers', [`DbapError::Silent`] when all are
-    /// zero.
+    /// [`DbapError::Weights`] when the count is not the speakers', [`DbapError::Silent`] when all
+    /// are zero.
     pub fn with_weights(mut self, weights: &[Amplitude]) -> Result<Self, DbapError> {
         if weights.len() != self.positions.len() {
             return Err(DbapError::Weights {
@@ -207,13 +208,13 @@ impl DbapLayout {
     }
 
     /// The gain of each speaker for a source at `source`: `v_i = k w_i / d_i^a` of unit power
-    /// (`sum v_i^2 = 1`), with the `rolloff` and a spatial `blur` `r_s` (metres) added to each distance
-    /// as `d_i^2 = |x_i - x_s|^2 + r_s^2`. Allocates nothing.
+    /// (`sum v_i^2 = 1`), with the `rolloff` and a spatial `blur` `r_s` (metres) added to each
+    /// distance as `d_i^2 = |x_i - x_s|^2 + r_s^2`. Allocates nothing.
     ///
     /// With no blur, a source exactly on a speaker gives that speaker the whole gain (the paper's
-    /// limit, equation 7; speakers at one position share it by their weights). The gains are computed
-    /// relative to the nearest speaker's distance so a far source does not underflow. A squared
-    /// distance past `f64::MAX` counts as `f64::MAX`.
+    /// limit, equation 7; speakers at one position share it by their weights). The gains are
+    /// computed relative to the nearest speaker's distance so a far source does not underflow. A
+    /// squared distance past `f64::MAX` counts as `f64::MAX`.
     #[must_use]
     pub fn gains(&self, source: Position, rolloff: Rolloff, blur: Metres) -> VbapGains {
         let a = rolloff.exponent();

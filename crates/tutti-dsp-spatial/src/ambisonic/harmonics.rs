@@ -100,8 +100,9 @@ fn scaled(order: u8, scales: &[f64; MAX_CHANNELS], direction: Direction) -> Harm
 ///
 /// The channels are in the AmbiX convention: ACN order, `acn = n² + n + m` for the degree `n` and
 /// index `m` in `-n..=n`, scaled SN3D (or N3D, SN3D times `sqrt(2n + 1)`). The first four are
-/// `1, y, z, x`, with `x` ahead, `y` to the left and `z` up: a source at azimuth `φ` (counter-clockwise
-/// from the front) and elevation `θ` has `y = sin φ cos θ`, `z = sin θ` and `x = cos φ cos θ`.
+/// `1, y, z, x`, with `x` ahead, `y` to the left and `z` up: a source at azimuth `φ`
+/// (counter-clockwise from the front) and elevation `θ` has `y = sin φ cos θ`, `z = sin θ` and
+/// `x = cos φ cos θ`.
 ///
 /// # Examples
 ///
@@ -166,8 +167,8 @@ impl<'a> IntoIterator for &'a Harmonics {
 /// encoder was built with.
 ///
 /// The glide is read in closed form from the frame it is at, so any cut of the stream into blocks
-/// renders the same bits. The encoder has no state but the glide, so a NaN or an infinity in the input
-/// is only in the frame that carried it.
+/// renders the same bits. The encoder has no state but the glide, so a NaN or an infinity in the
+/// input is only in the frame that carried it.
 ///
 /// # Examples
 ///
@@ -224,8 +225,8 @@ impl AmbisonicEncoder {
         self.format
     }
 
-    /// Sets the direction to `direction`, which the encoder glides to from where the glide is now over
-    /// its `steps`. Allocates nothing.
+    /// Sets the direction to `direction`, which the encoder glides to from where the glide is now
+    /// over its `steps`. Allocates nothing.
     ///
     /// A direction whose azimuth is NaN or infinite is the front.
     pub fn retarget(&mut self, direction: Direction) {

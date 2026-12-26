@@ -7,9 +7,9 @@
 //!   bin a frequency falls on, the frames over a signal, the gain a window leaves on a sinusoid.
 //! - [`ColaGeometry`] is a geometry whose squared window is constant-overlap-add, which an
 //!   overlap-add synthesis needs to return its input. The conversion refuses the others with a
-//!   [`StftError`]. A Kaiser window ([`StftWindow`]) is not exactly constant-overlap-add at any hop:
-//!   [`StftGeometry::hop_within`] finds the widest hop whose [`ripple`](StftGeometry::ripple) is under
-//!   a bound, and [`ColaGeometry::within`] converts under it.
+//!   [`StftError`]. A Kaiser window ([`StftWindow`]) is not exactly constant-overlap-add at any
+//!   hop: [`StftGeometry::hop_within`] finds the widest hop whose [`ripple`](StftGeometry::ripple)
+//!   is under a bound, and [`ColaGeometry::within`] converts under it.
 #![cfg_attr(
     feature = "fft",
     doc = " - [`Stft`] is the streaming transform: analysis, a hook over the bins of each frame, and\n   synthesis, over any number of channels, which takes the input it needs for the output asked of it\n   ([`Stft::input_needed`] gives the count). A hook that leaves the bins alone\n   returns the input one window late; a hook that changes them is a spectral effect (a gate, a\n   freeze, a denoiser, a channel vocoder). [`analyze`] is its one-shot form: the transform of\n   every frame of a signal, as a [`Grid`](tutti_spectrum::Grid) of the spectral views of\n   `tutti-spectrum`."
@@ -83,8 +83,12 @@
 //!
 //! # Features
 //!
-//! - `fft` (off by default): `Stft`, `analyze`, `PhaseVocoder`, `PlacedVocoder`, `TransientDetector` and `PitchShifter`. The real FFT needs `std`, so the feature makes the crate `std`; without it the crate is the `no_std` geometry (`StftGeometry`, `ColaGeometry`) and its error.
-//! - `serde` (off by default): `Serialize` and `Deserialize` of the geometry, its window, the pitch shift and, with `fft`, `Transients`. It enables no `std`.
+//! - `fft` (off by default): `Stft`, `analyze`, `PhaseVocoder`, `PlacedVocoder`,
+//!   `TransientDetector` and `PitchShifter`. The real FFT needs `std`, so the feature makes the
+//!   crate `std`; without it the crate is the `no_std` geometry (`StftGeometry`, `ColaGeometry`)
+//!   and its error.
+//! - `serde` (off by default): `Serialize` and `Deserialize` of the geometry, its window, the pitch
+//!   shift and, with `fft`, `Transients`. It enables no `std`.
 //!
 //! # Examples
 //!

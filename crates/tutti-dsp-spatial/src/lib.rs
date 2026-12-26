@@ -1,34 +1,34 @@
 //! Spatial audio, as in Zölzer (ed.), *DAFX* (chapter "Spatial Effects") and Julius O. Smith,
-//! *Physical Audio Signal Processing* (chapter 5, "Doppler Effect"), with the panning of Pulkki and the
-//! ambisonics of Gerzon, in the AmbiX convention.
+//! *Physical Audio Signal Processing* (chapter 5, "Doppler Effect"), with the panning of Pulkki and
+//! the ambisonics of Gerzon, in the AmbiX convention.
 //!
 //! - [`balance_gains_in`] is a mixer strip's balance, the far side falling to silence.
 //! - [`PanLaw`] and [`pan_gains`] place a mono source between two speakers: constant amplitude
 //!   ([`Linear`](PanLaw::Linear)) or constant power ([`SquareRoot`](PanLaw::SquareRoot),
-//!   [`Sine`](PanLaw::Sine)), or the compromise between them ([`Compromise`](PanLaw::Compromise), the
-//!   "-4.5 dB" law).
+//!   [`Sine`](PanLaw::Sine)), or the compromise between them ([`Compromise`](PanLaw::Compromise),
+//!   the "-4.5 dB" law).
 //! - [`MidSide`] codes a left/right pair as mid and side, and [`StereoWidening`] scales the side.
 //!   [`Polarity`] inverts channels.
-//! - [`Distance`] simulates a source at a changing distance: it delays the input by the travel time,
-//!   attenuates it and, if asked, low-passes it for the air. Moving it is the Doppler effect.
+//! - [`Distance`] simulates a source at a changing distance: it delays the input by the travel
+//!   time, attenuates it and, if asked, low-passes it for the air. Moving it is the Doppler effect.
 //! - [`SpeakerLayout`] cuts speakers into pairs or triplets, the *bases* a source direction lies
 //!   between, and [`gains`](SpeakerLayout::gains) gives the [`VbapGains`] that pan a source to a
 //!   direction (vector base amplitude panning), or, with a [`SpreadAngle`],
-//!   [`mdap_gains`](SpeakerLayout::mdap_gains) spread over virtual sources round it (multiple-direction
-//!   amplitude panning); a virtual source outside the speakers' bases is panned over imaginary
-//!   speakers whose gains are dropped, as in [`AmbisonicDecoder::allrad`].
+//!   [`mdap_gains`](SpeakerLayout::mdap_gains) spread over virtual sources round it
+//!   (multiple-direction amplitude panning); a virtual source outside the speakers' bases is panned
+//!   over imaginary speakers whose gains are dropped, as in [`AmbisonicDecoder::allrad`].
 //! - [`DbapLayout`] pans a source at a [`Position`] to speakers at positions by their distances
-//!   (distance-based amplitude panning), with a [`Rolloff`] in decibels per doubling of distance and
-//!   a spatial blur: no hull, every speaker sounding.
-//! - [`Fold`] converts a signal of one [`ChannelMap`](tutti_buffers::ChannelMap) into another's, built
-//!   before audio processing starts and applied to a block without allocating: the ITU-R BS.775 downmix and its
-//!   upmix, the fold of one speaker layout into another, and the conversion of one ambisonic format
-//!   into another. [`Route`]s place channels by index.
+//!   (distance-based amplitude panning), with a [`Rolloff`] in decibels per doubling of distance
+//!   and a spatial blur: no hull, every speaker sounding.
+//! - [`Fold`] converts a signal of one [`ChannelMap`](tutti_buffers::ChannelMap) into another's,
+//!   built before audio processing starts and applied to a block without allocating: the ITU-R
+//!   BS.775 downmix and its upmix, the fold of one speaker layout into another, and the conversion
+//!   of one ambisonic format into another. [`Route`]s place channels by index.
 //! - [`ShadowCanceller`] cancels the crosstalk of a binaural pair played over two loudspeakers: the
 //!   recursive canceller of Atal and Schroeder, the exact inverse of a head-shadow plant.
 //! - [`AmbisonicEncoder`], [`AmbisonicRotator`] and [`AmbisonicDecoder`] code a source into the
-//!   spherical harmonics of its direction (ACN order, SN3D or N3D scaling), turn the sound field, and
-//!   decode it to a layout. [`Harmonics`] and [`Rotation`] are the coefficients they apply.
+//!   spherical harmonics of its direction (ACN order, SN3D or N3D scaling), turn the sound field,
+//!   and decode it to a layout. [`Harmonics`] and [`Rotation`] are the coefficients they apply.
 //!   [`AmbisonicMirror`] reflects the field in a plane, as a sign on each channel, and
 //!   [`AmbisonicZoom`] is Gerzon's first-order dominance control, a Lorentz boost of `w y z x`.
 //!   [`NearFieldFilter`] and [`NearFieldCompensator`] are Daniel's distance coding filters: the
@@ -36,32 +36,33 @@
 //!
 //! With the `fft` feature, which makes the crate depend on `std` because the FFT library does:
 //!
-//! - `HrtfSet` holds measured head-related impulse responses, brought to the rate they are played at,
-//!   and `HrtfBinaural` renders a mono source at a direction through them with the partitioned
+//! - `HrtfSet` holds measured head-related impulse responses, brought to the rate they are played
+//!   at, and `HrtfBinaural` renders a mono source at a direction through them with the partitioned
 //!   convolver of `tutti-dsp-fir`, blending the responses of the base the direction lies in.
 //! - `CrosstalkFilters` is the regularised inverse of a measured loudspeaker-to-ear plant, as the
 //!   impulse responses of a `MatrixConvolver`.
 //!
-//! Every processor allocates when it is built and nothing after that. Direction, gains and rotations
-//! move on a glide the processor owns, read in closed form from the frame, so output does not depend
-//! on how the input is split into blocks.
+//! Every processor allocates when it is built and nothing after that. Direction, gains and
+//! rotations move on a glide the processor owns, read in closed form from the frame, so output does
+//! not depend on how the input is split into blocks.
 //!
 //! A NaN or an infinity in the input of the memoryless processors (pan, mid/side, polarity, the
 //! decoders) is the frame it is in the output and nothing more. If one enters the state of
 //! [`Distance`], its line is cleared at the end of that block. A direction, a rotation or a width
 //! that is NaN or infinite never enters a glide: a retarget of a direction, a rotation or a gain
 //! reads it as the front (an angle of 0), and the constructors that start from one refuse it with a
-//! named error ([`NonFiniteAngle`]) or by the range of its type. A direction that no pair or triplet
-//! of a layout or measurement set contains is the nearest speaker or measurement by angle.
+//! named error ([`NonFiniteAngle`]) or by the range of its type. A direction that no pair or
+//! triplet of a layout or measurement set contains is the nearest speaker or measurement by angle.
 //!
 //! The processors are real-time safe unless their documentation says otherwise: no allocation, no
-//! lock and no wait, in work bounded by a size fixed when they were built. A float processor does not
-//! flush subnormal numbers: the caller runs it under `flush_denormals::with_no_denormals`.
+//! lock and no wait, in work bounded by a size fixed when they were built. A float processor does
+//! not flush subnormal numbers: the caller runs it under `flush_denormals::with_no_denormals`.
 //!
-//! Without the feature the crate is `no_std` and uses `alloc`. The crate has no `unsafe`, builds for
-//! `wasm32-unknown-unknown`, and depends on `tutti-units`, `tutti-buffers`, `tutti-dsp-delay-line`,
-//! `tutti-dsp-section`, `tutti-dsp-interpolation`, `tutti-dsp-window`, `tutti-dsp-recursive-design`,
-//! `tutti-dsp-lti`, `num-complex` and `thiserror`; the feature adds `tutti-dsp-fir` and `realfft`.
+//! Without the feature the crate is `no_std` and uses `alloc`. The crate has no `unsafe`, builds
+//! for `wasm32-unknown-unknown`, and depends on `tutti-units`, `tutti-buffers`,
+//! `tutti-dsp-delay-line`, `tutti-dsp-section`, `tutti-dsp-interpolation`, `tutti-dsp-window`,
+//! `tutti-dsp-recursive-design`, `tutti-dsp-lti`, `num-complex` and `thiserror`; the feature adds
+//! `tutti-dsp-fir` and `realfft`.
 //!
 //! # Ambisonics
 //!
@@ -85,9 +86,13 @@
 //!
 //! # Features
 //!
-//! - `fft` (off by default): `HrtfBinaural`, the binaural renderer. It runs on the partitioned convolver of `tutti-dsp-fir`, whose FFT needs `std`, so the feature makes the crate `std`.
-//! - `param` (off by default): `SpreadAngle` is a `tutti_param::ParamValue`, so a spread can be a `tutti_param::Param`. It enables no `std`.
-//! - `serde` (off by default): `Serialize` and `Deserialize` of the pan laws, the speaker and direction layouts, the folds and their routes, the distance, ambisonic and crosstalk settings, and the range-checked values. It enables no `std`.
+//! - `fft` (off by default): `HrtfBinaural`, the binaural renderer. It runs on the partitioned
+//!   convolver of `tutti-dsp-fir`, whose FFT needs `std`, so the feature makes the crate `std`.
+//! - `param` (off by default): `SpreadAngle` is a `tutti_param::ParamValue`, so a spread can be a
+//!   `tutti_param::Param`. It enables no `std`.
+//! - `serde` (off by default): `Serialize` and `Deserialize` of the pan laws, the speaker and
+//!   direction layouts, the folds and their routes, the distance, ambisonic and crosstalk settings,
+//!   and the range-checked values. It enables no `std`.
 //!
 //! # Examples
 //!

@@ -27,8 +27,8 @@ use tutti_units::{Latency, Samples, Tail, Unit};
 #[cfg_attr(feature = "serde", unit(Serde))]
 pub struct ShadowGain(f64);
 
-/// The longest delay of a [`ShadowCanceller`], in frames: a quarter second at 192 kHz, far above the
-/// 0.7 ms of a head.
+/// The longest delay of a [`ShadowCanceller`], in frames: a quarter second at 192 kHz, far above
+/// the 0.7 ms of a head.
 const MAX_DELAY: usize = 48_000;
 
 /// A [`ShadowCanceller`] built with a delay it cannot run.
@@ -78,12 +78,13 @@ pub struct ShadowSetting {
 /// ```
 ///
 /// of one delay and one gain on each side: each speaker's feed also carries the cancelling pulse of
-/// the other's, and that pulse is cancelled in its turn, so a pulse is followed by a train of pulses
-/// `g` times smaller every `d` frames, alternating between the speakers. The patent of Atal and
-/// Schroeder (US 3,236,949, 1966; read as the text of its Google Patents page, whose equations and figure labels are partly illegible) describes a
-/// feedback network of this kind, with a loop of twice the interaural delay; the model plant and the
-/// loop above are written out here from the equations, not copied from the patent's figure. The loop
-/// is stable exactly when `g < 1`: its poles are the roots of `z^2d = g²`, of radius `g^(1/d)`.
+/// the other's, and that pulse is cancelled in its turn, so a pulse is followed by a train of
+/// pulses `g` times smaller every `d` frames, alternating between the speakers. The patent of Atal
+/// and Schroeder (US 3,236,949, 1966; read as the text of its Google Patents page, whose equations
+/// and figure labels are partly illegible) describes a feedback network of this kind, with a loop
+/// of twice the interaural delay; the model plant and the loop above are written out here from the
+/// equations, not copied from the patent's figure. The loop is stable exactly when `g < 1`: its
+/// poles are the roots of `z^2d = g²`, of radius `g^(1/d)`.
 ///
 /// `C v` of the canceller's output `v` is its input `w` exactly, so `C K` is the identity at every
 /// frequency, not at some design frequencies. The model is the symmetric shadow of a head with no
@@ -130,7 +131,8 @@ pub struct ShadowSetting {
 pub struct ShadowCanceller<F: Float> {
     gain: ShadowGain,
     delay: usize,
-    /// The last `delay` frames of the left and the right feed, as rings read and written at `cursor`.
+    /// The last `delay` frames of the left and the right feed, as rings read and written at
+    /// `cursor`.
     left: Box<[F]>,
     right: Box<[F]>,
     cursor: usize,
@@ -184,10 +186,10 @@ impl<F: Float> ShadowCanceller<F> {
         Latency::ZERO
     }
 
-    /// How long the output rings after the input stops: the pulses fall by `g` every `delay` frames,
-    /// until all that remain sum to [`TAIL_FLOOR`] of the input's peak (a feed holds a pulse of each
-    /// delay, and the input of one sign to all of them adds them: the sum of the pulses past the
-    /// `n`th is `g^n / (1 - g)`).
+    /// How long the output rings after the input stops: the pulses fall by `g` every `delay`
+    /// frames, until all that remain sum to [`TAIL_FLOOR`] of the input's peak (a feed holds a
+    /// pulse of each delay, and the input of one sign to all of them adds them: the sum of the
+    /// pulses past the `n`th is `g^n / (1 - g)`).
     #[must_use]
     pub fn tail(&self) -> Tail {
         let hops = ring_summed(self.gain.get(), TAIL_FLOOR)
