@@ -22,15 +22,17 @@ Fade a block before measuring its spectrum:
 ```rust
 use tutti_dsp_window::{CosineWindow, Window};
 
-let mut block = [1.0f64; 8];
-for (sample, weight) in block.iter_mut().zip(CosineWindow::HANN.coefficients(8)) {
-    *sample *= weight;
-}
+fn main() {
+    let mut block = [1.0f64; 8];
+    for (sample, weight) in block.iter_mut().zip(CosineWindow::HANN.coefficients(8)) {
+        *sample *= weight;
+    }
 
-// The ends are silent, the middle is untouched, and the mean is half of what it was.
-assert!(block[0].abs() < 1e-15);
-assert!((block[4] - 1.0).abs() < 1e-15);
-assert!((block.iter().sum::<f64>() / 8.0 - 0.5).abs() < 1e-15);
+    // The ends are silent, the middle is untouched, and the mean is half of what it was.
+    assert!(block[0].abs() < 1e-15);
+    assert!((block[4] - 1.0).abs() < 1e-15);
+    assert!((block.iter().sum::<f64>() / 8.0 - 0.5).abs() < 1e-15);
+}
 ```
 
 The [documentation of the crate](https://github.com/tutti-audio/tutti-dsp/blob/main/crates/tutti-dsp-window/src/lib.rs) says which window to use for what. Build it with `cargo doc --open -p tutti-dsp-window`.
