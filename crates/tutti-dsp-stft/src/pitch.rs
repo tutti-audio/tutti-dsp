@@ -57,12 +57,16 @@ impl PitchShift {
     }
 
     /// Returns the shift in [`Cents`].
+    ///
+    /// See [`PitchShift`] for an example.
     #[must_use]
     pub fn cents(self) -> Cents {
         Cents::new(self.0)
     }
 
     /// Returns the factor the shift multiplies frequencies by: 2 for an octave up.
+    ///
+    /// See [`PitchShift`] for an example.
     #[must_use]
     pub fn ratio(self) -> f64 {
         self.cents().to_pitch_ratio()

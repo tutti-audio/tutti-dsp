@@ -120,15 +120,23 @@ impl Window for StftWindow {
 /// At 48 kHz with a 1024-sample window, a bin is 46.875 Hz wide, so a 1.5 kHz sine is on bin 32:
 ///
 /// ```
-/// use tutti_dsp_stft::{HopSize, StftGeometry, WindowLength};
+/// use tutti_dsp_stft::{HopSize, StftGeometry, StftWindow, WindowLength};
+/// use tutti_dsp_window::CosineWindow;
 /// use tutti_spectrum::{ColumnIndex, FrameCount};
-/// use tutti_units::{Hz, SampleRate, Samples};
+/// use tutti_units::{Hz, Latency, SampleRate, Samples};
 ///
 /// let geometry = StftGeometry::new(
 ///     SampleRate::new(48_000.0).unwrap(),
 ///     WindowLength::new(Samples::new(1_024)).unwrap(),
 ///     HopSize::new(Samples::new(256)).unwrap(),
 /// );
+/// assert_eq!(geometry.length(), Samples::new(1_024));
+/// assert_eq!(geometry.hop(), Samples::new(256));
+/// assert_eq!(geometry.sample_rate().get(), 48_000.0);
+/// assert_eq!(geometry.window(), StftWindow::Cosine(CosineWindow::HANN));
+/// // A frame is only ready once its last sample is in: one window of delay.
+/// assert_eq!(Some(geometry.latency()), Latency::new(Samples::new(1_024)));
+///
 /// assert_eq!(geometry.bins().get(), 513);
 /// assert_eq!(geometry.bin_of(Hz::new(1_500.0)), 32.0);
 /// assert_eq!(geometry.bin_frequency(ColumnIndex::new(32)), Hz::new(1_500.0));
@@ -201,24 +209,32 @@ impl StftGeometry {
     }
 
     /// Returns the window length, which is also the FFT size.
+    ///
+    /// See [`StftGeometry`] for an example.
     #[must_use]
     pub const fn length(self) -> Samples {
         self.length.get()
     }
 
     /// Returns the hop.
+    ///
+    /// See [`StftGeometry`] for an example.
     #[must_use]
     pub const fn hop(self) -> Samples {
         self.hop.get()
     }
 
     /// Returns the sample rate, which sets how many hertz a bin is worth.
+    ///
+    /// See [`StftGeometry`] for an example.
     #[must_use]
     pub const fn sample_rate(self) -> SampleRate {
         self.rate
     }
 
     /// Returns the window.
+    ///
+    /// See [`StftGeometry`] for an example.
     #[must_use]
     pub const fn window(self) -> StftWindow {
         self.window
@@ -233,6 +249,8 @@ impl StftGeometry {
     ///
     /// A Kaiser window has no such overlap. It passes only where its [`ripple`](Self::ripple) is
     /// under `1e-9` at a hop that divides the length.
+    ///
+    /// See [`StftGeometry`] for an example.
     #[must_use]
     pub fn is_cola(self) -> bool {
         let (length, hop) = (self.length().get(), self.hop().get());
@@ -312,6 +330,8 @@ impl StftGeometry {
     /// Returns the number of bins in one frame, `length / 2 + 1`.
     ///
     /// They run from 0 Hz to half the sample rate, the highest frequency sampled audio can carry.
+    ///
+    /// See [`StftGeometry`] for an example.
     #[must_use]
     pub fn bins(self) -> ColumnCount<Bin> {
         ColumnCount::of_real_dft(self.length())
@@ -365,7 +385,8 @@ impl StftGeometry {
 
     /// Returns the delay of turning a signal into frames and back: one window.
     ///
-    /// A frame cannot be transformed before its last sample arrives.
+    /// A frame cannot be transformed before its last sample arrives. See [`StftGeometry`] for an
+    /// example.
     ///
     /// # Panics
     ///
@@ -444,9 +465,12 @@ impl StftGeometry {
 ///         HopSize::new(Samples::new(hop)).unwrap(),
 ///     )
 /// };
-/// assert!(ColaGeometry::try_from(geometry(256)).is_ok());
+/// let cola = ColaGeometry::try_from(geometry(256))?;
+/// assert_eq!(cola.geometry(), geometry(256));
+/// assert_eq!((cola.length(), cola.hop()), (Samples::new(1_024), Samples::new(256)));
 /// // A Hann window needs an overlap of 4: a hop of 512 ripples.
 /// assert!(ColaGeometry::try_from(geometry(512)).is_err());
+/// # Ok::<(), tutti_dsp_stft::StftError>(())
 /// ```
 ///
 /// # Serialization
@@ -536,18 +560,24 @@ impl ColaGeometry {
     }
 
     /// Returns the underlying geometry.
+    ///
+    /// See [`ColaGeometry`] for an example.
     #[must_use]
     pub const fn geometry(self) -> StftGeometry {
         self.0
     }
 
     /// Returns the window length.
+    ///
+    /// See [`ColaGeometry`] for an example.
     #[must_use]
     pub const fn length(self) -> Samples {
         self.0.length()
     }
 
     /// Returns the hop, which divides the length.
+    ///
+    /// See [`ColaGeometry`] for an example.
     #[must_use]
     pub const fn hop(self) -> Samples {
         self.0.hop()
