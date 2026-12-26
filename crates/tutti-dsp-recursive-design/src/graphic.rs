@@ -75,6 +75,8 @@ const OCTAVE: [Hz; 10] = [
 /// assert_eq!(GraphicBands::Octave.centres()[5].get(), 1_000.0);
 /// let bank = GraphicBands::Octave.design(&gains, SampleRate::HZ_48000).unwrap();
 /// assert_eq!(bank.len(), 10);
+/// assert_eq!(GraphicBands::Octave.count(), 10);
+/// assert_eq!(GraphicBands::ThirdOctave.count(), 31);
 /// // A gain for every band, and no more.
 /// assert!(GraphicBands::Octave.design(&gains[..9], SampleRate::HZ_48000).is_err());
 /// ```
@@ -99,6 +101,8 @@ impl GraphicBands {
     }
 
     /// Returns the number of bands.
+    ///
+    /// See [`GraphicBands`] for an example.
     #[must_use]
     pub const fn count(self) -> usize {
         self.centres().len()
@@ -107,6 +111,19 @@ impl GraphicBands {
     /// Returns the quality factor of every band, as wide as the spacing.
     ///
     /// It is `Q = 1 / (2 sinh(ln 2 × BW / 2))` for a bandwidth `BW` of 1 or 1/3 octaves.
+    ///
+    /// # Examples
+    ///
+    /// An octave-wide bell has a quality factor of the square root of 2:
+    ///
+    /// ```
+    /// use tutti_dsp_recursive_design::GraphicBands;
+    ///
+    /// let q = GraphicBands::Octave.q().get();
+    /// assert!((q - std::f64::consts::SQRT_2).abs() < 1e-12);
+    /// // A narrower band has a higher one.
+    /// assert!(GraphicBands::ThirdOctave.q().get() > q);
+    /// ```
     #[must_use]
     pub fn q(self) -> Q {
         let octaves = match self {

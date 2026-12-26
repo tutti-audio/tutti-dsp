@@ -154,6 +154,8 @@ pub struct LinkwitzRileyOrder(u8);
 
 impl LinkwitzRileyOrder {
     /// Returns the order of the Butterworth filter this one squares: half of it.
+    ///
+    /// See [`LinkwitzRileyOrder`] for an example.
     #[must_use]
     pub fn butterworth(self) -> Order {
         // An even order of 2 to 32 halves to 1 to 16, which `Order` takes.

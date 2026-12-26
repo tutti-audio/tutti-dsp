@@ -24,7 +24,9 @@ use tutti_dsp_section::prewarp;
 ///
 /// let ripple = PassbandRipple::new(Db::new(1.0)).unwrap();
 /// let attenuation = StopbandAttenuation::new(Db::new(60.0)).unwrap();
-/// assert!(EllipticTolerances::new(ripple, attenuation).is_ok());
+/// let tolerances = EllipticTolerances::new(ripple, attenuation).unwrap();
+/// assert_eq!(tolerances.ripple(), ripple);
+/// assert_eq!(tolerances.attenuation(), attenuation);
 /// let shallow = StopbandAttenuation::new(Db::new(0.5)).unwrap();
 /// assert!(EllipticTolerances::new(ripple, shallow).is_err());
 /// ```
@@ -67,12 +69,16 @@ impl EllipticTolerances {
     }
 
     /// Returns the ripple of the passed band.
+    ///
+    /// See [`EllipticTolerances`] for an example.
     #[must_use]
     pub const fn ripple(self) -> PassbandRipple {
         self.ripple
     }
 
     /// Returns the attenuation of the removed band.
+    ///
+    /// See [`EllipticTolerances`] for an example.
     #[must_use]
     pub const fn attenuation(self) -> StopbandAttenuation {
         self.attenuation

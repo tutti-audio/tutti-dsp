@@ -23,8 +23,9 @@ const ROOT_ITERATIONS: usize = 500;
 /// [`new`](Self::new) refuses what is not an order, and never clamps:
 ///
 /// ```
-/// use tutti_dsp_recursive_design::BesselOrder;
+/// use tutti_dsp_recursive_design::{BesselOrder, Order};
 ///
+/// assert_eq!(BesselOrder::new(4).map(BesselOrder::order), Order::new(4));
 /// assert_eq!(BesselOrder::new(12).map(BesselOrder::get), Some(12));
 /// assert_eq!(BesselOrder::new(0), None);
 /// assert_eq!(BesselOrder::new(13), None);
@@ -36,6 +37,8 @@ pub struct BesselOrder(u8);
 
 impl BesselOrder {
     /// Returns the same number as an [`Order`].
+    ///
+    /// See [`BesselOrder`] for an example.
     #[must_use]
     pub fn order(self) -> Order {
         // 1 to 12 is within the `Order` range of 1 to 16.
