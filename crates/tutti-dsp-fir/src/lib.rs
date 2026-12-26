@@ -1,64 +1,93 @@
-//! Finite impulse response filters, as in Julius O. Smith's *Spectral Audio Signal Processing*
-//! ("FIR Digital Filter Design", "Upsampling and Downsampling", "Polyphase Decomposition") and
-//! *Introduction to Digital Filters* ("Linear Phase Filters").
+//! Finite impulse response (FIR) filters: cut frequencies, change the sample rate, and apply the
+//! sound of a room or cabinet, without bending the shape of a wave.
 //!
-//! - [`FirDesign`] designs a low-pass, high-pass, band-pass, band-stop or half-band filter by the
-//!   window method with a Kaiser window, from the width of its transition bands and the attenuation
-//!   of its stopband ([`FirResponse`]). The result is a [`Fir`]: odd-length symmetric taps, so the
-//!   phase is exactly linear, which is also an [`Lti`](tutti_dsp_lti::Lti) system. A design that
-//!   cannot exist is a [`FirError`].
-//! - [`RemezDesign`] designs the filter of a given odd length whose weighted error over any bands
-//!   is smallest (Parks and McClellan's equiripple design), as an [`Equiripple`]: the [`Fir`] and
-//!   the ripple reached in each band.
-//! - [`FirFilter`] runs a [`Fir`] over the channels of a block in direct form, with no latency of
-//!   its own beyond the filter's group delay and no allocation after [`FirFilter::new`].
-//! - [`Oversampling`] describes a cascade of half-band stages that takes a block up by 2, 4 or 8 and
-//!   back; [`Oversampling::plan`] designs it at a rate into an [`OversamplingPlan`] (its latency is
-//!   exact) and [`OversamplingPlan::oversampler`] makes the [`Oversampler`] that runs it, allocating
-//!   nothing after that. [`Passband`] is the upper limit of the band it keeps flat.
-//!
-//! With the `fft` feature, which makes the crate `std` because the FFT is:
-//!
-//! - `LinearPhaseDesign` designs the taps from the magnitude of any set of
-//!   [`Lti`](tutti_dsp_lti::Lti) bands, an equalizer's sections among them.
-//! - `Fir::to_minimum_phase` converts a filter to a `MinimumPhaseFir`, the minimum-phase one of the
-//!   same magnitude response (the cepstral fold, through `tutti_dsp_analysis::Cepstrum`), whose
-//!   energy is at the front of the taps and whose latency is 0.
-//! - `min_blep_step` designs the minimum-phase band-limited step (minBLEP): the integral of a
-//!   minimum-phase windowed sinc, which an oscillator adds at each jump of its wave.
-//! - `Convolver` is the fast convolution of a signal with a long impulse response (SASP,
-//!   "Convolving with Long Signals"): uniformly partitioned overlap-add, with the transformed
-//!   response shared between channels in its `PartitionedResponse`. `zero_latency` splits the first
-//!   partition off as a direct filter, so the output has no delay. The convolver borrows the
-//!   response for each call, and `fade_to` crossfades it to another.
-//! - `MatrixConvolver` is a matrix of convolutions of that convolver, `inputs` channels in and
-//!   `outputs` out with an impulse response per path (Julius O. Smith, *Introduction to Digital
-//!   Filters*, "Matrix Filter Representations"): a true stereo response, or the spherical-harmonic
-//!   responses that decode ambisonics to the ears.
-//!
-//! Without the feature the crate is `no_std` and uses `alloc` for the taps and the states.
-//!
-//! # Features
-//!
-//! - `fft` (off by default): the linear-phase design from a target magnitude, the minimum-phase conversion, the minBLEP step design (`min_blep_step`), the partitioned FFT convolver (`Convolver`) and the `MatrixConvolver`. It turns on the `fft` feature of `tutti-dsp-analysis`. The real FFT needs `std`, so the feature makes the crate `std`.
-//! - `serde` (off by default): `Serialize` and `Deserialize` of the designs (the window-method, linear-phase, Remez and oversampling settings), the range-checked values and the designed taps. It enables no `std`.
+//! An FIR filter makes each output sample as a weighted sum of the latest input samples. The
+//! weights are its *taps*. This crate designs taps from frequencies in hertz and runs them on
+//! audio.
 //!
 //! # Examples
 //!
-//! A low-pass at 4 kHz with a 1 kHz transition and 60 dB of stopband, at 48 kHz, whose gain at DC
-//! is 1:
+//! Halve the sample rate, from 48 kHz to 24 kHz. A 24 kHz signal cannot carry anything above 12
+//! kHz, so remove that first and then keep every second sample. Here an 18 kHz tone goes and a 1
+//! kHz tone stays:
 //!
 //! ```
-//! use tutti_dsp_fir::{FirDesign, FirResponse, Stopband};
-//! use tutti_units::{Db, Hz, SampleRate};
+//! use core::f64::consts::TAU;
+//! use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
+//! use tutti_dsp_fir::{FirDesign, FirFilter, FirResponse};
+//! use tutti_units::{Hz, SampleRate};
 //!
-//! let fir = FirDesign::new(FirResponse::LowPass { cutoff: Hz::new(4_000.0) }, Hz::new(1_000.0))
-//!     .with_attenuation(Stopband::new(Db::new(60.0)).unwrap())
-//!     .design(SampleRate::HZ_48000)
-//!     .unwrap();
-//! let dc: f64 = fir.taps().iter().sum();
-//! assert!((dc - 1.0).abs() < 1e-12);
+//! // A low-pass that passes up to 10 kHz and removes everything from 12 kHz.
+//! let design = FirDesign::new(FirResponse::LowPass { cutoff: Hz::new(11_000.0) }, Hz::new(2_000.0));
+//! let fir = design.design(SampleRate::HZ_48000).unwrap();
+//! let mut filter = FirFilter::<f64>::new(ChannelCount::MONO, &fir);
+//!
+//! let tone = |hz: f64, n: usize| (TAU * hz * n as f64 / 48_000.0).sin();
+//! let input: Vec<f64> = (0..960).map(|n| tone(1_000.0, n) + tone(18_000.0, n)).collect();
+//! let mut output = vec![0.0; 960];
+//! let mut block = Block::new(Planes::mono(&input), PlanesMut::mono(&mut output)).unwrap();
+//! filter.process(&mut block).unwrap();
+//!
+//! let halved: Vec<f64> = output.iter().copied().step_by(2).collect();
+//!
+//! // The filter delays the sound by half its length. Past its start, the 1 kHz tone is all there is.
+//! let delay = fir.delay().get();
+//! for n in fir.len().get()..960 {
+//!     assert!((output[n] - tone(1_000.0, n - delay)).abs() < 0.005);
+//! }
+//! assert_eq!(halved.len(), 480);
 //! ```
+//!
+//! To go up and back down around a distortion, [`Oversampling`] does this in stages.
+//!
+//! # FIR or recursive?
+//!
+//! A *recursive* (IIR) filter also feeds its output back in. The `tutti-dsp-recursive-design` and
+//! `tutti-dsp-section` crates make those.
+//!
+//! Choose an FIR filter when:
+//!
+//! - the wave must keep its shape (*linear phase*: every frequency is delayed alike);
+//! - you resample, or add the filtered sound to the unfiltered one;
+//! - you have a measured response, such as a room's, to apply.
+//!
+//! Choose a recursive filter when cost or delay matters most, above all for low cutoffs. An FIR
+//! filter needs about 175 taps at 48 kHz for a 1 kHz wide transition. For a 40 Hz one it needs
+//! about 4,400, and delays the sound by 45 ms.
+//!
+//! # Which type should you use?
+//!
+//! To design taps:
+//!
+//! - [`FirDesign`]: a low-pass, high-pass, band-pass, band-stop or half-band filter.
+//! - [`RemezDesign`]: the smallest ripple for a given length, over bands you choose.
+//! - `LinearPhaseDesign` (feature `fft`): taps that follow an equalizer's curve.
+//!
+//! To run them:
+//!
+//! - [`FirFilter`]: a short filter, sample by sample.
+//! - `Convolver` and `MatrixConvolver` (feature `fft`): long responses, such as reverbs.
+//! - [`Oversampling`]: 2, 4 or 8 times the sample rate and back.
+//!
+//! And with `fft`, `Fir::to_minimum_phase` makes a filter that answers sooner, and `min_blep_step`
+//! makes the step that oscillators use to avoid aliasing.
+//!
+//! In an audio graph, `tutti-nodes-convolution` wraps the convolvers as ready nodes.
+//!
+//! # Background
+//!
+//! Julius O. Smith, *Spectral Audio Signal Processing* ("FIR Digital Filter Design", "Upsampling
+//! and Downsampling", "Polyphase Decomposition") and *Introduction to Digital Filters* ("Linear
+//! Phase Filters").
+//!
+//! # Crate features
+//!
+//! - `fft` (off by default): `LinearPhaseDesign`, `Fir::to_minimum_phase`, `min_blep_step`,
+//!   `Convolver` and `MatrixConvolver`. The FFT needs `std`, so this makes the crate `std`.
+//! - `serde` (off by default): `Serialize` and `Deserialize` for the designs' settings, the
+//!   range-checked values and the designed taps. It does not turn on `std`.
+//!
+//! Without `fft` the crate is `no_std` and needs `alloc`. It has no `unsafe` code.
 #![forbid(unsafe_code)]
 #![cfg_attr(not(any(test, feature = "fft")), no_std)]
 #![deny(missing_docs)]

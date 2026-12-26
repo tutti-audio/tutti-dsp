@@ -16,7 +16,8 @@ use crate::swap::{
     ConvolveError, ConvolverShape, ResponseRefused, ResponseState, Responses, next_id,
 };
 
-/// The frames a fading call is cut into: the size of the scratch for the outgoing response's output.
+/// The frames a fading call is cut into: the size of the scratch for the outgoing response's
+/// output.
 pub(crate) const CHUNK: usize = 64;
 
 /// The error returned when an impulse response cannot be turned into a [`PartitionedResponse`].
@@ -32,8 +33,7 @@ pub enum PartitionedResponseError {
     /// A partition of no frames.
     #[error("a partition is at least one frame")]
     EmptyPartition,
-    /// A partition longer than [`MAX_PARTITION`], whose transform of twice its length and
-    /// per-channel buffers are out of proportion to any response this builds.
+    /// A partition longer than [`MAX_PARTITION`].
     #[error("a partition of {partition} frames is longer than the {max} supported")]
     PartitionTooLong {
         /// The partition asked for.
@@ -41,7 +41,7 @@ pub enum PartitionedResponseError {
         /// The longest partition, [`MAX_PARTITION`].
         max: Samples,
     },
-    /// A tap that is NaN or infinite: its transform would make every output NaN.
+    /// A tap that is NaN or infinite, which would make every output NaN.
     #[error("tap {frame} of the impulse response is not finite")]
     NotFinite {
         /// The first such tap.
@@ -52,27 +52,36 @@ pub enum PartitionedResponseError {
     Overflow,
 }
 
-/// The longest partition of [`PartitionedResponse`], in frames: 2^20, whose transform is 2^21 points.
-/// A longer one is refused before `2 * partition` can overflow.
+/// The longest partition a [`PartitionedResponse`] takes, in frames: 2^20.
+///
+/// Its transform has 2^21 points.
 pub const MAX_PARTITION: usize = 1 << 20;
 
-/// An impulse response prepared for fast convolution: split into partitions of equal length and
-/// transformed once.
+/// An impulse response made ready for fast convolution: cut into equal pieces and transformed once.
 ///
-/// Build it with [`new`](Self::new) or [`zero_latency`](Self::zero_latency), from the taps and the
-/// sample rate they were made at. A convolver at another rate refuses it: nothing here resamples.
-/// Nothing writes it after
-/// it is built, and a [`Convolver`] borrows it for each call, so as many as you like read one.
+/// An *impulse response* is what a room, a cabinet or a filter gives back for a single click.
+/// Convolving a signal with it puts the signal through that room. Build this while setting up, then
+/// hand it to a [`Convolver`] for each block.
+///
+/// The *partition* is the length of each piece. A shorter one means less delay and more work.
+///
+/// The response is never changed after it is built, so any number of convolvers can read one. A
+/// convolver at another sample rate refuses it, because nothing here resamples.
 ///
 /// # Examples
 ///
 /// ```
-/// use tutti_dsp_fir::PartitionedResponse;
 /// use tutti_buffers::Planes;
+/// use tutti_dsp_fir::PartitionedResponse;
 /// use tutti_units::{SampleRate, Samples};
 ///
-/// let impulse_response = [1.0f32, 0.0, 0.5];
-/// let response = PartitionedResponse::<f32>::new(&Planes::mono(&impulse_response), SampleRate::HZ_48000, Samples::new(4)).unwrap();
+/// let click_and_echo = [1.0f32, 0.0, 0.5];
+/// let response = PartitionedResponse::<f32>::new(
+///     &Planes::mono(&click_and_echo),
+///     SampleRate::HZ_48000,
+///     Samples::new(4),
+/// )
+/// .unwrap();
 /// assert_eq!(response.len(), Samples::new(3));
 /// assert_eq!(response.partition(), Samples::new(4));
 /// assert!(!response.is_zero_latency());
@@ -106,20 +115,25 @@ impl<F: Float + FftFloat> fmt::Debug for PartitionedResponse<F> {
 }
 
 impl<F: Float + FftFloat> PartitionedResponse<F> {
-    /// The response `impulse_response`, one channel of taps made at `rate`, cut into partitions of `partition`
-    /// frames and transformed.
-    /// The convolver built from it delays its output by `partition` frames;
-    /// [`zero_latency`](Self::zero_latency) removes the delay. This allocates; call it while setting
-    /// up, not from the audio callback.
+    /// Creates the response of one channel of taps made at `rate`, in pieces of `partition` frames.
+    ///
+    /// A convolver over it delays its output by `partition` frames;
+    /// [`zero_latency`](Self::zero_latency) removes that delay. This allocates, so call it while
+    /// setting up.
     ///
     /// # Errors
     ///
-    /// [`PartitionedResponseError::NotMono`] for a response of more than one channel,
-    /// [`PartitionedResponseError::EmptyResponse`] for one of no frames and
-    /// [`PartitionedResponseError::EmptyPartition`] for a `partition` of zero,
-    /// [`PartitionedResponseError::PartitionTooLong`] for one past [`MAX_PARTITION`],
-    /// [`PartitionedResponseError::NotFinite`] for a tap that is NaN or infinite and
-    /// [`PartitionedResponseError::Overflow`] for finite taps whose transform is not.
+    /// Returns [`PartitionedResponseError`]:
+    ///
+    /// - [`NotMono`](PartitionedResponseError::NotMono) if there is more than one channel.
+    /// - [`EmptyResponse`](PartitionedResponseError::EmptyResponse) if there are no frames.
+    /// - [`EmptyPartition`](PartitionedResponseError::EmptyPartition) if `partition` is 0.
+    /// - [`PartitionTooLong`](PartitionedResponseError::PartitionTooLong) if it is over
+    ///   [`MAX_PARTITION`].
+    /// - [`NotFinite`](PartitionedResponseError::NotFinite) if a tap is NaN or infinite.
+    /// - [`Overflow`](PartitionedResponseError::Overflow) if the transform of the taps overflows.
+    ///
+    /// See [`PartitionedResponse`] for an example.
     pub fn new<S: Sample>(
         impulse_response: &Planes<'_, S>,
         rate: SampleRate,
@@ -128,18 +142,31 @@ impl<F: Float + FftFloat> PartitionedResponse<F> {
         Self::split(impulse_response, rate, partition, false)
     }
 
-    /// As [`new`](Self::new), and the first `partition` taps run as a direct filter so the
-    /// convolution has no latency (see "Zero latency" on [`Convolver`]). The head costs `partition` multiply-adds
-    /// a frame, fewer for a shorter response.
+    /// Creates a response whose convolution has no delay.
+    ///
+    /// The first `partition` taps run as a plain FIR filter. That costs `partition` multiply-adds a
+    /// frame, fewer for a shorter response.
     ///
     /// # Errors
     ///
-    /// As [`new`](Self::new).
+    /// Returns the errors of [`new`](Self::new).
+    ///
+    /// See [`Convolver`] for an example.
     pub fn zero_latency<S: Sample>(
         impulse_response: &Planes<'_, S>,
         rate: SampleRate,
         partition: Samples,
     ) -> Result<Self, PartitionedResponseError> {
+        // The head (the first `P` taps) runs as a direct-form FIR, one output a frame with no
+        // wait. The taps from `P` on are a response of their own whose convolution has latency `P`,
+        // and a response starting `P` taps late is exactly that delay, so the partitioned output at
+        // frame `n` is the tail's contribution to the full convolution at frame `n`. The two are
+        // summed and the latency is 0.
+        // The head (the first `P` taps) runs as a direct-form FIR, one output a frame with no
+        // wait. The taps from `P` on are a response of their own whose convolution has latency `P`,
+        // and a response starting `P` taps late is exactly that delay, so the partitioned output at
+        // frame `n` is the tail's contribution to the full convolution at frame `n`. The two are
+        // summed and the latency is 0.
         Self::split(impulse_response, rate, partition, true)
     }
 
@@ -214,37 +241,37 @@ impl<F: Float + FftFloat> PartitionedResponse<F> {
         })
     }
 
-    /// The sample rate the taps were made at.
+    /// Returns the sample rate the taps were made at.
     #[must_use]
     pub fn sample_rate(&self) -> SampleRate {
         self.rate
     }
 
-    /// The frames of the response.
+    /// Returns the number of frames of the response.
     #[must_use]
     pub fn len(&self) -> Samples {
         Samples::new(self.response_len)
     }
 
-    /// The partition: the latency of a convolver that is not zero-latency.
+    /// Returns the partition, which is the latency unless the response is zero-latency.
     #[must_use]
     pub fn partition(&self) -> Samples {
         Samples::new(self.partition)
     }
 
-    /// Whether the first partition is a direct filter, so the convolution has no latency.
+    /// Returns whether the first partition runs as a plain filter, so there is no latency.
     #[must_use]
     pub fn is_zero_latency(&self) -> bool {
         !self.head.is_empty()
     }
 
-    /// The partitions covered by the transforms.
+    /// Returns the number of partitions covered by the transforms.
     pub(crate) fn partitions(&self) -> usize {
         self.count
     }
 
-    /// The latency of a convolver over this response: the partition, or none for a
-    /// [zero-latency](Self::zero_latency) response.
+    /// Returns the delay of a convolver over this response: the partition, or none for a
+    /// [zero-latency](Self::zero_latency) one.
     ///
     /// # Panics
     ///
@@ -259,25 +286,55 @@ impl<F: Float + FftFloat> PartitionedResponse<F> {
         }
     }
 
-    /// How many frames after the last non-zero input frame a convolver over this response can still
-    /// be above `floor` of the input's peak, its [latency](Self::latency) included: for every
-    /// input, the frames past them are under it.
+    /// Returns how long the output still sounds after the input stops, down to `floor`.
     ///
-    /// With `S(k) = Σ_{m ≥ k} |h[m]|`, `n` is the first `k` with `S(k) ≤ floor × min(1, S(0))`, and
-    /// the tail is `latency + n - 1`. **Proof.** Let `|x| ≤ X` and `x[m] = 0` from frame `T` on. The
-    /// convolution `j ≥ 0` frames after the last input is
-    /// `y[T-1+j] = Σ_{m ≥ j} h[m] x[T-1+j-m]`, at most `X S(j)` in magnitude, `S` never rises, and
-    /// a latent convolver writes it `latency` frames later. So every frame from
-    /// `T + latency + n - 1` on is at most `X S(n) ≤ floor × X`. The bound is reached by the input
-    /// of the signs of `h` reversed, so the tail is exact when `S(0) ≥ 1`. A response whose whole
-    /// mass is under 1 is cut at `floor` of that mass, not of the input, which errs long.
+    /// `floor` is in decibels relative to the input's peak. The figure includes the
+    /// [latency](Self::latency), and every frame past it is under the floor for every input. It
+    /// does not allocate.
     ///
-    /// The figure is of the exact convolution. The transforms' rounding, a few units in the last
-    /// place of `X S(0)`, is on top of it, and ends `len + 2 × partition` frames after the input.
+    /// It bounds the exact convolution, and errs long for a response whose taps add up to less than 1. The
+    /// rounding of the transforms, far below any floor in use, ends `len + 2 × partition` frames after the
+    /// input.
     ///
-    /// The sums are made when the response is built: this is a binary search, with no allocation.
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_buffers::Planes;
+    /// use tutti_dsp_fir::PartitionedResponse;
+    /// use tutti_units::{Db, SampleRate, Samples, Tail};
+    ///
+    /// // A click and an echo 5 frames later: after the input stops, the echo is still to come.
+    /// let echo = [1.0f32, 0.0, 0.0, 0.0, 0.0, 0.5];
+    /// let response = PartitionedResponse::<f32>::zero_latency(
+    ///     &Planes::mono(&echo),
+    ///     SampleRate::HZ_48000,
+    ///     Samples::new(4),
+    /// )
+    /// .unwrap();
+    /// assert_eq!(response.tail(Db::new(-60.0)), Tail::Finite(Samples::new(5)));
+    /// ```
     #[must_use]
     pub fn tail(&self, floor: Db) -> Tail {
+        // With `S(k) = sum_{m >= k} |h[m]|`, `n` is the first `k` with `S(k) <= floor * min(1, S(0))`,
+        // and the tail is `latency + n - 1`. Proof: let `|x| <= X` and `x[m] = 0` from frame `T` on.
+        // The convolution `j >= 0` frames after the last input is
+        // `y[T-1+j] = sum_{m >= j} h[m] x[T-1+j-m]`, at most `X S(j)` in magnitude, `S` never rises,
+        // and a latent convolver writes it `latency` frames later. So every frame from
+        // `T + latency + n - 1` on is at most `X S(n) <= floor * X`. The input of the signs of `h`
+        // reversed reaches the bound, so the tail is exact when `S(0) >= 1`. A response whose whole
+        // mass is under 1 is cut at `floor` of that mass, not of the input, which errs long.
+        //
+        // The sums are made when the response is built, so this is a binary search.
+        // With `S(k) = sum_{m >= k} |h[m]|`, `n` is the first `k` with `S(k) <= floor * min(1, S(0))`,
+        // and the tail is `latency + n - 1`. Proof: let `|x| <= X` and `x[m] = 0` from frame `T` on.
+        // The convolution `j >= 0` frames after the last input is
+        // `y[T-1+j] = sum_{m >= j} h[m] x[T-1+j-m]`, at most `X S(j)` in magnitude, `S` never rises,
+        // and a latent convolver writes it `latency` frames later. So every frame from
+        // `T + latency + n - 1` on is at most `X S(n) <= floor * X`. The input of the signs of `h`
+        // reversed reaches the bound, so the tail is exact when `S(0) >= 1`. A response whose whole
+        // mass is under 1 is cut at `floor` of that mass, not of the input, which errs long.
+        //
+        // The sums are made when the response is built, so this is a binary search.
         self.mass.tail(self.latency(), floor)
     }
 }
@@ -390,8 +447,8 @@ impl<F: Float + FftFloat> ChannelState<F> {
         self.silent = true;
     }
 
-    /// The sum `sum_j H_j X_(newest + back + j)` over the partitions into `sum`: the products of the
-    /// blocks `back` before the newest.
+    /// The sum `sum_j H_j X_(newest + back + j)` over the partitions into `sum`: the products of
+    /// the blocks `back` before the newest.
     fn product(&mut self, response: &PartitionedResponse<F>, back: usize) {
         let bins = response.partition + 1;
         let slots = self.capacity + 1;
@@ -564,110 +621,93 @@ impl<F: Float + FftFloat> ChannelState<F> {
     }
 }
 
-/// The fast convolution of every channel of a block with one impulse response: a uniformly
-/// partitioned overlap-add convolver whose transformed response is the one
-/// [`PartitionedResponse`] its channels and its clones share.
+/// Puts every channel of a signal through one impulse response: a reverb, a cabinet, a long filter.
 ///
-/// The output at frame `n` is the convolution at frame `n - latency`, `latency` being the
-/// [`partition`](PartitionedResponse::partition) or zero. A NaN or an infinity in the input is not recursive:
-/// it spreads over the partitions that carry it and leaves the output when they have gone by, so
-/// `response_len + 2 * partition` frames of silence after it return the output to silence.
+/// Use it for responses of thousands of taps, where [`FirFilter`](crate::FirFilter) would cost a
+/// multiply per tap on every frame. This one works on the spectrum of a block at a time.
 ///
-/// The convolution of a signal with an impulse response of `L` taps costs `L` multiplies a frame
-/// done directly. Cutting the response into partitions of `P` taps and the signal into blocks of
-/// `P` frames turns each block's product with each partition into a product of spectra (Julius O.
-/// Smith, *Spectral Audio Signal Processing*, "Convolving with Long Signals", and *Mathematics of
-/// the DFT*, "Convolution Theorem"): this is the uniformly partitioned overlap-add convolution.
-///
-/// # The algorithm
-///
-/// Each partition `h_j` of the response (`P` taps from `jP`) is transformed once, zero-padded to `2P`
-/// points, into `H_j`, a spectrum of `P + 1` bins; the [`PartitionedResponse`] holds them, and every channel's
-/// [`Convolver`] reads the one copy. A block of `P` input frames, zero-padded to `2P` points, is
-/// transformed into `X_n`; the output block is the inverse transform of `sum_j H_j X_(n-j)`, whose
-/// first `P` frames, added to the last `P` frames of the previous block's inverse (the overlap),
-/// are the convolution. So the output at frame `n` is the convolution at frame `n - P`: the latency
-/// is `P`. The history of the input blocks' spectra that the sum reads is the frequency-domain delay
-/// line of Wefers, *Partitioned Convolution Algorithms for Real-Time Auralization* (2015); the
-/// uniform partitioning is after that work.
-///
-/// # Zero latency
-///
-/// [`PartitionedResponse::zero_latency`] splits the response at `P` (Gardner, "Efficient Convolution without
-/// Input-Output Delay", 1995). The first `P` taps run as a direct-form FIR, one output a frame with
-/// no wait: `P` multiply-adds a frame per channel. The taps from `P` on are a response of their own
-/// whose convolution has latency `P`, and a response starting `P` taps late is exactly that delay,
-/// so the partitioned output at frame `n` is the tail's contribution to the full convolution at
-/// frame `n`. The two are summed and the latency is `0`.
-///
-/// # The response is borrowed
-///
-/// A convolver keeps no response: every call that computes a block is given the one it is on, so a
-/// caller that publishes responses to the audio thread lends one for the call and keeps the handle
-/// elsewhere. The convolver knows which response it is on and refuses another.
-///
-/// # Swapping the response
-///
-/// [`fade_to`](Convolver::fade_to) moves a convolver to another response. The history of the input
-/// blocks' spectra does not depend on the response, so the new one is given the whole input so far:
-/// the output block being read and the overlap are re-formed from the history, and nothing is
-/// replayed. Over the fade's `L` frames both convolutions run, one forward transform and two sums
-/// and inverse transforms a block, and frame `k` of the fade is
-///
-/// ```text
-/// y = y_old + (k + 1) / (L + 1) * (y_new - y_old)
-/// ```
-///
-/// From frame `L` on the output is the new response's alone, bit for bit that of a convolver that
-/// was on it from the start, and with `L = 0` that is so from the first frame. The fade is linear
-/// in amplitude, not equal in power: the two outputs are convolutions of one input and are
-/// correlated, two responses that are alike would swell by up to 3 dB under an equal-power law, and
-/// a linear one stays between them, at most the larger in magnitude. So the output during a fade is
-/// under a floor wherever both responses' outputs are, and the tail then is the longer of the two
-/// [tails](PartitionedResponse::tail). Two unrelated reverbs dip by up to 3 dB in power mid-fade.
-///
-/// One fade runs at a time: another [`fade_to`](Convolver::fade_to) before it ends is refused. A
-/// response of any length the [shape](ConvolverShape) has room for is taken; the partition and the
-/// head cannot change.
-///
-/// # Splitting and allocation
-///
-/// Every frame goes through the same arithmetic in the same order whatever the length of the calls,
-/// so the output does not depend on how the stream is cut into blocks (the transforms run at the
-/// frame a partition completes, and the blocks' sums are in a fixed order). Everything is allocated
-/// when the state is built; [`process`](Convolver::process), [`fade_to`](Convolver::fade_to) and
-/// [`advance`](Convolver::advance) allocate and free nothing. A transform costs
-/// its time in the call that completes a partition, so a block as long as `P` carries one forward
-/// and one inverse transform and the sum over every partition. The call that completes a partition
-/// is several times slower than the rest (the `convolver` bench's `longest_call_64_frames_ir_240000` case measures
-/// the longest call); the work is not spread over the calls of a partition.
+/// The output is the convolution, late by [`latency`](Self::latency) frames: the partition, or none
+/// for a [zero-latency](PartitionedResponse::zero_latency) response.
 ///
 /// # Examples
+///
+/// A response of a click and a quieter echo 5 frames later, then a fade to the dry signal:
 ///
 /// ```
 /// use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
 /// use tutti_dsp_fir::{Convolver, PartitionedResponse};
 /// use tutti_units::{SampleRate, Samples};
 ///
-/// // An echo: the response is a 1 at frame 0 and a 0.5 at frame 5.
-/// let impulse_response = [1.0f32, 0.0, 0.0, 0.0, 0.0, 0.5];
-/// let response = PartitionedResponse::zero_latency(&Planes::mono(&impulse_response), SampleRate::HZ_48000, Samples::new(4)).unwrap();
-/// let mut convolver = Convolver::<f32>::new(ChannelCount::MONO, SampleRate::HZ_48000, &response).unwrap();
+/// let rate = SampleRate::HZ_48000;
+/// let room = |taps: &[f32]| {
+///     PartitionedResponse::zero_latency(&Planes::mono(taps), rate, Samples::new(4)).unwrap()
+/// };
+/// let echo = room(&[1.0, 0.0, 0.0, 0.0, 0.0, 0.5]);
+/// let mut convolver = Convolver::<f32>::new(ChannelCount::MONO, rate, &echo).unwrap();
 ///
 /// let mut input = [0.0f32; 8];
 /// input[0] = 1.0;
 /// let mut output = [0.0f32; 8];
 /// let mut block = Block::new(Planes::mono(&input), PlanesMut::mono(&mut output)).unwrap();
-/// convolver.process(&response, &mut block).unwrap();
+/// convolver.process(&echo, &mut block).unwrap();
 /// assert!((output[0] - 1.0).abs() < 1e-6 && (output[5] - 0.5).abs() < 1e-6);
 ///
-/// // Fade to a delta over 16 frames: the convolver is given both while it lasts.
-/// let dry = PartitionedResponse::zero_latency(&Planes::mono(&[1.0f32]), SampleRate::HZ_48000, Samples::new(4)).unwrap();
+/// // While it fades, the convolver is given both responses.
+/// let dry = room(&[1.0]);
 /// convolver.fade_to(&dry, Samples::new(16)).unwrap();
 /// let mut block = Block::new(Planes::mono(&input), PlanesMut::mono(&mut output)).unwrap();
-/// convolver.process((&response, &dry), &mut block).unwrap();
+/// convolver.process((&echo, &dry), &mut block).unwrap();
 /// assert!(convolver.is_fading());
 /// ```
+///
+/// # The response is borrowed
+///
+/// A convolver does not keep the response. Every call is given the one it is on, and another one is
+/// refused. So you can own the responses wherever you like and lend them to the audio thread.
+///
+/// # Changing the response
+///
+/// [`fade_to`](Self::fade_to) moves to another response without a click. The new one is given the
+/// whole input so far, so its echoes of earlier sound are there at once.
+///
+/// Over the `L` frames of the fade both run, and frame `k` is
+/// `y = y_old + (k + 1) / (L + 1) × (y_new − y_old)`. After the fade, the output is bit for bit
+/// that of a convolver that had the new response from the start.
+///
+/// The fade is linear, so the output is never louder than the louder of the two. The tail during a
+/// fade is the longer of the two [tails](PartitionedResponse::tail). Two unrelated reverbs dip by
+/// up to 3 dB in power halfway.
+///
+/// One fade runs at a time. The new response may be any length the [shape](ConvolverShape) has room
+/// for, but its partition and latency must match.
+///
+/// # Blocks and bad input
+///
+/// The output does not depend on how you cut the stream into blocks.
+///
+/// A NaN or an infinity in the input does not stick. After `len + 2 × partition` frames of silence
+/// the output is silent again.
+///
+/// # Real-time use
+///
+/// [`new`](Self::new) allocates everything; [`process`](Self::process), [`fade_to`](Self::fade_to)
+/// and [`advance`](Self::advance) allocate and free nothing.
+///
+/// The work is not even. The call that completes a partition does the transforms, and is several
+/// times slower than the others. The `convolver` benchmark's `longest_call_64_frames_ir_240000`
+/// case measures it.
+///
+/// # Algorithm
+///
+/// This is uniformly partitioned overlap-add convolution. Each piece `h_j` of `P` taps is padded to
+/// `2P` points and transformed once, into `H_j`. Each block of `P` input frames gives `X_n`.
+///
+/// The output block is the inverse transform of `Σⱼ H_j X_(n−j)`, its first half added to the
+/// second half of the previous block's. So it is `P` frames late.
+///
+/// See Julius O. Smith, *Spectral Audio Signal Processing*, "Convolving with Long Signals"; Wefers,
+/// *Partitioned Convolution Algorithms for Real-Time Auralization*, 2015; and, for the zero-latency
+/// split, Gardner, "Efficient Convolution without Input-Output Delay", 1995.
 #[derive(Clone)]
 pub struct Convolver<F: Float + FftFloat> {
     shape: ConvolverShape,
@@ -686,12 +726,16 @@ impl<F: Float + FftFloat> fmt::Debug for Convolver<F> {
 }
 
 impl<F: Float + FftFloat> Convolver<F> {
-    /// A silent convolver of `width` channels running at `rate`, on `response`, with room for no
-    /// longer one. This allocates; build it while setting up, not in the audio callback.
+    /// Creates a silent convolver of `width` channels at `rate`, on `response`.
+    ///
+    /// It has no room for a longer response; see [`with_longest`](Self::with_longest). This
+    /// allocates, so call it while setting up.
     ///
     /// # Errors
     ///
-    /// [`ResponseRefused::Rate`] for a response made at another rate.
+    /// Returns [`ResponseRefused::Rate`] if the response was made at another rate.
+    ///
+    /// See [`Convolver`] for an example.
     pub fn new(
         width: ChannelCount,
         rate: SampleRate,
@@ -700,13 +744,16 @@ impl<F: Float + FftFloat> Convolver<F> {
         Self::with_longest(width, rate, response, response.len())
     }
 
-    /// As [`new`](Self::new), with room for a response of `longest` frames: the input's history is
-    /// kept that far back, so that [`fade_to`](Self::fade_to) can take a response longer than this
-    /// one. A `longest` under the response's own length is the response's.
+    /// Creates a convolver that can later [`fade_to`](Self::fade_to) responses of up to `longest`
+    /// frames.
+    ///
+    /// A `longest` under the length of `response` counts as that length.
     ///
     /// # Errors
     ///
-    /// As [`new`](Self::new).
+    /// Returns the errors of [`new`](Self::new).
+    ///
+    /// See [`ConvolverShape`] for an example.
     pub fn with_longest(
         width: ChannelCount,
         rate: SampleRate,
@@ -732,47 +779,64 @@ impl<F: Float + FftFloat> Convolver<F> {
         })
     }
 
-    /// The number of channels.
+    /// Returns the number of channels.
     #[must_use]
     pub fn width(&self) -> ChannelCount {
         ChannelCount::clamped(self.channels.len())
     }
 
-    /// What the convolver's buffers are sized for.
+    /// Returns what the convolver has room for.
     #[must_use]
     pub fn shape(&self) -> ConvolverShape {
         self.shape
     }
 
-    /// Whether `response` is the one the convolver is on: the last it was built over or faded to.
+    /// Returns whether `response` is the one the convolver is on: the last it was built over or
+    /// faded to.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_buffers::{ChannelCount, Planes};
+    /// use tutti_dsp_fir::{Convolver, PartitionedResponse};
+    /// use tutti_units::{SampleRate, Samples};
+    ///
+    /// let rate = SampleRate::HZ_48000;
+    /// let make = || PartitionedResponse::<f32>::new(&Planes::mono(&[1.0f32]), rate, Samples::new(8)).unwrap();
+    /// let (first, second) = (make(), make());
+    /// let convolver = Convolver::new(ChannelCount::MONO, rate, &first).unwrap();
+    /// assert!(convolver.is_on(&first));
+    /// // Equal taps, but another response.
+    /// assert!(!convolver.is_on(&second));
+    /// ```
     #[must_use]
     pub fn is_on(&self, response: &PartitionedResponse<F>) -> bool {
         self.follow.is_on(response.id)
     }
 
-    /// Whether a fade is under way, so that calls need the outgoing response too.
+    /// Returns whether a fade is under way, so that calls need the outgoing response too.
     #[must_use]
     pub fn is_fading(&self) -> bool {
         self.follow.fade.is_some()
     }
 
-    /// Moves to `response`: the output goes from the old response's to the new one's over the next
-    /// `frames` frames (see "Swapping the response" on [`Convolver`]), and from there on is the
-    /// convolution of the whole input so far with `response`. `frames` of zero moves at once. The
-    /// response the convolver is already on changes nothing, fading or not.
+    /// Moves to `response` over the next `frames` frames.
     ///
-    /// Until the fade ends, [`process`](Self::process) and [`advance`](Self::advance) are given
-    /// both, as `(outgoing, current)`.
+    /// Until the fade ends, give [`process`](Self::process) and [`advance`](Self::advance) both
+    /// responses, as `(outgoing, current)`. A `frames` of 0 moves at once. Fading to the response
+    /// it is already on changes nothing.
     ///
     /// # Errors
     ///
-    /// [`ResponseRefused::Fading`] while a fade is under way, and otherwise what
+    /// Returns [`ResponseRefused::Fading`] while a fade is under way, and otherwise what
     /// [`ConvolverShape::admits`] refuses. Nothing changes then.
     ///
-    /// # Real-time
+    /// # Real-time use
     ///
-    /// Allocates and frees nothing. It costs two sums over the new response's partitions and two
-    /// inverse transforms a channel, in this call.
+    /// It does not allocate or free. This call does two sums over the new response's pieces and two
+    /// inverse transforms per channel.
+    ///
+    /// See [`Convolver`] for an example.
     pub fn fade_to(
         &mut self,
         response: &PartitionedResponse<F>,
@@ -792,11 +856,9 @@ impl<F: Float + FftFloat> Convolver<F> {
         Ok(())
     }
 
-    /// Silences every channel: the input, the spectra of the blocks, the overlap and the direct
-    /// head. A fade under way ends, for there is nothing left to fade: the convolver is on the
-    /// response it was fading to. The position in the partition stays, counted from the build, so
-    /// that the blocks of the sound that comes back fall where a run of silence puts them.
-    /// [`advance`](Self::advance) moves that position over frames that are not processed.
+    /// Silences every channel, and ends a fade on the response being faded to.
+    ///
+    /// The position within the partition is kept, counted from when the convolver was built.
     pub fn reset(&mut self) {
         self.follow.fade = None;
         for channel in &mut self.channels {
@@ -804,26 +866,22 @@ impl<F: Float + FftFloat> Convolver<F> {
         }
     }
 
-    /// Moves every channel on by `frames` frames of silence without reading a block or writing one:
-    /// after it the convolver is, for every output that follows and every
-    /// [fade](Self::fade_to), bit for bit the one that ran the silence. The position in the
-    /// partition moves with the rest, so the next transform falls on the same frame, and a fade
-    /// under way moves on and ends as it would have.
+    /// Moves on by `frames` frames of silence without reading or writing a block.
     ///
-    /// It asks nothing of the state: a convolver with sound still ringing loses the frames of the
-    /// ring that fall in those `frames`, and keeps the rest.
+    /// Use it for a part of a graph that was skipped. Afterwards the convolver behaves, bit for
+    /// bit, as one that processed the silence, fades included. Sound still ringing loses those
+    /// frames.
     ///
     /// # Errors
     ///
-    /// [`ConvolveError`] when `responses` are not the ones the convolver is on. Nothing moves then.
+    /// Returns [`ConvolveError`] if `responses` are not the ones the convolver is on. Nothing moves
+    /// then.
     ///
-    /// # Real-time
+    /// # Real-time use
     ///
-    /// Allocates nothing, and its cost does not grow with `frames`. For a convolver not processed
-    /// since it was built or [reset](Self::reset) it moves a counter per channel. Otherwise it does,
-    /// per channel, at most three partitions' worth of the work of [`process`](Self::process) (a
-    /// transform, the sum over every partition and an inverse transform for each response read) and
-    /// clears at most the history of spectra and the direct head.
+    /// It does not allocate, and its cost does not grow with `frames`. At most it does three
+    /// partitions' worth of [`process`](Self::process) per channel. Straight after building or
+    /// [`reset`](Self::reset) it only moves a counter.
     ///
     /// # Examples
     ///
@@ -832,11 +890,11 @@ impl<F: Float + FftFloat> Convolver<F> {
     /// use tutti_dsp_fir::{Convolver, PartitionedResponse};
     /// use tutti_units::{SampleRate, Samples};
     ///
-    /// let impulse_response = [1.0f32; 100];
-    /// let response = PartitionedResponse::new(&Planes::mono(&impulse_response), SampleRate::HZ_48000, Samples::new(8)).unwrap();
-    /// let mut convolver = Convolver::<f32>::new(ChannelCount::STEREO, SampleRate::HZ_48000, &response).unwrap();
-    /// convolver.reset();
-    /// // A node that skipped a second of silence moves on by it.
+    /// let taps = [1.0f32; 100];
+    /// let rate = SampleRate::HZ_48000;
+    /// let response = PartitionedResponse::new(&Planes::mono(&taps), rate, Samples::new(8)).unwrap();
+    /// let mut convolver = Convolver::<f32>::new(ChannelCount::STEREO, rate, &response).unwrap();
+    /// // One second was skipped.
     /// convolver.advance(&response, Samples::new(48_000)).unwrap();
     /// ```
     pub fn advance<'a>(
@@ -856,21 +914,24 @@ impl<F: Float + FftFloat> Convolver<F> {
         Ok(())
     }
 
-    /// The processing latency: the partition, or none for a
+    /// Returns the delay: the partition, or none for a
     /// [zero-latency](PartitionedResponse::zero_latency) response.
     #[must_use]
     pub fn latency(&self) -> Latency {
         self.shape.latency()
     }
 
-    /// Convolves channel `c` of the block's input into channel `c` of its output. This does not
-    /// allocate, so it is safe to call from the audio callback.
+    /// Convolves each channel of the block's input into the same channel of its output.
+    ///
+    /// It does not allocate, so call it from the audio callback.
     ///
     /// # Errors
     ///
-    /// [`ConvolveError::Block`] when the block's input or output is not the convolver's width, and
-    /// the other [`ConvolveError`]s when `responses` are not the ones the convolver is on. Nothing
-    /// is processed then.
+    /// Returns [`ConvolveError::Block`] if the block does not have the convolver's channels, and
+    /// another [`ConvolveError`] if `responses` are not the ones it is on. Nothing is processed
+    /// then.
+    ///
+    /// See [`Convolver`] for an example.
     pub fn process<'a>(
         &mut self,
         responses: impl Into<Responses<'a, PartitionedResponse<F>>>,

@@ -9,16 +9,16 @@ use tutti_units::{Db, Hz, Latency, SampleRate, SampleSpan, Samples, Tail, Unit};
 use crate::direct::SIDE;
 use crate::{FirDesign, FirError, FirResponse, Stopband};
 
-/// The attenuation of an [`Oversampling`] until [`with_attenuation`](Oversampling::with_attenuation) sets it:
-/// 100 dB puts the images of a tone 100 dB below it, past what a 16-bit signal resolves and a few dB
-/// under what `f32` does, for about 70 taps in the first stage.
+/// The attenuation of an [`Oversampling`] until
+/// [`with_attenuation`](Oversampling::with_attenuation) sets it: 100 dB puts the images of a tone
+/// 100 dB below it, past what a 16-bit signal resolves and a few dB under what `f32` does, for
+/// about 70 taps in the first stage.
 const DEFAULT_ATTENUATION: Stopband = Stopband::new(Db::new(100.0)).unwrap();
 
-/// The top of the band the oversampler keeps flat, as a fraction of the base rate's Nyquist
-/// frequency: above 0 and below 1.
+/// How much of the band an oversampler keeps flat, as a share of half the base sample rate.
 ///
-/// [`new`](Self::new) refuses anything else and never clamps. The first stage's transition is `1 - p`
-/// of the base rate wide, so a value near 1 asks for a long filter.
+/// It is above 0 and below 1. A value near 1 keeps more of the top frequencies and needs a longer
+/// first filter.
 ///
 /// # Examples
 ///
@@ -37,8 +37,7 @@ const DEFAULT_ATTENUATION: Stopband = Stopband::new(Db::new(100.0)).unwrap();
 pub struct Passband(f64);
 
 impl Passband {
-    /// The default edge, 0.9 of the base Nyquist frequency: 19.8 kHz at 44.1 kHz and 21.6 kHz at
-    /// 48 kHz.
+    /// The default, 0.9: flat up to 19.8 kHz at 44.1 kHz and 21.6 kHz at 48 kHz.
     pub const DEFAULT: Self = Self(0.9);
 }
 
@@ -48,56 +47,65 @@ impl Default for Passband {
     }
 }
 
-/// A block longer than the oversampler's prepared maximum.
+/// The block is longer than the oversampler was built for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, thiserror::Error)]
 #[error("a block of {frames} frames is longer than the prepared maximum of {max}")]
 pub struct BlockTooLong {
     /// The frames asked for.
     pub frames: Samples,
-    /// The `max_block` the state was built for.
+    /// The longest block it takes.
     pub max: Samples,
 }
 
-/// A block to down-sample that is not the length of the block that was opened.
+/// The output block is not as long as the block that went in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, thiserror::Error)]
 #[error("the output is {found} frames; the block in flight is {expected}")]
 pub struct BlockLengthMismatch {
-    /// The frames [`upsample`](Oversampler::upsample) or [`open`](Oversampler::open) opened.
+    /// The frames that [`upsample`](Oversampler::upsample) or [`open`](Oversampler::open) started
+    /// with.
     pub expected: Samples,
     /// The frames of the output.
     pub found: Samples,
 }
 
-/// What [`Oversampler`] refuses a block for.
+/// The error returned when an [`Oversampler`] refuses a block.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, thiserror::Error)]
 #[non_exhaustive]
 pub enum OversamplerError {
-    /// The block is longer than the prepared maximum.
+    /// The block is longer than the oversampler was built for.
     #[error(transparent)]
     TooLong(#[from] BlockTooLong),
-    /// The block is not the width the oversampler was built for.
+    /// The block has another number of channels.
     #[error(transparent)]
     Width(#[from] BlockMismatch),
-    /// The output is not the length of the block in flight.
+    /// The output is not the length of the block that went in.
     #[error(transparent)]
     Length(#[from] BlockLengthMismatch),
 }
 
-/// How many times the base rate an [`Oversampler`] runs at.
+/// How many times the base sample rate an [`Oversampler`] runs at.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub enum OversamplingFactor {
-    /// Twice the base rate: one stage.
+    /// Twice the base rate.
     X2,
-    /// Four times: two stages.
+    /// Four times.
     X4,
-    /// Eight times: three stages.
+    /// Eight times.
     X8,
 }
 
 impl OversamplingFactor {
-    /// The factor as a number: 2, 4 or 8.
+    /// Returns the factor as a number: 2, 4 or 8.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_fir::OversamplingFactor;
+    ///
+    /// assert_eq!(OversamplingFactor::X4.get(), 4);
+    /// ```
     #[must_use]
     pub const fn get(self) -> usize {
         1 << self.stages()
@@ -113,73 +121,19 @@ impl OversamplingFactor {
     }
 }
 
-/// A half-band oversampler, described without a sample rate: a cascade of 2x stages that takes a
-/// block up by 2, 4 or 8, lets the caller process it at the higher rate, and brings it back down.
+/// A description of an oversampler, which runs part of your processing at a higher sample rate.
 ///
-/// Built as `Oversampling::new(factor)` and the options [`with_attenuation`](Self::with_attenuation) and
-/// [`with_passband`](Self::with_passband); [`plan`](Self::plan) binds the rate.
+/// Distortion and other nonlinear effects make new frequencies. Those above half the sample rate
+/// fold back as harsh, unrelated tones (*aliasing*). Running them at 2, 4 or 8 times the rate and
+/// filtering on the way down removes most of that.
 ///
-/// # Planner and state
-///
-/// An [`Oversampling`] describes the oversampler (its [`OversamplingFactor`], the stopband
-/// attenuation and the [`Passband`]) with no rate; [`plan`](Oversampling::plan) binds a rate and
-/// designs the filters into an [`OversamplingPlan`], immutable and cheap to clone (the taps sit
-/// behind an `Arc`). [`OversamplingPlan::oversampler`] allocates the [`Oversampler`] of a width, with its
-/// delay lines and the buffers of the oversampled signal. Both run on the control side;
-/// [`Oversampler::upsample`] and [`Oversampler::downsample`] allocate nothing.
-///
-/// # The cascade
-///
-/// Upsampling by 2 is zero-stuffing followed by a low-pass that removes the image, and downsampling
-/// by 2 is a low-pass that removes what would alias followed by keeping every second frame (Julius
-/// O. Smith, *Spectral Audio Signal Processing*, "Upsampling and Downsampling"). The low-pass of
-/// each stage is a half-band filter, whose every other tap is zero, so only half the taps multiply.
-///
-/// Stage `j` (counted from the base rate) runs at `base * 2^(j+1)` and is a Kaiser half-band
-/// ([`FirResponse::HalfBand`]) cut at a quarter of its rate. Its transition is centred on the
-/// previous stage's Nyquist, between the passband edge `p * base / 2` and its mirror: it is
-/// `base * (2^j - p)` wide, so the first stage has the narrowest transition and the later ones,
-/// which only reject images already far from the signal, are shorter. A transition wider than a
-/// quarter of the stage's rate, `base * 2^(j-1)`, is cut to it: Kaiser's length estimate misses its
-/// attenuation by several dB for a filter that short, and a narrower transition still clears the
-/// same passband and stopband.
-///
-/// A half-band of `N = 4m + 3` taps has a centre tap of 1/2 at offset `D = 2m + 1` and zeros at
-/// every other even offset from it, so only the `2m + 2` outer taps multiply. Up, the input is
-/// zero-stuffed: an output at an odd index is the centre tap alone (a pure delay by `D`, times the
-/// 2 that undoes the zero-stuffing) and an output at an even index is `2 * sum(c[j] * x[i - j])`
-/// over the outer taps. Down, an output is the same outer taps over every second input frame plus
-/// the centre tap over the frame `D` back, and the filter is evaluated only at the frames that
-/// survive decimation. Every stage has unity gain in its passband.
-///
-/// # Latency
-///
-/// A stage's delay is `D_j = (N_j - 1) / 2` frames of its own rate, and `D_j` is odd. The round
-/// trip, at the oversampled rate `F = 2^s` for `s` stages, delays by
-///
-/// ```text
-/// T = 2 * sum over j < s of D_j * 2^(s - 1 - j)
-/// ```
-///
-/// frames, which is a whole number of base frames only when `F` divides it. The first stage's delay
-/// is odd, so for `s >= 2` it does not. The last up stage therefore reads its input `q / 2` frames
-/// late, a pure delay of `q = (-T) mod F` frames at the oversampled rate (`q` is even, because `T`
-/// and `F` are, so the delay is whole frames of the last stage's input), and
-///
-/// ```text
-/// latency = (T + q) / F        base frames
-/// ```
-///
-/// is a whole number: [`OversamplingPlan::latency`]. A two-times oversampler needs no padding, and
-/// its latency is the first stage's delay.
-///
-/// # Gain and precision
-///
-/// The filters and the oversampled signal run in the `F` of [`Oversampler`]. `f32` resolves about
-/// -144 dB, past the default attenuation. The ripple of a passband the cascade crosses twice is the
-/// sum of its stages' ripples, each about `10^(-attenuation / 20)`.
+/// [`plan`](Self::plan) designs the filters for a sample rate, and
+/// [`OversamplingPlan::oversampler`] makes the [`Oversampler`] that runs them. Both allocate, so do
+/// them while setting up.
 ///
 /// # Examples
+///
+/// One block up to twice the rate and back:
 ///
 /// ```
 /// use tutti_buffers::{ChannelCount, MaxBlock, Planes, PlanesMut};
@@ -191,13 +145,40 @@ impl OversamplingFactor {
 ///
 /// let input = [0.0f32; 64];
 /// os.upsample(&Planes::mono(&input)).unwrap();
-/// // The block is twice as long at the higher rate; a pass-through copies it back.
+/// // The block is twice as long at the higher rate. This one is passed through unchanged.
 /// let (up, mut processed) = os.oversampled();
 /// assert_eq!(up.frames(), Samples::new(128));
 /// processed.plane_mut(0).copy_from_slice(up.plane(0));
 /// let mut output = [0.0f32; 64];
 /// os.downsample(&mut PlanesMut::mono(&mut output)).unwrap();
 /// ```
+///
+/// # How it works
+///
+/// Going up by 2 puts a zero between samples and low-passes. Going down low-passes and keeps every
+/// second sample. Factors of 4 and 8 repeat this in *stages*.
+///
+/// Each low-pass is a *half-band* filter, whose every other tap is zero. Stage `j`, counted from
+/// the base rate, runs at `base × 2^(j+1)` and is flat up to `p × base / 2`, for a [`Passband`] of
+/// `p`.
+///
+/// Its transition is `base × (2^j - p)` wide, so the first stage is the longest. A transition is
+/// capped at `base × 2^(j-1)`, because Kaiser's estimate misses the attenuation of a shorter filter
+/// by several decibels.
+///
+/// See Julius O. Smith, *Spectral Audio Signal Processing*, "Upsampling and Downsampling".
+///
+/// # Latency
+///
+/// The filters keep the shape of the wave, so every frequency comes out the same whole number of
+/// frames late: [`OversamplingPlan::latency`]. For 4 and 8 times, the last stage waits a few extra
+/// high-rate frames to make the number whole.
+///
+/// # Level and precision
+///
+/// Each stage has a gain of 1 in its passed band. The filters run in the float of the
+/// [`Oversampler`]; `f32` resolves about -144 dB. The ripple of the passed band is the sum of the
+/// stages', each about `10^(-attenuation / 20)`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Oversampling {
@@ -207,7 +188,10 @@ pub struct Oversampling {
 }
 
 impl Oversampling {
-    /// An oversampler by `factor`, at 100 dB of attenuation with a [`Passband`] of 0.9.
+    /// Creates an oversampler of `factor` times, at 100 dB of attenuation with a [`Passband`] of
+    /// 0.9.
+    ///
+    /// See [`Oversampling`] for an example.
     #[must_use]
     pub const fn new(factor: OversamplingFactor) -> Self {
         Self {
@@ -217,40 +201,95 @@ impl Oversampling {
         }
     }
 
-    /// The stopband attenuation of each half-band, in positive dB: what an image of a tone below the
-    /// passband is attenuated by, and about the size of the passband's ripple
-    /// (`10^(-attenuation / 20)`). A [`Stopband`] is above 0 dB and within what the taps resolve.
+    /// Sets how far down, in decibels, the unwanted copies of a tone are.
+    ///
+    /// These copies, or *images*, appear when the rate changes. The passed band ripples by about
+    /// `10^(-attenuation / 20)`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_fir::{Oversampling, OversamplingFactor, Passband, Stopband};
+    /// use tutti_units::{Db, SampleRate};
+    ///
+    /// // A shorter filter, so less delay, for less cleaning and a narrower flat band.
+    /// let strict = Oversampling::new(OversamplingFactor::X2);
+    /// let loose = strict
+    ///     .with_attenuation(Stopband::new(Db::new(60.0)).unwrap())
+    ///     .with_passband(Passband::new(0.8).unwrap());
+    /// let latency = |o: Oversampling| o.plan(SampleRate::HZ_48000).unwrap().latency().get();
+    /// assert!(latency(loose) < latency(strict));
+    /// ```
     #[must_use]
     pub const fn with_attenuation(mut self, attenuation: Stopband) -> Self {
         self.attenuation = attenuation;
         self
     }
 
-    /// The edge of the flat band.
+    /// Sets how much of the band stays flat.
+    ///
+    /// See [`with_attenuation`](Self::with_attenuation) for an example.
     #[must_use]
     pub const fn with_passband(mut self, passband: Passband) -> Self {
         self.passband = passband;
         self
     }
 
-    /// The factor.
+    /// Returns the factor.
     #[must_use]
     pub const fn factor(&self) -> OversamplingFactor {
         self.factor
     }
 
-    /// Designs the cascade for signals at `rate`. This allocates; call it while setting up, not from
-    /// the audio callback.
+    /// Designs the filters for audio at `rate`.
+    ///
+    /// This allocates, so call it while setting up.
     ///
     /// # Errors
     ///
-    /// The [`FirError`] of the half-band that cannot be designed:
+    /// Returns [`FirError`]:
     ///
-    /// - [`FirError::RateOverflow`] for a rate whose scaled rate is not a sample rate;
-    /// - [`FirError::TransitionTooWide`] or [`FirError::TooLong`] when a stage's transition does not
-    ///   fit, or its filter would exceed the longest a design builds (a [`Passband`] near 1 makes a
-    ///   long first stage).
+    /// - [`RateOverflow`](FirError::RateOverflow) if the rate times the factor is not a sample
+    ///   rate.
+    /// - [`TransitionTooWide`](FirError::TransitionTooWide) or [`TooLong`](FirError::TooLong) if a
+    ///   stage cannot be designed. A [`Passband`] near 1 makes a long first stage.
+    ///
+    /// # Examples
+    ///
+    /// Four times the rate, for blocks of up to 64 frames:
+    ///
+    /// ```
+    /// use tutti_buffers::{ChannelCount, MaxBlock, Planes, PlanesMut};
+    /// use tutti_dsp_fir::{Oversampling, OversamplingFactor};
+    /// use tutti_units::{SampleRate, Samples};
+    ///
+    /// let plan = Oversampling::new(OversamplingFactor::X4).plan(SampleRate::HZ_48000).unwrap();
+    /// let mut os = plan.oversampler::<f32>(ChannelCount::MONO, MaxBlock::new(Samples::new(64)).unwrap());
+    ///
+    /// let input = [0.5f32; 64];
+    /// os.upsample(&Planes::mono(&input)).unwrap();
+    /// let (high, mut processed) = os.oversampled();
+    /// assert_eq!(high.frames(), Samples::new(256));
+    /// // A waveshaper would run here, at four times the rate.
+    /// processed.plane_mut(0).copy_from_slice(high.plane(0));
+    /// let mut output = [0.0f32; 64];
+    /// os.downsample(&mut PlanesMut::mono(&mut output)).unwrap();
+    /// // The block comes out `plan.latency()` frames late.
+    /// assert!(plan.latency().get().get() > 0);
+    /// ```
     pub fn plan(&self, rate: SampleRate) -> Result<OversamplingPlan, FirError> {
+        // A half-band of `N = 4m + 3` taps has a centre tap of 1/2 at offset `D = 2m + 1` and zeros
+        // at every other even offset from it, so only the `2m + 2` outer taps multiply. Going up,
+        // an output at an odd index is the centre tap alone (a delay by `D`, times the 2 that
+        // undoes the zero-stuffing) and one at an even index is `2 sum(c[j] x[i - j])` over the
+        // outer taps. Going down, an output is the outer taps over every second input frame plus
+        // the centre tap over the frame `D` back.
+        //
+        // Stage `j` delays by `D_j` frames of its own rate, `D_j` odd. At the oversampled rate
+        // `F = 2^s` the round trip delays by `T = 2 sum_j D_j 2^(s - 1 - j)` frames, which `F` need
+        // not divide (for `s >= 2` it does not). The last up stage reads its input `q / 2` frames
+        // late, a delay of `q = (-T) mod F` high-rate frames, so the latency `(T + q) / F` is a
+        // whole number of base frames.
         let base = rate.get();
         let stages = self.factor.stages();
         let scaled = |times: f64| SampleRate::new(base * times).ok_or(FirError::RateOverflow);
@@ -317,38 +356,36 @@ struct Plan {
     latency: Samples,
 }
 
-/// The designed cascade of an [`Oversampling`] at one rate: immutable, shared by every clone and by
-/// every [`Oversampler`] made from it.
+/// The designed filters of an [`Oversampling`] at one sample rate.
+///
+/// It never changes, and cloning it is cheap: clones and every [`Oversampler`] made from it share
+/// the taps.
 #[derive(Clone, Debug)]
 pub struct OversamplingPlan {
     shared: Arc<Plan>,
 }
 
 impl OversamplingPlan {
-    /// The factor.
+    /// Returns the factor.
     #[must_use]
     pub fn factor(&self) -> OversamplingFactor {
         self.shared.factor
     }
 
-    /// The rate of the oversampled signal: the base rate times the factor.
+    /// Returns the higher sample rate: the base rate times the factor.
     #[must_use]
     pub fn high_rate(&self) -> SampleRate {
         self.shared.high
     }
 
-    /// The delay of one round trip through the oversampler, in frames at the base rate.
+    /// Returns how many frames, at the base rate, a block comes out late after going up and down.
     ///
-    /// Every frequency of the passband is delayed by exactly this much, because every half-band is
-    /// linear-phase: a block passed through [`Oversampler::upsample`] and
-    /// [`Oversampler::downsample`] comes out this many frames late. The value is a whole number of
-    /// base-rate frames. The stages' own delay is a whole number only for a factor of 2, so for a
-    /// larger factor the last up stage reads its input a few higher-rate frames late to pad it;
-    /// [`up_delay`](Self::up_delay) and [`down_delay`](Self::down_delay) split the figure.
+    /// Every frequency in the flat band is delayed by exactly this much.
+    /// [`up_delay`](Self::up_delay) and [`down_delay`](Self::down_delay) split it.
     ///
     /// # Panics
     ///
-    /// Never: a stage has at most 2^20 taps, so the round trip is far under `2^32 - 1` frames.
+    /// Never: a stage has at most 2^20 taps, so the figure fits.
     #[must_use]
     pub fn latency(&self) -> Latency {
         Latency::new(self.shared.latency).expect(
@@ -356,27 +393,27 @@ impl OversamplingPlan {
         )
     }
 
-    /// The group delay of the down-sampling half alone, in base frames: how far a generator that
-    /// writes at the higher rate ([`Oversampler::open`]) is delayed. It is half the round trip
-    /// before the latency's padding to whole frames.
+    /// Returns the delay of the way down alone, in base frames.
+    ///
+    /// This is how late a generator is that writes at the higher rate after [`Oversampler::open`].
     #[must_use]
     pub fn down_delay(&self) -> SampleSpan {
         SampleSpan::clamped(self.stage_delay() as f64 / self.shared.factor.get() as f64)
     }
 
-    /// The group delay of the up-sampling half alone, in base frames: how far the block of
-    /// [`Oversampler::oversampled`] trails the input, the padding of the last stage included. A
-    /// processor that only up-samples (a true-peak detector reading the oversampled signal) reports
-    /// it. It is the stage delays plus the pad (`factor * latency` less the down-sampling half), so
-    /// `up_delay + down_delay` is the [`latency`](Self::latency).
+    /// Returns the delay of the way up alone, in base frames.
+    ///
+    /// This is how far the block of [`Oversampler::oversampled`] trails the input. Use it in a
+    /// processor that only looks at the higher rate, such as a true-peak meter.
+    ///
+    /// `up_delay` plus `down_delay` is the [`latency`](Self::latency).
     #[must_use]
     pub fn up_delay(&self) -> SampleSpan {
         let high_frames = self.stage_delay() + 2 * self.shared.lead;
         SampleSpan::clamped(high_frames as f64 / self.shared.factor.get() as f64)
     }
 
-    /// How long the round trip rings after its onset (the [`latency`](Self::latency)): the response
-    /// spans twice the latency, so the frames after the onset are the latency again.
+    /// Returns how long the round trip still sounds after its delay has passed: the latency again.
     #[must_use]
     pub fn tail(&self) -> Tail {
         Tail::Finite(self.shared.latency)
@@ -393,9 +430,12 @@ impl OversamplingPlan {
             .sum()
     }
 
-    /// The oversampler of `width` channels for blocks of at most `max_block` base frames, its filters
-    /// and oversampled signal in `F`. This allocates; call it while setting up, not from the audio
-    /// callback.
+    /// Creates an [`Oversampler`] of `width` channels for blocks of up to `max_block` base frames.
+    ///
+    /// Its filters and higher-rate signal use the float `F`. This allocates, so call it while
+    /// setting up.
+    ///
+    /// See [`Oversampling`] for an example.
     #[must_use]
     pub fn oversampler<F: Float>(
         &self,
@@ -518,8 +558,8 @@ fn down_outers<F: Float>(taps: &[F], line: &[F]) -> [F; SIDE] {
 }
 
 /// Channel `c` of `line`, `n_in` frames, up by two into `out`, whose `2 * n_in` frames are the
-/// filtered, zero-stuffed signal: `out[2i]` is twice the outer taps over the input, `out[2i + 1]` the
-/// centre tap's delayed input, twice.
+/// filtered, zero-stuffed signal: `out[2i]` is twice the outer taps over the input, `out[2i + 1]`
+/// the centre tap's delayed input, twice.
 fn up_stage<F: Float>(
     taps: &StageTaps<F>,
     line: &mut Line<F>,
@@ -556,8 +596,8 @@ fn up_stage<F: Float>(
     line.advance(c, n_in);
 }
 
-/// Channel `c` of `line`, `2 * n_out` frames, down by two into `out`: the half-band evaluated at the
-/// frames that survive.
+/// Channel `c` of `line`, `2 * n_out` frames, down by two into `out`: the half-band evaluated at
+/// the frames that survive.
 fn down_stage<F: Float, O: Float>(
     taps: &StageTaps<F>,
     line: &mut Line<F>,
@@ -587,19 +627,20 @@ fn down_stage<F: Float, O: Float>(
     line.advance(c, 2 * n_out);
 }
 
-/// The oversampler of a width: the delay lines of every stage and the buffers of the oversampled
-/// signal, for blocks of at most the `max_block` of [`OversamplingPlan::oversampler`]. `F` is the format
-/// the filters and the oversampled signal run in.
+/// Runs blocks of audio at a higher sample rate, as an [`OversamplingPlan`] designed it.
 ///
-/// A block goes through [`upsample`](Self::upsample), is processed at the higher rate in
-/// [`oversampled`](Self::oversampled) (read from the first view, written to the second), and comes back
-/// through [`downsample`](Self::downsample). The two views hold `factor` times the frames of the
-/// block, planar, one plane per channel.
+/// A block goes through three steps: [`upsample`](Self::upsample), your processing in
+/// [`oversampled`](Self::oversampled), and [`downsample`](Self::downsample). The higher-rate blocks
+/// are `factor` times as long, one plane per channel.
 ///
-/// A NaN or an infinity does not stay past the block it is in, whether it came in the input or was
-/// written to the second view: the block comes out as far as the filters' delay lets it, and the
-/// oversampler is then as [`reset`](Self::reset) leaves it, so the next block starts from rest.
-/// What of the sample's response would have fallen after the block is dropped with it.
+/// See [`Oversampling`] for an example.
+///
+/// # Bad input
+///
+/// A NaN or an infinity does not stay beyond the block it is in, whether it came in or you wrote
+/// it. That block comes out as far as the delay allows, and the oversampler is then reset.
+///
+/// What would have sounded after the block is lost with it.
 #[derive(Clone, Debug)]
 pub struct Oversampler<F: Float = f32> {
     plan: OversamplingPlan,
@@ -622,26 +663,25 @@ pub struct Oversampler<F: Float = f32> {
 }
 
 impl<F: Float> Oversampler<F> {
-    /// The plan this state runs.
+    /// Returns the plan it runs.
     #[must_use]
     pub fn plan(&self) -> &OversamplingPlan {
         &self.plan
     }
 
-    /// The number of channels.
+    /// Returns the number of channels.
     #[must_use]
     pub fn width(&self) -> ChannelCount {
         self.width
     }
 
-    /// The round trip's delay in base frames; see [`OversamplingPlan::latency`].
+    /// Returns the delay in base frames; see [`OversamplingPlan::latency`].
     #[must_use]
     pub fn latency(&self) -> Latency {
         self.plan.latency()
     }
 
-    /// Clears the delay lines, so the next block starts from silence. This does not allocate, so it is
-    /// safe to call from the audio callback.
+    /// Silences the filters, so the next block starts from silence. It does not allocate.
     pub fn reset(&mut self) {
         clear(&mut self.up_stages);
         clear(&mut self.down);
@@ -649,17 +689,18 @@ impl<F: Float> Oversampler<F> {
         self.poisoned = false;
     }
 
-    /// Up-samples `input` into [`oversampled`](Self::oversampled)'s first view, which is then
-    /// `input.frames() * factor` frames.
-    /// This does not allocate, so it is safe to call from the audio callback. When `input` holds a
-    /// NaN or an infinity (as `F`), the up-sampled block has it and the up-sampling delay lines are
-    /// cleared after it; [`downsample`](Self::downsample) then clears the rest.
+    /// Raises `input` to the higher rate, for [`oversampled`](Self::oversampled) to show.
+    ///
+    /// It does not allocate. If `input` holds a NaN or an infinity, the raised block has it, and
+    /// the filters are cleared after it.
     ///
     /// # Errors
     ///
-    /// [`OversamplerError::Width`] when `input` is not the oversampler's width and
-    /// [`OversamplerError::TooLong`] when it is longer than the prepared maximum; the state is
-    /// unchanged.
+    /// Returns [`OversamplerError::Width`] if `input` has another number of channels, and
+    /// [`OversamplerError::TooLong`] if it is longer than the prepared maximum. Nothing changes
+    /// then.
+    ///
+    /// See [`Oversampling`] for an example.
     pub fn upsample<S: Float>(&mut self, input: &Planes<'_, S>) -> Result<(), OversamplerError> {
         if input.channels() != self.width {
             return Err(BlockMismatch::Input {
@@ -712,23 +753,53 @@ impl<F: Float> Oversampler<F> {
         Ok(frames.get())
     }
 
-    /// Opens a block of `frames` base frames for a generator that has no input to up-sample: returns
-    /// the higher-rate view (`frames * factor` frames) to write, which
-    /// [`downsample`](Self::downsample) then reads.
-    /// This does not allocate, so it is safe to call from the audio callback.
+    /// Starts a block of `frames` base frames at the higher rate, with nothing to raise.
+    ///
+    /// Write `frames × factor` frames into the returned block, then call
+    /// [`downsample`](Self::downsample). This halves the rate with [`X2`](OversamplingFactor::X2).
+    /// It does not allocate.
     ///
     /// # Errors
     ///
-    /// [`BlockTooLong`] when `frames` is past the prepared maximum; the state is unchanged.
+    /// Returns [`BlockTooLong`] if `frames` is past the prepared maximum. Nothing changes then.
+    ///
+    /// # Examples
+    ///
+    /// From 48 kHz down to 24 kHz. A tone at 18 kHz does not fit at the lower rate, so it is
+    /// removed:
+    ///
+    /// ```
+    /// use core::f64::consts::TAU;
+    /// use tutti_buffers::{ChannelCount, MaxBlock, PlanesMut};
+    /// use tutti_dsp_fir::{Oversampling, OversamplingFactor};
+    /// use tutti_units::{SampleRate, Samples};
+    ///
+    /// // The plan is made at the lower rate.
+    /// let plan = Oversampling::new(OversamplingFactor::X2).plan(SampleRate::from_hz(24_000).unwrap()).unwrap();
+    /// let mut os = plan.oversampler::<f32>(ChannelCount::MONO, MaxBlock::new(Samples::new(256)).unwrap());
+    ///
+    /// let mut high = os.open(Samples::new(256)).unwrap();
+    /// for (n, sample) in high.plane_mut(0).iter_mut().enumerate() {
+    ///     *sample = (TAU * 18_000.0 * n as f64 / 48_000.0).sin() as f32;
+    /// }
+    /// let mut low = [0.0f32; 256];
+    /// os.downsample(&mut PlanesMut::mono(&mut low)).unwrap();
+    ///
+    /// // Past the filter's start, nothing is left.
+    /// assert!(low[128..].iter().all(|x| x.abs() < 1e-4));
+    /// ```
     pub fn open(&mut self, frames: Samples) -> Result<PlanesMut<'_, F>, BlockTooLong> {
         self.frames = self.check(frames)?;
         self.poisoned = false;
         Ok(self.oversampled().1)
     }
 
-    /// The block [`upsample`](Self::upsample) took, at the higher rate, and where its processed form
-    /// is written: `frames * factor` frames each. The second view is what
-    /// [`downsample`](Self::downsample) reads, so a pass-through copies the first into it.
+    /// Returns the higher-rate block to read and the one to write.
+    ///
+    /// The first is what [`upsample`](Self::upsample) made. The second is what
+    /// [`downsample`](Self::downsample) reads, so copy the first into it to pass the sound through.
+    ///
+    /// See [`Oversampling`] for an example.
     #[expect(
         clippy::missing_panics_doc,
         reason = "both views are whole planes of the width, so the checked constructors cannot refuse"
@@ -742,18 +813,21 @@ impl<F: Float> Oversampler<F> {
         )
     }
 
-    /// Down-samples what was written to [`oversampled`](Self::oversampled)'s second view into `output`,
-    /// the same number of base frames as the block that was up-sampled.
-    /// This does not allocate, so it is safe to call from the audio callback. When the block's input
-    /// or the second view holds a NaN or an infinity, `output` is written as it would be and the
-    /// oversampler is reset after it.
+    /// Lowers what you wrote back to the base rate, into `output`.
+    ///
+    /// `output` is as long as the block that was raised or opened. It does not allocate.
+    ///
+    /// A NaN or an infinity in the input or in what you wrote still produces output, and then
+    /// resets the oversampler.
     ///
     /// # Errors
     ///
-    /// [`OversamplerError::Width`] when `output` is not the oversampler's width,
-    /// [`OversamplerError::TooLong`] when it is longer than the prepared maximum and
-    /// [`OversamplerError::Length`] when it is not the frames of the block that was up-sampled or
-    /// opened; nothing is written and the state is unchanged.
+    /// Returns [`OversamplerError::Width`] if `output` has another number of channels,
+    /// [`OversamplerError::TooLong`] if it is longer than the prepared maximum, and
+    /// [`OversamplerError::Length`] if its length differs from the block that went in. Nothing is
+    /// written and nothing changes then.
+    ///
+    /// See [`Oversampling`] for an example.
     pub fn downsample<S: Float>(
         &mut self,
         output: &mut PlanesMut<'_, S>,

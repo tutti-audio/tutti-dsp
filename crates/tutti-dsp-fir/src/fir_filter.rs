@@ -9,35 +9,26 @@ use crate::direct::{Line, convolve};
 /// The frames filtered at a time: a longer block runs as pieces of this.
 const PIECE: usize = 256;
 
-/// The direct-form runner of a [`Fir`](crate::Fir) or a `MinimumPhaseFir`: every channel of a block through the same taps,
-/// `y[n] = sum_k h[k] x[n - k]` (Julius O. Smith, *Introduction to Digital Filters*, "Finite Impulse
-/// Response Filters"), one multiply-add per tap and frame.
+/// Runs a short FIR filter on a block of audio.
 ///
-/// A [`Fir`](crate::Fir) is the taps and the queries of them as a system; this type is the state that applies
-/// them to a signal, as `Convolver` (with the `fft` feature) is for a long response. It is the choice for a
-/// short filter, a design's few hundred taps, where it costs less than the transforms and has no
-/// latency of its own: the output at frame `n` is the filtered input at frame `n`, whose delay is
-/// the filter's group delay ([`latency`](Self::latency)). Every output frame sums its products in
-/// ascending tap order, so the output is bit for bit the same however the stream is cut into blocks.
+/// It multiplies and adds the taps for every output sample, on each channel. Use it for filters of
+/// up to a few hundred taps; for long responses use `Convolver` (feature `fft`).
 ///
-/// The taps are narrowed to `F` in [`new`](Self::new), which allocates them and the history of every
-/// channel; nothing allocates afterward. A non-finite input is not recursive: it reaches the
-/// outputs of the next `len` frames and leaves with them, so `len` frames of finite input after it
-/// return the output to finite values.
+/// It adds no delay beyond the filter's own [`latency`](Self::latency).
 ///
 /// # Examples
+///
+/// A click in gives the taps out:
 ///
 /// ```
 /// use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
 /// use tutti_dsp_fir::{FirDesign, FirFilter, FirResponse};
 /// use tutti_units::{Hz, SampleRate};
 ///
-/// let fir = FirDesign::new(FirResponse::LowPass { cutoff: Hz::new(4_000.0) }, Hz::new(1_000.0))
-///     .design(SampleRate::HZ_48000)
-///     .unwrap();
+/// let low_pass = FirResponse::LowPass { cutoff: Hz::new(4_000.0) };
+/// let fir = FirDesign::new(low_pass, Hz::new(1_000.0)).design(SampleRate::HZ_48000).unwrap();
 /// let mut filter = FirFilter::<f32>::new(ChannelCount::MONO, &fir);
 ///
-/// // The impulse response is the taps.
 /// let mut input = vec![0.0f32; fir.taps().len()];
 /// input[0] = 1.0;
 /// let mut output = vec![0.0f32; input.len()];
@@ -45,6 +36,20 @@ const PIECE: usize = 256;
 /// filter.process(&mut block).unwrap();
 /// assert!((f64::from(output[3]) - fir.taps()[3]).abs() < 1e-7);
 /// ```
+///
+/// # Blocks and bad input
+///
+/// The output is bit for bit the same however you cut the stream into blocks.
+///
+/// A NaN or an infinity in the input does not stick. After `len` frames of good input the output is
+/// finite again.
+///
+/// # Memory and real-time use
+///
+/// [`new`](Self::new) allocates the taps and each channel's history. Nothing allocates after that.
+///
+/// See Julius O. Smith, *Introduction to Digital Filters*, "Finite Impulse Response Filters":
+/// `y[n] = Σₖ h[k] x[n - k]`.
 #[derive(Clone, Debug)]
 pub struct FirFilter<F: Float> {
     width: ChannelCount,
@@ -56,11 +61,12 @@ pub struct FirFilter<F: Float> {
 }
 
 impl<F: Float> FirFilter<F> {
-    /// A silent filter of the taps of `fir`, a [`Fir`](crate::Fir) or, with the `fft` feature, a
-    /// `MinimumPhaseFir`, over `width` channels. This allocates the taps and the
-    /// history; build it while setting up, not in the audio callback.
+    /// Creates a silent filter of `width` channels with the taps of `fir`.
     ///
-    /// No taps is the empty sum: the filter writes silence.
+    /// `fir` is a [`Fir`](crate::Fir) or, with the `fft` feature, a `MinimumPhaseFir`. Its taps are
+    /// narrowed to `F` here. No taps at all gives silence.
+    ///
+    /// This allocates. See [`FirFilter`] for an example.
     #[must_use]
     pub fn new<T: Lti + AsRef<[f64]>>(width: ChannelCount, fir: &T) -> Self {
         let taps: Box<[F]> = fir.as_ref().iter().map(|&h| F::from_design(h)).collect();
@@ -76,38 +82,43 @@ impl<F: Float> FirFilter<F> {
         }
     }
 
-    /// The channels the filter runs.
+    /// Returns the number of channels.
     #[must_use]
     pub fn width(&self) -> ChannelCount {
         self.width
     }
 
-    /// Silences the history of every channel. The taps stay.
+    /// Silences the history of every channel; the taps stay.
     pub fn reset(&mut self) {
         for line in &mut self.lines {
             line.clear();
         }
     }
 
-    /// The filter's group delay, the latency of the filter it runs: for a [`Fir`](crate::Fir), the frames from the input to the centre tap.
+    /// Returns the latency of the filter it runs.
+    ///
+    /// For a [`Fir`](crate::Fir) that is the frames from the input to the centre tap.
     #[must_use]
     pub fn latency(&self) -> Latency {
         self.latency
     }
 
-    /// The frames the output rings after the centre tap, the tail of the filter it runs.
+    /// Returns the tail of the filter it runs: how long it sounds after the input stops.
     #[must_use]
     pub fn tail(&self) -> Tail {
         self.tail
     }
 
-    /// Filters channel `c` of the block's input into channel `c` of its output. This does not
-    /// allocate, so it is safe to call from the audio callback.
+    /// Filters each channel of the block's input into the same channel of its output.
+    ///
+    /// It does not allocate.
     ///
     /// # Errors
     ///
-    /// [`BlockMismatch`] when the block's input or output is not the filter's width. Nothing is
-    /// processed then.
+    /// Returns [`BlockMismatch`] if the block's input or output does not have the filter's number
+    /// of channels. Nothing is processed then.
+    ///
+    /// See [`FirFilter`] for an example.
     pub fn process(&mut self, block: &mut Block<'_, F>) -> Result<(), BlockMismatch> {
         block.check_channels(self.width, self.width)?;
         let (input, mut output) = block.split();

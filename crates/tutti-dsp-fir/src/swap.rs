@@ -25,12 +25,14 @@ pub(crate) fn next_id() -> usize {
     NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
-/// What a convolver's buffers are sized for, and so which responses it takes: its rate, its
-/// channels, the partition, whether the first partition is a direct head, and the most partitions.
+/// What a convolver has room for, and so which responses it takes.
 ///
-/// A convolver has the shape of the response it was built over, with room for a longer one when it
-/// was built [`with_longest`](crate::Convolver::with_longest). A copy of the shape lets the side that
-/// builds responses refuse one before it reaches the audio thread.
+/// It is the sample rate, the channels, the partition, whether there is a zero-latency head, and
+/// the longest response. A convolver takes the shape of the response it was built over, with more
+/// room if built [`with_longest`](crate::Convolver::with_longest).
+///
+/// Copy the shape to the thread that builds responses, to refuse one before it reaches the audio
+/// thread.
 ///
 /// # Examples
 ///
@@ -39,12 +41,14 @@ pub(crate) fn next_id() -> usize {
 /// use tutti_dsp_fir::{Convolver, PartitionedResponse, ResponseRefused};
 /// use tutti_units::{SampleRate, Samples};
 ///
+/// let rate = SampleRate::HZ_48000;
 /// let response = |len| {
 ///     let taps = vec![1.0f32; len];
-///     PartitionedResponse::<f32>::new(&Planes::mono(&taps), SampleRate::HZ_48000, Samples::new(8)).unwrap()
+///     PartitionedResponse::<f32>::new(&Planes::mono(&taps), rate, Samples::new(8)).unwrap()
 /// };
 /// let first = response(20);
-/// let convolver = Convolver::with_longest(ChannelCount::STEREO, SampleRate::HZ_48000, &first, Samples::new(100)).unwrap();
+/// let convolver =
+///     Convolver::with_longest(ChannelCount::STEREO, rate, &first, Samples::new(100)).unwrap();
 /// let shape = convolver.shape();
 /// assert!(shape.admits(&response(100)).is_ok());
 /// assert!(matches!(shape.admits(&response(105)), Err(ResponseRefused::TooLong { .. })));
@@ -61,19 +65,19 @@ pub struct ConvolverShape {
 }
 
 impl ConvolverShape {
-    /// The sample rate the convolver runs at.
+    /// Returns the sample rate the convolver runs at.
     #[must_use]
     pub fn sample_rate(&self) -> SampleRate {
         self.rate
     }
 
-    /// The partition.
+    /// Returns the partition.
     #[must_use]
     pub fn partition(&self) -> Samples {
         Samples::new(self.partition)
     }
 
-    /// The latency: the partition, or none with a direct head.
+    /// Returns the delay: the partition, or none with a zero-latency head.
     ///
     /// # Panics
     ///
@@ -89,7 +93,7 @@ impl ConvolverShape {
         }
     }
 
-    /// The longest response taken, in frames.
+    /// Returns the longest response taken, in frames.
     #[must_use]
     pub fn longest(&self) -> Samples {
         let head = if self.zero_latency { self.partition } else { 0 };
@@ -106,15 +110,19 @@ impl ConvolverShape {
         len.saturating_sub(head).div_ceil(self.partition)
     }
 
-    /// Whether a mono convolver of this shape takes `response`.
+    /// Checks whether a mono convolver of this shape takes `response`.
     ///
     /// # Errors
     ///
-    /// [`ResponseRefused::Rate`] for a response made at another rate,
-    /// [`ResponseRefused::Channels`] for a matrix's shape, [`ResponseRefused::Partition`] for
-    /// another partition, [`ResponseRefused::Latency`] for a direct head where this has none or
-    /// none where this has one, and [`ResponseRefused::TooLong`] for a response of more partitions
-    /// than there is room for.
+    /// Returns [`ResponseRefused`]:
+    ///
+    /// - [`Rate`](ResponseRefused::Rate) if it was made at another rate.
+    /// - [`Channels`](ResponseRefused::Channels) if this shape is a matrix's.
+    /// - [`Partition`](ResponseRefused::Partition) if its partition differs.
+    /// - [`Latency`](ResponseRefused::Latency) if only one of them has a zero-latency head.
+    /// - [`TooLong`](ResponseRefused::TooLong) if there is no room for it.
+    ///
+    /// See [`ConvolverShape`] for an example.
     pub fn admits<F: Float + FftFloat>(
         &self,
         response: &PartitionedResponse<F>,
@@ -129,12 +137,31 @@ impl ConvolverShape {
         )
     }
 
-    /// Whether a matrix convolver of this shape takes `response`.
+    /// Checks whether a matrix convolver of this shape takes `response`.
     ///
     /// # Errors
     ///
-    /// As [`admits`](Self::admits), with [`ResponseRefused::Channels`] for a matrix of other
-    /// inputs or outputs.
+    /// Returns the errors of [`admits`](Self::admits), with
+    /// [`ResponseRefused::Channels`] for a matrix of other inputs or outputs.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    /// use tutti_buffers::{ChannelCount, Planes};
+    /// use tutti_dsp_fir::{MatrixConvolver, MatrixResponse, PartitionedResponse, ResponseRefused};
+    /// use tutti_units::{SampleRate, Samples};
+    ///
+    /// let rate = SampleRate::HZ_48000;
+    /// let path = Arc::new(
+    ///     PartitionedResponse::<f32>::new(&Planes::mono(&[1.0f32]), rate, Samples::new(8)).unwrap(),
+    /// );
+    /// let mono = MatrixResponse::new(ChannelCount::MONO, ChannelCount::MONO, &[path.clone()]).unwrap();
+    /// let wider =
+    ///     MatrixResponse::new(ChannelCount::STEREO, ChannelCount::MONO, &[path.clone(), path]).unwrap();
+    /// let shape = MatrixConvolver::new(rate, &mono).unwrap().shape();
+    /// assert!(matches!(shape.admits_matrix(&wider), Err(ResponseRefused::Channels { .. })));
+    /// ```
     pub fn admits_matrix<F: Float + FftFloat>(
         &self,
         response: &MatrixResponse<F>,
@@ -198,13 +225,13 @@ impl ConvolverShape {
 #[derive(Clone, Copy, Debug, PartialEq, thiserror::Error)]
 #[non_exhaustive]
 pub enum ResponseRefused {
-    /// A response made at another sample rate, which would play at another pitch and length.
+    /// The response was made at another sample rate, so it would play at another pitch and length.
     /// Nothing here resamples.
     #[error("the response was made at {found:?}, the convolver runs at {rate:?}")]
     Rate {
         /// The convolver's rate.
         rate: SampleRate,
-        /// The response's.
+        /// The response's rate.
         found: SampleRate,
     },
     /// A matrix of other inputs or outputs.
@@ -221,24 +248,23 @@ pub enum ResponseRefused {
         /// The response's outputs.
         found_outputs: ChannelCount,
     },
-    /// Another partition: the history of the input's spectra is cut at the convolver's, and cannot
-    /// be read at another.
+    /// The partition differs. The input's history is cut at the convolver's partition.
     #[error("the response has partitions of {found:?}, the convolver of {partition:?}")]
     Partition {
         /// The convolver's partition.
         partition: Samples,
-        /// The response's.
+        /// The response's partition.
         found: Samples,
     },
-    /// Another latency: a runner's latency is stated once, and a swap cannot move it.
+    /// The latency differs. A convolver's latency cannot change.
     #[error("the response has a latency of {found:?}, the convolver of {latency:?}")]
     Latency {
         /// The convolver's latency.
         latency: Latency,
-        /// The response's.
+        /// The response's latency.
         found: Latency,
     },
-    /// A response of more partitions than the convolver keeps the input's history for.
+    /// The response is longer than the convolver keeps input history for.
     #[error("the response has {len:?} frames, the convolver takes at most {longest:?}")]
     TooLong {
         /// The response's frames.
@@ -246,16 +272,16 @@ pub enum ResponseRefused {
         /// The longest the convolver takes.
         longest: Samples,
     },
-    /// A fade is under way, which carries two responses; there is no room for a third.
+    /// A fade is under way; there is no room for a third response.
     #[error("a fade between two responses is under way")]
     Fading,
 }
 
-/// Why a convolver did not run a call. Nothing is processed or moved then.
+/// The error returned when a convolver does not run a call. Nothing is processed or moved then.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, thiserror::Error)]
 #[non_exhaustive]
 pub enum ConvolveError {
-    /// A block that is not the convolver's width.
+    /// The block does not have the convolver's channels.
     #[error(transparent)]
     Block(#[from] BlockMismatch),
     /// The response given is not the one the convolver is on: it was not
@@ -265,17 +291,18 @@ pub enum ConvolveError {
     /// A fade is under way and the call gives no response to fade from.
     #[error("a fade is under way and no outgoing response was given")]
     OutgoingMissing,
-    /// A fade is under way from another response than the outgoing one given.
+    /// A fade is under way from another response than the one given as outgoing.
     #[error("the outgoing response given is not the one the fade is from")]
     NotOutgoing,
 }
 
-/// The responses one call of a convolver reads: the one it is on and, while it fades to that one,
-/// the one it fades from. The convolver keeps neither.
+/// The responses one call of a convolver reads: the current one and, during a fade, the outgoing
+/// one.
 ///
-/// It is made `From` a reference to the current response, or from a pair `(outgoing, current)`. A
-/// call outside a fade ignores the outgoing one, so a caller that always has both, the previous and
-/// the current, passes both.
+/// Make it from a reference to the current response, or from a pair `(outgoing, current)`. Outside
+/// a fade the outgoing one is ignored, so you can always pass both.
+///
+/// See [`Convolver`](crate::Convolver) for an example.
 #[derive(Debug)]
 pub struct Responses<'a, R> {
     pub(crate) outgoing: Option<&'a R>,

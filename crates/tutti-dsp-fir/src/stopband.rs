@@ -1,11 +1,11 @@
 use tutti_units::{Db, Unit};
 
-/// How far below the passband a design's stopband sits: above 0 dB and at most 300 dB.
+/// How far down the removed frequencies are, in decibels: above 0 and at most 300.
 ///
-/// A design's passband ripple is about `10^(-attenuation / 20)`. The top is [`MAX`](Self::MAX): `f64`
-/// taps resolve about 313 dB below the passband (their epsilon), so a deeper stopband is not
-/// representable, and past it the window's Bessel term overflows. [`new`](Self::new) refuses anything
-/// else and never clamps.
+/// 60 dB leaves a thousandth of the level. The passed frequencies ripple by about the same
+/// fraction, `10^(-attenuation / 20)`.
+///
+/// The limit is [`MAX`](Self::MAX): `f64` taps cannot express much more than 300 dB.
 ///
 /// # Examples
 ///
@@ -27,7 +27,7 @@ use tutti_units::{Db, Unit};
 pub struct Stopband(Db);
 
 impl Stopband {
-    /// The deepest stopband a design takes, 300 dB.
+    /// The deepest attenuation a design takes, 300 dB.
     pub const MAX: Self = Self(Db::new(300.0));
 }
 

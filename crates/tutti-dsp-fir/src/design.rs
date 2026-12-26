@@ -13,75 +13,101 @@ pub(crate) const MAX_LEN: usize = 1 << 20;
 /// The attenuation a design has until [`FirDesign::with_attenuation`] sets it.
 const DEFAULT_ATTENUATION: Stopband = Stopband::new(Db::new(60.0)).unwrap();
 
-/// What a [`FirDesign`] passes. Cutoffs are the midpoints of their transition bands, in [`Hz`].
+/// What a [`FirDesign`] lets through.
+///
+/// A *cutoff* is the middle of the transition from passed to removed, in [`Hz`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub enum FirResponse {
-    /// Passes below `cutoff`.
+    /// Passes what is below `cutoff`.
     LowPass {
-        /// The edge, in `(0, Nyquist)`.
+        /// The cutoff, above 0 and below the Nyquist frequency (half the sample rate).
         cutoff: Hz,
     },
-    /// Passes above `cutoff`.
+    /// Passes what is above `cutoff`.
     HighPass {
-        /// The edge, in `(0, Nyquist)`.
+        /// The cutoff, above 0 and below the Nyquist frequency.
         cutoff: Hz,
     },
-    /// Passes from `low` to `high`.
+    /// Passes what is between `low` and `high`.
     BandPass {
-        /// The lower edge, in `(0, high)`.
+        /// The lower cutoff, above 0 and below `high`.
         low: Hz,
-        /// The upper edge, in `(low, Nyquist)`.
+        /// The upper cutoff, above `low` and below the Nyquist frequency.
         high: Hz,
     },
-    /// Stops from `low` to `high`.
+    /// Removes what is between `low` and `high`.
     BandStop {
-        /// The lower edge, in `(0, high)`.
+        /// The lower cutoff, above 0 and below `high`.
         low: Hz,
-        /// The upper edge, in `(low, Nyquist)`.
+        /// The upper cutoff, above `low` and below the Nyquist frequency.
         high: Hz,
     },
-    /// A low-pass with its cutoff at a quarter of the sample rate, built so that every tap at an
-    /// even offset from the centre, other than the centre, is exactly zero: a convolution with it
-    /// needs about half the multiplies. The length is `4m + 3` taps and the centre tap is `1/2`.
+    /// A low-pass at a quarter of the sample rate, about half as costly to run.
+    ///
+    /// Every tap an even distance from the centre is exactly zero, except the centre itself, which
+    /// is 1/2. The length is `4m + 3` taps.
     HalfBand,
 }
 
-/// A recipe for a linear-phase FIR filter, designed by the window method with a Kaiser window.
+/// A description of an FIR filter: what it passes and how sharply.
 ///
-/// The recipe holds no sample rate; [`design`](Self::design) binds one and returns the taps. The
-/// window method is Julius O. Smith's, *Spectral Audio Signal Processing*, "FIR Digital Filter
-/// Design", "Window Method".
+/// It holds no sample rate. [`design`](Self::design) takes one and returns the taps as a [`Fir`].
 ///
-/// The ideal response of the [`FirResponse`] is the inverse transform of its brick-wall spectrum, a
-/// sum of sinc functions; the window truncates it. Built as `FirDesign::new(response, transition)`
-/// and the option [`with_attenuation`](Self::with_attenuation); [`design`](Self::design) binds the rate.
-///
-/// The length and the window shape come from Kaiser's formulas (Kaiser 1974, as scipy's `kaiserord`
-/// and `firwin` use them, and after Oppenheim and Schafer, *Discrete-Time Signal Processing*, for
-/// the shape): for a stopband attenuation `A` dB and a transition of `dw` rad/frame,
-/// `beta = kaiser_beta(A)` and `N = (A - 7.95) / (2.285 dw) + 1`, rounded up to an odd length so
-/// the filter is type I (symmetric, a whole-frame delay of `(N - 1) / 2`).
-///
-/// Each response is scaled the way scipy's `firwin(scale=True)` scales it: a low-pass, band-stop
-/// and the half-band to a DC gain of 1, a high-pass to a gain of 1 at Nyquist, a band-pass to a gain
-/// of 1 at the middle of its passband.
+/// The *transition* is the width of the slope between passed and removed. A narrower one needs a
+/// longer filter, and so more work and more delay.
 ///
 /// # Examples
+///
+/// Cut everything below 1 kHz, with a slope 200 Hz wide and what is removed 80 dB down:
 ///
 /// ```
 /// use tutti_dsp_fir::{FirDesign, FirResponse, Stopband};
 /// use tutti_units::{Db, Hz, SampleRate};
 ///
-/// let fir = FirDesign::new(FirResponse::HighPass { cutoff: Hz::new(1_000.0) }, Hz::new(200.0))
+/// let high_pass = FirResponse::HighPass { cutoff: Hz::new(1_000.0) };
+/// let fir = FirDesign::new(high_pass, Hz::new(200.0))
 ///     .with_attenuation(Stopband::new(Db::new(80.0)).unwrap())
 ///     .design(SampleRate::HZ_48000)
 ///     .unwrap();
-/// // The taps are symmetric about the centre.
-/// let taps = fir.taps();
-/// assert_eq!(taps[0], taps[taps.len() - 1]);
+///
+/// // A constant signal is the lowest frequency of all, and it is removed: the taps sum to 0.
+/// assert!(fir.taps().iter().sum::<f64>().abs() < 1e-3);
+/// // The taps are symmetric, which keeps the shape of the wave.
+/// assert!(fir.taps().iter().eq(fir.taps().iter().rev()));
 /// ```
+///
+/// # Gain
+///
+/// A low-pass, band-stop or half-band has a gain of 1 for a constant signal. A high-pass has a gain
+/// of 1 at the Nyquist frequency, and a band-pass at the middle of its band. scipy's
+/// `firwin(scale=True)` scales the same way:
+///
+/// ```
+/// use tutti_dsp_fir::{FirDesign, FirResponse, Stopband};
+/// use tutti_units::{Db, Hz, SampleRate};
+///
+/// let low_pass = FirResponse::LowPass { cutoff: Hz::new(4_000.0) };
+/// let fir = FirDesign::new(low_pass, Hz::new(1_000.0))
+///     .with_attenuation(Stopband::new(Db::new(60.0)).unwrap())
+///     .design(SampleRate::HZ_48000)
+///     .unwrap();
+/// let dc: f64 = fir.taps().iter().sum();
+/// assert!((dc - 1.0).abs() < 1e-12);
+/// ```
+///
+/// # Algorithm
+///
+/// This is the *window method*: the ideal filter's response, endless in time, is faded out by a
+/// Kaiser window (Julius O. Smith, *Spectral Audio Signal Processing*, "Window Method").
+///
+/// For an attenuation of `A` dB and a transition of `dw` radians per frame, the window's shape is
+/// [`kaiser_beta`](tutti_dsp_window::kaiser_beta) of `A`. The length is
+/// `(A - 7.95) / (2.285 dw) + 1`, rounded up to an odd number.
+///
+/// These are Kaiser's formulas (1974), as scipy's `kaiserord` uses them, with the shape after
+/// Oppenheim and Schafer, *Discrete-Time Signal Processing*.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct FirDesign {
@@ -91,8 +117,11 @@ pub struct FirDesign {
 }
 
 impl FirDesign {
-    /// A filter with `response` whose transition bands are `transition` wide, each centred on its
-    /// cutoff. The stopband attenuation is 60 dB until [`with_attenuation`](Self::with_attenuation) sets it.
+    /// Creates a design that passes `response`, with slopes `transition` wide, each centred on its
+    /// cutoff.
+    ///
+    /// What is removed is 60 dB down until [`with_attenuation`](Self::with_attenuation) says
+    /// otherwise. See [`FirDesign`] for an example.
     #[must_use]
     pub const fn new(response: FirResponse, transition: Hz) -> Self {
         Self {
@@ -102,25 +131,45 @@ impl FirDesign {
         }
     }
 
-    /// Sets how far below the passband the stopband sits, in positive dB: the stopband sits at about `-attenuation` and the
-    /// passband ripple is about `10^(-attenuation/20)`. Kaiser's formulas are estimates, so a design
-    /// can miss either by a dB or two, most with a wide transition.
+    /// Sets how far down, in decibels, the removed frequencies are.
+    ///
+    /// The passed ones then ripple by about `10^(-attenuation / 20)` of their level. Both figures
+    /// are estimates: a design can miss by a decibel or two, most with a wide transition. See
+    /// [`FirDesign`] for an example.
     #[must_use]
     pub const fn with_attenuation(mut self, attenuation: Stopband) -> Self {
         self.attenuation = attenuation;
         self
     }
 
-    /// Designs the filter at `rate`.
+    /// Designs the taps for signals at `rate`.
+    ///
+    /// This allocates, so call it while setting up.
     ///
     /// # Errors
     ///
-    /// - [`FirError::CutoffOutOfRange`] for a cutoff outside `(0, Nyquist)`.
-    /// - [`FirError::CutoffsUnordered`] for a band whose `low` is not below its `high`.
-    /// - [`FirError::NonPositiveTransition`] for a width that is not a positive, finite number.
-    /// - [`FirError::TransitionTooWide`] when a transition band does not fit between its edge and 0,
-    ///   Nyquist or the neighbouring edge's band.
-    /// - [`FirError::TooLong`] when the filter would exceed `2^20` taps.
+    /// Returns [`FirError`]:
+    ///
+    /// - [`CutoffOutOfRange`](FirError::CutoffOutOfRange) if a cutoff is not above 0 and below
+    ///   Nyquist.
+    /// - [`CutoffsUnordered`](FirError::CutoffsUnordered) if a band's `low` is not below its
+    ///   `high`.
+    /// - [`NonPositiveTransition`](FirError::NonPositiveTransition) if the width is not positive
+    ///   and finite.
+    /// - [`TransitionTooWide`](FirError::TransitionTooWide) if a slope does not fit between its
+    ///   cutoff and 0, Nyquist or the other slope.
+    /// - [`TooLong`](FirError::TooLong) if the filter would need more than `2^20` taps.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_fir::{FirDesign, FirError, FirResponse};
+    /// use tutti_units::{Hz, SampleRate};
+    ///
+    /// let above_nyquist = FirResponse::LowPass { cutoff: Hz::new(30_000.0) };
+    /// let refused = FirDesign::new(above_nyquist, Hz::new(1_000.0)).design(SampleRate::HZ_48000);
+    /// assert!(matches!(refused, Err(FirError::CutoffOutOfRange { .. })));
+    /// ```
     pub fn design(&self, rate: SampleRate) -> Result<Fir, FirError> {
         let attenuation = self.attenuation.get().get();
         let edges = response_edges(self.response, self.transition, rate)?;

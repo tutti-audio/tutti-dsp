@@ -4,37 +4,45 @@ use tutti_buffers::ChannelIndex;
 use tutti_dsp_lti::{Lti, ResponseError};
 use tutti_units::{Db, Hz, Latency, Real, SampleRate, Samples, Tail};
 
-/// The designed taps of a linear-phase FIR filter (Julius O. Smith, *Introduction to Digital
-/// Filters*, "Linear Phase Filters"): a type I filter, of odd length and symmetric about its centre,
-/// so its phase is exactly linear and its group delay is `(N - 1) / 2` frames at every frequency.
+/// The taps of a designed filter, which keeps the shape of a wave.
 ///
-/// A design ([`FirDesign`](crate::FirDesign), `LinearPhaseDesign`) returns one, together with the
-/// rate it was designed at. The taps are `f64`; a caller narrows them to the format its signal runs
-/// in. A `Fir` is a system ([`Lti`]): its frequency response is the DTFT of the taps, its latency
-/// the group delay and its tail the frames after the centre.
+/// The taps are symmetric and odd in number, so every frequency is delayed by the same
+/// `(len - 1) / 2` frames (*linear phase*). [`FirDesign`](crate::FirDesign) and the other designs
+/// return one, with the sample rate it was made for.
+///
+/// To run it on audio, use [`FirFilter`](crate::FirFilter). To ask what it does at a frequency, use
+/// its [`Lti`] methods.
 ///
 /// # Examples
 ///
 /// ```
-/// use tutti_dsp_fir::{Fir, FirDesign, FirResponse, Stopband};
+/// use tutti_dsp_fir::{FirDesign, FirResponse};
 /// use tutti_dsp_lti::Lti;
-/// use tutti_units::{Db, Hz, SampleRate, Samples};
+/// use tutti_units::{Hz, SampleRate, Samples};
 ///
-/// let fir = FirDesign::new(FirResponse::LowPass { cutoff: Hz::new(4_000.0) }, Hz::new(1_000.0))
-///     .with_attenuation(Stopband::new(Db::new(60.0)).unwrap())
+/// let low_pass = FirResponse::LowPass { cutoff: Hz::new(4_000.0) };
+/// let fir = FirDesign::new(low_pass, Hz::new(1_000.0))
 ///     .design(SampleRate::HZ_48000)
 ///     .unwrap();
+///
 /// // An odd length, so the delay is a whole number of frames.
 /// assert_eq!(fir.len().get() % 2, 1);
 /// assert_eq!(fir.delay(), Samples::new((fir.len().get() - 1) / 2));
 /// assert_eq!(fir.latency().get(), fir.delay());
 /// ```
 ///
+/// # As a system
+///
+/// The frequency response is the Fourier transform of the taps. The latency is the delay, and the
+/// tail (how long it sounds after the input stops) is the taps past the centre.
+///
+/// The taps are `f64`. A runner narrows them to the float of its audio. See Julius O. Smith,
+/// *Introduction to Digital Filters*, "Linear Phase Filters".
+///
 /// # Serde
 ///
-/// With the `serde` feature a filter saves as its `taps` and `rate`, and is read back refusing taps
-/// that are not finite, are of even length (or none) or are not symmetric about their centre: a
-/// filter that no design returns.
+/// With the `serde` feature a filter saves as its `taps` and `rate`. Reading refuses taps that are
+/// not finite, even in number (or none), or not symmetric.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Fir {
     taps: Box<[f64]>,
@@ -49,26 +57,27 @@ impl Fir {
         Self { taps, rate }
     }
 
-    /// The taps, in order from the first to reach the output: filter coefficients, designed in
-    /// `f64`.
+    /// Returns the taps, the first to reach the output first.
     #[must_use]
     pub fn taps(&self) -> &[f64] {
         &self.taps
     }
 
-    /// The number of taps; always odd.
+    /// Returns the number of taps, which is odd.
     #[must_use]
     pub fn len(&self) -> Samples {
         Samples::new(self.taps.len())
     }
 
-    /// The group delay, `(len - 1) / 2` frames at every frequency.
+    /// Returns how many frames late the sound comes out: `(len - 1) / 2`.
+    ///
+    /// It is the same at every frequency (the *group delay*). See [`Fir`] for an example.
     #[must_use]
     pub fn delay(&self) -> Samples {
         Samples::new((self.taps.len() - 1) / 2)
     }
 
-    /// The sample rate the filter was designed at.
+    /// Returns the sample rate the filter was designed for.
     #[must_use]
     pub fn sample_rate(&self) -> SampleRate {
         self.rate
@@ -123,13 +132,13 @@ impl<'de> serde::Deserialize<'de> for Fir {
 }
 
 impl Lti for Fir {
-    /// The group delay: the frames from the input to the centre tap, where the response peaks.
+    /// Returns the [`delay`](Fir::delay): where the response to a click peaks.
     fn latency(&self) -> Latency {
         Latency::new(self.delay())
             .expect("a filter has far under 2^33 taps, so its group delay is far under 2^32 frames")
     }
 
-    /// The frames after the centre tap: the taps past it, whatever `floor` is.
+    /// Returns the taps past the centre, whatever `floor` is.
     fn tail(&self, _floor: Db) -> Tail {
         match self.delay() {
             n if n.get() == 0 => Tail::None,
@@ -173,8 +182,8 @@ impl<'a> IntoIterator for &'a Fir {
     }
 }
 
-/// Writes the DTFT of `taps`, `sum h[n] e^(-jwn)`, at each of `frequencies` into `gain`, which is as
-/// long as `frequencies`.
+/// Writes the DTFT of `taps`, `sum h[n] e^(-jwn)`, at each of `frequencies` into `gain`, which is
+/// as long as `frequencies`.
 pub(crate) fn dtft(taps: &[f64], rate: SampleRate, frequencies: &[Hz], gain: &mut [Complex64]) {
     for (g, f) in gain.iter_mut().zip(frequencies) {
         let w = f.to_radians_per_frame(rate).get();

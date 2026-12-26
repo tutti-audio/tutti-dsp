@@ -22,50 +22,57 @@ const OVERSAMPLING: usize = 256;
 pub(crate) const MAX_MINIMUM_PHASE_LEN: usize = (1 << 22) / OVERSAMPLING;
 
 impl Fir {
-    /// The minimum-phase filter with this filter's magnitude response: the same length, every zero
-    /// inside or on the unit circle, and the energy moved to the front of the taps.
+    /// Returns a filter with the same gain at every frequency that answers as soon as it can.
     ///
-    /// The method is the cepstral one (Julius O. Smith, *Spectral Audio Signal Processing*,
-    /// "Minimum-Phase and Causal Cepstra"). A frequency response is minimum phase exactly when its
-    /// cepstrum is causal. The real cepstrum `c[n]` of the taps (the inverse transform of
-    /// `ln |H|`, from [`Cepstrum`]) is folded onto the causal side,
-    /// `c[0]`, `2 c[n]` for `0 < n < M/2`, `c[M/2]` and 0 beyond, for a transform of `M` points, so
-    /// every zero outside the unit circle is reflected to its reciprocal and the magnitude stays.
-    /// The folded cepstrum is transformed, exponentiated bin by bin and transformed back, and the
-    /// first `len` taps are the result. A linear-phase filter of length `len` has `len - 1` zeros, so
-    /// the result has no more taps than that and the rest is the transform's rounding.
+    /// A linear-phase filter delays everything by half its length. A *minimum-phase* one puts its
+    /// energy in the first taps, so it has no added delay. It no longer keeps the shape of the
+    /// wave.
     ///
-    /// The transform has at least 256 points per tap, so the magnitude agrees with the original to
-    /// a small fraction of the peak, except next to a zero on the unit circle, where the
-    /// logarithm is floored at `1e-12` of the peak and the cepstrum wraps around. The result has
-    /// latency 0 and is a [`MinimumPhaseFir`], not a [`Fir`], because it is not symmetric. This allocates the transform's buffers: call it while setting up, not from the
-    /// audio callback.
+    /// The result has the same length and latency 0. It is a [`MinimumPhaseFir`], because it is not
+    /// symmetric. This allocates, so call it while setting up.
+    ///
+    /// The gain matches the original to a small fraction of its peak, except beside a frequency the
+    /// filter removes entirely.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FirError::NoResponse`] if every tap is zero, and [`FirError::TooLong`] if the
+    /// filter has more than 16384 taps.
     ///
     /// # Examples
     ///
-    /// A low-pass whose energy moves to the front, with the delay gone:
+    /// A low-pass whose energy moves to the front:
     ///
     /// ```
     /// use tutti_dsp_fir::{FirDesign, FirResponse};
     /// use tutti_dsp_lti::Lti;
     /// use tutti_units::{Hz, SampleRate};
     ///
-    /// let linear = FirDesign::new(FirResponse::LowPass { cutoff: Hz::new(4_000.0) }, Hz::new(2_000.0))
+    /// let low_pass = FirResponse::LowPass { cutoff: Hz::new(4_000.0) };
+    /// let linear = FirDesign::new(low_pass, Hz::new(2_000.0))
     ///     .design(SampleRate::HZ_48000)
     ///     .unwrap();
     /// let minimum = linear.to_minimum_phase().unwrap();
     /// assert_eq!(minimum.len(), linear.len());
     /// assert!(minimum.latency().is_zero());
+    ///
     /// // Most of the energy is in the first half of the taps.
     /// let energy = |taps: &[f64]| taps.iter().map(|h| h * h).sum::<f64>();
     /// let half = minimum.taps().len() / 2;
     /// assert!(energy(&minimum.taps()[..half]) > 0.95 * energy(minimum.taps()));
     /// ```
     ///
-    /// # Errors
+    /// # Algorithm
     ///
-    /// - [`FirError::NoResponse`] when every tap is zero, which has no logarithm.
-    /// - [`FirError::TooLong`] when the transform would exceed `2^22` points.
+    /// The cepstral method (Julius O. Smith, *Spectral Audio Signal Processing*, "Minimum-Phase and
+    /// Causal Cepstra"). A response is minimum phase exactly when its *cepstrum* (the inverse
+    /// transform of `ln |H|`) is zero before time 0.
+    ///
+    /// So the second half of the cepstrum is folded onto the first: `c[0]`, `2 c[n]` for
+    /// `0 < n < M/2`, `c[M/2]`, then 0. Transforming back and exponentiating gives the taps.
+    ///
+    /// The transform has at least 256 points per tap. The logarithm is floored at `1e-12` of the
+    /// peak, which is why the match is worse beside a zero of the response.
     pub fn to_minimum_phase(&self) -> Result<MinimumPhaseFir, FirError> {
         let len = self.taps().len();
         if len > MAX_MINIMUM_PHASE_LEN {
@@ -125,14 +132,11 @@ impl Fir {
     }
 }
 
-/// The taps of a minimum-phase FIR filter: the filter [`Fir::to_minimum_phase`] returns, whose
-/// magnitude response is that of a linear-phase [`Fir`] and whose energy is at the front of the
-/// taps.
+/// The taps of a filter from [`Fir::to_minimum_phase`], with its energy at the front.
 ///
-/// Unlike a [`Fir`] it is not symmetric, and its group delay varies with frequency, so it has no
-/// centre: its [`latency`](Lti::latency) is 0, the response beginning at the first tap, and its
-/// [`tail`](Lti::tail) is every tap after the first. The taps are `f64`; `FirFilter` runs it, as
-/// it runs a [`Fir`], narrowed to the format of the signal.
+/// It is not symmetric, so it delays different frequencies differently. Its
+/// [`latency`](Lti::latency) is 0, and its [`tail`](Lti::tail) is every tap after the first. Run it
+/// with [`FirFilter`](crate::FirFilter), as you run a [`Fir`].
 ///
 /// # Examples
 ///
@@ -141,7 +145,8 @@ impl Fir {
 /// use tutti_dsp_lti::Lti;
 /// use tutti_units::{Db, Hz, SampleRate, Samples, Tail};
 ///
-/// let minimum = FirDesign::new(FirResponse::LowPass { cutoff: Hz::new(4_000.0) }, Hz::new(2_000.0))
+/// let low_pass = FirResponse::LowPass { cutoff: Hz::new(4_000.0) };
+/// let minimum = FirDesign::new(low_pass, Hz::new(2_000.0))
 ///     .design(SampleRate::HZ_48000)
 ///     .unwrap()
 ///     .to_minimum_phase()
@@ -152,8 +157,8 @@ impl Fir {
 ///
 /// # Serde
 ///
-/// With the `serde` feature a filter saves as its `taps` and `rate`, and is read back refusing taps
-/// that are not finite or are of even length (or none), which no conversion returns.
+/// With the `serde` feature a filter saves as its `taps` and `rate`. Reading refuses taps that are
+/// not finite or are even in number (or none).
 #[derive(Clone, Debug, PartialEq)]
 pub struct MinimumPhaseFir {
     taps: Box<[f64]>,
@@ -161,19 +166,19 @@ pub struct MinimumPhaseFir {
 }
 
 impl MinimumPhaseFir {
-    /// The taps, in order from the first to reach the output.
+    /// Returns the taps, the first to reach the output first.
     #[must_use]
     pub fn taps(&self) -> &[f64] {
         &self.taps
     }
 
-    /// The number of taps; the length of the [`Fir`] it was made from, which is odd.
+    /// Returns the number of taps, that of the [`Fir`] it was made from.
     #[must_use]
     pub fn len(&self) -> Samples {
         Samples::new(self.taps.len())
     }
 
-    /// The sample rate the filter was designed at.
+    /// Returns the sample rate the filter was designed for.
     #[must_use]
     pub fn sample_rate(&self) -> SampleRate {
         self.rate
@@ -231,12 +236,12 @@ impl<'a> IntoIterator for &'a MinimumPhaseFir {
 }
 
 impl Lti for MinimumPhaseFir {
-    /// 0: the response begins at the first tap.
+    /// Returns 0: the response begins at the first tap.
     fn latency(&self) -> Latency {
         Latency::ZERO
     }
 
-    /// The taps after the first, whatever `floor` is.
+    /// Returns the taps after the first, whatever `floor` is.
     fn tail(&self, _floor: Db) -> Tail {
         match self.taps.len() - 1 {
             0 => Tail::None,

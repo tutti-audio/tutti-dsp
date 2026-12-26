@@ -8,7 +8,7 @@ use tutti_units::{Amplitude, Gain, Hz, Real, SampleRate, Unit};
 use crate::design::{mirrored, response_edges};
 use crate::{Fir, FirError, FirResponse};
 
-/// The most Remez exchanges a design runs before it gives up.
+/// The most iterations a [`RemezDesign`] runs before it gives up.
 pub const MAX_ITERATIONS: usize = 100;
 
 /// Frequency-grid points per free coefficient, over the bands.
@@ -20,10 +20,11 @@ const TOLERANCE: f64 = 1e-9;
 
 /// The number of taps of a [`RemezDesign`]: odd, from 3 to 8191.
 ///
-/// An odd length is a type I filter, whose group delay is a whole number of frames. [`new`](Self::new)
-/// refuses anything else and never clamps.
+/// An odd length delays the sound by a whole number of frames.
 ///
 /// # Examples
+///
+/// [`new`](Self::new) refuses anything else and never clamps:
 ///
 /// ```
 /// use tutti_dsp_fir::RemezLength;
@@ -40,10 +41,10 @@ const TOLERANCE: f64 = 1e-9;
 #[cfg_attr(feature = "serde", unit(Serde))]
 pub struct RemezLength(usize);
 
-/// How much a [`RemezBand`]'s error counts against the other bands': finite and above 0.
+/// How much one band's error counts against the others': finite and above 0.
 ///
-/// The design minimises the largest of `weight * |error|` over the bands, so a band with twice the
-/// weight ends with half the ripple. [`new`](Self::new) refuses anything else and never clamps.
+/// The design makes the largest of `weight × error` as small as it can. So a band with twice the
+/// weight ends with half the ripple.
 ///
 /// # Examples
 ///
@@ -67,12 +68,14 @@ impl RemezWeight {
     pub const UNIT: Self = Self(1.0);
 }
 
-/// One band of a [`RemezDesign`]: from `low` to `high`, whose gain is the constant `gain`.
+/// A range of frequencies and the gain a [`RemezDesign`] should give it.
 ///
-/// `low` equals `high` for a band of one frequency. The gaps between bands are the transition
-/// bands, where the design asks for nothing.
+/// A gain of 1 passes the range and 0 removes it. Between bands the design is free: those gaps are
+/// the slopes.
 ///
 /// # Examples
+///
+/// A band to remove, from 8 kHz up, whose error counts ten times:
 ///
 /// ```
 /// use tutti_dsp_fir::{RemezBand, RemezWeight};
@@ -92,7 +95,9 @@ pub struct RemezBand {
 }
 
 impl RemezBand {
-    /// A band from `low` to `high` that asks for `gain`, with the weight 1.
+    /// Creates a band from `low` to `high` with the gain `gain` and the weight 1.
+    ///
+    /// `low` may equal `high`, for a single frequency. See [`RemezBand`] for an example.
     #[must_use]
     pub const fn new(low: Hz, high: Hz, gain: Gain) -> Self {
         Self {
@@ -104,44 +109,32 @@ impl RemezBand {
     }
 
     /// Sets the weight of the band's error.
+    ///
+    /// See [`RemezBand`] for an example.
     #[must_use]
     pub const fn with_weight(mut self, weight: RemezWeight) -> Self {
         self.weight = weight;
         self
     }
 
-    /// The weight of the band's error.
+    /// Returns the weight of the band's error.
     #[must_use]
     pub const fn weight(&self) -> RemezWeight {
         self.weight
     }
 }
 
-/// A recipe for the equiripple linear-phase filter of Parks and McClellan.
+/// A filter of a set length whose ripple is as small as it can be.
 ///
-/// The filter is the one of a given odd length whose amplitude response `A(w) = sum a_k cos(kw)`
-/// minimises the largest weighted error `W(w) |A(w) - D(w)|` over the bands (the Chebyshev
-/// criterion), found by the Remez exchange, the algorithm Parks and McClellan introduced for
-/// linear-phase FIR design. By the alternation theorem the best approximation has an error that
-/// reaches its largest size, with alternating signs, at `L + 2` frequencies of the bands, where
-/// `L = (len - 1) / 2` is the degree of the cosine sum. The exchange starts from `L + 2`
-/// frequencies spread over a grid of the bands, interpolates the response through them in
-/// barycentric form with the level `delta` that makes their errors alternate (the form of Filip,
-/// "The Parks McClellan algorithm: a scalable approach for designing FIR filters", lecture
-/// slides, 2015), moves the frequencies to the peaks of the error and repeats until the largest
-/// error on the grid is within `1e-9` of `delta`, or the peaks no longer move. The grid has 16
-/// points per free coefficient, so the ripple found is the minimum over the grid: it is at most
-/// the continuous minimum, and the continuous ripple of the taps exceeds it by about a percent
-/// where the peaks beside a band edge fall between points.
+/// Use it when the length is what you can afford and every band has to do its best within it.
+/// [`FirDesign`](crate::FirDesign) is simpler when you know the slope and the attenuation instead.
 ///
-/// Only the odd length (type I) is designed: the other three linear-phase types have a delay of a
-/// half frame, which a [`Fir`] does not represent. [`design`](Self::design) returns the
-/// [`Equiripple`] filter, or [`FirError::NotConverged`] with the error reached when the exchange
-/// does not converge in [`MAX_ITERATIONS`] steps.
+/// This is the *equiripple* design of Parks and McClellan: the error swings equally up and down
+/// across all the bands.
 ///
 /// # Examples
 ///
-/// A low-pass whose stopband error counts ten times as much as its passband's:
+/// A low-pass of 31 taps whose removed band counts ten times as much as its passed one:
 ///
 /// ```
 /// use tutti_dsp_fir::{RemezBand, RemezDesign, RemezLength, RemezWeight};
@@ -156,17 +149,34 @@ impl RemezBand {
 ///     ],
 /// );
 /// let filter = design.design(SampleRate::HZ_48000).unwrap();
-/// // The stopband ripple is a tenth of the passband's.
+///
+/// // So the ripple of the removed band is a tenth of the other's.
 /// let [pass, stop] = [filter.ripple()[0].get(), filter.ripple()[1].get()];
 /// assert!((pass / stop - 10.0).abs() < 1e-3);
 /// ```
 ///
+/// # Algorithm
+///
+/// The response is a sum of cosines, `A(w) = Σ aₖ cos(kw)` of degree `L = (len - 1) / 2`. The
+/// design minimises the largest `W(w) |A(w) - D(w)|` over the bands, `D` the wanted gain and `W`
+/// the weight.
+///
+/// By the alternation theorem the best error reaches its largest size, with alternating signs, at
+/// `L + 2` frequencies. The *Remez exchange* moves a set of that many frequencies to the peaks of
+/// the error until the largest error is within `1e-9` of theirs, or they stop moving. It
+/// interpolates in barycentric form (Filip, "The Parks McClellan algorithm: a scalable approach for
+/// designing FIR filters", 2015).
+///
+/// The search looks at 16 frequencies per coefficient. So the ripple is the smallest on that grid,
+/// and the ripple between its points can be about a percent larger, beside the edge of a band.
+///
+/// Only odd lengths are designed: the other linear-phase kinds delay by half a frame, which a
+/// [`Fir`] does not express.
+///
 /// # Serde
 ///
-/// With the `serde` feature a recipe saves as its `len`, `bands` and `iterations`. The count of
-/// exchanges is read back under the rule of [`with_iterations`](Self::with_iterations): a count of 0 or above
-/// [`MAX_ITERATIONS`] is refused. The bands are checked by [`design`](Self::design), as for a recipe
-/// built in code.
+/// With the `serde` feature a design saves as its `len`, `bands` and `iterations`. A count of 0 or
+/// above [`MAX_ITERATIONS`] is refused on read. The bands are checked by [`design`](Self::design).
 #[derive(Clone, Debug, PartialEq)]
 pub struct RemezDesign {
     len: RemezLength,
@@ -175,8 +185,9 @@ pub struct RemezDesign {
 }
 
 impl RemezDesign {
-    /// A filter of `len` taps approximating the constant gain of each of `bands`, which are in
-    /// increasing order of frequency.
+    /// Creates a design of `len` taps over `bands`, given from the lowest frequency up.
+    ///
+    /// See [`RemezDesign`] for an example.
     #[must_use]
     pub fn new(len: RemezLength, bands: impl IntoIterator<Item = RemezBand>) -> Self {
         Self {
@@ -186,22 +197,53 @@ impl RemezDesign {
         }
     }
 
-    /// Sets how many exchanges the design runs before it gives up, at most [`MAX_ITERATIONS`]
-    /// (more are taken as that many). A design that has not converged by then is a
-    /// [`FirError::NotConverged`].
+    /// Sets how many iterations the design may run, at most [`MAX_ITERATIONS`].
+    ///
+    /// A larger number counts as that many.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use core::num::NonZeroUsize;
+    /// use tutti_dsp_fir::{FirError, FirResponse, RemezDesign, RemezLength};
+    /// use tutti_units::{Hz, SampleRate};
+    ///
+    /// let low_pass = FirResponse::LowPass { cutoff: Hz::new(4_000.0) };
+    /// let rate = SampleRate::HZ_48000;
+    /// let design = RemezDesign::from_response(RemezLength::new(63).unwrap(), low_pass, Hz::new(2_000.0), rate)
+    ///     .unwrap()
+    ///     .with_iterations(NonZeroUsize::new(1).unwrap());
+    /// // One iteration is not enough.
+    /// assert!(matches!(design.design(rate), Err(FirError::NotConverged { iterations: 1, .. })));
+    /// ```
     #[must_use]
     pub fn with_iterations(mut self, iterations: NonZeroUsize) -> Self {
         self.iterations = iterations.get().min(MAX_ITERATIONS);
         self
     }
 
-    /// A filter of `len` taps for a [`FirResponse`], as [`FirDesign`](crate::FirDesign) reads it:
-    /// a gain of 1 in the passbands and 0 in the stopbands, each transition band `transition` wide
-    /// and centred on its cutoff, every weight 1.
+    /// Creates a design from the same description [`FirDesign`](crate::FirDesign) takes.
+    ///
+    /// The passed bands get a gain of 1 and the removed ones 0, each with weight 1. Each slope is
+    /// `transition` wide, centred on its cutoff. A [`HalfBand`](FirResponse::HalfBand) becomes a
+    /// low-pass at a quarter of `rate`, without the zero taps of `FirDesign`'s.
     ///
     /// # Errors
     ///
-    /// The cutoff and transition errors of [`FirDesign::design`](crate::FirDesign::design).
+    /// Returns the cutoff and transition errors of [`FirDesign::design`](crate::FirDesign::design).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_fir::{FirResponse, RemezDesign, RemezLength};
+    /// use tutti_units::{Hz, SampleRate};
+    ///
+    /// let rate = SampleRate::HZ_48000;
+    /// let low_pass = FirResponse::LowPass { cutoff: Hz::new(4_000.0) };
+    /// let design = RemezDesign::from_response(RemezLength::new(63).unwrap(), low_pass, Hz::new(2_000.0), rate)
+    ///     .unwrap();
+    /// assert_eq!(design.design(rate).unwrap().fir().len().get(), 63);
+    /// ```
     pub fn from_response(
         len: RemezLength,
         response: FirResponse,
@@ -236,19 +278,26 @@ impl RemezDesign {
         Ok(Self::new(len, bands))
     }
 
-    /// Designs the filter at `rate`. This allocates the frequency grid, about `16 (len - 1) / 2`
-    /// points: call it while setting up, not from the audio callback.
+    /// Designs the filter for signals at `rate`.
+    ///
+    /// This allocates a grid of about `16 (len - 1) / 2` points, so call it while setting up.
     ///
     /// # Errors
     ///
-    /// - [`FirError::NoBands`] for no bands.
-    /// - [`FirError::CutoffOutOfRange`] for a band edge outside `[0, Nyquist]` or not a number.
-    /// - [`FirError::CutoffsUnordered`] for a band whose `low` is above its `high`, or one that
-    ///   does not start above the band before it.
-    /// - [`FirError::NonFiniteTarget`] for a gain that is not finite.
-    /// - [`FirError::BandsTooNarrow`] when the bands cover too few grid points to fix the filter.
-    /// - [`FirError::NotConverged`] when the exchange does not converge within its iterations
-    ///   ([`MAX_ITERATIONS`] unless [`with_iterations`](Self::with_iterations) sets fewer).
+    /// Returns [`FirError`]:
+    ///
+    /// - [`NoBands`](FirError::NoBands) if there are no bands.
+    /// - [`CutoffOutOfRange`](FirError::CutoffOutOfRange) if a band edge is outside 0 to Nyquist,
+    ///   or NaN.
+    /// - [`CutoffsUnordered`](FirError::CutoffsUnordered) if a band's `low` is above its `high`, or
+    ///   it does not start above the band before it.
+    /// - [`NonFiniteTarget`](FirError::NonFiniteTarget) if a gain is not finite.
+    /// - [`BandsTooNarrow`](FirError::BandsTooNarrow) if the bands are too narrow to decide the
+    ///   filter.
+    /// - [`NotConverged`](FirError::NotConverged) if the search does not finish within its
+    ///   iterations.
+    ///
+    /// See [`RemezDesign`] for an example.
     pub fn design(&self, rate: SampleRate) -> Result<Equiripple, FirError> {
         let grid = Grid::new(&self.bands, self.len.get(), rate)?;
         let degree = (self.len.get() - 1) / 2;
@@ -318,7 +367,9 @@ impl<'de> serde::Deserialize<'de> for RemezDesign {
     }
 }
 
-/// The result of a [`RemezDesign`]: the filter and how well it meets the bands.
+/// A designed equiripple filter and how well it does.
+///
+/// [`RemezDesign::design`] returns it; see [`RemezDesign`] for an example.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Equiripple {
     fir: Fir,
@@ -328,32 +379,33 @@ pub struct Equiripple {
 }
 
 impl Equiripple {
-    /// The filter.
+    /// Returns the filter.
     #[must_use]
     pub fn fir(&self) -> &Fir {
         &self.fir
     }
 
-    /// The filter, by value.
+    /// Returns the filter by value.
+    ///
+    /// See [`RemezDesign`] for an example.
     #[must_use]
     pub fn into_fir(self) -> Fir {
         self.fir
     }
 
-    /// The largest distance of the amplitude response from the band's gain, per band, in the order
-    /// of the bands: the ripple of each, found over the design's grid.
+    /// Returns, for each band in order, the furthest the gain strays from what was asked.
     #[must_use]
     pub fn ripple(&self) -> &[Amplitude] {
         &self.ripple
     }
 
-    /// The largest weighted error `W |A - D|` over the bands, the figure the design minimises.
+    /// Returns the largest `weight × error` over all bands, the figure the design makes small.
     #[must_use]
     pub fn weighted_error(&self) -> f64 {
         self.error
     }
 
-    /// The number of exchanges the design took.
+    /// Returns the number of iterations the design took.
     #[must_use]
     pub fn iterations(&self) -> usize {
         self.iterations

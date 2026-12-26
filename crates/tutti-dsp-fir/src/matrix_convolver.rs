@@ -12,42 +12,41 @@ use crate::swap::{
 };
 use crate::{FftFloat, PartitionedResponse};
 
-/// Responses that cannot be a matrix of convolutions.
+/// The error returned when responses cannot make a [`MatrixResponse`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, thiserror::Error)]
 #[non_exhaustive]
 pub enum MatrixResponseError {
     /// No input or no output channel.
     #[error("a matrix of responses needs at least one input and one output channel")]
     NoChannels,
-    /// The responses are not `inputs * outputs` many.
+    /// The number of responses is not `inputs × outputs`.
     #[error("a {inputs}-in {outputs}-out matrix needs {expected} responses, not {found}")]
     PathCount {
         /// The input channels.
         inputs: usize,
         /// The output channels.
         outputs: usize,
-        /// The paths of a matrix of that shape.
+        /// The responses a matrix of that shape needs.
         expected: usize,
         /// The responses given.
         found: usize,
     },
-    /// A path whose rate, partition or latency differs from the first's, so its output would not
-    /// line up with the others' in the sum.
+    /// A path whose rate, partition or latency differs from the first one's.
     #[error("the response of path {path} has another rate, partition or latency than the first")]
     PathShape {
-        /// The path, input-major.
+        /// The path's index: `input × outputs + output`.
         path: usize,
     },
 }
 
-/// An impulse response for each (input, output) path of a matrix of convolutions, which a
-/// [`MatrixConvolver`] borrows for each call. A 2 by 2 matrix is true stereo, an `(order + 1)²` by 2
-/// matrix is the spherical-harmonic responses that decode an ambisonic signal to the ears, and a
-/// diagonal matrix is a response per channel.
+/// An impulse response for every pair of input and output channels, for a [`MatrixConvolver`].
 ///
-/// The paths of one matrix have one rate, one partition and one latency (all
-/// [zero latency](PartitionedResponse::zero_latency), or none), or their outputs would be summed out
-/// of line. Their lengths are their own.
+/// A 2 by 2 matrix is *true stereo*: each input reaches both ears with its own response. An
+/// `(order + 1)²` by 2 matrix turns an ambisonic signal into headphones. A diagonal one is a
+/// response per channel.
+///
+/// All paths have one rate, one partition and one latency, so that their outputs line up. Their
+/// lengths may differ.
 #[derive(Clone, Debug)]
 pub struct MatrixResponse<F: Float + FftFloat> {
     id: usize,
@@ -60,16 +59,22 @@ pub struct MatrixResponse<F: Float + FftFloat> {
 }
 
 impl<F: Float + FftFloat> MatrixResponse<F> {
-    /// The matrix of `responses`, input-major: the response of the path from input `i` to output `o`
-    /// is `responses[i * outputs + o]`. The transformed responses are shared, not copied. This
-    /// allocates; build it while setting up.
+    /// Creates the matrix from `responses`, ordered by input: the path from input `i` to output `o`
+    /// is `responses[i × outputs + o]`.
+    ///
+    /// The responses are shared, not copied. This allocates, so call it while setting up.
     ///
     /// # Errors
     ///
-    /// [`MatrixResponseError::NoChannels`] for no input or no output,
-    /// [`MatrixResponseError::PathCount`] when the responses are not `inputs * outputs` many, and
-    /// [`MatrixResponseError::PathShape`] for a path whose rate, partition or latency is not the
-    /// first's.
+    /// Returns [`MatrixResponseError`]:
+    ///
+    /// - [`NoChannels`](MatrixResponseError::NoChannels) if there is no input or no output.
+    /// - [`PathCount`](MatrixResponseError::PathCount) if there are not `inputs × outputs`
+    ///   responses.
+    /// - [`PathShape`](MatrixResponseError::PathShape) if a path's rate, partition or latency
+    ///   differs from the first's.
+    ///
+    /// See [`MatrixConvolver`] for an example.
     pub fn new(
         inputs: ChannelCount,
         outputs: ChannelCount,
@@ -109,43 +114,43 @@ impl<F: Float + FftFloat> MatrixResponse<F> {
         })
     }
 
-    /// The input channels.
+    /// Returns the number of input channels.
     #[must_use]
     pub fn inputs(&self) -> ChannelCount {
         self.inputs
     }
 
-    /// The output channels.
+    /// Returns the number of output channels.
     #[must_use]
     pub fn outputs(&self) -> ChannelCount {
         self.outputs
     }
 
-    /// The sample rate the taps were made at, which every path has.
+    /// Returns the sample rate of every path.
     #[must_use]
     pub fn sample_rate(&self) -> SampleRate {
         self.paths[0].sample_rate()
     }
 
-    /// The partition, which every path has.
+    /// Returns the partition of every path.
     #[must_use]
     pub fn partition(&self) -> Samples {
         self.paths[0].partition()
     }
 
-    /// The latency, which every path has.
+    /// Returns the latency of every path.
     #[must_use]
     pub fn latency(&self) -> Latency {
         self.paths[0].latency()
     }
 
-    /// The frames of the longest path.
+    /// Returns the length of the longest path, in frames.
     #[must_use]
     pub fn len(&self) -> Samples {
         self.longest().len()
     }
 
-    /// Whether the matrix has no frames: never.
+    /// Returns `false`: a matrix is never empty.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         false
@@ -157,15 +162,36 @@ impl<F: Float + FftFloat> MatrixResponse<F> {
             .fold(&self.paths[0], |a, b| if b.len() > a.len() { b } else { a })
     }
 
-    /// The tail to `floor` under the input's peak, the latency included, for every input: the
-    /// longest of the outputs'.
+    /// Returns how long the outputs still sound after the inputs stop, down to `floor` decibels
+    /// under the input's peak, the latency included.
     ///
-    /// The paths into one output add, and each input may be the worst for its own path at once. So
-    /// an output's `S(k)` is the sum of its paths' (`S(k) = Σ_i Σ_{m ≥ k} |h_i[m]|`), and the
-    /// bound of [`PartitionedResponse::tail`] holds for that sum: the longest path's own tail can
-    /// be short.
+    /// The paths into one output add up, so this can be longer than the tail of the longest path
+    /// alone.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    /// use tutti_buffers::{ChannelCount, Planes};
+    /// use tutti_dsp_fir::{MatrixResponse, PartitionedResponse};
+    /// use tutti_units::{Db, SampleRate, Samples, Tail};
+    ///
+    /// let path = Arc::new(
+    ///     PartitionedResponse::<f32>::zero_latency(
+    ///         &Planes::mono(&[1.0f32, 1.0, 1.0]),
+    ///         SampleRate::HZ_48000,
+    ///         Samples::new(8),
+    ///     )
+    ///     .unwrap(),
+    /// );
+    /// let matrix = MatrixResponse::new(ChannelCount::STEREO, ChannelCount::MONO, &[path.clone(), path]).unwrap();
+    /// assert_eq!(matrix.tail(Db::new(-60.0)), Tail::Finite(Samples::new(2)));
+    /// ```
     #[must_use]
     pub fn tail(&self, floor: Db) -> Tail {
+        // The paths into one output add, and each input may be the worst for its own path at once.
+        // So an output's `S(k)` is the sum of its paths' (`S(k) = sum_i sum_{m >= k} |h_i[m]|`), and
+        // the bound of `PartitionedResponse::tail` holds for that sum.
         let latency = self.latency();
         self.mass
             .iter()
@@ -174,18 +200,17 @@ impl<F: Float + FftFloat> MatrixResponse<F> {
     }
 }
 
-/// A matrix of convolutions: `inputs` channels in, `outputs` channels out, over the impulse
-/// responses of a [`MatrixResponse`]. Output `o` is the sum over inputs `i` of input `i` convolved
-/// with the response of path `(i, o)`, in ascending `i`.
+/// Convolves several inputs into several outputs, one impulse response per pair.
 ///
-/// Every path runs as a channel of a [`Convolver`](crate::Convolver) does, so the partitioning, the
-/// FFT, the bit for bit independence from the cut of the stream and the [fade](Self::fade_to) from
-/// one matrix of responses to another are the convolver's. During a fade the outputs of the two
-/// matrices are each summed and then mixed. Everything is allocated in [`new`](Self::new).
+/// Output `o` is the sum, over every input `i`, of input `i` through the response of path `(i, o)`.
+/// Each path behaves as a [`Convolver`](crate::Convolver) does: the same latency, block
+/// independence and [fade](Self::fade_to) from one set of responses to another.
+///
+/// [`new`](Self::new) allocates everything.
 ///
 /// # Examples
 ///
-/// True stereo: the left input reaches the right output through an echo.
+/// True stereo, in which the left input reaches the right output as an echo:
 ///
 /// ```
 /// use std::sync::Arc;
@@ -193,19 +218,17 @@ impl<F: Float + FftFloat> MatrixResponse<F> {
 /// use tutti_dsp_fir::{MatrixConvolver, MatrixResponse, PartitionedResponse};
 /// use tutti_units::{SampleRate, Samples};
 ///
+/// let rate = SampleRate::HZ_48000;
 /// let path = |taps: &[f32]| {
-///     Arc::new(PartitionedResponse::<f32>::zero_latency(&Planes::mono(taps), SampleRate::HZ_48000, Samples::new(8)).unwrap())
+///     let response = PartitionedResponse::<f32>::zero_latency(&Planes::mono(taps), rate, Samples::new(8));
+///     Arc::new(response.unwrap())
 /// };
-/// // Input-major: [LL, LR, RL, RR].
-/// let response = MatrixResponse::new(
-///     ChannelCount::STEREO,
-///     ChannelCount::STEREO,
-///     &[path(&[1.0]), path(&[0.0, 0.0, 0.5]), path(&[0.0]), path(&[1.0])],
-/// )
-/// .unwrap();
-/// let mut matrix = MatrixConvolver::new(SampleRate::HZ_48000, &response).unwrap();
+/// // Left to left, left to right, right to left, right to right.
+/// let paths = [path(&[1.0]), path(&[0.0, 0.0, 0.5]), path(&[0.0]), path(&[1.0])];
+/// let response = MatrixResponse::new(ChannelCount::STEREO, ChannelCount::STEREO, &paths).unwrap();
+/// let mut matrix = MatrixConvolver::new(rate, &response).unwrap();
 ///
-/// let mut input = [0.0f32; 2 * 8]; // left: an impulse, right: silence
+/// let mut input = [0.0f32; 2 * 8]; // a click on the left, silence on the right
 /// input[0] = 1.0;
 /// let mut output = [0.0f32; 2 * 8];
 /// let mut block = Block::new(
@@ -214,8 +237,8 @@ impl<F: Float + FftFloat> MatrixResponse<F> {
 /// )
 /// .unwrap();
 /// matrix.process(&response, &mut block).unwrap();
-/// assert!((output[0] - 1.0).abs() < 1e-6); // left out: the left impulse
-/// assert!((output[8 + 2] - 0.5).abs() < 1e-6); // right out: the echo, two frames late
+/// assert!((output[0] - 1.0).abs() < 1e-6); // left: the click
+/// assert!((output[8 + 2] - 0.5).abs() < 1e-6); // right: the echo, two frames late
 /// ```
 #[derive(Clone, Debug)]
 pub struct MatrixConvolver<F: Float + FftFloat> {
@@ -235,23 +258,41 @@ impl<F: Float + FftFloat> core::fmt::Debug for Path<F> {
 }
 
 impl<F: Float + FftFloat> MatrixConvolver<F> {
-    /// A silent matrix running at `rate`, on `response`, with room for no longer one. This
-    /// allocates; build it while setting up, not in the audio callback.
+    /// Creates a silent matrix convolver at `rate`, on `response`, with no room for a longer one.
+    ///
+    /// This allocates, so call it while setting up.
     ///
     /// # Errors
     ///
-    /// [`ResponseRefused::Rate`] for responses made at another rate.
+    /// Returns [`ResponseRefused::Rate`] if the responses were made at another rate.
+    ///
+    /// See [`MatrixConvolver`] for an example.
     pub fn new(rate: SampleRate, response: &MatrixResponse<F>) -> Result<Self, ResponseRefused> {
         Self::with_longest(rate, response, response.len())
     }
 
-    /// As [`new`](Self::new), with room for paths of `longest` frames, so that
-    /// [`fade_to`](Self::fade_to) can take longer ones. A `longest` under the response's own is the
-    /// response's.
+    /// Creates one that can later [`fade_to`](Self::fade_to) paths of up to `longest` frames.
+    ///
+    /// A `longest` under the response's own counts as the response's.
     ///
     /// # Errors
     ///
-    /// As [`new`](Self::new).
+    /// Returns the errors of [`new`](Self::new).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    /// use tutti_buffers::{ChannelCount, Planes};
+    /// use tutti_dsp_fir::{MatrixConvolver, MatrixResponse, PartitionedResponse};
+    /// use tutti_units::{SampleRate, Samples};
+    ///
+    /// let rate = SampleRate::HZ_48000;
+    /// let path = PartitionedResponse::<f32>::new(&Planes::mono(&[1.0f32]), rate, Samples::new(8)).unwrap();
+    /// let response = MatrixResponse::new(ChannelCount::MONO, ChannelCount::MONO, &[Arc::new(path)]).unwrap();
+    /// let matrix = MatrixConvolver::with_longest(rate, &response, Samples::new(48_000)).unwrap();
+    /// assert!(matrix.shape().longest() >= Samples::new(48_000));
+    /// ```
     pub fn with_longest(
         rate: SampleRate,
         response: &MatrixResponse<F>,
@@ -280,31 +321,33 @@ impl<F: Float + FftFloat> MatrixConvolver<F> {
         })
     }
 
-    /// The input channels.
+    /// Returns the number of input channels.
     #[must_use]
     pub fn inputs(&self) -> ChannelCount {
         self.shape.inputs
     }
 
-    /// The output channels.
+    /// Returns the number of output channels.
     #[must_use]
     pub fn outputs(&self) -> ChannelCount {
         self.shape.outputs
     }
 
-    /// What the convolver's buffers are sized for.
+    /// Returns what the convolver has room for.
     #[must_use]
     pub fn shape(&self) -> ConvolverShape {
         self.shape
     }
 
-    /// Whether `response` is the one the convolver is on.
+    /// Returns whether `response` is the one the convolver is on.
+    ///
+    /// See [`Convolver::is_on`](crate::Convolver::is_on) for an example.
     #[must_use]
     pub fn is_on(&self, response: &MatrixResponse<F>) -> bool {
         self.follow.is_on(response.id)
     }
 
-    /// Whether a fade is under way, so that calls need the outgoing response too.
+    /// Returns whether a fade is under way, so that calls need the outgoing response too.
     #[must_use]
     pub fn is_fading(&self) -> bool {
         self.follow.fade.is_some()
@@ -315,13 +358,15 @@ impl<F: Float + FftFloat> MatrixConvolver<F> {
     ///
     /// # Errors
     ///
-    /// [`ResponseRefused::Fading`] while a fade is under way, and otherwise what
+    /// Returns [`ResponseRefused::Fading`] while a fade is under way, and otherwise what
     /// [`ConvolverShape::admits_matrix`] refuses. Nothing changes then.
     ///
-    /// # Real-time
+    /// # Real-time use
     ///
-    /// Allocates and frees nothing. It costs two sums over the new response's partitions and two
-    /// inverse transforms a path, in this call.
+    /// It does not allocate or free. This call does two sums over the new pieces and two inverse
+    /// transforms per path.
+    ///
+    /// See [`Convolver`](crate::Convolver) for an example of a fade.
     pub fn fade_to(
         &mut self,
         response: &MatrixResponse<F>,
@@ -350,12 +395,16 @@ impl<F: Float + FftFloat> MatrixConvolver<F> {
     }
 
     /// Moves every path on by `frames` frames of silence, as
-    /// [`Convolver::advance`](crate::Convolver::advance) does: bit for bit the matrix that ran the
-    /// silence, a fade included, at a cost that does not grow with `frames`. Allocates nothing.
+    /// [`Convolver::advance`](crate::Convolver::advance) does.
+    ///
+    /// It does not allocate, and its cost does not grow with `frames`.
     ///
     /// # Errors
     ///
-    /// [`ConvolveError`] when `responses` are not the ones the convolver is on. Nothing moves then.
+    /// Returns [`ConvolveError`] if `responses` are not the ones the convolver is on. Nothing moves
+    /// then.
+    ///
+    /// See [`Convolver::advance`](crate::Convolver::advance) for an example.
     pub fn advance<'a>(
         &mut self,
         responses: impl Into<Responses<'a, MatrixResponse<F>>>,
@@ -377,21 +426,23 @@ impl<F: Float + FftFloat> MatrixConvolver<F> {
         Ok(())
     }
 
-    /// The processing latency, which every path has: the partition, or none for a zero-latency matrix.
+    /// Returns the delay: the partition, or none for a zero-latency matrix.
     #[must_use]
     pub fn latency(&self) -> Latency {
         self.shape.latency()
     }
 
-    /// Convolves the block: output channel `o` is the sum over input channels `i` of input `i`
-    /// through path `(i, o)`, summed in ascending `i`. This does not allocate,
-    /// so it is safe to call from the audio callback.
+    /// Convolves the block's input channels into its output channels.
+    ///
+    /// It does not allocate, so call it from the audio callback.
     ///
     /// # Errors
     ///
-    /// [`ConvolveError::Block`] when the block's input is not the matrix's inputs wide or its output
-    /// its outputs, and the other [`ConvolveError`]s when `responses` are not the ones the
-    /// convolver is on. Nothing is processed then.
+    /// Returns [`ConvolveError::Block`] if the block's channels are not the matrix's inputs and
+    /// outputs, and another [`ConvolveError`] if `responses` are not the ones it is on. Nothing is
+    /// processed then.
+    ///
+    /// See [`MatrixConvolver`] for an example.
     pub fn process<'a>(
         &mut self,
         responses: impl Into<Responses<'a, MatrixResponse<F>>>,

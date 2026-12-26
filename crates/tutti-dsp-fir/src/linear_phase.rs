@@ -15,67 +15,57 @@ use crate::{Fir, FirError, Stopband};
 /// The attenuation a design has until [`LinearPhaseDesign::with_attenuation`] sets it.
 const DEFAULT_ATTENUATION: Stopband = Stopband::new(Db::new(60.0)).unwrap();
 
-/// The largest transform a design takes, in points: `2^21`.
+/// The largest transform a [`LinearPhaseDesign`] takes, in points: `2^21`.
 pub const MAX_GRID: usize = 1 << 21;
 
-/// Designs a linear-phase FIR filter whose magnitude response follows a target.
+/// Designs an FIR filter that follows the curve of an equalizer without bending the wave's shape.
 ///
-/// The target is the product of the magnitude responses of the [`Lti`] bands handed to
-/// [`design`](Self::design); their phases are ignored. The recipe holds no sample rate: it is the
-/// `resolution`, the narrowest feature of the target the filter reproduces (a finer resolution gives
-/// a longer filter), and the attenuation of the window's sidelobes. Build it as
-/// `LinearPhaseDesign::new(resolution)` and the option [`with_attenuation`](Self::with_attenuation).
+/// You give it *bands*: any systems with a frequency response ([`Lti`]), such as the sections of an
+/// equalizer. The product of their gains is the target. Their phases are dropped, and every
+/// frequency is delayed alike.
 ///
-/// The design is the frequency-sampling method with a window (Julius O. Smith, *Spectral Audio
-/// Signal Processing*, "FIR Digital Filter Design", "Frequency-Sampling FIR Filter Design"): the product of the
-/// magnitudes of a set of [`Lti`] bands (an equalizer's sections, each a closed form) is the target
-/// `|H(f)|`, sampled on a dense grid; its zero-phase inverse transform is windowed with a Kaiser
-/// window and shifted by `(N - 1) / 2` frames. The taps are an odd-length, symmetric (type I)
-/// [`Fir`] whose response is the target smoothed over the window's transition width and whose phase
-/// is exactly linear. Everything here runs on the control side.
-///
-/// # The length rule
-///
-/// The `resolution` is the transition width an edge of the target is smoothed over: the finest
-/// feature of the target the taps resolve. With the stopband attenuation `A` it fixes the length by
-/// Kaiser's formula, `N = (A - 7.95) / (2.285 dw) + 1` for `dw = 2 pi resolution / rate`, rounded up
-/// to an odd number (the rule of [`FirDesign`](crate::FirDesign)). A finer resolution is a longer
-/// filter, and a length past the supported maximum is refused.
-///
-/// # The grid
-///
-/// The target is sampled on a grid of `M` points, a power of two. The inverse transform wraps the
-/// target's impulse response around `M`, so the grid is sized so the wrapped part is small: `M` is at
-/// least four lengths, and at least twice the frames the bands'
-/// [`spectral_radius`](Lti::spectral_radius) `r` takes to decay to `10^(-A/20)`,
-/// `ln(10^(-A/20)) / ln r`. A target that needs a grid past [`MAX_GRID`] (a band that rings very
-/// long, or not at all) is refused. At the cap, `design` holds about 65 MB while it runs.
-///
-/// # The error
-///
-/// The windowed response is the target convolved with the window's spectrum `W`, normalized to unit
-/// area. For a target twice differentiable, the error at a frequency is, to second order,
-/// `1/2 |H''| mu2` with `mu2 = 4 beta I1(beta) / (I0(beta) (N - 1)^2)` rad^2, the second moment of
-/// the window (the Kaiser window's curvature at its centre), and the window's sidelobes add on the
-/// order of `10^(-A/20)` of the target's peak.
+/// The one setting that matters is the *resolution*: the narrowest feature of the curve, in hertz,
+/// that the taps follow. A finer one gives a longer filter, with more delay.
 ///
 /// # Examples
+///
+/// Follow the curve of a low-pass:
 ///
 /// ```
 /// use tutti_dsp_fir::{FirDesign, FirResponse, LinearPhaseDesign};
 /// use tutti_units::{Hz, SampleRate};
 ///
-/// // The target is a low-pass's magnitude: a band is any `Lti` system, here a `Fir`.
 /// let rate = SampleRate::HZ_48000;
-/// let low_pass = FirDesign::new(FirResponse::LowPass { cutoff: Hz::new(4_000.0) }, Hz::new(1_000.0))
-///     .design(rate)
-///     .unwrap();
-/// let fir = LinearPhaseDesign::new(Hz::new(500.0)).design(rate, &[low_pass]).unwrap();
-/// let taps = fir.taps();
+/// let low_pass = FirResponse::LowPass { cutoff: Hz::new(4_000.0) };
+/// let target = FirDesign::new(low_pass, Hz::new(1_000.0)).design(rate).unwrap();
+/// let fir = LinearPhaseDesign::new(Hz::new(500.0)).design(rate, &[target]).unwrap();
+///
 /// // An odd length and symmetric taps: the phase is exactly linear.
-/// assert_eq!(taps.len() % 2, 1);
-/// assert!(taps.iter().eq(taps.iter().rev()));
+/// assert_eq!(fir.taps().len() % 2, 1);
+/// assert!(fir.taps().iter().eq(fir.taps().iter().rev()));
 /// ```
+///
+/// # Length
+///
+/// With an attenuation of `A` dB and `dw = 2π × resolution / rate`, the length is
+/// `(A − 7.95) / (2.285 dw) + 1` taps, rounded up to an odd number, as for
+/// [`FirDesign`](crate::FirDesign).
+///
+/// # Algorithm
+///
+/// This is frequency sampling with a window (Julius O. Smith, *Spectral Audio Signal Processing*,
+/// "Frequency-Sampling FIR Filter Design"). The target is sampled on a fine grid, transformed back
+/// to taps with zero phase, faded by a Kaiser window and delayed by `(N − 1) / 2` frames.
+///
+/// The grid has `M` points, a power of two: at least four lengths, and at least twice the frames
+/// the bands take to decay by `A` dB. A band that rings too long for [`MAX_GRID`] points, or never
+/// dies, is refused.
+///
+/// # Accuracy
+///
+/// The response is the target smoothed over the resolution. For a smooth target the error at a
+/// frequency is about `½ |H''| μ₂`, where `μ₂ = 4β I₁(β) / (I₀(β) (N − 1)²)`. The window adds
+/// ripple of about `10^(−A/20)` of the target's peak.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct LinearPhaseDesign {
@@ -84,8 +74,9 @@ pub struct LinearPhaseDesign {
 }
 
 impl LinearPhaseDesign {
-    /// A design that resolves features of the target `resolution` wide, at 60 dB of window
-    /// attenuation until [`with_attenuation`](Self::with_attenuation) sets it.
+    /// Creates a design that follows features `resolution` wide, at 60 dB of attenuation.
+    ///
+    /// See [`LinearPhaseDesign`] for an example.
     #[must_use]
     pub const fn new(resolution: Hz) -> Self {
         Self {
@@ -94,33 +85,51 @@ impl LinearPhaseDesign {
         }
     }
 
-    /// The window's sidelobe attenuation (see
-    /// [`FirDesign::with_attenuation`](crate::FirDesign::with_attenuation)).
+    /// Sets how low the window's ripple is, in decibels.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_fir::{Fir, LinearPhaseDesign, Stopband};
+    /// use tutti_units::{Db, Hz, SampleRate};
+    ///
+    /// // With no bands the target is flat, and only the length matters here.
+    /// let none: [Fir; 0] = [];
+    /// let len = |design: LinearPhaseDesign| design.design(SampleRate::HZ_48000, &none).unwrap().len();
+    /// let design = LinearPhaseDesign::new(Hz::new(500.0));
+    /// let deeper = design.with_attenuation(Stopband::new(Db::new(90.0)).unwrap());
+    /// assert!(len(deeper) > len(design));
+    /// ```
     #[must_use]
     pub const fn with_attenuation(mut self, attenuation: Stopband) -> Self {
         self.attenuation = attenuation;
         self
     }
 
-    /// Designs the taps whose magnitude is the product of `bands`' magnitudes at `rate`.
+    /// Designs the taps whose gain follows the product of the gains of `bands` at `rate`.
     ///
-    /// Each band is read through [`Lti::frequency_response`] at the grid's frequencies, so the
-    /// target is the bands' closed forms, and their phases are discarded. No bands is a flat target
-    /// of gain 1. This allocates the grid's transform and its buffers, about 65 MB at [`MAX_GRID`]
-    /// and a small multiple of the length for a short filter: call it while setting up, not from the
-    /// audio callback.
+    /// No bands is a flat target of gain 1. This allocates, about 65 MB for the largest grid and a
+    /// small multiple of the length for a short filter, so call it while setting up.
     ///
     /// # Errors
     ///
-    /// - [`FirError::NonPositiveResolution`] for a resolution that is not a positive, finite number.
-    /// - [`FirError::ResolutionTooWide`] for a resolution at or above the Nyquist frequency.
-    /// - [`FirError::BandShape`] for a band that has not one input and at least one output.
-    /// - [`FirError::TooLong`] when the length would exceed the supported maximum.
-    /// - [`FirError::NonFiniteTarget`] when a band answers with a value that is not finite (a pole
-    ///   on the unit circle at a probed frequency).
-    /// - [`FirError::Response`] when a band refuses the query of its response, with its reason.
-    /// - [`FirError::UnstableBand`] when a band has a pole on or outside the unit circle.
-    /// - [`FirError::GridTooLarge`] when the bands ring too long for [`MAX_GRID`] points to hold.
+    /// Returns [`FirError`]:
+    ///
+    /// - [`NonPositiveResolution`](FirError::NonPositiveResolution) if the resolution is not
+    ///   positive and finite.
+    /// - [`ResolutionTooWide`](FirError::ResolutionTooWide) if it is at or above Nyquist.
+    /// - [`BandShape`](FirError::BandShape) if a band does not have one input and at least one
+    ///   output.
+    /// - [`TooLong`](FirError::TooLong) if the filter would be too long.
+    /// - [`NonFiniteTarget`](FirError::NonFiniteTarget) if a band answers with a value that is not
+    ///   finite.
+    /// - [`Response`](FirError::Response) if a band refuses to give its response.
+    /// - [`UnstableBand`](FirError::UnstableBand) if a band has a pole on or outside the unit
+    ///   circle.
+    /// - [`GridTooLarge`](FirError::GridTooLarge) if the bands ring too long for [`MAX_GRID`]
+    ///   points.
+    ///
+    /// See [`LinearPhaseDesign`] for an example.
     pub fn design<L: Lti>(&self, rate: SampleRate, bands: &[L]) -> Result<Fir, FirError> {
         let resolution = self.resolution.get();
         let attenuation = self.attenuation.get().get();
