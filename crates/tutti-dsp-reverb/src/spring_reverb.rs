@@ -25,8 +25,9 @@ const HIGH_COEFFICIENT: f64 = 0.3;
 /// The lowest tone cutoff.
 const MIN_TONE: Hz = Hz::new(20.0);
 
-/// The number of all-passes in each cascade of a [`SpringLayout`]: from 1 to 512. The more, the longer
-/// and the more audible the chirp.
+/// How many all-passes a spring's chirp is made of, from 1 to 512.
+///
+/// More of them give a longer, more audible chirp.
 ///
 /// # Examples
 ///
@@ -47,12 +48,11 @@ const MIN_TONE: Hz = Hz::new(20.0);
 pub struct StageCount(usize);
 
 impl StageCount {
-    /// The most stages in a cascade, 512.
+    /// The most stages, 512.
     pub const MAX: Self = Self(512);
 }
 
-/// The loop delay of a [`SpringLayout`], from 5 ms to 1 s: the time between a spring's echoes, before
-/// the chirp's own delay.
+/// The time between a spring's echoes, from 5 ms to 1 s, before the chirp's own delay.
 ///
 /// # Examples
 ///
@@ -81,11 +81,11 @@ pub enum SpringError {
     Width,
 }
 
-/// Why a [`SpringReverb`] cannot take its controls.
+/// Why a [`SpringReverb`] refused new settings.
 #[derive(Clone, Copy, Debug, PartialEq, thiserror::Error)]
 #[non_exhaustive]
 pub enum SpringControlError {
-    /// The decay time is not above zero.
+    /// The reverberation time is not above zero and finite.
     #[error(transparent)]
     Decay(#[from] AbsorptionError),
     /// The tone is not a finite frequency.
@@ -93,22 +93,26 @@ pub enum SpringControlError {
     Tone(Hz),
 }
 
-/// What a [`SpringReverb`] is built to: fixed at construction, since it sets the lines.
+/// What is chosen once for a [`SpringReverb`]: its channels, chirp, echo spacing and longest decay.
 ///
-/// [`DEFAULT`](Self::DEFAULT) is the starting point and the `with_*` methods change one setting each.
+/// Start from [`DEFAULT`](Self::DEFAULT) and change what you need.
 ///
 /// # Examples
 ///
+/// A mono spring with a longer chirp and wider spaced echoes:
+///
 /// ```
 /// use tutti_buffers::ChannelCount;
-/// use tutti_dsp_reverb::{SpringLayout, SpringLength, StageCount};
+/// use tutti_dsp_reverb::{MaxDecay, SpringLayout, SpringLength, StageCount};
 /// use tutti_units::Seconds;
 ///
 /// let layout = SpringLayout::DEFAULT
 ///     .with_width(ChannelCount::MONO)
 ///     .with_stages(StageCount::new(60).unwrap())
-///     .with_length(SpringLength::new(Seconds::new(0.05)).unwrap());
+///     .with_length(SpringLength::new(Seconds::new(0.05)).unwrap())
+///     .with_max_decay(MaxDecay::new(Seconds::new(12.0)).unwrap());
 /// assert_eq!(layout.stages().get(), 60);
+/// assert_eq!(layout.width(), ChannelCount::MONO);
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -120,7 +124,7 @@ pub struct SpringLayout {
 }
 
 impl SpringLayout {
-    /// Forty stages and a loop of 40 ms on two channels.
+    /// Two channels, 40 stages, echoes 40 ms apart and a longest decay of 8 s.
     pub const DEFAULT: Self = Self {
         width: ChannelCount::STEREO,
         stages: StageCount(40),
@@ -129,28 +133,36 @@ impl SpringLayout {
     };
 
     /// Returns the layout with `width` channels, each a spring of its own.
+    ///
+    /// See [`SpringLayout`](Self#examples) for an example.
     #[must_use]
     pub const fn with_width(mut self, width: ChannelCount) -> Self {
         self.width = width;
         self
     }
 
-    /// Returns the layout with `stages` all-passes in each cascade.
+    /// Returns the layout with `stages` all-passes in each of a spring's two chains.
+    ///
+    /// See [`SpringLayout`](Self#examples) for an example.
     #[must_use]
     pub const fn with_stages(mut self, stages: StageCount) -> Self {
         self.stages = stages;
         self
     }
 
-    /// Returns the layout with a loop delay of `length`: the time between a spring's echoes, before
-    /// the chirp's own delay. At least one chunk of 32 frames, whatever the rate.
+    /// Returns the layout with echoes `length` apart, at least 32 frames whatever the rate.
+    ///
+    /// See [`SpringLayout`](Self#examples) for an example.
     #[must_use]
     pub const fn with_length(mut self, length: SpringLength) -> Self {
         self.length = length;
         self
     }
 
-    /// Returns the layout with `max_decay` as the longest decay the controls may ask for.
+    /// Returns the layout with `max_decay` as the longest reverberation time the settings may ask
+    /// for.
+    ///
+    /// See [`SpringLayout`](Self#examples) for an example.
     #[must_use]
     pub const fn with_max_decay(mut self, max_decay: MaxDecay) -> Self {
         self.max_decay = max_decay;
@@ -163,19 +175,19 @@ impl SpringLayout {
         self.width
     }
 
-    /// Returns the number of all-passes in each cascade.
+    /// Returns the number of all-passes in each chain.
     #[must_use]
     pub const fn stages(&self) -> StageCount {
         self.stages
     }
 
-    /// Returns the loop delay.
+    /// Returns the time between echoes.
     #[must_use]
     pub const fn length(&self) -> SpringLength {
         self.length
     }
 
-    /// Returns the longest decay the controls may ask for.
+    /// Returns the longest reverberation time the settings may ask for.
     #[must_use]
     pub const fn max_decay(&self) -> MaxDecay {
         self.max_decay
@@ -188,31 +200,49 @@ impl Default for SpringLayout {
     }
 }
 
-/// What a [`SpringReverb`] is told.
+/// The settings of a [`SpringReverb`] that can change while it runs.
 ///
-/// With the `serde` feature the controls save as their fields, a `decay` of `None` as `null`; a
-/// field that is missing is an error, not `None`. A read keeps each field as written: the
-/// reverb's `retarget` refuses a value it cannot take and `retarget_clamped` moves it into range.
+/// # Examples
+///
+/// ```
+/// use tutti_dsp_reverb::SpringControls;
+/// use tutti_units::{Hz, Mix, Seconds};
+///
+/// let dark = SpringControls {
+///     decay: Some(Seconds::new(3.0)),
+///     tone: Hz::new(2_000.0),
+///     dispersion: Mix::WET,
+/// };
+/// assert!(dark.tone < SpringControls::DEFAULT.tone);
+/// ```
+///
+/// With the `serde` feature the settings save as their fields, `None` as `null`. A missing field is
+/// an error. A value is kept as written, and `retarget` or `retarget_clamped` judges it later.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct SpringControls {
-    /// The reverberation time of the slowest trip (the loop delay, the chirp's delay at DC and the
-    /// tone's): from 50 ms to the layout's [`MaxDecay`], clamped to them; `None` for no limit, which is the layout's [`MaxDecay`]. A loop that cannot hold it (its
-    /// gain is clamped at the [`Feedback`] ceiling) rings at that ceiling.
+    // The reverberation time of the slowest trip (the loop delay, the chirp's delay at DC and the
+    // tone's): from 50 ms to the layout's [`MaxDecay`], clamped to them; `None` for no limit, which is the layout's [`MaxDecay`]. A loop that cannot hold it (its
+    // gain is clamped at the [`Feedback`] ceiling) rings at that ceiling.
+    /// The reverberation time (to fall 60 dB), from 50 ms to the layout's [`MaxDecay`].
+    ///
+    /// `None` means the longest allowed. A spring whose loop cannot hold the time rings as long as
+    /// it can.
     #[cfg_attr(
         feature = "serde",
         serde(deserialize_with = "serde::Deserialize::deserialize")
     )]
     pub decay: Option<Seconds>,
-    /// The cutoff of the loop's one-pole low-pass, clamped to 20 Hz; at or above Nyquist it is no filter.
+    /// The highest frequency the echoes keep: the cutoff of a one-pole low-pass in the loop.
+    ///
+    /// It is clamped to 20 Hz at least. At Nyquist (half the sample rate) or above it is no filter.
     pub tone: Hz,
-    /// How far the chirp is dispersed: 0 is a plain delay and 1 the coefficients of 0.6 for the low
-    /// cascade and 0.3 for the high one.
+    /// How strongly the echoes chirp, from 0 (a plain echo) to 1.
     pub dispersion: Mix,
 }
 
 impl SpringControls {
-    /// A decay of 2 s, a 4 kHz tone and full dispersion.
+    /// A decay of 2 s, a 4 kHz tone and the full chirp.
     pub const DEFAULT: Self = Self {
         decay: Some(Seconds::new(2.0)),
         tone: Hz::new(4_000.0),
@@ -244,31 +274,35 @@ struct Fed {
     dispersion: f64,
 }
 
-/// A spring reverb: echoes that arrive as a chirp, the highs before the lows, as in a real spring.
+// After Valimaki, Parker and Abel, "Parametric spring reverberation effect", *Journal of the
+// Audio Engineering Society* 58(7/8), 2010: a signal goes round a loop of a delay of `N` frames, a
+// pair of cascades of `M` first-order all-passes whose unit delay is stretched to `K = 4` frames,
+// `A(z) = (z^-K - g) / (1 - g z^-K)`, and a one-pole low-pass (the tone). A spring carries a pulse as
+// a chirp, its high frequencies faster than its low ones: each all-pass has the group delay
+// `K (1 - g^2) / (1 + g^2 - 2 g cos(w K))` frames at `w`, for `g > 0` greatest at DC,
+// `K (1 + g) / (1 - g)`, and least at `w K = pi`, `K (1 - g) / (1 + g)`, so the lows arrive later.
+// Two cascades of the same `M` and `K` run side by side, the low at the coefficient `0.6` scaled by
+// the dispersion and the high at `0.3` scaled by it, and their mean is the spring's path
+// `P = (A_low + A_high) / 2`, of magnitude at most one.
+//
+// The echo is that path in the loop `L(z) = g_loop T(z) z^-N P(z)`. `|P| <= 1` and `|T| <= 1`, so
+// `|L| <= g_loop < 1` at every frequency and the loop is stable whatever the dispersion and tone. The
+// loop gain is set so that the slowest trip (`N`, the DC group delay of the low cascade and the
+// tone's) falls 60 dB in the decay time: `g_loop = 10^(-3 T_trip / (t fs))`, clamped under
+// [`Feedback::MAX_STABLE`]. The output is the path's output, so the first echo is at `N` and the
+// chirp's own delay.
+//
+// The decay, tone and dispersion move on ramps the reverb owns, 20 ms in chunks of 32 frames. A NaN
+// or an infinity that reaches a channel resets it after the block that wrote it. The reverb is the
+// [`Network`] of one loop of the slowest trip at `g_loop` ([`network`](Self::network)).
+/// A spring reverb: echoes that arrive as a "chirp", the highs before the lows.
 ///
-/// After Valimaki, Parker and Abel, "Parametric spring reverberation effect", *Journal of the
-/// Audio Engineering Society* 58(7/8), 2010: a signal goes round a loop of a delay of `N` frames, a
-/// pair of cascades of `M` first-order all-passes whose unit delay is stretched to `K = 4` frames,
-/// `A(z) = (z^-K - g) / (1 - g z^-K)`, and a one-pole low-pass (the tone). A spring carries a pulse as
-/// a chirp, its high frequencies faster than its low ones: each all-pass has the group delay
-/// `K (1 - g^2) / (1 + g^2 - 2 g cos(w K))` frames at `w`, for `g > 0` greatest at DC,
-/// `K (1 + g) / (1 - g)`, and least at `w K = pi`, `K (1 - g) / (1 + g)`, so the lows arrive later.
-/// Two cascades of the same `M` and `K` run side by side, the low at the coefficient `0.6` scaled by
-/// the dispersion and the high at `0.3` scaled by it, and their mean is the spring's path
-/// `P = (A_low + A_high) / 2`, of magnitude at most one.
-///
-/// The echo is that path in the loop `L(z) = g_loop T(z) z^-N P(z)`. `|P| <= 1` and `|T| <= 1`, so
-/// `|L| <= g_loop < 1` at every frequency and the loop is stable whatever the dispersion and tone. The
-/// loop gain is set so that the slowest trip (`N`, the DC group delay of the low cascade and the
-/// tone's) falls 60 dB in the decay time: `g_loop = 10^(-3 T_trip / (t fs))`, clamped under
-/// [`Feedback::MAX_STABLE`]. The output is the path's output, so the first echo is at `N` and the
-/// chirp's own delay.
-///
-/// The decay, tone and dispersion move on ramps the reverb owns, 20 ms in chunks of 32 frames. A NaN
-/// or an infinity that reaches a channel resets it after the block that wrote it. The reverb is the
-/// [`Network`] of one loop of the slowest trip at `g_loop` ([`network`](Self::network)).
+/// That is the sound of the spring tank in a guitar amplifier. Each channel is a spring of its own,
+/// and the output holds only the echoes.
 ///
 /// # Examples
+///
+/// A click into the left channel stays on the left, after the first echo time:
 ///
 /// ```
 /// use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
@@ -279,6 +313,7 @@ struct Fed {
 /// let mut spring = SpringReverb::<f32>::new(&SpringLayout::DEFAULT, rate).unwrap();
 /// spring.retarget(&SpringControls::DEFAULT).unwrap();
 /// spring.jump_to_target();
+///
 /// let mut input = [0.0f32; 2 * 4_800];
 /// input[0] = 1.0;
 /// let mut output = [0.0f32; 2 * 4_800];
@@ -288,10 +323,27 @@ struct Fed {
 /// )
 /// .unwrap();
 /// spring.process(&mut block).unwrap();
-/// // A channel with no input stays silent.
+///
+/// // The echoes are 40 ms apart, so nothing sounds for 1,920 frames.
+/// assert!(output[..1_920].iter().all(|&y| y == 0.0));
+/// assert!(output[1_920..4_800].iter().any(|&y| y != 0.0));
 /// assert!(output[4_800..].iter().all(|&y| y == 0.0));
-/// assert!(output[..4_800].iter().any(|&y| y != 0.0));
 /// ```
+///
+/// # How it is built
+///
+/// Each spring is a delay in a loop with two chains of all-passes and a low-pass. The all-passes
+/// delay low frequencies more than high ones, which makes the chirp.
+///
+/// The loop's gain is set from the decay time and can never reach 1, so it stays stable.
+///
+/// The decay, tone and dispersion glide over 20 ms. A NaN or an infinity resets its channel after
+/// the block that has it.
+///
+/// # Background
+///
+/// Valimaki, Parker and Abel, "Parametric spring reverberation effect", *Journal of the Audio
+/// Engineering Society* 58(7/8), 2010.
 #[derive(Clone, Debug)]
 pub struct SpringReverb<F> {
     rate: SampleRate,
@@ -328,12 +380,25 @@ fn trip_gain(trip: f64, decay: f64, rate: SampleRate) -> f64 {
 }
 
 impl<F: Float> SpringReverb<F> {
-    /// A silent spring of `layout` at `rate`, on the default controls and starting on them. Allocates
-    /// the lines.
+    /// Creates a silent spring from `layout` at `rate`, on the default settings.
+    ///
+    /// It allocates the lines, so call it while setting up.
     ///
     /// # Errors
     ///
-    /// [`SpringError::Width`] for no channel.
+    /// Returns [`SpringError::Width`] for a layout with no channel.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_buffers::ChannelCount;
+    /// use tutti_dsp_reverb::{SpringError, SpringLayout, SpringReverb};
+    /// use tutti_units::SampleRate;
+    ///
+    /// let none = SpringLayout::DEFAULT.with_width(ChannelCount::EMPTY);
+    /// let refused = SpringReverb::<f32>::new(&none, SampleRate::HZ_48000).unwrap_err();
+    /// assert_eq!(refused, SpringError::Width);
+    /// ```
     pub fn new(layout: &SpringLayout, rate: SampleRate) -> Result<Self, SpringError> {
         if layout.width() == ChannelCount::EMPTY {
             return Err(SpringError::Width);
@@ -375,24 +440,46 @@ impl<F: Float> SpringReverb<F> {
         Ok(spring)
     }
 
-    /// Sets the targets of the decay, tone and dispersion from `controls`, each moving in a line over
-    /// 20 ms.
-    ///
+    /// Sets new settings, which the spring glides to over 20 ms.
     ///
     /// # Errors
     ///
-    /// [`SpringControlError`] for a decay that is not finite and above zero, and a tone that is not
-    /// finite; the reverb is left as it was.
+    /// Returns [`SpringControlError`], and leaves the spring as it was, for a decay that is not
+    /// finite and above zero, or a tone that is not finite.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_reverb::{SpringControlError, SpringControls, SpringLayout, SpringReverb};
+    /// use tutti_units::{Hz, SampleRate};
+    ///
+    /// let rate = SampleRate::HZ_48000;
+    /// let mut spring = SpringReverb::<f32>::new(&SpringLayout::DEFAULT, rate).unwrap();
+    /// let broken = SpringControls { tone: Hz::new(f64::INFINITY), ..SpringControls::DEFAULT };
+    /// assert!(matches!(spring.retarget(&broken), Err(SpringControlError::Tone(_))));
+    /// ```
     pub fn retarget(&mut self, controls: &SpringControls) -> Result<(), SpringControlError> {
         let taken = self.clamp_controls(controls)?;
         self.adopt(taken);
         Ok(())
     }
 
-    /// As [`retarget`](Self::retarget), with controls it would refuse moved into range, so none is
-    /// refused: a decay at or under zero, or `-inf`, is 50 ms, one above the layout's [`MaxDecay`],
-    /// or `+inf`, is that, and a NaN decay is 50 ms; a NaN tone is no filter, as one at Nyquist. Controls
-    /// that `retarget` takes have the effect they have there.
+    /// Sets new settings, moving any that [`retarget`](Self::retarget) would refuse into range.
+    ///
+    /// - A decay of zero or less, `-inf` or NaN becomes 50 ms; above [`MaxDecay`] or `+inf`, that.
+    /// - A NaN tone is no filter.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_reverb::{SpringControls, SpringLayout, SpringReverb};
+    /// use tutti_units::{Hz, SampleRate};
+    ///
+    /// let rate = SampleRate::HZ_48000;
+    /// let mut spring = SpringReverb::<f32>::new(&SpringLayout::DEFAULT, rate).unwrap();
+    /// let broken = SpringControls { tone: Hz::new(f64::NAN), ..SpringControls::DEFAULT };
+    /// spring.retarget_clamped(&broken); // nothing to refuse
+    /// ```
     pub fn retarget_clamped(&mut self, controls: &SpringControls) {
         self.adopt(self.design(controls));
     }
@@ -441,17 +528,34 @@ impl<F: Float> SpringReverb<F> {
         (decay, pole, controls.dispersion.get())
     }
 
-    /// Rests the three controls on their targets now, so a first design starts at its settings.
+    /// Makes the settings take effect at once, skipping the glide.
     pub fn jump_to_target(&mut self) {
         for ramp in [&mut self.decay, &mut self.tone, &mut self.dispersion] {
             ramp.jump_to_target();
         }
     }
 
-    /// Moves the reverb on by `frames` frames without running them: the count of chunks and the
-    /// ramps are where `frames` frames of silent input through [`process`](Self::process) would leave
-    /// them, bit for bit. The lines, the cascades and the tone are not touched: a caller that skips
-    /// a silent stretch has just [reset](Self::reset) them or has them silent. Constant time.
+    // Moves the reverb on by `frames` frames without running them: the count of chunks and the
+    // ramps are where `frames` frames of silent input through [`process`](Self::process) would leave
+    // them, bit for bit. The lines, the cascades and the tone are not touched: a caller that skips
+    // a silent stretch has just [reset](Self::reset) them or has them silent. Constant time.
+    /// Moves the settings on by `frames` frames of silence without processing any audio.
+    ///
+    /// Use it to skip silent input, when the spring is silent or has just been
+    /// [reset](Self::reset). The result is exactly that of processing the silence, in constant
+    /// time.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_reverb::{SpringLayout, SpringReverb};
+    /// use tutti_units::{SampleRate, Samples};
+    ///
+    /// let rate = SampleRate::HZ_48000;
+    /// let mut spring = SpringReverb::<f32>::new(&SpringLayout::DEFAULT, rate).unwrap();
+    /// spring.advance(Samples::new(48_000));
+    /// assert!(spring.is_at_rest());
+    /// ```
     pub fn advance(&mut self, frames: Samples) {
         let starts = self.chunks.advance(frames.get());
         for ramp in [&mut self.decay, &mut self.tone, &mut self.dispersion] {
@@ -459,14 +563,17 @@ impl<F: Float> SpringReverb<F> {
         }
     }
 
-    /// Whether every state the next frame reads is exactly 0: in each channel's spring the line, the
-    /// two dispersion cascades and the tone filter. Silence in then gives exactly 0 out for ever, and
-    /// [`advance`](Self::advance) is the same as running the silence, bit for bit. The chunk count and the
-    /// ramps are not state, they move by `advance`. A line stores a word under
-    /// [`negligible()`](tutti_dsp_section::negligible) as 0 and counts its consecutive exact-zero
-    /// writes ([`DelayLine::is_at_rest`]), and a one-pole falling
-    /// toward 0 ends at exactly 0 under flush-to-zero, so under it (the renderer's) a ring comes to rest. The work
-    /// is a comparison a line, and nothing of a buffer is read.
+    // Whether every state the next frame reads is exactly 0: in each channel's spring the line, the
+    // two dispersion cascades and the tone filter. Silence in then gives exactly 0 out for ever, and
+    // [`advance`](Self::advance) is the same as running the silence, bit for bit. The chunk count and the
+    // ramps are not state, they move by `advance`. A line stores a word under
+    // [`negligible()`](tutti_dsp_section::negligible) as 0 and counts its consecutive exact-zero
+    // writes ([`DelayLine::is_at_rest`]), and a one-pole falling
+    // toward 0 ends at exactly 0 under flush-to-zero, so under it (the renderer's) a ring comes to rest. The work
+    // is a comparison a line, and nothing of a buffer is read.
+    /// Returns `true` if silent input would give exactly silent output from now on.
+    ///
+    /// With flush-to-zero on, a fading spring gets there by itself. The check is cheap.
     #[must_use]
     pub fn is_at_rest(&self) -> bool {
         self.springs.iter().all(|s| {
@@ -476,9 +583,7 @@ impl<F: Float> SpringReverb<F> {
         })
     }
 
-    /// Silences the lines, the cascades and the tone. The signal state alone is cleared: the
-    /// controls keep their ramps and the count of chunks keeps its position, so that `reset` and
-    /// then [`advance`](Self::advance) leave the chunks on the frames a run of silence puts them.
+    /// Silences the springs. The settings and their glides are kept.
     pub fn reset(&mut self) {
         for s in &mut self.springs {
             s.line.reset();
@@ -490,14 +595,27 @@ impl<F: Float> SpringReverb<F> {
         self.fed = Fed::default();
     }
 
-    /// The processing latency: none, the echoes are the effect.
+    /// Returns zero: the echoes are the effect, so there is no processing delay.
     #[must_use]
     pub fn latency(&self) -> Latency {
         Latency::ZERO
     }
 
-    /// The reverb as a [`Network`] at the controls it was last given: one line of the slowest trip at the
-    /// loop gain. Allocates, so it is not for a real-time audio callback.
+    /// Returns the spring as a [`Network`]: one loop of its slowest trip.
+    ///
+    /// It allocates, so it is not for an audio callback.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_reverb::{SpringLayout, SpringReverb};
+    /// use tutti_units::SampleRate;
+    ///
+    /// let rate = SampleRate::HZ_48000;
+    /// let spring = SpringReverb::<f32>::new(&SpringLayout::DEFAULT, rate).unwrap();
+    /// let [low, _] = spring.network().rt60().map(Option::unwrap);
+    /// assert!((low.get() - 2.0).abs() < 1e-3);
+    /// ```
     #[must_use]
     pub fn network(&self) -> Network {
         self.model(self.taken)
@@ -516,13 +634,20 @@ impl<F: Float> SpringReverb<F> {
         }
     }
 
-    /// How long it rings after its input stops, until it is `floor` down
-    /// ([`TAIL_FLOOR`](tutti_dsp_lti::TAIL_FLOOR) is the usual one; a floor twice as deep takes twice
-    /// the trips), for the controls it was last given and those it is leaving, whichever are slower:
-    /// a bound for an input of any signs, with the dispersion cascades' smear and the tone's in the
-    /// loop's norm. Until the springs are silent ([at rest](Self::is_at_rest) or
-    /// [reset](Self::reset)) they also carry what earlier frames fed them, so each control counts at
-    /// the slowest a frame has run where that is slower.
+    // How long it rings after its input stops, until it is `floor` down
+    // ([`TAIL_FLOOR`](tutti_dsp_lti::TAIL_FLOOR) is the usual one; a floor twice as deep takes twice
+    // the trips), for the controls it was last given and those it is leaving, whichever are slower:
+    // a bound for an input of any signs, with the dispersion cascades' smear and the tone's in the
+    // loop's norm. Until the springs are silent ([at rest](Self::is_at_rest) or
+    // [reset](Self::reset)) they also carry what earlier frames fed them, so each control counts at
+    // the slowest a frame has run where that is slower.
+    /// Returns how long the spring keeps ringing after its input stops, until it is `floor` down.
+    ///
+    /// It holds for any input, and may be longer than the truth, never shorter. While settings
+    /// glide, the longer is used. Until the spring is silent, earlier and longer settings count
+    /// too.
+    ///
+    /// See [`tail_at`](Self::tail_at) for an example.
     #[must_use]
     pub fn tail(&self, floor: Db) -> Tail {
         let decay: f64 = self.decay.now().max(self.decay.target()).into();
@@ -547,12 +672,27 @@ impl<F: Float> SpringReverb<F> {
         )
     }
 
-    /// Returns what [`tail`](Self::tail) to `floor` would return after [`retarget`](Self::retarget)
-    /// with `controls` and the ramps had reached steady state, without changing the reverb. The controls are clamped as
-    /// `retarget` clamps them, and ones it would refuse (a decay that is not above zero, a tone that is
-    /// not finite) answer the [ceiling](Self::tail_ceiling). It does not fall as the decay, the
-    /// dispersion or the tone's darkness rises. While the ramps move, [`tail`](Self::tail) is the
-    /// longer of `tail_at` of the controls they leave and of those they go to, per control.
+    /// Returns the [`tail`](Self::tail) the spring would have after gliding to `controls`.
+    ///
+    /// It changes nothing. Settings that `retarget` would refuse give
+    /// [`tail_ceiling`](Self::tail_ceiling). It does not fall as the decay, the dispersion or the
+    /// darkness of the tone rises.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_lti::TAIL_FLOOR;
+    /// use tutti_dsp_reverb::{SpringControls, SpringLayout, SpringReverb};
+    /// use tutti_units::{SampleRate, Seconds};
+    ///
+    /// let rate = SampleRate::HZ_48000;
+    /// let mut spring = SpringReverb::<f32>::new(&SpringLayout::DEFAULT, rate).unwrap();
+    /// let long = SpringControls { decay: Some(Seconds::new(4.0)), ..SpringControls::DEFAULT };
+    /// let asked = spring.tail_at(&long, TAIL_FLOOR);
+    /// spring.retarget(&long).unwrap();
+    /// spring.jump_to_target();
+    /// assert_eq!(spring.tail(TAIL_FLOOR), asked);
+    /// ```
     #[must_use]
     pub fn tail_at(&self, controls: &SpringControls, floor: Db) -> Tail {
         let Ok((decay, pole, dispersion)) = self.clamp_controls(controls) else {
@@ -562,9 +702,22 @@ impl<F: Float> SpringReverb<F> {
         self.ring_with_fed(through(decay), through(pole), through(dispersion), floor)
     }
 
-    /// Returns the longest [`tail`](Self::tail) to `floor` any controls make: the layout's [`MaxDecay`] at full
-    /// dispersion with the tone at its lowest. Use it to report a worst case before the controls are
-    /// known.
+    /// Returns the longest [`tail`](Self::tail) any settings can give.
+    ///
+    /// Use it to report a worst case before you know the settings.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_lti::TAIL_FLOOR;
+    /// use tutti_dsp_reverb::{SpringLayout, SpringReverb};
+    /// use tutti_units::SampleRate;
+    ///
+    /// let rate = SampleRate::HZ_48000;
+    /// let spring = SpringReverb::<f32>::new(&SpringLayout::DEFAULT, rate).unwrap();
+    /// let worst = spring.tail_ceiling(TAIL_FLOOR).samples().unwrap();
+    /// assert!(worst >= spring.tail(TAIL_FLOOR).samples().unwrap());
+    /// ```
     #[must_use]
     pub fn tail_ceiling(&self, floor: Db) -> Tail {
         let pole = OnePole::<f64>::from_cutoff(MIN_TONE, self.rate).decay();
@@ -574,17 +727,18 @@ impl<F: Float> SpringReverb<F> {
     /// The frames the echoes ring at these controls, which may be longer than the true
     /// ring-out, never shorter, and not falling as a control rises, for an input of any signs.
     ///
-    /// The bound is the lemma of the crate's `loop_bound` module for the loop `s = x + g T P D s`: a delay `D` of the
-    /// loop's `N` frames, the path `P = (A_low + A_high) / 2` of the two cascades, the tone `T` and the gain `g`
-    /// that makes the trip fall 60 dB in `decay`. On the circle of radius `1 / s` an all-pass
-    /// `(u - g) / (1 - g u)` of `u = z^-K` has the supremum `(U - g) / (1 - g U)` for `U = s^K` and `g U < 1`
-    /// (the larger of its two values at `u = U` and `u = -U`), a cascade of `M` has that to the `M`, the
-    /// tone `(1 - p) / (1 - p s)` and the delay `s^N`; the loop's norm `q` is their product and the
-    /// response's weighted energy at most `|P D| / (1 - q)`, so the sum of the response past `tau` frames is
-    /// at most that over `sqrt(1 - s^-2)` times `s^-tau`. The smear of the dispersion is in `q`: the
-    /// supremum of an all-pass rises over one with the cascade's group delay at DC. The gain `g` is
-    /// that of the shortest trip (no dispersion, no tone), which is the most any controls make it: a
-    /// longer trip at one decay has a smaller gain, so the figure does not fall as the dispersion or the
+    /// The bound is the lemma of the crate's `loop_bound` module for the loop `s = x + g T P D s`:
+    /// a delay `D` of the loop's `N` frames, the path `P = (A_low + A_high) / 2` of the two
+    /// cascades, the tone `T` and the gain `g` that makes the trip fall 60 dB in `decay`. On the
+    /// circle of radius `1 / s` an all-pass `(u - g) / (1 - g u)` of `u = z^-K` has the supremum
+    /// `(U - g) / (1 - g U)` for `U = s^K` and `g U < 1` (the larger of its two values at `u = U`
+    /// and `u = -U`), a cascade of `M` has that to the `M`, the tone `(1 - p) / (1 - p s)` and the
+    /// delay `s^N`; the loop's norm `q` is their product and the response's weighted energy at most
+    /// `|P D| / (1 - q)`, so the sum of the response past `tau` frames is at most that over
+    /// `sqrt(1 - s^-2)` times `s^-tau`. The smear of the dispersion is in `q`: the supremum of an
+    /// all-pass rises over one with the cascade's group delay at DC. The gain `g` is that of the
+    /// shortest trip (no dispersion, no tone), which is the most any controls make it: a longer
+    /// trip at one decay has a smaller gain, so the figure does not fall as the dispersion or the
     /// tone's darkness rises, at the cost of the group delay's credit.
     fn ring(&self, decay: f64, pole: f64, dispersion: f64, floor: Db) -> Tail {
         let figure = |pole: f64, dispersion: f64| -> Option<usize> {
@@ -627,13 +781,17 @@ impl<F: Float> SpringReverb<F> {
         figure(pole, dispersion).map_or(Tail::Unknown, |frames| Tail::Finite(Samples::new(frames)))
     }
 
-    /// Runs channel `c` of the block's input through spring `c` into channel `c` of its output. No
-    /// allocation.
+    /// Processes a block: channel `c` of the input through spring `c` into channel `c` of the
+    /// output.
+    ///
+    /// It does not allocate.
     ///
     /// # Errors
     ///
-    /// [`BlockMismatch`] when the block's input or output is not the layout's width. Nothing is
-    /// processed then.
+    /// Returns [`BlockMismatch`] if the block's input or output is not the layout's width. Nothing
+    /// is processed then.
+    ///
+    /// See [`SpringReverb`](Self#examples) for an example.
     pub fn process(&mut self, block: &mut Block<'_, F>) -> Result<(), BlockMismatch> {
         block.check_channels(self.width, self.width)?;
         // Silent springs carry nothing of what fed them.

@@ -1,10 +1,9 @@
 use tutti_units::{Seconds, Unit};
 
-/// The longest reverberation time (the time to fall 60 dB) that a reverb's control may ask for: finite,
-/// at least 50 ms and at most [`CAP`](Self::CAP).
+/// The longest reverberation time a reverb's settings may ask for, from 50 ms to 60 s.
 ///
-/// [`new`](Self::new) refuses anything else and never clamps. A reverb clamps a decay it is asked for
-/// to this value, so that the longest possible tail is known when the reverb is built.
+/// A reverb clamps a longer request to it. So the longest possible ring-out is known when the
+/// reverb is built. [`new`](Self::new) refuses anything else and never clamps.
 ///
 /// # Examples
 ///

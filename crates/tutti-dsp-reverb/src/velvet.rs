@@ -3,8 +3,7 @@ use rand_core::{Rng, SeedableRng};
 use rand_xoshiro::SplitMix64;
 use tutti_units::{Gain, Hz, Real, SampleRate, Samples, Seconds, Unit};
 
-/// The number of impulses per second of a velvet sequence: from 1 to 20,000. Above the sample rate a sequence
-/// would have more than one impulse a frame, which [`VelvetNoise::new`] refuses.
+/// How many impulses a second a velvet-noise sequence has, from 1 to 20,000.
 ///
 /// # Examples
 ///
@@ -24,8 +23,8 @@ use tutti_units::{Gain, Hz, Real, SampleRate, Samples, Seconds, Unit};
 pub struct VelvetDensity(Hz);
 
 impl VelvetDensity {
-    /// 2000 impulses a second: Alary, Politis and Valimaki's density for a decorrelator, past the point
-    /// where the sequence sounds like noise and not like a train of clicks.
+    /// 2,000 impulses a second, where it sounds like noise and not like clicks (Alary, Politis and
+    /// Valimaki).
     pub const DEFAULT: Self = Self(Hz::new(2_000.0));
 }
 
@@ -35,7 +34,7 @@ impl Default for VelvetDensity {
     }
 }
 
-/// How long a velvet sequence is: above zero and at most one second.
+/// How long a velvet-noise sequence is, above zero and at most one second.
 ///
 /// # Examples
 ///
@@ -65,19 +64,18 @@ impl Default for VelvetLength {
     }
 }
 
-/// What [`VelvetNoise::new`] refused.
+/// Why a [`VelvetNoise`] sequence cannot be made.
 #[derive(Clone, Copy, Debug, PartialEq, thiserror::Error)]
 #[non_exhaustive]
 pub enum VelvetNoiseError {
-    /// The density is past the rate: a sequence has one impulse in each period of
-    /// `Td = rate / density` frames, and `Td` is at least 1.
+    /// The density is above the sample rate, so there would be more than one impulse a frame.
     #[error(
         "a density of {density:?} impulses a second is past the rate of {rate:?} frames a second"
     )]
     DensityPastRate {
-        /// The density given.
+        /// The density asked for.
         density: VelvetDensity,
-        /// The rate given.
+        /// The sample rate.
         rate: SampleRate,
     },
 }
@@ -85,42 +83,56 @@ pub enum VelvetNoiseError {
 /// One impulse of a [`VelvetNoise`] sequence.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct VelvetPulse {
-    /// The frame it sits on.
+    /// The frame it is on.
     pub position: Samples,
     /// Its sign: [`Gain::UNITY`] or [`Gain::INVERTING`].
     pub sign: Gain,
 }
 
-/// A sparse sequence of `+1` and `-1` impulses (velvet noise), used as a decorrelation filter. After
-/// Karjalainen and Jarvelainen, "Reducing Artifacts in Digital Reverberation by Velvet Noise"
-/// (2007): one impulse in each period
-/// `Td = fs / density` frames, at the position `round(k Td + r_k (Td - 1))` of the period `k` for a
-/// uniform `r_k` in `[0, 1)`, with the sign of a fair coin. It is made from a range-checked
-/// [`VelvetDensity`] and a range-checked [`VelvetLength`].
+// A sparse sequence of `+1` and `-1` impulses (velvet noise), used as a decorrelation filter. After
+// Karjalainen and Jarvelainen, "Reducing Artifacts in Digital Reverberation by Velvet Noise"
+// (2007): one impulse in each period
+// `Td = fs / density` frames, at the position `round(k Td + r_k (Td - 1))` of the period `k` for a
+// uniform `r_k` in `[0, 1)`, with the sign of a fair coin. It is made from a range-checked
+// [`VelvetDensity`] and a range-checked [`VelvetLength`].
+//
+// The positions fall in `[round(k Td), round((k + 1) Td) - 1]`, so they are distinct and rise with
+// `k`. A sequence of `length` seconds holds `floor(length * density)` impulses (at least one), so its
+// pulse density is the one asked for to within one impulse in the length. A length shorter than
+// one period holds one impulse, at `round(r_0 (L - 1))` for the length of `L` frames (frame 0 for
+// a length under a frame), so every impulse is inside the length. The stream is a small
+// deterministic generator (SplitMix64) seeded by `seed`: one word for the position and one for the sign of each period.
+/// "Velvet noise": a sparse run of `+1` and `-1` impulses that sounds like smooth noise.
 ///
-/// The positions fall in `[round(k Td), round((k + 1) Td) - 1]`, so they are distinct and rise with
-/// `k`. A sequence of `length` seconds holds `floor(length * density)` impulses (at least one), so its
-/// pulse density is the one asked for to within one impulse in the length. A length shorter than
-/// one period holds one impulse, at `round(r_0 (L - 1))` for the length of `L` frames (frame 0 for
-/// a length under a frame), so every impulse is inside the length. The stream is a small
-/// deterministic generator (SplitMix64) seeded by `seed`: one word for the position and one for the sign of each period.
+/// It is what [`Decorrelator`](crate::Decorrelator) filters with.
 ///
 /// # Examples
 ///
 /// ```
 /// use tutti_dsp_reverb::{VelvetDensity, VelvetLength, VelvetNoise};
-/// use tutti_units::SampleRate;
+/// use tutti_units::{SampleRate, Samples};
 ///
 /// let noise = VelvetNoise::new(
 ///     VelvetDensity::DEFAULT,
 ///     VelvetLength::DEFAULT,
 ///     SampleRate::HZ_48000,
-///     7,
+///     7, // the seed
 /// )
 /// .unwrap();
-/// // 2000 impulses a second for 50 ms.
+/// // 2,000 impulses a second for 50 ms, which is 2,400 frames.
 /// assert_eq!(noise.pulses().len(), 100);
+/// assert_eq!(noise.length(), Samples::new(2_400));
 /// ```
+///
+/// # Where the impulses go
+///
+/// There is one in each stretch of `rate / density` frames, at a random place, with a random sign.
+/// A sequence of `length` seconds holds `floor(length * density)` of them, at least one.
+///
+/// # Background
+///
+/// Karjalainen and Jarvelainen, "Reducing Artifacts in Digital Reverberation by Velvet Noise"
+/// (2007). The random numbers are SplitMix64, seeded by you.
 #[derive(Clone, Debug, PartialEq)]
 pub struct VelvetNoise {
     pulses: Vec<VelvetPulse>,
@@ -129,11 +141,23 @@ pub struct VelvetNoise {
 }
 
 impl VelvetNoise {
-    /// The sequence of `length` at `density` and `rate` that the stream `seed` names. Allocates.
+    /// Creates the sequence that `seed` names, of `length` at `density` and `rate`. It allocates.
     ///
     /// # Errors
     ///
-    /// [`VelvetNoiseError::DensityPastRate`] when `density` is above `rate`.
+    /// Returns [`VelvetNoiseError::DensityPastRate`] if `density` is above `rate`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_reverb::{VelvetDensity, VelvetLength, VelvetNoise, VelvetNoiseError};
+    /// use tutti_units::{Hz, SampleRate};
+    ///
+    /// let dense = VelvetDensity::new(Hz::new(20_000.0)).unwrap();
+    /// let slow = SampleRate::HZ_8000;
+    /// let refused = VelvetNoise::new(dense, VelvetLength::DEFAULT, slow, 1).unwrap_err();
+    /// assert!(matches!(refused, VelvetNoiseError::DensityPastRate { .. }));
+    /// ```
     pub fn new(
         density: VelvetDensity,
         length: VelvetLength,
@@ -174,13 +198,13 @@ impl VelvetNoise {
         })
     }
 
-    /// The impulses, in order of position.
+    /// Returns the impulses, in order.
     #[must_use]
     pub fn pulses(&self) -> &[VelvetPulse] {
         &self.pulses
     }
 
-    /// The length in frames: every impulse is before it.
+    /// Returns the length in frames; every impulse is before it.
     #[must_use]
     pub fn length(&self) -> Samples {
         self.length

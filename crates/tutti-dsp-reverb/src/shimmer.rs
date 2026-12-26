@@ -19,49 +19,57 @@ const PHASES: usize = 1024;
 /// points.
 const BETWEEN_PHASES: f64 = 1.02;
 
-/// A shimmer reverb: an [`FdnReverb`] in whose feedback part of the signal goes through a
-/// [`PitchShifter`], so that each trip round the lines adds the interval again and the decay climbs
-/// (or falls) by it.
+// A shimmer reverb: an [`FdnReverb`] in whose feedback part of the signal goes through a
+// [`PitchShifter`], so that each trip round the lines adds the interval again and the decay climbs
+// (or falls) by it.
+//
+// Every frame, the feedback of the lines (after their absorption and the matrix) is delayed by
+// [`loop_delay`](Self::loop_delay) frames, and in its place goes `(1 - amount) d + amount s / G`:
+// `d` the delayed feedback, `s` the same feedback through the shifter, aligned with it, and `G`
+// the most the shifter can gain in energy ([`shifter_gain_bound`](Self::shifter_gain_bound)). So
+// the path never gains, whatever the signal, and the loop decays at least as the reverb's lines
+// do. The shifter is fed in chunks of 32 frames, the reverb's own chunks, so the output does not
+// depend on how the stream is cut into blocks; the delay of the feedback is one chunk and the
+// shifter's latency, and it is in the reverb's [loop delay](FdnReverb::set_loop_delay).
+//
+// **The bound.** A frame of the phase vocoder keeps the magnitude of every bin, the synthesis
+// divides by the squared windows that cover each output frame, and the read is a cubic through four
+// frames. So the energy of the output is at most that of the input times
+// `A / C * R`: `A` the most the squared windows of the analysis frames add to at one input frame
+// (the frames step `hop / ratio`), `C` the constant they add to at the synthesis hop, and `R`
+// the Schur bound of the read (1 where the frequency ratio is a whole number). `G` is its square
+// root; at an octave up with a window of four hops it is `sqrt(2)`, so the shifted part loses 3 dB
+// a trip to the bound.
+//
+// **The interval** is fixed when the shimmer is built, since `G` and the latest the shifter
+// delays follow from it. A frame cannot step past its window, so an interval far down is moved up
+// as [`PitchShifter::shift`] says.
+//
+// **Rest.** A shimmer comes to an exact rest: once [`is_at_rest`](Self::is_at_rest), silent input
+// gives exactly zero out for ever, and [`advance`](Self::advance) stands for the silence. It gets
+// there under flush-to-zero, as the reverb does, for any decay but a lossless or frozen one. With
+// an input of peak 1 it is at rest no later than the [`tail`](Self::tail) to the lines'
+// [`negligible`](tutti_dsp_section::negligible) word (a floor of -380 dB in `f32`, -3000 dB in
+// `f64`), plus twice the longest line, the shelves' fall from that word to the smallest float (a
+// few thousand frames at a low crossover of 100 Hz or more) and
+// [`rest_frames`](Self::rest_frames) after the input stops.
+//
+// After a [`reset`](Self::reset) (and at the start) the shifted part is silent for the first
+// window of the shifter's output, the frames that analysis frames from before the stream would
+// have covered.
+//
+// A NaN or an infinity in the input, or one that reaches the feedback, is passed on in the block
+// that wrote it, and the whole shimmer is reset after that block.
+/// A shimmer reverb: a reverb whose tail keeps climbing in pitch, often by an octave.
 ///
-/// Every frame, the feedback of the lines (after their absorption and the matrix) is delayed by
-/// [`loop_delay`](Self::loop_delay) frames, and in its place goes `(1 - amount) d + amount s / G`:
-/// `d` the delayed feedback, `s` the same feedback through the shifter, aligned with it, and `G`
-/// the most the shifter can gain in energy ([`shifter_gain_bound`](Self::shifter_gain_bound)). So
-/// the path never gains, whatever the signal, and the loop decays at least as the reverb's lines
-/// do. The shifter is fed in chunks of 32 frames, the reverb's own chunks, so the output does not
-/// depend on how the stream is cut into blocks; the delay of the feedback is one chunk and the
-/// shifter's latency, and it is in the reverb's [loop delay](FdnReverb::set_loop_delay).
+/// It is an [`FdnReverb`] with a [`PitchShifter`] in its feedback, so each trip round the lines
+/// moves the echoes by the interval again. Choose it for pads and ambient sounds.
 ///
-/// **The bound.** A frame of the phase vocoder keeps the magnitude of every bin, the synthesis
-/// divides by the squared windows that cover each output frame, and the read is a cubic through four
-/// frames. So the energy of the output is at most that of the input times
-/// `A / C * R`: `A` the most the squared windows of the analysis frames add to at one input frame
-/// (the frames step `hop / ratio`), `C` the constant they add to at the synthesis hop, and `R`
-/// the Schur bound of the read (1 where the frequency ratio is a whole number). `G` is its square
-/// root; at an octave up with a window of four hops it is `sqrt(2)`, so the shifted part loses 3 dB
-/// a trip to the bound.
-///
-/// **The interval** is fixed when the shimmer is built, since `G` and the latest the shifter
-/// delays follow from it. A frame cannot step past its window, so an interval far down is moved up
-/// as [`PitchShifter::shift`] says.
-///
-/// **Rest.** A shimmer comes to an exact rest: once [`is_at_rest`](Self::is_at_rest), silent input
-/// gives exactly zero out for ever, and [`advance`](Self::advance) stands for the silence. It gets
-/// there under flush-to-zero, as the reverb does, for any decay but a lossless or frozen one. With
-/// an input of peak 1 it is at rest no later than the [`tail`](Self::tail) to the lines'
-/// [`negligible`](tutti_dsp_section::negligible) word (a floor of -380 dB in `f32`, -3000 dB in
-/// `f64`), plus twice the longest line, the shelves' fall from that word to the smallest float (a
-/// few thousand frames at a low crossover of 100 Hz or more) and
-/// [`rest_frames`](Self::rest_frames) after the input stops.
-///
-/// After a [`reset`](Self::reset) (and at the start) the shifted part is silent for the first
-/// window of the shifter's output, the frames that analysis frames from before the stream would
-/// have covered.
-///
-/// A NaN or an infinity in the input, or one that reaches the feedback, is passed on in the block
-/// that wrote it, and the whole shimmer is reset after that block.
+/// It needs the `fft` feature.
 ///
 /// # Examples
+///
+/// An octave up, at a window of 1,024 frames and a hop of 256:
 ///
 /// ```
 /// use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
@@ -76,7 +84,7 @@ const BETWEEN_PHASES: f64 = 1.02;
 ///     WindowLength::new(Samples::new(1_024)).unwrap(),
 ///     HopSize::new(Samples::new(256)).unwrap(),
 /// );
-/// let octave = PitchShift::new(1_200.0).unwrap();
+/// let octave = PitchShift::new(1_200.0).unwrap(); // 1,200 cents
 /// let geometry = ColaGeometry::try_from(window).unwrap();
 /// let mut shimmer =
 ///     Shimmer::<f32>::new(&FdnLayout::tuned(rate, 8), rate, octave, geometry).unwrap();
@@ -92,6 +100,32 @@ const BETWEEN_PHASES: f64 = 1.02;
 /// shimmer.process(&mut block).unwrap();
 /// assert!(shimmer.tail(TAIL_FLOOR).samples().is_some());
 /// ```
+///
+/// # The tail never grows
+///
+/// The shifted part is turned down by the most the shifter can gain, so the loop never gets louder.
+/// An octave up with four hops to a window loses 3 dB a trip for it. See
+/// [`shifter_gain_bound`](Self::shifter_gain_bound).
+///
+/// # The interval
+///
+/// It is chosen when the shimmer is built. An interval far down is moved up if a frame cannot step
+/// past its window, as [`PitchShifter::shift`] says.
+///
+/// # Rest
+///
+/// Once [`is_at_rest`](Self::is_at_rest), silent input gives exactly zero for ever, and
+/// [`advance`](Self::advance) stands for the silence. With flush-to-zero on, it gets there for any
+/// decay but an endless or frozen one.
+///
+/// With input of peak 1, it is at rest no later than the [`tail`](Self::tail) to the smallest
+/// stored value (-380 dB in `f32`, -3000 dB in `f64`) after the input stops. Add twice the longest
+/// line, a few thousand frames for the filters, and [`rest_frames`](Self::rest_frames).
+///
+/// # After a reset
+///
+/// The shifted part is silent for the first window of the shifter's output. A NaN or an infinity
+/// resets the whole shimmer after the block that has it.
 #[derive(Clone, Debug)]
 pub struct Shimmer<F: Float + FftFloat> {
     reverb: FdnReverb<F>,
@@ -210,18 +244,18 @@ fn bounds(geometry: ColaGeometry, ratio: f64) -> Bounds {
 }
 
 impl<F: Float + FftFloat> Shimmer<F> {
-    /// A silent shimmer of `layout` at `rate`, whose shifter runs on `geometry` and moves the pitch
-    /// by `interval` each trip, on [`FdnControls::DEFAULT`] with an [amount](Self::amount) of one
-    /// half. A window of 1024 frames with a hop of 256 suits 48 kHz.
+    /// Creates a silent shimmer from `layout` at `rate`, moving the pitch by `interval` each trip.
     ///
-    /// # Real-time
+    /// `geometry` sets the shifter's window and hop; 1,024 and 256 frames suit 48 kHz. It starts on
+    /// [`FdnControls::DEFAULT`] with half the feedback shifted.
     ///
-    /// Allocates everything, and plans the transforms. Call it during setup, not from a real-time
-    /// audio callback.
+    /// It allocates and plans the transforms, so call it while setting up.
     ///
     /// # Errors
     ///
-    /// [`FdnError`] as [`FdnReverb::new`].
+    /// Returns [`FdnError`] as [`FdnReverb::new`] does.
+    ///
+    /// See [`Shimmer`](Self#examples) for an example.
     pub fn new(
         layout: &FdnLayout,
         rate: SampleRate,
@@ -266,111 +300,224 @@ impl<F: Float + FftFloat> Shimmer<F> {
         })
     }
 
-    /// The reverb the shimmer runs, for what it says of itself. Its
-    /// [loop delay](FdnReverb::loop_delay) is the latest a shifted echo arrives, past
+    /// Returns the reverb inside, to ask about its settings.
+    ///
+    /// Its [loop delay](FdnReverb::loop_delay) is the latest a shifted echo arrives, past
     /// [`loop_delay`](Self::loop_delay).
     #[must_use]
     pub fn reverb(&self) -> &FdnReverb<F> {
         &self.reverb
     }
 
-    /// The number of output channels.
+    /// Returns the number of output channels.
     #[must_use]
     pub fn width(&self) -> ChannelCount {
         self.width
     }
 
-    /// The frames the feedback is delayed by, on top of the length of a line: one chunk of 32
-    /// frames and the latency of the shifter.
+    /// Returns the frames the feedback is delayed by: 32 plus the shifter's latency.
     #[must_use]
     pub fn loop_delay(&self) -> Samples {
         Samples::new(self.feedback.delayed.len() / self.lines())
     }
 
-    /// The interval in force: the one given, moved up if a frame could not step it.
+    /// Returns the interval in use, which is moved up if a frame could not step it.
     #[must_use]
     pub fn interval(&self) -> PitchShift {
         self.feedback.shifter.shift()
     }
 
-    /// `G`: the most the shifter gains in amplitude for any signal, which the shifted part is
-    /// divided by.
+    /// Returns the most the shifter can gain in level, which the shifted part is divided by.
     #[must_use]
     pub fn shifter_gain_bound(&self) -> f64 {
         let scale: f64 = self.feedback.scale.into();
         1.0 / scale
     }
 
-    /// The share of the feedback that goes through the shifter, as last given.
+    /// Returns how much of the feedback goes through the shifter, as last set.
     #[must_use]
     pub fn amount(&self) -> Mix {
         Mix::new(self.feedback.amount.target().into()).unwrap_or(Mix::WET)
     }
 
-    /// Moves the share of the feedback that goes through the shifter to `amount` over 20 ms: 0 is
-    /// the reverb with a delay in its feedback, 1 shifts all of it.
+    /// Sets how much of the feedback goes through the shifter, from 0 to 1, over 20 ms.
+    ///
+    /// At 0 it is the plain reverb with a delayed feedback; at 1 all of it climbs.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use tutti_dsp_reverb::{FdnLayout, Shimmer};
+    /// # use tutti_dsp_stft::{ColaGeometry, HopSize, PitchShift, StftGeometry, WindowLength};
+    /// # use tutti_units::{SampleRate, Samples};
+    /// # let rate = SampleRate::HZ_48000;
+    /// # let window = StftGeometry::new(
+    /// #     rate,
+    /// #     WindowLength::new(Samples::new(1_024)).unwrap(),
+    /// #     HopSize::new(Samples::new(256)).unwrap(),
+    /// # );
+    /// # let octave = PitchShift::new(1_200.0).unwrap();
+    /// # let geometry = ColaGeometry::try_from(window).unwrap();
+    /// # let mut shimmer = Shimmer::<f32>::new(&FdnLayout::tuned(rate, 8), rate, octave, geometry).unwrap();
+    /// use tutti_units::Mix;
+    ///
+    /// shimmer.set_amount(Mix::new(0.25).unwrap());
+    /// assert_eq!(shimmer.amount(), Mix::new(0.25).unwrap());
+    /// ```
     pub fn set_amount(&mut self, amount: Mix) {
         self.feedback.amount.retarget(F::from_design(amount.get()));
     }
 
-    /// [`FdnReverb::retarget`] for the reverb's controls.
+    /// Sets the reverb's decay, size, diffusion and modulation, as [`FdnReverb::retarget`] does.
     ///
     /// # Errors
     ///
-    /// [`FdnControlError`], and the controls are left as they were.
+    /// Returns [`FdnControlError`], and leaves the settings as they were.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use tutti_dsp_reverb::{FdnLayout, Shimmer};
+    /// # use tutti_dsp_stft::{ColaGeometry, HopSize, PitchShift, StftGeometry, WindowLength};
+    /// # use tutti_units::{SampleRate, Samples};
+    /// # let rate = SampleRate::HZ_48000;
+    /// # let window = StftGeometry::new(
+    /// #     rate,
+    /// #     WindowLength::new(Samples::new(1_024)).unwrap(),
+    /// #     HopSize::new(Samples::new(256)).unwrap(),
+    /// # );
+    /// # let octave = PitchShift::new(1_200.0).unwrap();
+    /// # let geometry = ColaGeometry::try_from(window).unwrap();
+    /// # let mut shimmer = Shimmer::<f32>::new(&FdnLayout::tuned(rate, 8), rate, octave, geometry).unwrap();
+    /// use tutti_dsp_reverb::FdnControls;
+    ///
+    /// assert!(shimmer.retarget(&FdnControls::DEFAULT).is_ok());
+    /// ```
     pub fn retarget(&mut self, controls: &FdnControls) -> Result<(), FdnControlError> {
         self.reverb.retarget(controls)
     }
 
-    /// [`FdnReverb::retarget_clamped`] for the reverb's controls.
+    /// Sets the reverb's settings, moving bad ones into range, as [`FdnReverb::retarget_clamped`]
+    /// does.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use tutti_dsp_reverb::{FdnLayout, Shimmer};
+    /// # use tutti_dsp_stft::{ColaGeometry, HopSize, PitchShift, StftGeometry, WindowLength};
+    /// # use tutti_units::{SampleRate, Samples};
+    /// # let rate = SampleRate::HZ_48000;
+    /// # let window = StftGeometry::new(
+    /// #     rate,
+    /// #     WindowLength::new(Samples::new(1_024)).unwrap(),
+    /// #     HopSize::new(Samples::new(256)).unwrap(),
+    /// # );
+    /// # let octave = PitchShift::new(1_200.0).unwrap();
+    /// # let geometry = ColaGeometry::try_from(window).unwrap();
+    /// # let mut shimmer = Shimmer::<f32>::new(&FdnLayout::tuned(rate, 8), rate, octave, geometry).unwrap();
+    /// use tutti_dsp_reverb::FdnControls;
+    ///
+    /// shimmer.retarget_clamped(&FdnControls::DEFAULT);
+    /// ```
     pub fn retarget_clamped(&mut self, controls: &FdnControls) {
         self.reverb.retarget_clamped(controls);
     }
 
-    /// [`FdnReverb::set_frozen`]. The shifted part of a frozen shimmer still loses what the bound
-    /// takes, so only an amount of 0 goes round for ever.
+    /// Freezes the reverb, as [`FdnReverb::set_frozen`] does.
+    ///
+    /// The shifted part still loses level, so only an [amount](Self::set_amount) of 0 goes round
+    /// for ever.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use tutti_dsp_reverb::{FdnLayout, Shimmer};
+    /// # use tutti_dsp_stft::{ColaGeometry, HopSize, PitchShift, StftGeometry, WindowLength};
+    /// # use tutti_units::{SampleRate, Samples};
+    /// # let rate = SampleRate::HZ_48000;
+    /// # let window = StftGeometry::new(
+    /// #     rate,
+    /// #     WindowLength::new(Samples::new(1_024)).unwrap(),
+    /// #     HopSize::new(Samples::new(256)).unwrap(),
+    /// # );
+    /// # let octave = PitchShift::new(1_200.0).unwrap();
+    /// # let geometry = ColaGeometry::try_from(window).unwrap();
+    /// # let mut shimmer = Shimmer::<f32>::new(&FdnLayout::tuned(rate, 8), rate, octave, geometry).unwrap();
+    /// use tutti_dsp_lti::TAIL_FLOOR;
+    /// use tutti_units::Tail;
+    ///
+    /// shimmer.set_frozen(true);
+    /// assert_eq!(shimmer.tail(TAIL_FLOOR), Tail::Unbounded);
+    /// ```
     pub fn set_frozen(&mut self, frozen: bool) {
         self.reverb.set_frozen(frozen);
     }
 
-    /// Rests every ramp on its target.
+    /// Makes every setting take effect at once, skipping the glide.
     pub fn jump_to_target(&mut self) {
         self.reverb.jump_to_target();
         self.feedback.amount.jump_to_target();
         self.feedback.share = self.feedback.amount.target();
     }
 
-    /// Silences the lines, the delayed feedback and the shifter. The controls are kept.
+    /// Silences the reverb, the delayed feedback and the shifter. The settings are kept.
     pub fn reset(&mut self) {
         self.reverb.reset();
         self.feedback.reset();
     }
 
-    /// Whether every state the next frame reads is exactly 0: the reverb's lines and shelves
-    /// ([`FdnReverb::is_at_rest`]), the delayed feedback and what the shifter has still to give.
-    /// Silent input then gives exactly 0 out for ever, and [`advance`](Self::advance) is the same
-    /// as running the silence, bit for bit. A comparison a line and two more.
+    // Whether every state the next frame reads is exactly 0: the reverb's lines and shelves
+    // ([`FdnReverb::is_at_rest`]), the delayed feedback and what the shifter has still to give.
+    // Silent input then gives exactly 0 out for ever, and [`advance`](Self::advance) is the same
+    // as running the silence, bit for bit. A comparison a line and two more.
+    /// Returns `true` if silent input would give exactly silent output from now on.
     ///
-    /// The [type docs](Self#rest) say how long it takes to get there.
+    /// See [Rest](Self#rest) for how long it takes to get there.
     #[must_use]
     pub fn is_at_rest(&self) -> bool {
         self.feedback.silent >= self.feedback.rest_after && self.reverb.is_at_rest()
     }
 
-    /// The frames of exactly zero feedback after which the delayed feedback and the shifter are
-    /// silent: [`loop_delay`](Self::loop_delay) and the shifter's
-    /// [tail](PitchShifter::tail). [`is_at_rest`](Self::is_at_rest) is true no sooner than this
-    /// after the lines go silent.
+    /// Returns how many frames of silent feedback it takes to empty the delayed feedback and
+    /// shifter.
+    ///
+    /// That is [`loop_delay`](Self::loop_delay) plus the shifter's [tail](PitchShifter::tail).
     #[must_use]
     pub fn rest_frames(&self) -> Samples {
         Samples::new(self.feedback.rest_after)
     }
 
-    /// Moves a shimmer [at rest](Self::is_at_rest) on by `frames` frames without running them, to
-    /// where `frames` frames of silent input through [`process`](Self::process) would leave it, bit
-    /// for bit: [`FdnReverb::advance`], the amount's ramp and the shifter's stream. No transform is
-    /// run; the time taken is linear in `frames`, a few operations a frame. A shimmer that still
-    /// rings is not moved on by this.
+    // Moves a shimmer [at rest](Self::is_at_rest) on by `frames` frames without running them, to
+    // where `frames` frames of silent input through [`process`](Self::process) would leave it, bit
+    // for bit: [`FdnReverb::advance`], the amount's ramp and the shifter's stream. No transform is
+    // run; the time taken is linear in `frames`, a few operations a frame. A shimmer that still
+    // rings is not moved on by this.
+    /// Moves a shimmer [at rest](Self::is_at_rest) on by `frames` frames without processing audio.
+    ///
+    /// The result is exactly that of processing the silence. It runs no transform, but takes time
+    /// linear in `frames`. A shimmer that still rings is not moved on by this.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use tutti_dsp_reverb::{FdnLayout, Shimmer};
+    /// # use tutti_dsp_stft::{ColaGeometry, HopSize, PitchShift, StftGeometry, WindowLength};
+    /// # use tutti_units::{SampleRate, Samples};
+    /// # let rate = SampleRate::HZ_48000;
+    /// # let window = StftGeometry::new(
+    /// #     rate,
+    /// #     WindowLength::new(Samples::new(1_024)).unwrap(),
+    /// #     HopSize::new(Samples::new(256)).unwrap(),
+    /// # );
+    /// # let octave = PitchShift::new(1_200.0).unwrap();
+    /// # let geometry = ColaGeometry::try_from(window).unwrap();
+    /// # let mut shimmer = Shimmer::<f32>::new(&FdnLayout::tuned(rate, 8), rate, octave, geometry).unwrap();
+    /// use tutti_units::Samples as Frames;
+    ///
+    /// assert!(shimmer.is_at_rest());
+    /// shimmer.advance(Frames::new(48_000));
+    /// assert!(shimmer.is_at_rest());
+    /// ```
     pub fn advance(&mut self, frames: Samples) {
         let into = self.reverb.chunk_into();
         let starts = self.reverb.advance_counting(frames);
@@ -378,21 +525,49 @@ impl<F: Float + FftFloat> Shimmer<F> {
         self.feedback.advance(frames.get(), into, starts, lines);
     }
 
-    /// The processing latency: none, as the reverb's. The delay of the feedback is in the loop.
+    /// Returns zero: the feedback's delay is inside the loop.
     #[must_use]
     pub fn latency(&self) -> Latency {
         Latency::ZERO
     }
 
-    /// How long the shimmer rings after its input stops, until it is `floor` below the input's
-    /// peak; it may be longer than the true ring-out, never shorter. It is the reverb's figure for
-    /// a loop that never gains and whose trips are a line, the [`loop_delay`](Self::loop_delay) and
-    /// the latest the shifter delays, bounded by the energy of the whole loop.
-    /// [`Tail::Unknown`] while the [amount](Self::amount) moves, and after it has moved until the
-    /// shimmer is [at rest](Self::is_at_rest) or [reset](Self::reset) (a share that changes mixes
-    /// the two paths' energies, so the loop's bound does not cover what went round meanwhile),
-    /// [`Tail::Unbounded`] for a lossless or frozen reverb. Until then the reverb's figure also
-    /// counts what earlier frames fed the lines ([`FdnReverb::tail`]).
+    // How long the shimmer rings after its input stops, until it is `floor` below the input's
+    // peak; it may be longer than the true ring-out, never shorter. It is the reverb's figure for
+    // a loop that never gains and whose trips are a line, the [`loop_delay`](Self::loop_delay) and
+    // the latest the shifter delays, bounded by the energy of the whole loop.
+    // [`Tail::Unknown`] while the [amount](Self::amount) moves, and after it has moved until the
+    // shimmer is [at rest](Self::is_at_rest) or [reset](Self::reset) (a share that changes mixes
+    // the two paths' energies, so the loop's bound does not cover what went round meanwhile),
+    // [`Tail::Unbounded`] for a lossless or frozen reverb. Until then the reverb's figure also
+    // counts what earlier frames fed the lines ([`FdnReverb::tail`]).
+    /// Returns how long the shimmer rings after its input stops, until it is `floor` down.
+    ///
+    /// It may be longer than the truth, never shorter.
+    ///
+    /// - [`Tail::Unbounded`] for an endless or frozen reverb.
+    /// - [`Tail::Unknown`] while the amount moves, and after it has moved until the shimmer is
+    ///   [at rest](Self::is_at_rest) or [reset](Self::reset). A changing mix has no provable
+    ///   length.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use tutti_dsp_reverb::{FdnLayout, Shimmer};
+    /// # use tutti_dsp_stft::{ColaGeometry, HopSize, PitchShift, StftGeometry, WindowLength};
+    /// # use tutti_units::{SampleRate, Samples};
+    /// # let rate = SampleRate::HZ_48000;
+    /// # let window = StftGeometry::new(
+    /// #     rate,
+    /// #     WindowLength::new(Samples::new(1_024)).unwrap(),
+    /// #     HopSize::new(Samples::new(256)).unwrap(),
+    /// # );
+    /// # let octave = PitchShift::new(1_200.0).unwrap();
+    /// # let geometry = ColaGeometry::try_from(window).unwrap();
+    /// # let mut shimmer = Shimmer::<f32>::new(&FdnLayout::tuned(rate, 8), rate, octave, geometry).unwrap();
+    /// use tutti_dsp_lti::TAIL_FLOOR;
+    ///
+    /// assert!(shimmer.tail(TAIL_FLOOR).samples().is_some());
+    /// ```
     #[must_use]
     pub fn tail(&self, floor: Db) -> Tail {
         if self.feedback.amount.is_moving() {
@@ -410,13 +585,16 @@ impl<F: Float + FftFloat> Shimmer<F> {
         self.feedback.taken.len() / CHUNK
     }
 
-    /// Runs the block through the reverb with the shifter in its feedback, as
-    /// [`FdnReverb::process`] does. Allocates nothing.
+    /// Processes a block, as [`FdnReverb::process`] does, with the shifter in the feedback.
+    ///
+    /// It does not allocate.
     ///
     /// # Errors
     ///
-    /// [`BlockMismatch::Output`] when the block's output is not the layout's width. Nothing is
-    /// processed then.
+    /// Returns [`BlockMismatch::Output`] if the block's output is not the layout's width. Nothing
+    /// is processed then.
+    ///
+    /// See [`Shimmer`](Self#examples) for an example.
     pub fn process(&mut self, block: &mut Block<'_, F>) -> Result<(), BlockMismatch> {
         block.check_output(self.width())?;
         let bad_input = block

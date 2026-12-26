@@ -8,51 +8,50 @@ use tutti_units::{Db, Hz, PerTripDecay, Real, SampleRate, SampleSpan, Seconds};
 /// The largest pole a design makes: `1 - 2^-24`, the largest `f32` below one.
 const MAX_POLE: f64 = 1.0 - 1.0 / 16_777_216.0;
 
-/// Why an [`Absorption`] cannot be designed.
+/// Why an [`Absorption`] cannot be designed, or a decay time is refused.
 #[derive(Clone, Copy, Debug, PartialEq, thiserror::Error)]
 #[non_exhaustive]
 pub enum AbsorptionError {
-    /// A decay time is zero, negative, NaN or infinite: a reverberation time is finite and above
-    /// zero (`None` is the loop that never decays).
+    /// A decay time is zero, negative, NaN or infinite.
+    ///
+    /// A reverberation time is finite and above zero; `None` means the echoes never die.
     #[error("a decay time must be above zero, not {0:?}")]
     Decay(Seconds),
-    /// The decay time at Nyquist is longer than at DC: the loop filter is a low-pass, so the highs
-    /// die first.
+    /// The high frequencies were asked to ring longer than the low ones.
+    ///
+    /// The loop filter is a low-pass, so the highs die first.
     #[error("the decay at Nyquist ({high:?}) is longer than at DC ({low:?})")]
     HighLongerThanLow {
-        /// The decay time at DC, `None` for no limit.
+        /// The decay time of the low frequencies, `None` for no limit.
         low: Option<Seconds>,
-        /// The decay time at Nyquist, `None` for no limit.
+        /// The decay time at Nyquist (half the sample rate), `None` for no limit.
         high: Option<Seconds>,
     },
-    /// The decay times of the three bands are not in falling order: each band falls at least as
-    /// fast as the one below it (`low >= mid >= high`), which is what keeps the loop's gain at
-    /// its DC gain at most.
+    /// The three decay times are not in falling order, `low >= mid >= high`.
     #[error("the decays ({low:?}, {mid:?}, {high:?}) are not in falling order: low >= mid >= high")]
     Bands {
         /// The decay time of the low band, `None` for no limit.
         low: Option<Seconds>,
-        /// The decay time of the mid band, `None` for no limit.
+        /// The decay time of the middle band, `None` for no limit.
         mid: Option<Seconds>,
         /// The decay time of the high band, `None` for no limit.
         high: Option<Seconds>,
     },
-    /// The crossover frequencies are not two frequencies between 0 Hz and Nyquist, the first below
-    /// the second.
+    /// The crossovers are not two frequencies between 0 Hz and Nyquist, the lower first.
     #[error(
         "the crossovers ({low:?}, {high:?}) are not two frequencies below Nyquist, the first below the second"
     )]
     Crossover {
-        /// The crossover of the low and mid bands.
+        /// The frequency between the low and middle bands.
         low: Hz,
-        /// The crossover of the mid and high bands.
+        /// The frequency between the middle and high bands.
         high: Hz,
     },
 }
 
 /// The decay rate of a decay time, in decades (60 dB over three) a second: `3 / T60`, and zero for
-/// `None`, a loop that never decays. A longer time is a smaller rate, so the bands' order is the rates'
-/// reverse.
+/// `None`, a loop that never decays. A longer time is a smaller rate, so the bands' order is the
+/// rates' reverse.
 pub(crate) fn decay_rate(time: Option<Seconds>) -> f64 {
     time.map_or(0.0, |t| 3.0 / t.get())
 }
@@ -66,8 +65,8 @@ pub(crate) fn check_decay(time: Option<Seconds>) -> Result<(), AbsorptionError> 
     }
 }
 
-/// A decay time in `MIN..=max` seconds: a time at or under the shortest, or `-inf`, is the shortest, a
-/// time over `max`, or `+inf`, is `max`, and a NaN is the shortest.
+/// A decay time in `MIN..=max` seconds: a time at or under the shortest, or `-inf`, is the
+/// shortest, a time over `max`, or `+inf`, is `max`, and a NaN is the shortest.
 pub(crate) fn clamp_decay(time: Seconds, max: Seconds) -> Seconds {
     if time.get().is_nan() {
         return MaxDecay::MIN;
@@ -98,30 +97,34 @@ pub(crate) fn longer(a: Option<Seconds>, b: Option<Seconds>) -> Option<Seconds> 
     }
 }
 
-/// The most decades (20 dB each) a band's gain is clamped below the one under it, per trip: 40 dB. A
-/// band that loses 40 dB more in a trip than the one under it is gone in two or three trips, and the
-/// shelf that makes the step has a group delay of a few hundred frames at most.
+/// The most decades (20 dB each) a band's gain is clamped below the one under it, per trip: 40 dB.
+/// A band that loses 40 dB more in a trip than the one under it is gone in two or three trips, and
+/// the shelf that makes the step has a group delay of a few hundred frames at most.
 pub(crate) const MAX_STEP: f64 = 2.0;
 
-/// The loss in a feedback loop: a gain and a low-pass filter applied once per trip round a delay
-/// line, which sets how fast and how differently by frequency the loop decays.
+// After Julius O. Smith, *Physical Audio Signal Processing*, "Feedback Delay Networks", and Jot and
+// Chaigne, "Digital Delay Networks for Designing Artificial Reverberators" (1991). A line of a
+// feedback delay network puts one after it: a gain `g` and a one-pole low-pass, `H(z) = g (1 - p) /
+// (1 - p z^-1)`, whose gain is `g` at DC and `g (1 - p) / (1 + p)` at Nyquist.
+//
+// A signal that goes round a loop of `M` frames through `H` loses `20 log10 |H|` dB a trip, and
+// the reverberation time `T60` is the time to lose 60 dB, so at a frequency where the filter has
+// gain `h` the decay is `T60 = -3 M / (fs log10 h)` (PASP, "Feedback Delay Networks": `g_i =
+// 10^(-3 M_i T / T60(0))`). [`from_rt60`](Self::from_rt60) inverts that at the two ends of the
+// spectrum, the DC gain from the decay at DC and the pole from the decay at Nyquist, solving
+// `(1 - p) / (1 + p) = g_nyquist / g` exactly, so both ends of the spectrum decay as asked.
+//
+// A loop of lines, each absorbing for its own length `M_i` and the same decay times, decays at
+// one rate at every length: the time to fall 60 dB does not depend on which line a signal is in.
+/// What a delay line loses on each trip round a feedback loop, which decides how fast it dies away.
 ///
-/// After Julius O. Smith, *Physical Audio Signal Processing*, "Feedback Delay Networks", and Jot and
-/// Chaigne, "Digital Delay Networks for Designing Artificial Reverberators" (1991). A line of a
-/// feedback delay network puts one after it: a gain `g` and a one-pole low-pass, `H(z) = g (1 - p) /
-/// (1 - p z^-1)`, whose gain is `g` at DC and `g (1 - p) / (1 + p)` at Nyquist.
-///
-/// A signal that goes round a loop of `M` frames through `H` loses `20 log10 |H|` dB a trip, and
-/// the reverberation time `T60` is the time to lose 60 dB, so at a frequency where the filter has
-/// gain `h` the decay is `T60 = -3 M / (fs log10 h)` (PASP, "Feedback Delay Networks": `g_i =
-/// 10^(-3 M_i T / T60(0))`). [`from_rt60`](Self::from_rt60) inverts that at the two ends of the
-/// spectrum, the DC gain from the decay at DC and the pole from the decay at Nyquist, solving
-/// `(1 - p) / (1 + p) = g_nyquist / g` exactly, so both ends of the spectrum decay as asked.
-///
-/// A loop of lines, each absorbing for its own length `M_i` and the same decay times, decays at
-/// one rate at every length: the time to fall 60 dB does not depend on which line a signal is in.
+/// It is a gain and a low-pass filter. High frequencies can be made to die faster than low ones, as
+/// they do in a room. Build one from the decay times you want, and it works out the gain for the
+/// line's length.
 ///
 /// # Examples
+///
+/// A line of 1,000 frames that rings 2 s in the lows and 0.5 s at the top:
 ///
 /// ```
 /// use core::num::NonZeroUsize;
@@ -135,6 +138,14 @@ pub(crate) const MAX_STEP: f64 = 2.0;
 /// let [dc, nyquist] = absorption.rt60(line, rate).map(Option::unwrap);
 /// assert!((dc.get() - 2.0).abs() < 1e-9 && (nyquist.get() - 0.5).abs() < 1e-9);
 /// ```
+///
+/// # The formula
+///
+/// A loop of `M` frames whose filter has gain `h` at some frequency falls 60 dB in
+/// `-3 M / (fs log10 h)` seconds, `fs` the sample rate (*PASP*, "Feedback Delay Networks").
+///
+/// Lines of different lengths given the same times all decay at one rate. This is Jot and Chaigne's
+/// design (1991).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Absorption {
     /// The gain at DC.
@@ -147,8 +158,8 @@ pub struct Absorption {
 enum Kind {
     /// The gain and a one-pole low-pass of this pole.
     OnePole { pole: Pole },
-    /// Jot's three bands: the gain of the mid band, a low shelf that raises it to the DC gain and a high
-    /// shelf that lowers it to the Nyquist gain.
+    /// Jot's three bands: the gain of the mid band, a low shelf that raises it to the DC gain and a
+    /// high shelf that lowers it to the Nyquist gain.
     Bands {
         mid: f64,
         low: FirstOrder<f64>,
@@ -157,29 +168,17 @@ enum Kind {
 }
 
 impl Absorption {
-    /// The loop that loses nothing: a gain of just under one (a [`PerTripDecay`] cannot be exactly 1)
-    /// and no damping.
+    /// The loop that loses (almost) nothing: a gain just under one and no damping.
     pub const LOSSLESS: Self = Self {
         gain: PerTripDecay::LONGEST,
         kind: Kind::OnePole { pole: Pole::ZERO },
     };
 
-    /// Creates the filter `gain (1 - pole) / (1 - pole z^-1)`: a gain `gain` at DC and a one-pole
-    /// damping `pole`.
+    /// Creates the filter `gain (1 - pole) / (1 - pole z^-1)`: a gain and a one-pole damping.
     ///
-    /// # Examples
+    /// `gain` is the level at the lowest frequencies, and `pole` makes the highs lower still.
     ///
-    /// ```
-    /// use tutti_dsp_reverb::Absorption;
-    /// use tutti_dsp_section::Pole;
-    /// use tutti_units::PerTripDecay;
-    ///
-    /// let a = Absorption::new(PerTripDecay::new(0.9).unwrap(), Pole::new(0.5).unwrap());
-    /// assert_eq!(a.pole().get(), 0.5);
-    /// // The gain at DC is `gain`, and at Nyquist `gain (1 - p) / (1 + p)`.
-    /// assert!((a.magnitude(0.0) - 0.9).abs() < 1e-12);
-    /// assert!((a.magnitude(core::f64::consts::PI) - 0.9 / 3.0).abs() < 1e-12);
-    /// ```
+    /// See [`magnitude`](Self::magnitude) for an example.
     #[must_use]
     pub fn new(gain: PerTripDecay, pole: Pole) -> Self {
         Self {
@@ -188,20 +187,29 @@ impl Absorption {
         }
     }
 
-    /// The absorption that gives a loop of `delay` frames the decay times `low` at DC and `high` at
-    /// Nyquist (the time to fall 60 dB): `g = 10^(-3 M / (T_low fs))` and the pole `p = (1 - r) / (1 +
-    /// r)` of `r = 10^(-3 M / fs (1 / T_high - 1 / T_low))`. A time of `None` has no limit: a `low`
-    /// of `None` is the loop that never decays ([`LOSSLESS`](Self::LOSSLESS)'s gain), and so is a
-    /// `high` of `None`, which `low` must then match.
+    // The absorption that gives a loop of `delay` frames the decay times `low` at DC and `high` at
+    // Nyquist (the time to fall 60 dB): `g = 10^(-3 M / (T_low fs))` and the pole `p = (1 - r) / (1 +
+    // r)` of `r = 10^(-3 M / fs (1 / T_high - 1 / T_low))`. A time of `None` has no limit: a `low`
+    // of `None` is the loop that never decays ([`LOSSLESS`](Self::LOSSLESS)'s gain), and so is a
+    // `high` of `None`, which `low` must then match.
+    //
+    // If the decay at Nyquist is so much shorter than at DC that the pole would exceed `1 - 2^-24`,
+    // the pole is limited to that value (the loop then loses about 150 dB per trip at Nyquist), which
+    // an `f32` can hold.
+    /// Creates the filter that gives a line of `delay` frames the decay times `low` and `high`.
     ///
-    /// If the decay at Nyquist is so much shorter than at DC that the pole would exceed `1 - 2^-24`,
-    /// the pole is limited to that value (the loop then loses about 150 dB per trip at Nyquist), which
-    /// an `f32` can hold.
+    /// `low` is the time at the lowest frequencies and `high` at Nyquist (half the sample rate).
+    /// `None` means never dies; a `high` of `None` needs a `low` of `None`.
+    ///
+    /// If `high` is very much shorter than `low`, the damping is limited, at about 150 dB of loss a
+    /// trip.
     ///
     /// # Errors
     ///
-    /// [`AbsorptionError::Decay`] for a time that is not finite and above zero, and
-    /// [`AbsorptionError::HighLongerThanLow`] for `high` longer than `low`.
+    /// - [`AbsorptionError::Decay`] for a time that is not finite and above zero.
+    /// - [`AbsorptionError::HighLongerThanLow`] if `high` is longer than `low`.
+    ///
+    /// See [`Absorption`](Self#examples) for an example.
     pub fn from_rt60(
         delay: NonZeroUsize,
         low: Option<Seconds>,
@@ -218,10 +226,10 @@ impl Absorption {
         Ok(Self::from_decade_rates(delay, low_rate, high_rate, rate))
     }
 
-    /// The absorption of a loop of `delay` frames that falls `low` decades (60 dB each) a second at DC
-    /// and `high` at Nyquist, `high >= low >= 0`: what [`from_rt60`](Self::from_rt60) designs from
-    /// (`3 / T60`), and what a reverb ramps, since a decay time that moves in a line passes through
-    /// every rate between.
+    /// The absorption of a loop of `delay` frames that falls `low` decades (60 dB each) a second at
+    /// DC and `high` at Nyquist, `high >= low >= 0`: what [`from_rt60`](Self::from_rt60) designs
+    /// from (`3 / T60`), and what a reverb ramps, since a decay time that moves in a line passes
+    /// through every rate between.
     pub(crate) fn from_decade_rates(
         delay: NonZeroUsize,
         low: f64,
@@ -246,29 +254,36 @@ impl Absorption {
         }
     }
 
-    /// The three-band absorption (Jot's design: Jean-Marc Jot and Antoine Chaigne, "Digital Delay
-    /// Networks for Designing Artificial Reverberators", 1991) that gives a loop of `delay` frames the
-    /// decay times `[low, mid, high]` (the time to fall 60 dB): the gain `g_mid = 10^(-3 M / (T_mid
-    /// fs))` of the mid band, a first-order low shelf at `crossover[0]` that raises it to the DC gain
-    /// `10^(-3 M / (T_low fs))` and a first-order high shelf at `crossover[1]` that lowers it to the
-    /// Nyquist gain `10^(-3 M / (T_high fs))`.
+    // The three-band absorption (Jot's design: Jean-Marc Jot and Antoine Chaigne, "Digital Delay
+    // Networks for Designing Artificial Reverberators", 1991) that gives a loop of `delay` frames the
+    // decay times `[low, mid, high]` (the time to fall 60 dB): the gain `g_mid = 10^(-3 M / (T_mid
+    // fs))` of the mid band, a first-order low shelf at `crossover[0]` that raises it to the DC gain
+    // `10^(-3 M / (T_low fs))` and a first-order high shelf at `crossover[1]` that lowers it to the
+    // Nyquist gain `10^(-3 M / (T_high fs))`.
+    //
+    // The decays at DC and at Nyquist are `low` and `high` exactly. A shelf's gain is the
+    // geometric mean of its two ends at its crossover, so at `crossover[0]` the decay is the one
+    // whose per-trip loss is the mean of the low and mid losses; between the crossovers it is
+    // near `mid` where they are an octave or more apart. The gain at no frequency passes the DC
+    // gain, so the loop is stable and its tail is the low band's.
+    //
+    // A band that loses more than 40 dB (two decades) a trip more than the band below is clamped to
+    // that: it is gone in a few trips, and the shelf that makes the step keeps a bounded group
+    // delay. (A decay of 50 ms in the mid band of a line of 8000 frames at 48 kHz, a trip of 167 ms,
+    // falls in 250 ms.)
+    /// Creates the filter with a decay time for each of three bands, for a line of `delay` frames.
     ///
-    /// The decays at DC and at Nyquist are `low` and `high` exactly. A shelf's gain is the
-    /// geometric mean of its two ends at its crossover, so at `crossover[0]` the decay is the one
-    /// whose per-trip loss is the mean of the low and mid losses; between the crossovers it is
-    /// near `mid` where they are an octave or more apart. The gain at no frequency passes the DC
-    /// gain, so the loop is stable and its tail is the low band's.
+    /// The times are `[low, mid, high]`, and `crossover` holds the two frequencies between the
+    /// bands. The ends of the spectrum decay exactly as asked; between the crossovers it is near
+    /// `mid` if they are an octave or more apart.
     ///
-    /// A band that loses more than 40 dB (two decades) a trip more than the band below is clamped to
-    /// that: it is gone in a few trips, and the shelf that makes the step keeps a bounded group
-    /// delay. (A decay of 50 ms in the mid band of a line of 8000 frames at 48 kHz, a trip of 167 ms,
-    /// falls in 250 ms.)
+    /// A band that loses more than 40 dB a trip over the one below it is limited to that.
     ///
     /// # Errors
     ///
-    /// [`AbsorptionError::Decay`] for a time that is not finite and above zero,
-    /// [`AbsorptionError::Bands`] unless `low >= mid >= high` (`None` is the longest), and [`AbsorptionError::Crossover`]
-    /// unless `0 < crossover[0] < crossover[1] < nyquist`.
+    /// - [`AbsorptionError::Decay`] for a time that is not finite and above zero.
+    /// - [`AbsorptionError::Bands`] unless `low >= mid >= high`, `None` being the longest.
+    /// - [`AbsorptionError::Crossover`] unless `0 < crossover[0] < crossover[1] < Nyquist`.
     ///
     /// # Examples
     ///
@@ -334,7 +349,8 @@ impl Absorption {
         })
     }
 
-    /// The mid gain and the two shelves of a three-band absorption, narrowed to `F` once; `None` for a one-pole.
+    /// The mid gain and the two shelves of a three-band absorption, narrowed to `F` once; `None`
+    /// for a one-pole.
     pub(crate) fn sections<F: Real>(&self) -> Option<(F, FirstOrder<F>, FirstOrder<F>)> {
         let narrow = |s: FirstOrder<f64>| FirstOrder {
             b0: F::from_design(s.b0),
@@ -349,8 +365,7 @@ impl Absorption {
         }
     }
 
-    /// Whether the filter loses nothing at any frequency: the gain at DC is [`LOSSLESS`](Self::LOSSLESS)'s
-    /// and no frequency is damped.
+    /// Returns `true` if the filter loses nothing at any frequency.
     #[must_use]
     pub fn is_lossless(&self) -> bool {
         self.gain == PerTripDecay::LONGEST
@@ -365,15 +380,13 @@ impl Absorption {
             }
     }
 
-    /// The gain at DC: the largest the loop has at any frequency, so the loop is stable and its slowest
-    /// frequency is DC.
+    /// Returns the gain at the lowest frequency, the largest the filter has.
     #[must_use]
     pub fn gain(&self) -> PerTripDecay {
         self.gain
     }
 
-    /// The pole of the low-pass; 0 is none, which is also the answer for the three bands:
-    /// they have no one-pole low-pass, they are two shelves.
+    /// Returns the pole of the one-pole low-pass; 0 for none, or for a three-band filter.
     #[must_use]
     pub fn pole(&self) -> Pole {
         match self.kind {
@@ -382,8 +395,23 @@ impl Absorption {
         }
     }
 
-    /// The magnitude `|H|` at `omega` radians a frame. For the one-pole `g (1 - p) / sqrt(1 - 2 p cos w +
-    /// p^2)`; for the three bands the mid gain times each shelf's `|b0 + b1 e^-jw| / |1 + a1 e^-jw|`.
+    /// Returns the filter's gain at a frequency of `omega` radians a frame.
+    ///
+    /// 0 is the lowest frequency and pi is Nyquist, half the sample rate.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_reverb::Absorption;
+    /// use tutti_dsp_section::Pole;
+    /// use tutti_units::PerTripDecay;
+    ///
+    /// let a = Absorption::new(PerTripDecay::new(0.9).unwrap(), Pole::new(0.5).unwrap());
+    /// assert_eq!(a.pole().get(), 0.5);
+    /// // The gain at 0 is `gain`, and at Nyquist `gain (1 - p) / (1 + p)`.
+    /// assert!((a.magnitude(0.0) - 0.9).abs() < 1e-12);
+    /// assert!((a.magnitude(core::f64::consts::PI) - 0.9 / 3.0).abs() < 1e-12);
+    /// ```
     #[must_use]
     pub fn magnitude(&self, omega: f64) -> f64 {
         // `1 - 2 p cos w + p^2` as `(1 - p)^2 + 4 p sin^2(w / 2)`: no cancellation for a pole near one.
@@ -407,10 +435,10 @@ impl Absorption {
         }
     }
 
-    /// The group delay at DC in frames: what each trip takes beyond the line, which the decay formula
-    /// leaves out. The one-pole of pole `p` gives `p / (1 - p)`: at a pole of 0.9 on a line of 1000
-    /// frames it is 9 frames, a 0.9% longer decay than `T60` states. The three bands give the sum over
-    /// the shelves of the pole's `p / (1 - p)` less the zero's `z / (1 - z)`.
+    /// Returns the delay the filter itself adds at the lowest frequency, in frames.
+    ///
+    /// The decay formula leaves it out. A pole of 0.9 adds 9 frames: on a 1,000-frame line, a decay
+    /// 0.9% longer than asked.
     #[must_use]
     pub fn dc_group_delay(&self) -> SampleSpan {
         SampleSpan::clamped(match self.kind {
@@ -425,11 +453,9 @@ impl Absorption {
         })
     }
 
-    /// A bound of the group delay at every frequency, in frames: the longest a trip takes beyond the
-    /// line, at any frequency. For the one-pole it is [`dc_group_delay`](Self::dc_group_delay).
-    /// For the three bands it is the sum over the two shelves of the pole's largest delay
-    /// `|p| / (1 - |p|)` and the zero's largest `|z| / (1 + |z|)` (the delay of a first-order
-    /// section is the pole's less the zero's, and each is largest at an end of the spectrum).
+    /// Returns the most delay the filter adds at any frequency, in frames (an upper bound).
+    ///
+    /// For a one-pole it equals [`dc_group_delay`](Self::dc_group_delay).
     #[must_use]
     pub fn peak_group_delay(&self) -> SampleSpan {
         match self.kind {
@@ -450,12 +476,12 @@ impl Absorption {
     /// for a pole on or outside the circle: the factor by which the filter can grow a signal that
     /// is weighted by `s^n` at frame `n`.
     ///
-    /// A first-order section maps the circle to a circle that is symmetric about the real axis, so the
-    /// point of it farthest from the origin is on the real axis, at `z^-1 = s` or `z^-1 = -s`: the
-    /// supremum of a section is the larger of its two magnitudes there, and a cascade's is at most
-    /// the product of its sections'. At `s = 1` it is the largest magnitude on the unit circle; a
-    /// smaller circle lets the poles' ring-out add, and the supremum rises with it by the filter's
-    /// group delay to first order in `ln s`.
+    /// A first-order section maps the circle to a circle that is symmetric about the real axis, so
+    /// the point of it farthest from the origin is on the real axis, at `z^-1 = s` or `z^-1 = -s`:
+    /// the supremum of a section is the larger of its two magnitudes there, and a cascade's is at
+    /// most the product of its sections'. At `s = 1` it is the largest magnitude on the unit
+    /// circle; a smaller circle lets the poles' ring-out add, and the supremum rises with it by the
+    /// filter's group delay to first order in `ln s`.
     pub(crate) fn circle_gain(&self, s: f64) -> Option<f64> {
         let section = |b0: f64, b1: f64, a1: f64| -> Option<f64> {
             (a1.abs() * s < 1.0).then(|| {
@@ -486,10 +512,10 @@ impl Absorption {
 
     /// The sum of the filter's impulse response in absolute value, weighted by `s^n` at frame `n`
     /// (`s > 1`), or `None` for a pole on or outside the circle of radius `1 / s`. A first-order
-    /// section `(b0 + b1 u) / (1 + a1 u)` has `b0` at frame 0 and `(b1 - a1 b0) (-a1)^(n - 1)` after
-    /// it, which sums to `|b0| + |b1 - a1 b0| s / (1 - |a1| s)`; the sum of a cascade is at most the
-    /// product of its sections'. At `s = 1` it is the filter's absolute sum, which is its gain at
-    /// DC when the response is not negative anywhere (the one-pole).
+    /// section `(b0 + b1 u) / (1 + a1 u)` has `b0` at frame 0 and `(b1 - a1 b0) (-a1)^(n - 1)`
+    /// after it, which sums to `|b0| + |b1 - a1 b0| s / (1 - |a1| s)`; the sum of a cascade is at
+    /// most the product of its sections'. At `s = 1` it is the filter's absolute sum, which is its
+    /// gain at DC when the response is not negative anywhere (the one-pole).
     pub(crate) fn weighted_sum(&self, s: f64) -> Option<f64> {
         let section = |b0: f64, b1: f64, a1: f64| -> Option<f64> {
             (a1.abs() * s < 1.0).then(|| {
@@ -509,16 +535,35 @@ impl Absorption {
         }
     }
 
-    /// The decay times a loop of `delay` frames has with this absorption, at DC and at Nyquist:
-    /// `-3 M / (fs log10 |H|)`. A frequency where the loop keeps all it carries never decays,
-    /// which is `None`.
+    /// Returns the decay times a line of `delay` frames has with this filter, low and at Nyquist.
+    ///
+    /// `None` means that frequency never dies.
+    ///
+    /// See [`Absorption`](Self#examples) for an example.
     #[must_use]
     pub fn rt60(&self, delay: NonZeroUsize, rate: SampleRate) -> [Option<Seconds>; 2] {
         [0.0, core::f64::consts::PI].map(|omega| self.rt60_at(omega, delay, rate))
     }
 
-    /// The decay time of a loop of `delay` frames at `omega` radians a frame:
-    /// `-3 M / (fs log10 |H(omega)|)`, or `None` where the loop never decays.
+    /// Returns the decay time of a line of `delay` frames at `omega` radians a frame.
+    ///
+    /// `None` means it never dies.
+    ///
+    /// # Examples
+    ///
+    /// A plain gain of 0.5 a trip of 1 s (48,000 frames) falls 60 dB in about 10 s:
+    ///
+    /// ```
+    /// use core::num::NonZeroUsize;
+    /// use tutti_dsp_reverb::Absorption;
+    /// use tutti_dsp_section::Pole;
+    /// use tutti_units::{PerTripDecay, SampleRate};
+    ///
+    /// let half = Absorption::new(PerTripDecay::new(0.5).unwrap(), Pole::ZERO);
+    /// let line = NonZeroUsize::new(48_000).unwrap();
+    /// let t = half.rt60_at(0.0, line, SampleRate::HZ_48000).unwrap();
+    /// assert!((t.get() - (-3.0 / 0.5f64.log10())).abs() < 1e-9);
+    /// ```
     #[must_use]
     pub fn rt60_at(&self, omega: f64, delay: NonZeroUsize, rate: SampleRate) -> Option<Seconds> {
         rt60_from_magnitude(self.magnitude(omega), delay, rate)

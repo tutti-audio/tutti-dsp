@@ -13,26 +13,28 @@
 //!    peak, whose signs add every echo, and for an operator that changes in time.
 //! 2. A delay of `D` frames has weighted norm `s^D`; a causal filter `F` has `sup |F(z)|` on the
 //!    circle `|z| = rho` (finite when its poles are inside it); an orthogonal matrix has 1 and a
-//!    matrix of `A^T A - I` under `e` in 2-norm has `sqrt(1 + e)`; a cascade has the product.
-//!    A read of a line whose delay moves from `M - e` to `M + e` at most `sigma` frames per frame,
-//!    `sigma <= 1/3`, by linear interpolation is a matrix with non-negative rows summing to one
-//!    and columns (the weights one input sample is read by) summing to at most `1 + 2 sigma`: the
+//!    matrix of `A^T A - I` under `e` in 2-norm has `sqrt(1 + e)`; a cascade has the product. A
+//!    read of a line whose delay moves from `M - e` to `M + e` at most `sigma` frames per frame,
+//!    `sigma <= 1/3`, by linear interpolation is a matrix with non-negative rows summing to one and
+//!    columns (the weights one input sample is read by) summing to at most `1 + 2 sigma`: the
 //!    points `n - d[n]` of the sample positions a frame is read at are `1 - sigma` apart at least,
-//!    `J` of them lie where the hat of a read is above zero, and their weights are at most `J - (1 -
-//!    sigma) floor(J^2 / 4)`, which is at most `1 + 2 sigma` (at `J = 3` it is that, and for `J` of 4 or more it is `4 sigma` or less). Its weighted
-//!    norm is then at most `s^(M + e + 1) sqrt(1 + 2 sigma)` (the larger delay of the pair of
-//!    samples it reads, and the square root of the product of the largest row and column sums).
-//! 3. A loop of lines `i`, each a read `D_i` and a filter `F_i` (one `L_i = F_i D_i`, a cascade of weighted norm `q_i`), the matrix `A`
-//!    of norm `nu` and the input and output of gains `b` and `c` is `s = b x + A L s`,
-//!    `y = c^T D s`. If `q = nu max q_i < 1` the Neumann series converges in the weighted space
-//!    and `|s| <= |b|_2 / (1 - q) |x|`, so `B = sqrt(sum (c_i d_i)^2) |b|_2 / (1 - q)`, `d_i` the
-//!    weighted norm of the output's read.
-//! 4. A loop whose lines do not mix (`A` the identity), and so are combs, has a sharper bound in the
-//!    weighted absolute sum `|h|_s = sum_k s^k |h[k]|` (a Banach algebra: `|h_1 * h_2|_s <= |h_1|_s |h_2|_s`),
-//!    which needs no Cauchy-Schwarz: `sum_(k >= tau) |h[k]| <= s^-tau |h|_s`. A delay has `s^D`, a
-//!    first-order section `|b0| + |b1 - a1 b0| s / (1 - |a1| s)`, a moving linearly interpolated read at most
-//!    `(1 + 2 sigma) s^(M + e + 1)` (the largest column sum), and a loop with `q = max |L_i|_s < 1` has
-//!    `|h|_s <= |c| |b| / (1 - q)`. A figure takes the lesser of the two bounds at each `rho`.
+//!    `J` of them lie where the hat of a read is above zero, and their weights are at most
+//!    `J - (1 - sigma) floor(J^2 / 4)`, which is at most `1 + 2 sigma` (at `J = 3` it is that, and
+//!    for `J` of 4 or more it is `4 sigma` or less). Its weighted norm is then at most
+//!    `s^(M + e + 1) sqrt(1 + 2 sigma)` (the larger delay of the pair of samples it reads, and the
+//!    square root of the product of the largest row and column sums).
+//! 3. A loop of lines `i`, each a read `D_i` and a filter `F_i` (one `L_i = F_i D_i`, a cascade of
+//!    weighted norm `q_i`), the matrix `A` of norm `nu` and the input and output of gains `b` and
+//!    `c` is `s = b x + A L s`, `y = c^T D s`. If `q = nu max q_i < 1` the Neumann series converges
+//!    in the weighted space and `|s| <= |b|_2 / (1 - q) |x|`, so
+//!    `B = sqrt(sum (c_i d_i)^2) |b|_2 / (1 - q)`, `d_i` the weighted norm of the output's read.
+//! 4. A loop whose lines do not mix (`A` the identity), and so are combs, has a sharper bound in
+//!    the weighted absolute sum `|h|_s = sum_k s^k |h[k]|` (a Banach algebra:
+//!    `|h_1 * h_2|_s <= |h_1|_s |h_2|_s`), which needs no Cauchy-Schwarz:
+//!    `sum_(k >= tau) |h[k]| <= s^-tau |h|_s`. A delay has `s^D`, a first-order section
+//!    `|b0| + |b1 - a1 b0| s / (1 - |a1| s)`, a moving linearly interpolated read at most
+//!    `(1 + 2 sigma) s^(M + e + 1)` (the largest column sum), and a loop with `q = max |L_i|_s < 1`
+//!    has `|h|_s <= |c| |b| / (1 - q)`. A figure takes the lesser of the two bounds at each `rho`.
 //! 5. Every `rho` is a bound; the figure is the least over a fixed grid of `rho` and a local search
 //!    about its best point. It is longer than the response's ring-out: the bound does not know
 //!    which frames the echoes fall in, only that `|h[k]| s^k` is square summable.
@@ -49,8 +51,8 @@ use crate::Absorption;
 const MAX_SLOPE: f64 = 1.0 / 3.0;
 
 /// What a linearly interpolated read adds to the weighted norms by moving its delay at most `sigma`
-/// frames a frame: `[sqrt(1 + 2 sigma), 1 + 2 sigma]` for the energy and for the absolute sum, or `None`
-/// for a slope past one third (no bound).
+/// frames a frame: `[sqrt(1 + 2 sigma), 1 + 2 sigma]` for the energy and for the absolute sum, or
+/// `None` for a slope past one third (no bound).
 pub(crate) fn moving_read(slope: f64) -> Option<[f64; 2]> {
     (slope.abs() <= MAX_SLOPE).then(|| {
         let column = 1.0 + 2.0 * slope.abs();
@@ -75,8 +77,8 @@ pub(crate) struct Loop {
     pub ln_gain: f64,
     /// The weighted norm from the input to the output's read, before the loop's sum.
     pub reach: f64,
-    /// Whether the norm is the weighted energy (item 1: the bound has `1 / sqrt(1 - rho^2)` more) and not the
-    /// weighted absolute sum (item 4).
+    /// Whether the norm is the weighted energy (item 1: the bound has `1 / sqrt(1 - rho^2)` more)
+    /// and not the weighted absolute sum (item 4).
     pub energy: bool,
 }
 
@@ -84,7 +86,8 @@ pub(crate) struct Loop {
 /// not finite (a pole outside the circle) or a loop that does not contract.
 pub(crate) type Norms = [Option<Loop>; 2];
 
-/// `ln` of the bound of the sum of the response's magnitudes, per `|x|`: `B` or `B / sqrt(1 - rho^2)`.
+/// `ln` of the bound of the sum of the response's magnitudes, per `|x|`: `B` or
+/// `B / sqrt(1 - rho^2)`.
 fn ln_total(w: f64, l: Loop) -> Option<f64> {
     let gain = -<f64 as Real>::exp_m1(l.ln_gain);
     let spread = if l.energy {
@@ -97,8 +100,8 @@ fn ln_total(w: f64, l: Loop) -> Option<f64> {
     })
 }
 
-/// The lesser of the bounds of `norms` at `w`, `ln`; `None` where neither bounds, and `-inf` for a loop
-/// that is not heard.
+/// The lesser of the bounds of `norms` at `w`, `ln`; `None` where neither bounds, and `-inf` for a
+/// loop that is not heard.
 fn ln_least(w: f64, norms: Norms) -> Option<f64> {
     norms
         .into_iter()
@@ -157,8 +160,8 @@ fn least(f: impl Fn(f64) -> Option<f64>) -> Option<f64> {
     Some(value)
 }
 
-/// The frames after which a response of `at` is under `floor` of the input's peak, by the least over
-/// `rho` of the lemma's bound, or `None` where no `rho` makes the loop contract (a loop that
+/// The frames after which a response of `at` is under `floor` of the input's peak, by the least
+/// over `rho` of the lemma's bound, or `None` where no `rho` makes the loop contract (a loop that
 /// loses less than the grid resolves).
 pub(crate) fn frames_to(floor: Db, at: impl Fn(f64) -> Norms) -> Option<usize> {
     let ln_floor = <f64 as Real>::ln(floor.to_amplitude().get());
@@ -167,8 +170,8 @@ pub(crate) fn frames_to(floor: Db, at: impl Fn(f64) -> Norms) -> Option<usize> {
     Some(<f64 as Real>::ceil(frames) as usize)
 }
 
-/// The most a response adds up to in absolute value, per `|x|`, by the least over `rho` of the lemma's
-/// bound without a distance: `B / sqrt(1 - rho^2)`.
+/// The most a response adds up to in absolute value, per `|x|`, by the least over `rho` of the
+/// lemma's bound without a distance: `B / sqrt(1 - rho^2)`.
 pub(crate) fn absolute_sum(at: impl Fn(f64) -> Norms) -> Option<f64> {
     least(|w| ln_least(w, at(w))).map(<f64 as Real>::exp)
 }
@@ -221,8 +224,8 @@ impl Trip {
             .filter(|g| g.abs() < 1.0)
     }
 
-    /// The frames a [plain comb](Self::plain_comb) of gain `gain` rings until its echoes' remainder is
-    /// `floor` of the input's peak: those past the `n`th (the first is at the output's read, the
+    /// The frames a [plain comb](Self::plain_comb) of gain `gain` rings until its echoes' remainder
+    /// is `floor` of the input's peak: those past the `n`th (the first is at the output's read, the
     /// `k`th a trip after the `k - 1`th) sum to `|b c| |g|^n / (1 - |g|)`.
     fn comb_frames(&self, gain: f64, floor: Db) -> usize {
         let heard = self.input.abs() * self.output.abs();
@@ -318,8 +321,8 @@ fn mixed(norm: f64, trips: &[Trip], w: f64) -> Option<Loop> {
 }
 
 /// The tail of a loop the lemma could not bound: [`Tail::Unbounded`] where the loop never falls (an
-/// unmixed loop with a line that loses nothing, or a mixed loop of lines that all lose nothing), and
-/// [`Tail::Unknown`] where it falls and the lemma cannot say when (a line that loses a hair, a
+/// unmixed loop with a line that loses nothing, or a mixed loop of lines that all lose nothing),
+/// and [`Tail::Unknown`] where it falls and the lemma cannot say when (a line that loses a hair, a
 /// modulation that costs more a trip than the decay takes away).
 pub(crate) fn unproven(mixing: bool, trips: &[Trip]) -> Tail {
     let keeps = |t: &Trip| {

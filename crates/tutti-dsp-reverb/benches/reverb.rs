@@ -1,6 +1,6 @@
-//! The per-sample cost of the reverbs: one block of 480 frames at `f32` for Freeverb, a feedback delay
-//! network of 8 lines through each matrix, the plate and the spring (stereo), early reflections of a
-//! first-order room and the decorrelator.
+//! The per-sample cost of the reverbs: one block of 480 frames at `f32` for Freeverb, a feedback
+//! delay network of 8 lines through each matrix, the plate and the spring (stereo), early
+//! reflections of a first-order room and the decorrelator.
 
 use std::hint::black_box;
 

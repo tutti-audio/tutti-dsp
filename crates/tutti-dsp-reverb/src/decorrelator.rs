@@ -19,37 +19,36 @@ struct Channel<F> {
     taps: Box<[(Samples, F)]>,
 }
 
-/// Makes the channels of a signal less alike, by filtering each channel with its own sparse random
-/// filter. A mono signal fed through all the channels becomes a diffuse source.
+// After Alary, Politis and Valimaki, "Velvet-Noise Decorrelator" (2017): a sparse FIR on each
+// channel whose taps are a [`VelvetNoise`] sequence under a decaying envelope.
+//
+// Tap `k` is `s_k e(m_k)` at the position `m_k`, with `e` falling 60 dB over the length, scaled by
+// `1 / sqrt(sum e(m_k)^2)` so that white noise keeps its power: the energy gain `sum h^2` of a
+// channel is exactly one, and the average of `|H|^2` over the spectrum with it. Each channel draws
+// its own sequence from the seed (channel `c`'s is the `c`-th word of the seed's stream), and the
+// zero-lag inner product `sum h_a[n] h_b[n]` of two channels' filters is the correlation of their
+// outputs to one white input, which two sparse sequences keep low. The convolution visits only the
+// nonzero taps.
+/// Spreads a mono sound across the speakers, by filtering each channel a little differently.
 ///
-/// After Alary, Politis and Valimaki, "Velvet-Noise Decorrelator" (2017): a sparse FIR on each
-/// channel whose taps are a [`VelvetNoise`] sequence under a decaying envelope.
-///
-/// Tap `k` is `s_k e(m_k)` at the position `m_k`, with `e` falling 60 dB over the length, scaled by
-/// `1 / sqrt(sum e(m_k)^2)` so that white noise keeps its power: the energy gain `sum h^2` of a
-/// channel is exactly one, and the average of `|H|^2` over the spectrum with it. Each channel draws
-/// its own sequence from the seed (channel `c`'s is the `c`-th word of the seed's stream), and the
-/// zero-lag inner product `sum h_a[n] h_b[n]` of two channels' filters is the correlation of their
-/// outputs to one white input, which two sparse sequences keep low. The convolution visits only the
-/// nonzero taps.
-///
-/// A NaN or an infinity in the input leaves each line after its length: the filter has no loop to
-/// latch it.
+/// Feed the same signal to every channel and the copies stop sounding like one point between the
+/// speakers. Use it to widen a mono source. It adds no echoes you can pick out.
 ///
 /// # Examples
+///
+/// One signal on both inputs comes out different on each:
 ///
 /// ```
 /// use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
 /// use tutti_dsp_reverb::{Decorrelator, VelvetDensity, VelvetLength};
 /// use tutti_units::SampleRate;
 ///
-/// let rate = SampleRate::HZ_48000;
-/// let mut decorrelator = Decorrelator::<f32>::new(
+/// let mut wide = Decorrelator::<f32>::new(
 ///     ChannelCount::STEREO,
-///     rate,
+///     SampleRate::HZ_48000,
 ///     VelvetDensity::DEFAULT,
 ///     VelvetLength::DEFAULT,
-///     1,
+///     1, // the seed: the same seed gives the same filters
 /// )
 /// .unwrap();
 /// let input = [1.0f32; 2 * 64];
@@ -59,11 +58,20 @@ struct Channel<F> {
 ///     PlanesMut::new(&mut output, ChannelCount::STEREO).unwrap(),
 /// )
 /// .unwrap();
-/// decorrelator.process(&mut block).unwrap();
-/// // The two channels are filtered differently, so a mono input comes out different on each.
+/// wide.process(&mut block).unwrap();
 /// assert_ne!(output[..64], output[64..]);
-/// assert!(decorrelator.tail().samples().is_some());
 /// ```
+///
+/// # How it works
+///
+/// Each channel is filtered by its own [`VelvetNoise`], a sparse run of `+1` and `-1` impulses that
+/// fades by 60 dB over its length. Each filter is scaled so that noise keeps its power.
+///
+/// It has no feedback, so a NaN or an infinity leaves after the length of the filter.
+///
+/// # Background
+///
+/// Alary, Politis and Valimaki, "Velvet-Noise Decorrelator" (2017).
 #[derive(Clone, Debug)]
 pub struct Decorrelator<F> {
     sequences: Vec<VelvetNoise>,
@@ -73,23 +81,18 @@ pub struct Decorrelator<F> {
 }
 
 impl<F: Float> Decorrelator<F> {
-    /// Creates a decorrelator of `width` channels at sample rate `rate`.
+    /// Creates a decorrelator of `width` channels at `rate`.
     ///
-    /// Each channel gets its own velvet-noise filter of `length` at `density` impulses per second;
-    /// `seed` selects the random sequences, and the same seed gives the same filters. Allocates, so call
-    /// it when setting up and not from a real-time audio callback.
-    ///
-    /// **The density is at most the rate.** A velvet sequence has one impulse in each period of
-    /// `rate / density` frames, so a density past the rate would put more than one impulse on a frame
-    /// and the constructor refuses it; a density equal to the rate puts an impulse on every frame, which
-    /// is a dense random-sign FIR and no longer sparse. [`VelvetDensity`] is at most 20 kHz, so the
-    /// limit is met at a rate under 20 kHz: at 8 kHz the densest decorrelator is 8,000 impulses a
-    /// second. A caller whose rate is not fixed keeps the density at or under the rate before it
-    /// builds the [`VelvetDensity`].
+    /// Each channel gets a filter of `length` with `density` impulses a second. `seed` picks the
+    /// random filters, and the same seed gives the same ones. It allocates, so call it while
+    /// setting up.
     ///
     /// # Errors
     ///
-    /// [`VelvetNoiseError::DensityPastRate`], as [`VelvetNoise::new`], when `density` is above `rate`.
+    /// Returns [`VelvetNoiseError::DensityPastRate`] if `density` is above `rate`, which can happen
+    /// only below 20 kHz. Keep the density at or under the rate if the rate is not fixed.
+    ///
+    /// See [`Decorrelator`](Self#examples) for an example.
     pub fn new(
         width: ChannelCount,
         rate: SampleRate,
@@ -147,19 +150,39 @@ impl<F: Float> Decorrelator<F> {
         })
     }
 
-    /// Channel `c`'s velvet sequence, before its envelope and scale.
+    /// Returns channel `c`'s impulses, before fading and scaling, or `None` past the last channel.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_buffers::ChannelCount;
+    /// use tutti_dsp_reverb::{Decorrelator, VelvetDensity, VelvetLength};
+    /// use tutti_units::SampleRate;
+    ///
+    /// let wide = Decorrelator::<f32>::new(
+    ///     ChannelCount::STEREO,
+    ///     SampleRate::HZ_48000,
+    ///     VelvetDensity::DEFAULT,
+    ///     VelvetLength::DEFAULT,
+    ///     1,
+    /// )
+    /// .unwrap();
+    /// // 2,000 impulses a second for 50 ms.
+    /// assert_eq!(wide.sequence(0).unwrap().pulses().len(), 100);
+    /// assert!(wide.sequence(2).is_none());
+    /// ```
     #[must_use]
     pub fn sequence(&self, c: usize) -> Option<&VelvetNoise> {
         self.sequences.get(c)
     }
 
-    /// The processing latency: none, the first tap of a channel may sit at its first frame.
+    /// Returns zero.
     #[must_use]
     pub fn latency(&self) -> Latency {
         Latency::ZERO
     }
 
-    /// How long it rings after its input stops: the latest impulse of any channel.
+    /// Returns how long it rings after its input stops: just past the latest impulse.
     #[must_use]
     pub fn tail(&self) -> Tail {
         if self.channels.is_empty() {
@@ -169,19 +192,45 @@ impl<F: Float> Decorrelator<F> {
         }
     }
 
-    /// Back to silence.
+    /// Silences the filters.
     pub fn reset(&mut self) {
         for channel in &mut self.channels {
             channel.line.reset();
         }
     }
 
-    /// Runs each input channel through its own filter into the same channel of the output. No
-    /// allocation.
+    /// Filters each input channel into the same channel of the output. It does not allocate.
     ///
     /// # Errors
     ///
-    /// [`BlockMismatch`] when the block's input or output is not the decorrelator's width.
+    /// Returns [`BlockMismatch`] if the block's input or output is not the decorrelator's width.
+    ///
+    /// # Examples
+    ///
+    /// A mono block does not fit a stereo decorrelator:
+    ///
+    /// ```
+    /// use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
+    /// use tutti_dsp_reverb::{Decorrelator, VelvetDensity, VelvetLength};
+    /// use tutti_units::SampleRate;
+    ///
+    /// let mut wide = Decorrelator::<f32>::new(
+    ///     ChannelCount::STEREO,
+    ///     SampleRate::HZ_48000,
+    ///     VelvetDensity::DEFAULT,
+    ///     VelvetLength::DEFAULT,
+    ///     1,
+    /// )
+    /// .unwrap();
+    /// let input = [0.0f32; 64];
+    /// let mut output = [0.0f32; 64];
+    /// let mut block = Block::new(
+    ///     Planes::mono(&input),
+    ///     PlanesMut::new(&mut output, ChannelCount::MONO).unwrap(),
+    /// )
+    /// .unwrap();
+    /// assert!(wide.process(&mut block).is_err());
+    /// ```
     pub fn process(&mut self, block: &mut Block<'_, F>) -> Result<(), BlockMismatch> {
         block.check_channels(self.width, self.width)?;
         let (input, mut output) = block.split();

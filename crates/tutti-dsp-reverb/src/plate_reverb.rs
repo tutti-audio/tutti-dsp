@@ -63,7 +63,8 @@ enum Point {
     Delay2,
 }
 
-/// An output tap: `sign` times the signal `offset` frames (at 29761 Hz) into `point` of half `half`.
+/// An output tap: `sign` times the signal `offset` frames (at 29761 Hz) into `point` of half
+/// `half`.
 #[derive(Clone, Copy, Debug)]
 struct OutTap {
     half: usize,
@@ -112,8 +113,8 @@ const MIN_BANDWIDTH: Hz = Hz::new(10.0);
 /// The largest damping pole.
 const MAX_DAMPING: f64 = 0.999;
 
-/// The deepest excursion of the modulated lattices, in frames at 29761 Hz and scaled to the rate, at a
-/// depth of one: the paper's 16.
+/// The deepest excursion of the modulated lattices, in frames at 29761 Hz and scaled to the rate,
+/// at a depth of one: the paper's 16.
 const EXCURSION: f64 = 16.0;
 
 /// The rates of the modulation, in hertz: Dattorro's "of the order of 1 Hz", clamped to 0.05 to 5.
@@ -144,11 +145,11 @@ fn excursion_frames(rate: SampleRate) -> f64 {
     EXCURSION * rate.get() / PAPER_RATE
 }
 
-/// Why a [`PlateReverb`] cannot take its controls.
+/// Why a [`PlateReverb`] refused new settings.
 #[derive(Clone, Copy, Debug, PartialEq, thiserror::Error)]
 #[non_exhaustive]
 pub enum PlateError {
-    /// The decay time is not above zero.
+    /// The reverberation time is not above zero and finite.
     #[error(transparent)]
     Decay(#[from] AbsorptionError),
     /// The bandwidth is not a finite frequency.
@@ -159,8 +160,8 @@ pub enum PlateError {
     Rate(Hz),
 }
 
-/// The settings fixed when a [`PlateReverb`] is built: the longest decay it will accept, which sizes
-/// its lines.
+/// What is chosen once for a [`PlateReverb`]: the longest reverberation time, which sizes its
+/// lines.
 ///
 /// # Examples
 ///
@@ -178,18 +179,20 @@ pub struct PlateLayout {
 }
 
 impl PlateLayout {
-    /// The default longest decay, 8 s.
+    /// A longest reverberation time of 8 s.
     pub const DEFAULT: Self = Self {
         max_decay: MaxDecay::DEFAULT,
     };
 
-    /// Creates a layout whose controls may ask for decays up to `max_decay`.
+    /// Creates a layout whose settings may ask for up to `max_decay`.
+    ///
+    /// See [`PlateLayout`](Self#examples) for an example.
     #[must_use]
     pub const fn new(max_decay: MaxDecay) -> Self {
         Self { max_decay }
     }
 
-    /// Returns the longest decay the controls may ask for.
+    /// Returns the longest reverberation time the settings may ask for.
     #[must_use]
     pub const fn max_decay(&self) -> MaxDecay {
         self.max_decay
@@ -202,48 +205,71 @@ impl Default for PlateLayout {
     }
 }
 
-/// What a [`PlateReverb`] is told.
+/// The settings of a [`PlateReverb`] that can change while it runs.
 ///
-/// With the `serde` feature the controls save as their fields, a `decay` of `None` as `null`; a
-/// field that is missing is an error, not `None`. A read keeps each field as written: the
-/// reverb's `retarget` refuses a value it cannot take.
+/// # Examples
+///
+/// A darker plate with a longer ring:
+///
+/// ```
+/// use tutti_dsp_reverb::PlateControls;
+/// use tutti_units::{Hz, Mix, Seconds};
+///
+/// let dark = PlateControls {
+///     decay: Some(Seconds::new(3.0)),
+///     damping: Mix::new(0.4).unwrap(),
+///     bandwidth: Hz::new(8_000.0),
+///     ..PlateControls::DEFAULT
+/// };
+/// assert!(dark.bandwidth < PlateControls::DEFAULT.bandwidth);
+/// ```
+///
+/// With the `serde` feature the settings save as their fields, `None` as `null`. A missing field is
+/// an error. A value is kept as written, and `retarget` judges it later.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct PlateControls {
-    /// The reverberation time of the tank's loop of the eight delays, `T` frames, at the gain the decay
-    /// asks for: from 50 ms to the reverb's [`MaxDecay`], clamped to them; `None` for no limit,
-    /// which is the reverb's [`MaxDecay`] (the plate's loop is bounded by its layout; freeze it for a
-    /// loop that never decays). The lattices lengthen each
-    /// trip at some frequencies, so the slowest frequency can take up to the
-    /// stretch [`PlateReverb`] states (1.75 at the paper's coefficients) times as long, and the network says
-    /// by how much; the damping shortens it.
+    // The reverberation time of the tank's loop of the eight delays, `T` frames, at the gain the decay
+    // asks for: from 50 ms to the reverb's [`MaxDecay`], clamped to them; `None` for no limit,
+    // which is the reverb's [`MaxDecay`] (the plate's loop is bounded by its layout; freeze it for a
+    // loop that never decays). The lattices lengthen each
+    // trip at some frequencies, so the slowest frequency can take up to the
+    // stretch [`PlateReverb`] states (1.75 at the paper's coefficients) times as long, and the network says
+    // by how much; the damping shortens it.
+    /// The reverberation time (to fall 60 dB), from 50 ms to the reverb's [`MaxDecay`].
+    ///
+    /// `None` means the longest allowed. For echoes that never die,
+    /// [freeze](PlateReverb::set_frozen) the plate.
+    ///
+    /// The named time is for the plate's main loop. Some frequencies take up to 1.75 times as long,
+    /// and damping shortens it.
     #[cfg_attr(
         feature = "serde",
         serde(deserialize_with = "serde::Deserialize::deserialize")
     )]
     pub decay: Option<Seconds>,
-    /// The damping: the pole of the one-pole low-pass in each half, `damping * 0.999`.
+    /// How fast the high frequencies die, from 0 to 1.
     pub damping: Mix,
-    /// The input bandwidth: the cutoff of the one-pole low-pass the input goes through, clamped to
-    /// 10 Hz to 0.9 of Nyquist.
+    /// The highest frequency let into the reverb, clamped to 10 Hz to 0.9 of Nyquist.
+    ///
+    /// It is the cutoff of a one-pole low-pass at the input. Nyquist is half the sample rate.
     pub bandwidth: Hz,
-    /// How diffuse the lattices are, `0` to `1`: every lattice's coefficient is the paper's times this
-    /// (decay diffusion 2 after its `c + 0.15` rule), so `1` is the paper's table 1 and `0` makes every
-    /// lattice a plain delay.
+    /// How much the echoes are smeared, from 0 (distinct) to 1 (the paper's smooth setting).
     pub diffusion: Mix,
-    /// The depth of the modulation of the two decay-diffusion-1 lattices' delays: the paper's
-    /// excursion of 16 frames at 29761 Hz (scaled to the rate) at `1`, none at `0`. The lattices read
-    /// between frames while it is above zero.
+    /// The *modulation depth*: how far two inner delays waver, which breaks up metallic ringing.
+    ///
+    /// At 1 they move 16 frames at 29,761 Hz either way, scaled to your rate; at 0 they stand
+    /// still.
     pub depth: Mix,
-    /// The rate of that modulation, clamped to 0.05 Hz to 5 Hz.
+    /// How fast they waver, clamped to between 0.05 and 5 Hz.
     pub rate: Hz,
 }
 
 impl PlateControls {
-    /// The paper's table 1 where it names a figure: the T60 of the paper's decay coefficient 0.5
-    /// (1.8 s), a damping of 0.0005 and a bandwidth of 20 kHz (the paper's 0.9995 is nearly
-    /// transparent), its diffusion, and no modulation (`depth` is zero, so the rate of 1 Hz has no
-    /// effect until a depth is set; at depth 1 it would move the lattices by 16 frames at 29761 Hz).
+    /// The paper's figures: a 1.8 s reverberation time, almost no damping, 20 kHz bandwidth, full
+    /// diffusion and no wavering.
+    ///
+    /// The rate of 1 Hz does nothing until `depth` is above zero.
     pub const DEFAULT: Self = Self {
         decay: Some(Seconds::new(1.8)),
         damping: Mix::new(0.0005).unwrap(),
@@ -260,8 +286,8 @@ impl Default for PlateControls {
     }
 }
 
-/// The controls a tail is asked at: the decay gain `c`, the bandwidth's decay pole, the damping pole, the
-/// diffusion and the depth.
+/// The controls a tail is asked at: the decay gain `c`, the bandwidth's decay pole, the damping
+/// pole, the diffusion and the depth.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Ring {
     c: f64,
@@ -297,63 +323,69 @@ struct TankHalf<F> {
     lengths: [NonZeroUsize; 4],
 }
 
-/// A plate reverb after Dattorro (1997): the input is mixed to mono, diffused, and fed into a
-/// figure-eight tank of two coupled loops, from which a stereo output is tapped.
+// The plate is Dattorro's (Jon Dattorro, "Effect Design, Part 1: Reverberator and Other
+// Filters", *Journal of the Audio Engineering Society* 45(9), 1997).
+//
+// In detail: the mean of the input's channels goes through a one-pole low-pass (the bandwidth) and four
+// lattice all-passes in series (the input diffusers) into a tank of two halves wired in a figure
+// eight, and seven taps inside the tank on each of two output channels.
+//
+// A half is a lattice all-pass (decay diffusion 1, modulated), a delay, a one-pole damping low-pass, the
+// decay gain, a second lattice (decay diffusion 2), a delay and the decay gain again, each half fed
+// the diffused input and the other half's output. The lengths and the output taps are the paper's
+// tables 1 and 2, scaled from 29761 Hz to the rate. A trip round the loop passes the decay gain four
+// times, so the loop gain is `c^4` and the loop is `T` frames, the sum of the eight delays: the decay
+// control is the time `-3 T / (fs log10 c^4)`, and `c` follows from it, with decay diffusion 2 at
+// `c + 0.15` clamped to `0.25..=0.5` as the paper says.
+//
+// A lattice is `v[n] = x[n] + g v[n - D]`, `y[n] = v[n - D] - g v[n]` (PASP, "Allpass Filters"), a
+// damping `y[n] = (1 - p) x[n] + p y[n - 1]`. The decay, damping, bandwidth, diffusion and depth move on
+// ramps the reverb owns, 20 ms in chunks of 32 frames. The **diffusion** scales every lattice's
+// coefficient (the four input diffusers' and the tank's) and the **modulation** moves the two
+// decay-diffusion-1 lattices' delays by a sine of the depth and rate, a quarter of a turn
+// apart between the halves, linearly across each chunk, read with linear interpolation. A NaN or an
+// infinity in the input is passed on, as [`FdnReverb`](crate::FdnReverb) does: it goes round the
+// diffusers and the tank in the block that wrote it, and everything (the bandwidth filter included)
+// is reset after that block, so the next block starts from silence. A finite input large enough to
+// overflow the tank to infinity is treated the same way. A pre-delay, a width and a wet level are
+// not here.
+//
+// The plate's decay and tail are those of a [`Network`] ([`network`](Self::network)): the input
+// diffusers as an all-pass stage and the tank as one loop at the gain `c^4` whose length is the
+// longest trip any frequency takes: `T` plus what the lattices add to it at their own longest
+// group delay. A lattice of `D` frames and coefficient `g` has the group delay `D (1 - g^2) / (1 + g^2 - 2 g
+// cos(w D))`, which is greatest, `D (1 + |g|) / (1 - |g|)`, where `cos(w D)` is `1` (or `-1` for a negative
+// `g`), and each of the four lattices has it at its own frequency, so the trip is bounded by the sum
+// of the four peaks, whichever frequency has the longest (an all-pass has unit gain at every
+// frequency, so the one with the longest trip falls slowest, and the damping only shortens it). The
+// decay control names the time of the loop of `T` frames, and the slowest frequency falls in up to
+// 1.75 times that at the paper's coefficients and the full diffusion.
+//
+// The [`tail`](Self::tail) is the least of that network's tail (a figure that does not follow a short
+// decay, since the group delay of the lattices is a delay of a tone and not of the energy) and an
+// exponential bound on the size of the plate's impulse response, which does: a decay under a second
+// states a tail that falls with it, down to what the input diffusers and the first pass of the tank
+// need.
+/// A plate reverb: the dense, smooth sound of a studio plate, a sheet of metal that rings.
 ///
-/// The plate is Dattorro's (Jon Dattorro, "Effect Design, Part 1: Reverberator and Other
-/// Filters", *Journal of the Audio Engineering Society* 45(9), 1997).
-///
-/// In detail: the mean of the input's channels goes through a one-pole low-pass (the bandwidth) and four
-/// lattice all-passes in series (the input diffusers) into a tank of two halves wired in a figure
-/// eight, and seven taps inside the tank on each of two output channels.
-///
-/// A half is a lattice all-pass (decay diffusion 1, modulated), a delay, a one-pole damping low-pass, the
-/// decay gain, a second lattice (decay diffusion 2), a delay and the decay gain again, each half fed
-/// the diffused input and the other half's output. The lengths and the output taps are the paper's
-/// tables 1 and 2, scaled from 29761 Hz to the rate. A trip round the loop passes the decay gain four
-/// times, so the loop gain is `c^4` and the loop is `T` frames, the sum of the eight delays: the decay
-/// control is the time `-3 T / (fs log10 c^4)`, and `c` follows from it, with decay diffusion 2 at
-/// `c + 0.15` clamped to `0.25..=0.5` as the paper says.
-///
-/// A lattice is `v[n] = x[n] + g v[n - D]`, `y[n] = v[n - D] - g v[n]` (PASP, "Allpass Filters"), a
-/// damping `y[n] = (1 - p) x[n] + p y[n - 1]`. The decay, damping, bandwidth, diffusion and depth move on
-/// ramps the reverb owns, 20 ms in chunks of 32 frames. The **diffusion** scales every lattice's
-/// coefficient (the four input diffusers' and the tank's) and the **modulation** moves the two
-/// decay-diffusion-1 lattices' delays by a sine of the depth and rate, a quarter of a turn
-/// apart between the halves, linearly across each chunk, read with linear interpolation. A NaN or an
-/// infinity in the input is passed on, as [`FdnReverb`](crate::FdnReverb) does: it goes round the
-/// diffusers and the tank in the block that wrote it, and everything (the bandwidth filter included)
-/// is reset after that block, so the next block starts from silence. A finite input large enough to
-/// overflow the tank to infinity is treated the same way. A pre-delay, a width and a wet level are
-/// not here.
-///
-/// The plate's decay and tail are those of a [`Network`] ([`network`](Self::network)): the input
-/// diffusers as an all-pass stage and the tank as one loop at the gain `c^4` whose length is the
-/// longest trip any frequency takes: `T` plus what the lattices add to it at their own longest
-/// group delay. A lattice of `D` frames and coefficient `g` has the group delay `D (1 - g^2) / (1 + g^2 - 2 g
-/// cos(w D))`, which is greatest, `D (1 + |g|) / (1 - |g|)`, where `cos(w D)` is `1` (or `-1` for a negative
-/// `g`), and each of the four lattices has it at its own frequency, so the trip is bounded by the sum
-/// of the four peaks, whichever frequency has the longest (an all-pass has unit gain at every
-/// frequency, so the one with the longest trip falls slowest, and the damping only shortens it). The
-/// decay control names the time of the loop of `T` frames, and the slowest frequency falls in up to
-/// 1.75 times that at the paper's coefficients and the full diffusion.
-///
-/// The [`tail`](Self::tail) is the least of that network's tail (a figure that does not follow a short
-/// decay, since the group delay of the lattices is a delay of a tone and not of the energy) and an
-/// exponential bound on the size of the plate's impulse response, which does: a decay under a second
-/// states a tail that falls with it, down to what the input diffusers and the first pass of the tank
-/// need.
+/// Choose it for vocals and drums, or when you want a wash that is thick from the start. It takes
+/// the mean of the input's channels and writes two channels of echoes only.
 ///
 /// # Examples
 ///
 /// ```
 /// use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
 /// use tutti_dsp_reverb::{PlateControls, PlateLayout, PlateReverb};
-/// use tutti_units::SampleRate;
+/// use tutti_units::{SampleRate, Seconds};
 ///
 /// let mut plate = PlateReverb::<f32>::new(&PlateLayout::DEFAULT, SampleRate::HZ_48000);
-/// plate.retarget(&PlateControls::DEFAULT).unwrap();
-/// plate.jump_to_target();
+/// let controls = PlateControls {
+///     decay: Some(Seconds::new(2.5)),
+///     ..PlateControls::DEFAULT
+/// };
+/// plate.retarget(&controls).unwrap();
+/// plate.jump_to_target(); // start on these settings
+///
 /// let mut input = [0.0f32; 4_800];
 /// input[0] = 1.0;
 /// let mut output = [0.0f32; 2 * 4_800];
@@ -363,8 +395,25 @@ struct TankHalf<F> {
 /// )
 /// .unwrap();
 /// plate.process(&mut block).unwrap();
-/// assert!(output.iter().any(|&y| y != 0.0));
+/// let (left, right) = output.split_at(4_800);
+/// assert!(left.iter().any(|&y| y != 0.0));
+/// assert!(left != right);
 /// ```
+///
+/// # How it is built
+///
+/// The input is filtered, smeared by four all-passes, and fed into a figure-eight loop of delays,
+/// all-passes and damping filters. Each output channel is picked from seven points in the loop.
+///
+/// The decay, damping, bandwidth, diffusion and depth glide over 20 ms. A NaN or an infinity resets
+/// the whole plate after the block that has it, and so does input so large that the loop overflows.
+///
+/// A pre-delay, stereo width and wet level are yours to add.
+///
+/// # Background
+///
+/// Jon Dattorro, "Effect Design, Part 1: Reverberator and Other Filters", *Journal of the Audio
+/// Engineering Society* 45(9), 1997. Lengths are the paper's, scaled from 29,761 Hz.
 #[derive(Clone, Debug)]
 pub struct PlateReverb<F> {
     rate: SampleRate,
@@ -374,8 +423,8 @@ pub struct PlateReverb<F> {
     halves: [TankHalf<F>; 2],
     /// The output taps at the rate, `(half, point, delay, sign)`.
     taps: [[(usize, Point, ReadPosition, F); 7]; 2],
-    /// The decay gain `c`, the damping pole, the bandwidth pole's decay, the diffusion and the depth,
-    /// stepped once a chunk.
+    /// The decay gain `c`, the damping pole, the bandwidth pole's decay, the diffusion and the
+    /// depth, stepped once a chunk.
     decay: Ramp<F>,
     damping: Ramp<F>,
     band: Ramp<F>,
@@ -387,7 +436,8 @@ pub struct PlateReverb<F> {
     frozen: bool,
     /// The gain of the input, one, or zero while frozen, stepped once a chunk.
     gate: Ramp<F>,
-    /// Where each half's modulated lattice reads at the start and at the end of the chunk, in frames.
+    /// Where each half's modulated lattice reads at the start and at the end of the chunk, in
+    /// frames.
     start: [f64; 2],
     end: [f64; 2],
     /// The modulation's phase at the end of the last chunk begun.
@@ -401,7 +451,8 @@ pub struct PlateReverb<F> {
     /// What the path bound reads at each point of its grid, which the lengths and the rate fix.
     grid: Vec<BoundPoint>,
     fed: Fed,
-    /// The last [`tail`](Self::tail) asked and its answer, so a repeated question costs a comparison.
+    /// The last [`tail`](Self::tail) asked and its answer, so a repeated question costs a
+    /// comparison.
     memo: Cell<Option<TailMemo>>,
 }
 
@@ -470,8 +521,11 @@ struct TailMemo {
 }
 
 impl<F: Float> PlateReverb<F> {
-    /// A silent plate of `layout` at `rate` on the default controls and starting on them. Allocates
-    /// the lines.
+    /// Creates a silent plate from `layout` at `rate`, on the default settings.
+    ///
+    /// It allocates the lines, so call it while setting up.
+    ///
+    /// See [`PlateReverb`](Self#examples) for an example.
     #[must_use]
     pub fn new(layout: &PlateLayout, rate: SampleRate) -> Self {
         // The modulated lattice's line has room for its excursion and two frames of interpolation.
@@ -573,9 +627,9 @@ impl<F: Float> PlateReverb<F> {
         Ok(self.design(controls))
     }
 
-    /// The controls moved into their ranges, whatever they are: the decay from 50 ms to [`MaxDecay`]
-    /// (a NaN is 50 ms), the bandwidth from 10 Hz to 0.9 of Nyquist (a NaN is 0.9 of Nyquist) and the
-    /// modulation rate from 0.05 Hz to 5 Hz (a NaN is 0.05 Hz).
+    /// The controls moved into their ranges, whatever they are: the decay from 50 ms to
+    /// [`MaxDecay`] (a NaN is 50 ms), the bandwidth from 10 Hz to 0.9 of Nyquist (a NaN is 0.9 of
+    /// Nyquist) and the modulation rate from 0.05 Hz to 5 Hz (a NaN is 0.05 Hz).
     fn design(&self, controls: &PlateControls) -> Clamped {
         // `None` is the longest decay the layout takes.
         let decay = controls.decay.map_or(self.max_decay.get().get(), |t| {
@@ -598,41 +652,79 @@ impl<F: Float> PlateReverb<F> {
         }
     }
 
-    /// Sets the targets of the decay, damping, bandwidth, diffusion and modulation from `controls`,
-    /// each ramp moving in a line over 20 ms and one already at its target left as it is. The decay is clamped to
-    /// 50 ms to [`MaxDecay`], the bandwidth from 10 Hz to 0.9 of Nyquist and the modulation rate from
-    /// 0.05 Hz to 5 Hz.
+    /// Sets new settings, which the plate glides to over 20 ms.
+    ///
+    /// The decay is clamped to between 50 ms and [`MaxDecay`], the bandwidth to 10 Hz to 0.9 of
+    /// Nyquist, and the modulation rate to 0.05 to 5 Hz. A value already at its target is left
+    /// alone.
     ///
     /// # Errors
     ///
-    /// [`PlateError`] for a decay that is not finite and above zero, and a bandwidth or a modulation
-    /// rate that is not finite; the plate is left as it was.
+    /// Returns [`PlateError`], and leaves the plate as it was, for a decay that is not finite and
+    /// above zero, or a bandwidth or rate that is not finite.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_reverb::{PlateControls, PlateError, PlateLayout, PlateReverb};
+    /// use tutti_units::{Hz, SampleRate};
+    ///
+    /// let mut plate = PlateReverb::<f32>::new(&PlateLayout::DEFAULT, SampleRate::HZ_48000);
+    /// let broken = PlateControls { bandwidth: Hz::new(f64::NAN), ..PlateControls::DEFAULT };
+    /// assert!(matches!(plate.retarget(&broken), Err(PlateError::Bandwidth(_))));
+    /// ```
     pub fn retarget(&mut self, controls: &PlateControls) -> Result<(), PlateError> {
         self.taken = self.clamp_controls(controls)?;
         self.aim();
         Ok(())
     }
 
-    /// As [`retarget`](Self::retarget), with controls it would refuse moved into range, so none is
-    /// refused: a decay at or under zero, or `-inf`, is 50 ms, one above the layout's [`MaxDecay`],
-    /// or `+inf`, is that, and a NaN decay is 50 ms; a bandwidth that is not finite is clamped as one
-    /// that is, a NaN being 0.9 of Nyquist; a NaN modulation rate is 0.05 Hz. Controls that
-    /// `retarget` takes have the effect they have there.
+    /// Sets new settings, moving any that [`retarget`](Self::retarget) would refuse into range.
+    ///
+    /// - A decay of zero or less, `-inf` or NaN becomes 50 ms; above [`MaxDecay`] or `+inf`, that.
+    /// - A bandwidth that is not finite is clamped like any other; NaN becomes 0.9 of Nyquist.
+    /// - A NaN modulation rate becomes 0.05 Hz.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_reverb::{PlateControls, PlateLayout, PlateReverb};
+    /// use tutti_units::{Hz, SampleRate};
+    ///
+    /// let mut plate = PlateReverb::<f32>::new(&PlateLayout::DEFAULT, SampleRate::HZ_48000);
+    /// let broken = PlateControls { bandwidth: Hz::new(f64::NAN), ..PlateControls::DEFAULT };
+    /// plate.retarget_clamped(&broken); // nothing to refuse
+    /// ```
     pub fn retarget_clamped(&mut self, controls: &PlateControls) {
         self.taken = self.design(controls);
         self.aim();
     }
 
-    /// Moves the plate on by `frames` frames without running them: the modulation's phase, the count
-    /// of chunks and the ramps are where `frames` frames of silent input through
-    /// [`process`](Self::process) would leave them, bit for bit. The lines, the lattices and the
-    /// filters are not touched: a caller that skips a silent stretch has just [reset](Self::reset)
-    /// them or has them silent. Constant time: the chunks are counted, and only the last two are
-    /// designed.
+    // Moves the plate on by `frames` frames without running them: the modulation's phase, the count
+    // of chunks and the ramps are where `frames` frames of silent input through
+    // [`process`](Self::process) would leave them, bit for bit. The lines, the lattices and the
+    // filters are not touched: a caller that skips a silent stretch has just [reset](Self::reset)
+    // them or has them silent. Constant time: the chunks are counted, and only the last two are
+    // designed.
+    //
+    // The modulation's phase is a fixed-point count of `2^-64` cycles, a whole step a chunk: it is
+    // within `1e-5` cycles of the exact phase after `2^40` chunks, at a rate of up to 5 Hz and a
+    // sample rate of 8 kHz or more.
+    /// Moves the settings on by `frames` frames of silence without processing any audio.
     ///
-    /// The modulation's phase is a fixed-point count of `2^-64` cycles, a whole step a chunk: it is
-    /// within `1e-5` cycles of the exact phase after `2^40` chunks, at a rate of up to 5 Hz and a
-    /// sample rate of 8 kHz or more.
+    /// Use it to skip silent input, when the plate is silent or has just been [reset](Self::reset).
+    /// The result is exactly that of processing the silence, in constant time.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_reverb::{PlateLayout, PlateReverb};
+    /// use tutti_units::{SampleRate, Samples};
+    ///
+    /// let mut plate = PlateReverb::<f32>::new(&PlateLayout::DEFAULT, SampleRate::HZ_48000);
+    /// plate.advance(Samples::new(48_000));
+    /// assert!(plate.is_at_rest());
+    /// ```
     pub fn advance(&mut self, frames: Samples) {
         let starts = self.chunks.advance(frames.get());
         // The chunks before the last two only move the phase; those two are begun as `process` begins
@@ -651,14 +743,20 @@ impl<F: Float> PlateReverb<F> {
         }
     }
 
-    /// Whether every state the next frame reads is exactly 0: the bandwidth filter, the four input
-    /// diffusers, and in each half its two lattices, its two delays and its damping. Silence in then
-    /// gives exactly 0 out for ever, and [`advance`](Self::advance) is the same as running the silence,
-    /// bit for bit. The modulation's phase, the chunk count and the ramps are not state, they move by
-    /// `advance`. A line stores a word under [`negligible()`](tutti_dsp_section::negligible) as 0 and
-    /// counts its consecutive exact-zero writes ([`DelayLine::is_at_rest`]), and a one-pole
-    /// falling toward 0 ends at exactly 0 under flush-to-zero, so under it (the renderer's) a ring comes to rest; a [frozen](Self::set_frozen) plate that holds sound never
-    /// does. The work is a comparison a line, and nothing of a buffer is read.
+    // Whether every state the next frame reads is exactly 0: the bandwidth filter, the four input
+    // diffusers, and in each half its two lattices, its two delays and its damping. Silence in then
+    // gives exactly 0 out for ever, and [`advance`](Self::advance) is the same as running the silence,
+    // bit for bit. The modulation's phase, the chunk count and the ramps are not state, they move by
+    // `advance`. A line stores a word under [`negligible()`](tutti_dsp_section::negligible) as 0 and
+    // counts its consecutive exact-zero writes ([`DelayLine::is_at_rest`]), and a one-pole
+    // falling toward 0 ends at exactly 0 under flush-to-zero, so under it (the renderer's) a ring comes to rest; a [frozen](Self::set_frozen) plate that holds sound never
+    // does. The work is a comparison a line, and nothing of a buffer is read.
+    /// Returns `true` if silent input would give exactly silent output from now on.
+    ///
+    /// With flush-to-zero on, a fading plate gets there by itself. A [frozen](Self::set_frozen)
+    /// plate that holds sound never does.
+    ///
+    /// See [`advance`](Self::advance) for an example.
     #[must_use]
     pub fn is_at_rest(&self) -> bool {
         self.bandwidth == OnePoleState::ZERO
@@ -689,24 +787,44 @@ impl<F: Float> PlateReverb<F> {
         self.phase = sweep_phase(self.phase, Hz::new(self.taken.rate), self.rate, chunks);
     }
 
-    /// Freezes the plate or thaws it: a frozen plate has the decay gain `c` at one and no damping,
-    /// so the tank is a lossless loop of all-passes and delays, and the input is muted: what is in the
-    /// tank goes round for ever (the freeze mode of Jezar's Freeverb: room size 1, damping 0 and the
-    /// input gain 0, as its `revmodel.cpp` sets them; Dattorro's paper has no freeze). The
-    /// controls [`retarget`](Self::retarget) takes while frozen are kept and apply when it thaws.
-    /// The gain, the damping and the input's gain move on 20 ms ramps;
-    /// [`jump_to_target`](Self::jump_to_target) rests them now. A frozen plate's
-    /// [`tail`](Self::tail) is [`Tail::Unbounded`], and its [`network`](Self::network) is that of the
-    /// controls taken, which cannot say a loop gain of one.
+    // Freezes the plate or thaws it: a frozen plate has the decay gain `c` at one and no damping,
+    // so the tank is a lossless loop of all-passes and delays, and the input is muted: what is in the
+    // tank goes round for ever (the freeze mode of Jezar's Freeverb: room size 1, damping 0 and the
+    // input gain 0, as its `revmodel.cpp` sets them; Dattorro's paper has no freeze). The
+    // controls [`retarget`](Self::retarget) takes while frozen are kept and apply when it thaws.
+    // The gain, the damping and the input's gain move on 20 ms ramps;
+    // [`jump_to_target`](Self::jump_to_target) rests them now. A frozen plate's
+    // [`tail`](Self::tail) is [`Tail::Unbounded`], and its [`network`](Self::network) is that of the
+    // controls taken, which cannot say a loop gain of one.
+    //
+    // The tank keeps its energy exactly when the modulation depth is zero: a modulated read
+    // interpolates and loses a little.
+    /// Freezes the plate, so that what is in it rings for ever, or thaws it again.
     ///
-    /// The tank keeps its energy exactly when the modulation depth is zero: a modulated read
-    /// interpolates and loses a little.
+    /// While frozen the input is muted and nothing is damped. Settings you send meanwhile apply
+    /// when it thaws. The change glides over 20 ms.
+    ///
+    /// A wavering delay (a [`depth`](PlateControls::depth) above 0) loses a little, so it is only
+    /// exactly endless without it. [`network`](Self::network) cannot show a frozen loop.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_lti::TAIL_FLOOR;
+    /// use tutti_dsp_reverb::{PlateLayout, PlateReverb};
+    /// use tutti_units::{SampleRate, Tail};
+    ///
+    /// let mut plate = PlateReverb::<f32>::new(&PlateLayout::DEFAULT, SampleRate::HZ_48000);
+    /// plate.set_frozen(true);
+    /// assert!(plate.is_frozen());
+    /// assert_eq!(plate.tail(TAIL_FLOOR), Tail::Unbounded);
+    /// ```
     pub fn set_frozen(&mut self, frozen: bool) {
         self.frozen = frozen;
         self.aim();
     }
 
-    /// Whether the plate is frozen: what [`set_frozen`](Self::set_frozen) was given.
+    /// Returns `true` if [`set_frozen`](Self::set_frozen) was last given `true`.
     #[must_use]
     pub fn is_frozen(&self) -> bool {
         self.frozen
@@ -761,7 +879,7 @@ impl<F: Float> PlateReverb<F> {
             .retarget(F::from_design(if self.frozen { 0.0 } else { 1.0 }));
     }
 
-    /// Rests the controls on their targets now, so a first design starts at its settings.
+    /// Makes the settings take effect at once, skipping the glide.
     pub fn jump_to_target(&mut self) {
         for ramp in self.ramps_mut() {
             ramp.jump_to_target();
@@ -769,8 +887,8 @@ impl<F: Float> PlateReverb<F> {
         self.begin_chunk(true);
     }
 
-    /// Takes the chunk's constants from the ramps: every lattice's coefficient at the diffusion, the
-    /// modulation a chunk on, and where the two modulated lattices read at the chunk's end.
+    /// Takes the chunk's constants from the ramps: every lattice's coefficient at the diffusion,
+    /// the modulation a chunk on, and where the two modulated lattices read at the chunk's end.
     fn begin_chunk(&mut self, jump: bool) {
         let (c, diffusion, depth): (f64, f64, f64) = (
             self.decay.now().into(),
@@ -801,9 +919,7 @@ impl<F: Float> PlateReverb<F> {
         }
     }
 
-    /// Silences the lines and the filters. The signal state alone is cleared: the controls keep
-    /// their ramps, and the count of chunks and the modulation's phase keep their values, so that
-    /// `reset` and then [`advance`](Self::advance) leave them where a run of silence puts them.
+    /// Silences the plate. The settings, their glides and the wavering carry on.
     pub fn reset(&mut self) {
         self.bandwidth = OnePoleState::ZERO;
         for filter in &mut self.input {
@@ -819,18 +935,19 @@ impl<F: Float> PlateReverb<F> {
         self.fed = Fed::default();
     }
 
-    /// The processing latency: none, the reverb is the effect.
+    /// Returns zero: the reverb adds no processing delay.
     #[must_use]
     pub fn latency(&self) -> Latency {
         Latency::ZERO
     }
 
-    /// The frames a trip round the tank takes at the frequency where it takes longest, with the decay
-    /// gain `c`, the diffusion `d` and the modulation's depth `depth`: the four delays that no lattice
-    /// touches, and each lattice of `D` frames (the modulated ones with their excursion) and coefficient
-    /// `g` at its own largest group delay `D (1 + |g|) / (1 - |g|)`. The four lattices have their
-    /// largest at different frequencies, so the sum of the four is a bound of every frequency's
-    /// trip, which an all-pass of unit gain at every frequency makes the one that falls slowest.
+    /// The frames a trip round the tank takes at the frequency where it takes longest, with the
+    /// decay gain `c`, the diffusion `d` and the modulation's depth `depth`: the four delays that
+    /// no lattice touches, and each lattice of `D` frames (the modulated ones with their excursion)
+    /// and coefficient `g` at its own largest group delay `D (1 + |g|) / (1 - |g|)`. The four
+    /// lattices have their largest at different frequencies, so the sum of the four is a bound of
+    /// every frequency's trip, which an all-pass of unit gain at every frequency makes the one that
+    /// falls slowest.
     fn effective_loop(&self, c: f64, diffusion: f64, depth: f64) -> usize {
         let g2 = diffusion * (c + 0.15).clamp(0.25, 0.5);
         let g1 = diffusion * DECAY_DIFFUSION_1;
@@ -849,8 +966,8 @@ impl<F: Float> PlateReverb<F> {
         <f64 as Real>::ceil(fixed + peaks) as usize
     }
 
-    /// The reverb as a [`Network`] at the decay gain `c` (a loop of `c^4`), the diffusion and the depth
-    /// given: the input diffusers as an all-pass stage and the tank as one line of its
+    /// The reverb as a [`Network`] at the decay gain `c` (a loop of `c^4`), the diffusion and the
+    /// depth given: the input diffusers as an all-pass stage and the tank as one line of its
     /// [effective](Self::effective_loop) length. Allocates.
     fn model(&self, c: f64, diffusion: f64, depth: f64) -> Network {
         let diffusers = self
@@ -877,29 +994,67 @@ impl<F: Float> PlateReverb<F> {
         }
     }
 
-    /// The reverb as a [`Network`], at the controls it was last given. Allocates, so it is not for a
-    /// real-time audio callback.
+    /// Returns the plate as a [`Network`], at the settings it was last given.
+    ///
+    /// It allocates, so it is not for an audio callback.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_reverb::{PlateLayout, PlateReverb};
+    /// use tutti_units::SampleRate;
+    ///
+    /// let plate = PlateReverb::<f32>::new(&PlateLayout::DEFAULT, SampleRate::HZ_48000);
+    /// // Four input all-passes, then the figure-eight loop.
+    /// assert_eq!(plate.network().stages.len(), 2);
+    /// ```
     #[must_use]
     pub fn network(&self) -> Network {
         self.model(self.taken.gain, self.taken.diffusion, self.taken.depth)
     }
 
-    /// Returns how long it rings after its input stops, until it is `floor` below the input's peak
-    /// ([`TAIL_FLOOR`](tutti_dsp_lti::TAIL_FLOOR) is the usual one). The result may be longer than
-    /// the true ring-out but never shorter, for any input: it bounds the sum of the absolute values
-    /// of the response from a frame on, which is what the input that follows the response's signs
-    /// backwards rings to. It is for the controls it was last given and the ones it is leaving,
-    /// whichever are longer: while a ramp moves, a control counts as the larger of its target and the
-    /// value it left when it got that target, so the answer is the same all the way to the target.
-    /// Until the tank is silent ([at rest](Self::is_at_rest) or [reset](Self::reset)) it also carries
-    /// what earlier frames fed it, so each control counts at the largest value a frame has run where
-    /// that is larger, and after a freeze the figure is [`Tail::Unknown`] until then: the lossless
-    /// tank mixes what it holds, which no figure from the input bounds. It follows the decay and the
-    /// damping.
+    // Returns how long it rings after its input stops, until it is `floor` below the input's peak
+    // ([`TAIL_FLOOR`](tutti_dsp_lti::TAIL_FLOOR) is the usual one). The result may be longer than
+    // the true ring-out but never shorter, for any input: it bounds the sum of the absolute values
+    // of the response from a frame on, which is what the input that follows the response's signs
+    // backwards rings to. It is for the controls it was last given and the ones it is leaving,
+    // whichever are longer: while a ramp moves, a control counts as the larger of its target and the
+    // value it left when it got that target, so the answer is the same all the way to the target.
+    // Until the tank is silent ([at rest](Self::is_at_rest) or [reset](Self::reset)) it also carries
+    // what earlier frames fed it, so each control counts at the largest value a frame has run where
+    // that is larger, and after a freeze the figure is [`Tail::Unknown`] until then: the lossless
+    // tank mixes what it holds, which no figure from the input bounds. It follows the decay and the
+    // damping.
+    //
+    // The figure is computed once for the controls, the ramps' state and the floor asked at; the
+    // same question again is a comparison, and a changed one is a bounded computation without
+    // allocation, so a node may ask once a block.
+    /// Returns how long the plate keeps ringing after its input stops, until it is `floor` down.
     ///
-    /// The figure is computed once for the controls, the ramps' state and the floor asked at; the
-    /// same question again is a comparison, and a changed one is a bounded computation without
-    /// allocation, so a node may ask once a block.
+    /// The result may be longer than the true ring-out, never shorter, for any input.
+    ///
+    /// While settings glide, the longer is used. Until the plate is silent, earlier and longer
+    /// settings count too. [`Tail::Unknown`] after a freeze until it is silent, because what it
+    /// then holds has no provable length.
+    ///
+    /// The answer is remembered, so asking once a block is cheap and never allocates.
+    ///
+    /// # Examples
+    ///
+    /// A longer decay, a longer tail:
+    ///
+    /// ```
+    /// use tutti_dsp_lti::TAIL_FLOOR;
+    /// use tutti_dsp_reverb::{PlateControls, PlateLayout, PlateReverb};
+    /// use tutti_units::{SampleRate, Seconds};
+    ///
+    /// let mut plate = PlateReverb::<f32>::new(&PlateLayout::DEFAULT, SampleRate::HZ_48000);
+    /// let short = plate.tail(TAIL_FLOOR).samples().unwrap();
+    /// let long = PlateControls { decay: Some(Seconds::new(5.0)), ..PlateControls::DEFAULT };
+    /// plate.retarget(&long).unwrap();
+    /// plate.jump_to_target();
+    /// assert!(plate.tail(TAIL_FLOOR).samples().unwrap() > short);
+    /// ```
     #[must_use]
     pub fn tail(&self, floor: Db) -> Tail {
         let larger = |ramp: &Ramp<F>, left: f64| -> f64 {
@@ -947,10 +1102,26 @@ impl<F: Float> PlateReverb<F> {
         }
     }
 
-    /// Returns what [`tail`](Self::tail) to `floor` would return after [`retarget`](Self::retarget)
-    /// with `controls` and the ramps had reached steady state, without changing the plate. The controls are clamped as
-    /// `retarget` clamps them, and ones it would refuse answer the [ceiling](Self::tail_ceiling). It
-    /// does not fall as the decay, the damping, the diffusion or the depth rises or the bandwidth falls.
+    /// Returns the [`tail`](Self::tail) the plate would have after gliding to `controls`.
+    ///
+    /// It changes nothing. Settings that `retarget` would refuse give
+    /// [`tail_ceiling`](Self::tail_ceiling). It does not fall as the decay, damping, diffusion or
+    /// depth rises, or the bandwidth falls.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_lti::TAIL_FLOOR;
+    /// use tutti_dsp_reverb::{PlateControls, PlateLayout, PlateReverb};
+    /// use tutti_units::{SampleRate, Seconds};
+    ///
+    /// let mut plate = PlateReverb::<f32>::new(&PlateLayout::DEFAULT, SampleRate::HZ_48000);
+    /// let long = PlateControls { decay: Some(Seconds::new(4.0)), ..PlateControls::DEFAULT };
+    /// let asked = plate.tail_at(&long, TAIL_FLOOR);
+    /// plate.retarget(&long).unwrap();
+    /// plate.jump_to_target();
+    /// assert_eq!(plate.tail(TAIL_FLOOR), asked);
+    /// ```
     #[must_use]
     pub fn tail_at(&self, controls: &PlateControls, floor: Db) -> Tail {
         let Ok(clamped) = self.clamp_controls(controls) else {
@@ -972,9 +1143,21 @@ impl<F: Float> PlateReverb<F> {
         )
     }
 
-    /// Returns the longest finite [`tail`](Self::tail) to `floor` any controls make: the layout's
-    /// [`MaxDecay`] with the bandwidth at its lowest, the damping at its highest, the full diffusion
-    /// and the deepest modulation. Use it to report a worst case before the controls are known.
+    /// Returns the longest [`tail`](Self::tail) any settings can give, ignoring freezing.
+    ///
+    /// Use it to report a worst case before you know the settings.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_lti::TAIL_FLOOR;
+    /// use tutti_dsp_reverb::{PlateLayout, PlateReverb};
+    /// use tutti_units::SampleRate;
+    ///
+    /// let plate = PlateReverb::<f32>::new(&PlateLayout::DEFAULT, SampleRate::HZ_48000);
+    /// let worst = plate.tail_ceiling(TAIL_FLOOR).samples().unwrap();
+    /// assert!(worst >= plate.tail(TAIL_FLOOR).samples().unwrap());
+    /// ```
     #[must_use]
     pub fn tail_ceiling(&self, floor: Db) -> Tail {
         let c = self.gain_for(self.max_decay.get().get());
@@ -999,31 +1182,33 @@ impl<F: Float> PlateReverb<F> {
             .map_or(Tail::Unknown, |frames| Tail::Finite(Samples::new(frames)))
     }
 
-    /// The frames after which the plate's output is under `floor` of its input's peak, by a bound on
-    /// the size of its impulse response `h` from input to output: `sum |h[j]| s^j <= C(s)` for any
-    /// `s = e^w` over one, so the part of `h` from `n` on is under `s^-n C(s)`.
+    /// The frames after which the plate's output is under `floor` of its input's peak, by a bound
+    /// on the size of its impulse response `h` from input to output: `sum |h[j]| s^j <= C(s)` for
+    /// any `s = e^w` over one, so the part of `h` from `n` on is under `s^-n C(s)`.
     ///
     /// `C` follows from the paths. A lattice of `D` frames and coefficient `g` has the impulse
-    /// response `-g` at 0 and `(1 - g^2) g^(k-1)` at `k D`, so `sum |h| s^j = |g| + (1 - g^2) u /
-    /// (1 - |g| u)` for `u = s^D` and `|g| u < 1`; a delay of `D` frames is `u`, and a pole `p` is
-    /// `(1 - p) / (1 - p s)`. The bandwidth's pole and the four input lattices are the front `B`. A
-    /// half-pass of the tank (lattice 1 with its excursion, delay 1, the damping, lattice 2, delay 2)
-    /// has the product `P` of these, and the gain `c^2` is the decay of each half-pass, so `E = c^2 P`.
-    /// The response is the sum over the number `k` of half-passes before a tap, `k = 0, 1, ..`, each
-    /// half-pass the other half's: a tap of the half `h` is reached by the half's own path (to the
-    /// point it reads, a frame longer than the read) after `k` half-passes, which multiply `E_(1-h)`,
-    /// `E_h`, `E_(1-h)` and so on, and the seven taps of 0.6 of an output side add: `C_k = B sum_taps 0.6
-    /// T E..E`, with each factor in two norms (the sum of the absolute values, and the supremum on the
-    /// circle of radius `1 / s`, through which a loop of all-passes stays under one while `c^4 s^T` is) and a
-    /// term the less of the two bounds. The `BOUND_PASSES` first terms each have their own `w`, so a plate whose loop is too slow
-    /// for one `w` that sums every pass (`G = E_0 E_1` under one) still has the first pass at the `w`
-    /// of its own lattices; the passes after them sum to `(C_K + C_(K+1)) / (1 - G)` at one `w` with
-    /// `G < 1`. The tail of the sum from `n` on is the sum of the terms' tails, so `n` is the least
-    /// frame where it is under the floor, found by bisection; the least is over a fixed grid of
-    /// `w` for each term, and the grid is the same whatever the controls, so every term is a
-    /// bound for any `w` where its factors are finite, and none falls as `c`, the damping, the
-    /// diffusion, the depth or the bandwidth's pole rises. `None` when no `w` of the grid is allowed
-    /// for the passes after the first ones: the loop is too slow for it.
+    /// response `-g` at 0 and `(1 - g^2) g^(k-1)` at `k D`, so
+    /// `sum |h| s^j = |g| + (1 - g^2) u / (1 - |g| u)` for `u = s^D` and `|g| u < 1`; a delay of
+    /// `D` frames is `u`, and a pole `p` is `(1 - p) / (1 - p s)`. The bandwidth's pole and the
+    /// four input lattices are the front `B`. A half-pass of the tank (lattice 1 with its
+    /// excursion, delay 1, the damping, lattice 2, delay 2) has the product `P` of these, and the
+    /// gain `c^2` is the decay of each half-pass, so `E = c^2 P`. The response is the sum over the
+    /// number `k` of half-passes before a tap, `k = 0, 1, ..`, each half-pass the other half's: a
+    /// tap of the half `h` is reached by the half's own path (to the point it reads, a frame longer
+    /// than the read) after `k` half-passes, which multiply `E_(1-h)`, `E_h`, `E_(1-h)` and so on,
+    /// and the seven taps of 0.6 of an output side add: `C_k = B sum_taps 0.6 T E..E`, with each
+    /// factor in two norms (the sum of the absolute values, and the supremum on the circle of
+    /// radius `1 / s`, through which a loop of all-passes stays under one while `c^4 s^T` is) and a
+    /// term the less of the two bounds. The `BOUND_PASSES` first terms each have their own `w`, so
+    /// a plate whose loop is too slow for one `w` that sums every pass (`G = E_0 E_1` under one)
+    /// still has the first pass at the `w` of its own lattices; the passes after them sum to
+    /// `(C_K + C_(K+1)) / (1 - G)` at one `w` with `G < 1`. The tail of the sum from `n` on is the
+    /// sum of the terms' tails, so `n` is the least frame where it is under the floor, found by
+    /// bisection; the least is over a fixed grid of `w` for each term, and the grid is the same
+    /// whatever the controls, so every term is a bound for any `w` where its factors are finite,
+    /// and none falls as `c`, the damping, the diffusion, the depth or the bandwidth's pole rises.
+    /// `None` when no `w` of the grid is allowed for the passes after the first ones: the loop is
+    /// too slow for it.
     fn path_frames(&self, at: Ring, floor: Db) -> Option<usize> {
         #[cfg(test)]
         PATH_BOUND_COMPUTATIONS.with(|count| count.set(count.get() + 1));
@@ -1205,13 +1390,16 @@ impl<F: Float> PlateReverb<F> {
         Some(high as usize)
     }
 
-    /// Runs the mean of the block's input channels through the plate into output channels 0 and 1. No
-    /// allocation.
+    /// Processes a block: reads the input and writes two channels of echoes.
+    ///
+    /// The input's channels are averaged. It does not allocate.
     ///
     /// # Errors
     ///
-    /// [`BlockMismatch::Output`] when the block's output is not two channels wide. Nothing is
+    /// Returns [`BlockMismatch::Output`] if the block's output is not two channels wide. Nothing is
     /// processed then.
+    ///
+    /// See [`PlateReverb`](Self#examples) for an example.
     pub fn process(&mut self, block: &mut Block<'_, F>) -> Result<(), BlockMismatch> {
         block.check_output(ChannelCount::STEREO)?;
         let scale = F::from_design(1.0 / block.input().channels().count().max(1) as f64);
@@ -1264,8 +1452,8 @@ impl<F: Float> PlateReverb<F> {
         Ok(())
     }
 
-    /// One frame: `x` through the bandwidth, the input diffusers and the tank, and the left and right
-    /// taps. `across` is how far through the chunk the frame is, `(0, 1]`.
+    /// One frame: `x` through the bandwidth, the input diffusers and the tank, and the left and
+    /// right taps. `across` is how far through the chunk the frame is, `(0, 1]`.
     #[inline]
     fn frame(&mut self, x: F, c: F, damping: F, band: F, across: f64) -> (F, F) {
         // The bandwidth filter ignores a value that is not finite, so one is passed on around it.

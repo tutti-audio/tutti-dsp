@@ -20,11 +20,11 @@ use crate::{
     Absorption, AbsorptionError, Fdn, Line, Matrix, MatrixError, MaxDecay, Network, Stage,
 };
 
-/// The most delay lines a network has.
+/// The most delay lines a network can have, 64.
 pub const MAX_LINES: usize = 64;
 
-/// The line lengths at 44.1 kHz of [`FdnLayout::tuned`], values near primes so that the delays share
-/// few factors.
+/// The line lengths at 44.1 kHz of [`FdnLayout::tuned`], values near primes so that the delays
+/// share few factors.
 const LENGTHS: [usize; 16] = [
     1031, 1327, 1523, 1801, 2053, 2287, 2621, 2999, 3331, 3571, 3911, 4241, 4549, 4793, 5099, 5393,
 ];
@@ -51,32 +51,33 @@ const MODULATION_RATES: (Hz, Hz) = (Hz::new(0.05), Hz::new(5.0));
 #[derive(Clone, Copy, Debug, PartialEq, thiserror::Error)]
 #[non_exhaustive]
 pub enum FdnError {
-    /// A network has from one to [`MAX_LINES`] lines.
+    /// The number of lines is not from 1 to [`MAX_LINES`].
     #[error("a network has 1 to {MAX_LINES} lines, not {0}")]
     Lines(usize),
     /// The output has no channel.
     #[error("the output has no channel")]
     Width,
-    /// The matrix does not mix this many lines.
+    /// The matrix cannot mix this many lines.
     #[error(transparent)]
     Matrix(#[from] MatrixError),
-    /// The crossovers are not two frequencies below Nyquist, the first below the second.
+    /// The crossovers are not two frequencies below Nyquist (half the sample rate), the lower
+    /// first.
     #[error(
         "the crossovers ({low:?}, {high:?}) are not two frequencies below Nyquist, the first below the second"
     )]
     Crossover {
-        /// The crossover of the low and mid bands.
+        /// The frequency between the low and middle bands.
         low: Hz,
-        /// The crossover of the mid and high bands.
+        /// The frequency between the middle and high bands.
         high: Hz,
     },
 }
 
-/// Why an [`FdnReverb`] cannot take its controls.
+/// Why an [`FdnReverb`] refused new settings.
 #[derive(Clone, Copy, Debug, PartialEq, thiserror::Error)]
 #[non_exhaustive]
 pub enum FdnControlError {
-    /// A decay time is not finite and above zero, or the bands are not in falling order.
+    /// A decay time is not finite and above zero, or the three bands are not in falling order.
     #[error(transparent)]
     Decay(#[from] AbsorptionError),
     /// The modulation rate is not finite.
@@ -84,30 +85,34 @@ pub enum FdnControlError {
     Rate(Hz),
 }
 
-/// What an [`FdnReverb`] is built to: the lines, how they mix, how many channels it outputs and where
-/// its bands divide.
+/// What an [`FdnReverb`] is built from: its delay lines, how they mix, and its output.
 ///
-/// [`new`](Self::new) takes the lengths of the lines, which have no default; the rest is set with
-/// the `with_*` methods, so a build setting added later is a method and not a new argument.
+/// These are chosen once. What you change while it plays is in [`FdnControls`].
 ///
 /// # Examples
+///
+/// A mono reverb of four lines, mixed by a Hadamard matrix:
 ///
 /// ```
 /// use core::num::NonZeroUsize;
 /// use tutti_buffers::ChannelCount;
-/// use tutti_dsp_reverb::{FdnLayout, Matrix};
+/// use tutti_dsp_reverb::{FdnLayout, FdnReverb, Matrix, MaxDecay};
+/// use tutti_units::{Hz, SampleRate, Seconds};
 ///
 /// let lengths = [1031, 1327, 1523, 1801].map(|n| NonZeroUsize::new(n).unwrap());
 /// let layout = FdnLayout::new(lengths.to_vec())
 ///     .with_matrix(Matrix::Hadamard)
-///     .with_width(ChannelCount::MONO);
-/// assert_eq!(layout.lengths().len(), 4);
-/// assert_eq!(layout.matrix(), &Matrix::Hadamard);
+///     .with_width(ChannelCount::MONO)
+///     .with_max_decay(MaxDecay::new(Seconds::new(20.0)).unwrap())
+///     .with_crossover([Hz::new(400.0), Hz::new(5_000.0)]);
+/// assert_eq!(layout.width(), ChannelCount::MONO);
+/// assert_eq!(layout.max_decay().get(), Seconds::new(20.0));
+///
+/// assert!(FdnReverb::<f32>::new(&layout, SampleRate::HZ_48000).is_ok());
 /// ```
 ///
-/// With the `serde` feature a layout saves as its fields. Its constraints (one to [`MAX_LINES`]
-/// lengths, a width above zero, a matrix of the order of the lines, crossovers below Nyquist) are
-/// checked by [`FdnReverb::new`] as they are for a layout made by the builder.
+/// With the `serde` feature a layout saves as its fields. Its limits are checked by
+/// [`FdnReverb::new`], as for a layout made in code.
 #[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct FdnLayout {
@@ -119,13 +124,18 @@ pub struct FdnLayout {
 }
 
 impl FdnLayout {
-    /// The crossovers of [`tuned`](Self::tuned): 300 Hz and 4 kHz.
+    /// The default crossovers, between the low, middle and high bands: 300 Hz and 4 kHz.
     pub const CROSSOVER: [Hz; 2] = [Hz::new(300.0), Hz::new(4_000.0)];
 
-    /// Creates a layout of lines of the given `lengths`, in frames at a size of one half (a size scales
-    /// them from half to one and a half times); they should be mutually coprime or close to it, so
-    /// that echoes do not coincide. The matrix is a [`Matrix::Householder`], the output stereo, the
-    /// longest decay [`MaxDecay::DEFAULT`] and the crossovers [`CROSSOVER`](Self::CROSSOVER).
+    /// Creates a layout with delay lines of the given `lengths`, in frames.
+    ///
+    /// Pick lengths with few common factors, so that echoes do not pile up on each other. The
+    /// lengths are those at a size of one half.
+    ///
+    /// It has a [`Matrix::Householder`], two output channels, a longest decay of
+    /// [`MaxDecay::DEFAULT`] and the crossovers [`CROSSOVER`](Self::CROSSOVER).
+    ///
+    /// See [`FdnLayout`](Self#examples) for an example.
     #[must_use]
     pub fn new(lengths: Vec<NonZeroUsize>) -> Self {
         Self {
@@ -137,9 +147,21 @@ impl FdnLayout {
         }
     }
 
-    /// Creates a layout of the first `lines` (at most 16) of a table of line lengths near primes,
-    /// from 1031 to 5393 frames at 44.1 kHz, scaled to `rate`, with the other settings of
-    /// [`new`](Self::new).
+    /// Creates a layout with up to 16 ready-made line lengths, scaled to `rate`.
+    ///
+    /// This is the easy way to start. The lengths run from 1,031 to 5,393 frames at 44.1 kHz; the
+    /// other settings are those of [`new`](Self::new).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_reverb::FdnLayout;
+    /// use tutti_units::SampleRate;
+    ///
+    /// let layout = FdnLayout::tuned(SampleRate::HZ_44100, 8);
+    /// assert_eq!(layout.lengths().len(), 8);
+    /// assert_eq!(layout.lengths()[0].get(), 1_031);
+    /// ```
     #[must_use]
     pub fn tuned(rate: SampleRate, lines: usize) -> Self {
         let lengths = LENGTHS
@@ -153,45 +175,58 @@ impl FdnLayout {
         Self::new(lengths)
     }
 
-    /// Returns the layout with the feedback matrix `matrix`. A [`Matrix::Householder`] is the one
-    /// [`FdnControls::diffusion`] moves.
+    /// Returns the layout with `matrix` mixing the lines.
+    ///
+    /// Only a [`Matrix::Householder`] lets [`FdnControls::diffusion`] change the mixing.
+    ///
+    /// See [`FdnLayout`](Self#examples) for an example.
     #[must_use]
     pub fn with_matrix(mut self, matrix: Matrix) -> Self {
         self.matrix = matrix;
         self
     }
 
-    /// Returns the layout with `width` output channels. Line `i` feeds channel `i mod width`, scaled
-    /// by `sqrt(width / N)` so that the output has the energy of the lines.
+    /// Returns the layout with `width` output channels.
+    ///
+    /// Line `i` goes to channel `i mod width`, scaled by `sqrt(width / lines)` so that the output
+    /// keeps the energy of the lines.
+    ///
+    /// See [`FdnLayout`](Self#examples) for an example.
     #[must_use]
     pub fn with_width(mut self, width: ChannelCount) -> Self {
         self.width = width;
         self
     }
 
-    /// Returns the layout with `max_decay` as the longest decay the controls may ask for.
+    /// Returns the layout with `max_decay` as the longest reverberation time the settings may ask
+    /// for.
+    ///
+    /// See [`FdnLayout`](Self#examples) for an example.
     #[must_use]
     pub fn with_max_decay(mut self, max_decay: MaxDecay) -> Self {
         self.max_decay = max_decay;
         self
     }
 
-    /// Returns the layout with the two crossover frequencies of the three decay bands, the first below
-    /// the second and both below Nyquist: at each a shelf of the loop filter is half way (in
-    /// decibels) between the bands it joins.
+    /// Returns the layout with the two frequencies that divide the low, middle and high bands.
+    ///
+    /// The first is below the second, and both below Nyquist (half the sample rate). At each, the
+    /// decay is halfway, in decibels, between the two bands.
+    ///
+    /// See [`FdnLayout`](Self#examples) for an example.
     #[must_use]
     pub fn with_crossover(mut self, crossover: [Hz; 2]) -> Self {
         self.crossover = crossover;
         self
     }
 
-    /// Returns the length of each line in frames at a size of one half.
+    /// Returns the length of each line in frames, at a size of one half.
     #[must_use]
     pub fn lengths(&self) -> &[NonZeroUsize] {
         &self.lengths
     }
 
-    /// Returns the feedback matrix.
+    /// Returns the matrix that mixes the lines.
     #[must_use]
     pub fn matrix(&self) -> &Matrix {
         &self.matrix
@@ -203,82 +238,120 @@ impl FdnLayout {
         self.width
     }
 
-    /// Returns the longest decay the controls may ask for.
+    /// Returns the longest reverberation time the settings may ask for.
     #[must_use]
     pub fn max_decay(&self) -> MaxDecay {
         self.max_decay
     }
 
-    /// Returns the two crossover frequencies of the decay bands.
+    /// Returns the two frequencies that divide the decay bands.
     #[must_use]
     pub fn crossover(&self) -> [Hz; 2] {
         self.crossover
     }
 }
 
-/// What an [`FdnReverb`] is told: the decay times of the three bands, the size, the diffusion and the
-/// modulation of the lines.
+// The decay times are Jot's design (see [`Absorption::from_band_rt60`]): every line's loop filter is
+// a gain and two shelves that give the reverb `low` at DC and below the layout's first crossover,
+// `mid` between the crossovers and `high` at Nyquist and above the second, so all the lines decay
+// alike whatever their length.
+//
+// **The bands fall in order**, `low >= mid >= high`, and [`retarget`](FdnReverb::retarget) refuses
+// others ([`retarget_clamped`](FdnReverb::retarget_clamped) shortens a band to the one below it). With the bands in order the loop filter's gain at no frequency passes its DC gain, so the
+// loop is stable by that order alone; with a band out of order the filter that gives each band its
+// gain is a sum of three, which peaks up to 5% over its largest gain (measured for first-order
+// splits at 300 Hz and 4 kHz), and a long decay cannot take that. If you expose the three decays as
+// independent controls, sort them before calling `retarget`.
+/// The settings of an [`FdnReverb`] that can change while it runs.
 ///
-/// The decay times are Jot's design (see [`Absorption::from_band_rt60`]): every line's loop filter is
-/// a gain and two shelves that give the reverb `low` at DC and below the layout's first crossover,
-/// `mid` between the crossovers and `high` at Nyquist and above the second, so all the lines decay
-/// alike whatever their length.
+/// The *reverberation time* here is per band: how long the low, middle and high frequencies take to
+/// fall by 60 dB. High frequencies usually die first, as in a real room.
 ///
-/// **The bands fall in order**, `low >= mid >= high`, and [`retarget`](FdnReverb::retarget) refuses
-/// others ([`retarget_clamped`](FdnReverb::retarget_clamped) shortens a band to the one below it). With the bands in order the loop filter's gain at no frequency passes its DC gain, so the
-/// loop is stable by that order alone; with a band out of order the filter that gives each band its
-/// gain is a sum of three, which peaks up to 5% over its largest gain (measured for first-order
-/// splits at 300 Hz and 4 kHz), and a long decay cannot take that. If you expose the three decays as
-/// independent controls, sort them before calling `retarget`.
+/// # Examples
 ///
-/// A decay time of `None` has no limit: the band never decays, and `None` is longer than any time in
-/// the order above. With the `serde` feature the controls save as their fields, a `None` as `null`;
-/// a field that is missing is an error, not `None`. A read keeps each field as written: the
-/// reverb's `retarget` refuses a value it cannot take and `retarget_clamped` moves it into range.
+/// A hall: long in the lows, shorter in the highs.
+///
+/// ```
+/// use tutti_dsp_reverb::FdnControls;
+/// use tutti_units::Seconds;
+///
+/// let hall = FdnControls {
+///     low: Some(Seconds::new(3.0)),
+///     mid: Some(Seconds::new(2.2)),
+///     high: Some(Seconds::new(0.9)),
+///     ..FdnControls::DEFAULT
+/// };
+/// assert!(hall.low > hall.mid && hall.mid > hall.high);
+/// ```
+///
+/// # The bands fall in order
+///
+/// `low >= mid >= high` is required. [`retarget`](FdnReverb::retarget) refuses other orders, and
+/// [`retarget_clamped`](FdnReverb::retarget_clamped) shortens a band to the one below it. The order
+/// is what keeps the echoes from growing, so sort three independent knobs before sending them.
+///
+/// A time of `None` has no limit: that band never dies, and `None` counts as longer than any time.
+///
+/// # Saving
+///
+/// With the `serde` feature the settings save as their fields, `None` as `null`. A missing field is
+/// an error. A value is kept as written, and `retarget` or `retarget_clamped` judges it later.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct FdnControls {
-    /// The time to fall 60 dB at DC and in the low band: from 50 ms to the layout's [`MaxDecay`],
-    /// clamped to that range, or `None` for a loop that never decays.
+    /// The reverberation time of the low frequencies, or `None` for echoes that never die.
+    ///
+    /// It is clamped to between 50 ms and the layout's [`MaxDecay`].
     #[cfg_attr(
         feature = "serde",
         serde(deserialize_with = "serde::Deserialize::deserialize")
     )]
     pub low: Option<Seconds>,
-    /// The time in the mid band, no longer than `low`; `None` for no limit.
+    /// The reverberation time of the middle frequencies, no longer than `low`.
     #[cfg_attr(
         feature = "serde",
         serde(deserialize_with = "serde::Deserialize::deserialize")
     )]
     pub mid: Option<Seconds>,
-    /// The time at Nyquist and in the high band, no longer than `mid`; `None` for no limit.
+    /// The reverberation time of the high frequencies, no longer than `mid`.
     #[cfg_attr(
         feature = "serde",
         serde(deserialize_with = "serde::Deserialize::deserialize")
     )]
     pub high: Option<Seconds>,
-    /// The size: `0` to `1` scales every line from half to one and a half times the layout's
-    /// lengths (rounded to whole frames). **A move lands over seconds, by design**: a line's length
-    /// moves half a frame a chunk, a pitch bend of 27 cents, so the longest line going from one end to the
-    /// other takes seconds.
+    // The size: `0` to `1` scales every line from half to one and a half times the layout's
+    // lengths (rounded to whole frames). **A move lands over seconds, by design**: a line's length
+    // moves half a frame a chunk, a pitch bend of 27 cents, so the longest line going from one end to the
+    // other takes seconds.
+    /// The size of the room, from 0 to 1: it scales every line from half to one and a half times.
+    ///
+    /// A change arrives slowly, over seconds, because a line that changes length bends the pitch.
+    /// It moves half a frame every 32 frames, a bend of 27 cents (hundredths of a semitone).
     pub size: Mix,
-    /// How much the lines mix, `0` to `1`, for a [`Matrix::Householder`] layout: the matrix is the
-    /// reflection `I - 2 v v^T` of the unit vector `v` that goes from one axis (no line feeds
-    /// another: parallel combs, the sparse end) at `0` to `1 / sqrt(N)` on every line (the Householder
-    /// matrix, the smooth end) at `1`. It is orthogonal at every setting, so the loop never gains. A
-    /// Hadamard or an identity layout has no diffusion to move.
+    // How much the lines mix, `0` to `1`, for a [`Matrix::Householder`] layout: the matrix is the
+    // reflection `I - 2 v v^T` of the unit vector `v` that goes from one axis (no line feeds
+    // another: parallel combs, the sparse end) at `0` to `1 / sqrt(N)` on every line (the Householder
+    // matrix, the smooth end) at `1`. It is orthogonal at every setting, so the loop never gains. A
+    // Hadamard or an identity layout has no diffusion to move.
+    /// How thoroughly the lines mix, from 0 to 1.
+    ///
+    /// At 0 each line feeds only itself, which gives sparse, separate echoes. At 1 every line feeds
+    /// every other, which gives a smooth wash. It works with a [`Matrix::Householder`] layout only.
     pub diffusion: Mix,
-    /// The depth of the modulation of the lines' lengths: `1` is 8 frames at 44.1 kHz (scaled to
-    /// the rate) either way, `0` none. The lines read between frames while it is above zero.
+    /// The *modulation depth*: how far the line lengths waver, from 0 (still) to 1.
+    ///
+    /// A little wavering breaks up metallic ringing. At 1 a line moves 8 frames either way at 44.1
+    /// kHz, scaled to your rate. While it is above 0 the lines are read between frames.
     pub depth: Mix,
-    /// The rate of that modulation, clamped to 0.05 Hz to 5 Hz.
+    /// How fast the line lengths waver, clamped to between 0.05 and 5 Hz.
     pub rate: Hz,
 }
 
 impl FdnControls {
-    /// The default controls: decay times of 2.4 s (low), 2 s (mid) and 1.2 s (high); a size of one
-    /// half; full diffusion; and no modulation (`depth` is zero, so the rate of 0.5 Hz has no effect
-    /// until a depth is set; at depth 1 it would move each line by 8 frames at 44.1 kHz).
+    /// Decay times of 2.4, 2 and 1.2 s (low to high), a size of one half, full diffusion, no
+    /// wavering.
+    ///
+    /// The rate of 0.5 Hz does nothing until `depth` is above zero.
     pub const DEFAULT: Self = Self {
         low: Some(Seconds::new(2.4)),
         mid: Some(Seconds::new(2.0)),
@@ -289,8 +362,7 @@ impl FdnControls {
         rate: Hz::new(0.5),
     };
 
-    /// A loop that never decays: every decay `None`, the lossless prototype, with the size,
-    /// diffusion and modulation of [`DEFAULT`](Self::DEFAULT).
+    /// Echoes that never die: every decay is `None`, the rest as [`DEFAULT`](Self::DEFAULT).
     pub const LOSSLESS: Self = Self {
         low: None,
         mid: None,
@@ -326,74 +398,105 @@ struct Coefficients<F> {
     high: FirstOrder<F>,
 }
 
-/// A reverb made of several delay lines whose outputs are mixed by a matrix and fed back into their
-/// inputs, each line losing level so that the whole decays in the time you ask for.
+// It is a feedback delay network reverberator (Julius O. Smith, *Physical Audio Signal
+// Processing*, "Feedback Delay Networks"; Jot and Chaigne 1991).
+//
+// The network of `N` lines is `s[n + M_i] = A G(s[n]) + b x[n]`, the output the sum of the lines' own
+// outputs (before their absorption, so nothing sounds before the shortest line has gone round and
+// the loop gain is the network's).
+//
+// Each line's output goes through its [`Absorption`] `G_i`, the matrix mixes the `N` of them and the
+// input is added back in. Lines of a mixing [`Matrix`] with absorption at gain one are lossless: the
+// energy in the lines is kept for ever. The decay times of the three bands are the controls
+// ([`FdnControls`]): they become every line's gain and two shelves, designed for that line's
+// length, so all the lines decay at one rate and the reverb at the times asked for (so that a
+// signal falls 60 dB in the decay time; PASP: `g_i = 10^(-3 M_i T / T60)`). The input is the mean of the input's channels and `b` has gain
+// `1 / sqrt(N)` on every line and the opposite sign on the last, which is not an eigenvector of the
+// Householder matrix, so a mixing matrix spreads it.
+//
+// **Size, diffusion and modulation.** The lines are read with linear interpolation. A line's length is
+// the layout's scaled by the size (`0.5` to `1.5`) and moves half a frame a chunk toward it; the
+// modulation adds a sine of the depth and rate, a quarter of a turn per line apart, to every
+// line's length, linearly across each chunk; the diffusion makes the matrix the reflection of
+// [`FdnControls::diffusion`]. The loop's gain is none of their business: the matrix stays
+// orthogonal and the reads are of two frames, so a loop with its gain at one keeps its energy
+// (with the modulation off) or loses it only to the interpolation (with it on).
+//
+// The controls move on ramps the reverb owns, 20 ms in chunks of 32 frames. A NaN or an infinity
+// that reaches a line resets the whole network after the block that wrote it (the lines are
+// coupled).
+//
+// **Tail.** [`tail`](Self::tail) and [`tail_at`](Self::tail_at) are the tail of the low band, the
+// slowest, with the longest group delay the shelves can have for the same low band, so they do
+// not fall as a decay moves toward its longest; the mid and the high decays do not change them.
+// The tail with the controls of [`network`](Self::network) is no longer than these.
+//
+// **Processing the feedback.** [`process_with`](Self::process_with) runs a closure over the
+// feedback every frame, and [`set_loop_delay`](Self::set_loop_delay) says the frames it adds to a
+// trip. A pitch shifter there is a shimmer reverb, which is `Shimmer` with the `fft` feature.
+/// A reverb whose reverberation time you set in seconds, separately for lows, mids and highs.
 ///
-/// It is a feedback delay network reverberator (Julius O. Smith, *Physical Audio Signal
-/// Processing*, "Feedback Delay Networks"; Jot and Chaigne 1991).
+/// Choose it for rooms and halls when you want to say how long they ring. For two knobs and nothing
+/// else, use [`Freeverb`](crate::Freeverb).
 ///
-/// The network of `N` lines is `s[n + M_i] = A G(s[n]) + b x[n]`, the output the sum of the lines' own
-/// outputs (before their absorption, so nothing sounds before the shortest line has gone round and
-/// the loop gain is the network's).
-///
-/// Each line's output goes through its [`Absorption`] `G_i`, the matrix mixes the `N` of them and the
-/// input is added back in. Lines of a mixing [`Matrix`] with absorption at gain one are lossless: the
-/// energy in the lines is kept for ever. The decay times of the three bands are the controls
-/// ([`FdnControls`]): they become every line's gain and two shelves, designed for that line's
-/// length, so all the lines decay at one rate and the reverb at the times asked for (so that a
-/// signal falls 60 dB in the decay time; PASP: `g_i = 10^(-3 M_i T / T60)`). The input is the mean of the input's channels and `b` has gain
-/// `1 / sqrt(N)` on every line and the opposite sign on the last, which is not an eigenvector of the
-/// Householder matrix, so a mixing matrix spreads it.
-///
-/// **Size, diffusion and modulation.** The lines are read with linear interpolation. A line's length is
-/// the layout's scaled by the size (`0.5` to `1.5`) and moves half a frame a chunk toward it; the
-/// modulation adds a sine of the depth and rate, a quarter of a turn per line apart, to every
-/// line's length, linearly across each chunk; the diffusion makes the matrix the reflection of
-/// [`FdnControls::diffusion`]. The loop's gain is none of their business: the matrix stays
-/// orthogonal and the reads are of two frames, so a loop with its gain at one keeps its energy
-/// (with the modulation off) or loses it only to the interpolation (with it on).
-///
-/// The controls move on ramps the reverb owns, 20 ms in chunks of 32 frames. A NaN or an infinity
-/// that reaches a line resets the whole network after the block that wrote it (the lines are
-/// coupled).
-///
-/// **Tail.** [`tail`](Self::tail) and [`tail_at`](Self::tail_at) are the tail of the low band, the
-/// slowest, with the longest group delay the shelves can have for the same low band, so they do
-/// not fall as a decay moves toward its longest; the mid and the high decays do not change them.
-/// The tail with the controls of [`network`](Self::network) is no longer than these.
-///
-/// **Processing the feedback.** [`process_with`](Self::process_with) runs a closure over the
-/// feedback every frame, and [`set_loop_delay`](Self::set_loop_delay) says the frames it adds to a
-/// trip. A pitch shifter there is a shimmer reverb, which is `Shimmer` with the `fft` feature.
+/// It is a *feedback delay network*: several delay lines whose outputs are mixed by a matrix and
+/// fed back into their inputs, each losing a little level on every trip. It takes the mean of the
+/// input's channels and gives only the echoes.
 ///
 /// # Examples
 ///
-/// A lossless network of four lines keeps the energy of an impulse for ever:
+/// A reverb of eight lines, told how long to ring:
 ///
 /// ```
 /// use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
-/// use tutti_dsp_lti::TAIL_FLOOR;
 /// use tutti_dsp_reverb::{FdnControls, FdnLayout, FdnReverb};
-/// use tutti_units::{SampleRate, Tail};
+/// use tutti_units::{SampleRate, Seconds};
 ///
-/// let rate = SampleRate::HZ_48000;
-/// let mut reverb = FdnReverb::<f32>::new(&FdnLayout::tuned(rate, 4), rate).unwrap();
-/// reverb.retarget(&FdnControls::LOSSLESS).unwrap();
-/// reverb.jump_to_target();
-/// assert_eq!(reverb.tail(TAIL_FLOOR), Tail::Unbounded);
+/// let rate = SampleRate::HZ_44100;
+/// let mut reverb = FdnReverb::<f32>::new(&FdnLayout::tuned(rate, 8), rate).unwrap();
+/// reverb
+///     .retarget(&FdnControls {
+///         low: Some(Seconds::new(3.0)),
+///         mid: Some(Seconds::new(1.5)),
+///         high: Some(Seconds::new(0.6)),
+///         ..FdnControls::DEFAULT
+///     })
+///     .unwrap();
+/// reverb.jump_to_target(); // start on these settings
 ///
-/// let mut input = [0.0f32; 4_800];
+/// let mut input = [0.0f32; 2_048];
 /// input[0] = 1.0;
-/// let mut output = [0.0f32; 2 * 4_800];
+/// let mut output = [0.0f32; 2 * 2_048];
 /// let mut block = Block::new(
 ///     Planes::mono(&input),
 ///     PlanesMut::new(&mut output, ChannelCount::STEREO).unwrap(),
 /// )
 /// .unwrap();
 /// reverb.process(&mut block).unwrap();
-/// // Nothing sounds before the shortest line (1031 frames at 44.1 kHz, 1122 at 48) has gone round.
-/// assert!(output[..1_100].iter().all(|&y| y == 0.0));
+/// // Nothing sounds before the shortest line, 1,031 frames, has gone round.
+/// assert!(output[..1_031].iter().all(|&y| y == 0.0));
+/// assert!(output[1_031] != 0.0);
 /// ```
+///
+/// # Frozen and endless rooms
+///
+/// [`FdnControls::LOSSLESS`] or [`set_frozen`](Self::set_frozen) keep the echoes going for ever.
+///
+/// # Processing the echoes on their way back
+///
+/// [`process_with`](Self::process_with) runs your code on the fed-back signal every frame. A pitch
+/// shifter there makes a *shimmer* reverb, which `Shimmer` (feature `fft`) is.
+///
+/// # Changing settings while it plays
+///
+/// Settings glide over 20 ms in steps of 32 frames; size moves more slowly. A NaN or an infinity
+/// that reaches a line resets the whole network after that block.
+///
+/// # Background
+///
+/// Julius O. Smith, *Physical Audio Signal Processing*, "Feedback Delay Networks"; Jot and Chaigne
+/// 1991. Each line's loop filter is a gain and two shelf filters designed for its length (see
+/// [`Absorption`]), so a signal falls 60 dB in the decay time whichever line it is in.
 #[derive(Clone, Debug)]
 pub struct FdnReverb<F> {
     rate: SampleRate,
@@ -497,7 +600,8 @@ struct TailMemo {
     rates: [f64; 3],
     depth: f64,
     sweep: f64,
-    /// Whether a figure is worked out with the lines mixed, and whether one is with each on its own.
+    /// Whether a figure is worked out with the lines mixed, and whether one is with each on its
+    /// own.
     mixing: [bool; 2],
     floor: Db,
     /// The lengths of the lines a figure is worked out for: now, where they are going, and the
@@ -507,14 +611,29 @@ struct TailMemo {
 }
 
 impl<F: Float> FdnReverb<F> {
-    /// A silent network of `layout` at `rate`, on the default controls and starting on them. Allocates
-    /// the lines, with room for the longest size and the deepest modulation.
+    /// Creates a silent reverb from `layout` at `rate`, on the default settings.
+    ///
+    /// It allocates the delay lines, with room for the largest size and the deepest wavering.
     ///
     /// # Errors
     ///
-    /// [`FdnError`] for no lines or more than [`MAX_LINES`], an output of no channel, a matrix that
-    /// does not mix this many lines (a Hadamard matrix of a number that is not a power of two) and
-    /// crossovers that are not two frequencies below Nyquist in rising order.
+    /// - [`FdnError::Lines`] if there are no lines or more than [`MAX_LINES`].
+    /// - [`FdnError::Width`] if there is no output channel.
+    /// - [`FdnError::Matrix`] if the matrix cannot mix that many lines, such as a Hadamard matrix
+    ///   of a number that is not a power of two.
+    /// - [`FdnError::Crossover`] if the crossovers are not below Nyquist, the lower first.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_reverb::{FdnError, FdnLayout, FdnReverb, Matrix, MatrixError};
+    /// use tutti_units::SampleRate;
+    ///
+    /// let rate = SampleRate::HZ_48000;
+    /// let six = FdnLayout::tuned(rate, 6).with_matrix(Matrix::Hadamard);
+    /// let refused = FdnReverb::<f32>::new(&six, rate).unwrap_err();
+    /// assert_eq!(refused, FdnError::Matrix(MatrixError::NotPowerOfTwo(6)));
+    /// ```
     pub fn new(layout: &FdnLayout, rate: SampleRate) -> Result<Self, FdnError> {
         let n = layout.lengths().len();
         if n == 0 || n > MAX_LINES {
@@ -612,10 +731,10 @@ impl<F: Float> FdnReverb<F> {
         Ok(self.design(controls))
     }
 
-    /// The controls moved into their ranges, whatever they are: the decays from 50 ms to the layout's
-    /// [`MaxDecay`] unless `None` (a NaN is 50 ms), each band no longer than the one below it, the
-    /// rate from 0.05 Hz to 5 Hz (a NaN is 0.05 Hz). Controls that [`clamp_controls`](Self::clamp_controls)
-    /// takes come out as they are.
+    /// The controls moved into their ranges, whatever they are: the decays from 50 ms to the
+    /// layout's [`MaxDecay`] unless `None` (a NaN is 50 ms), each band no longer than the one below
+    /// it, the rate from 0.05 Hz to 5 Hz (a NaN is 0.05 Hz). Controls that
+    /// [`clamp_controls`](Self::clamp_controls) takes come out as they are.
     fn design(&self, controls: &FdnControls) -> Design {
         // A time of `None` is the rate zero, a loop of gain one; a time is clamped as the layout says.
         let rate_of = |t: Option<Seconds>| {
@@ -639,49 +758,104 @@ impl<F: Float> FdnReverb<F> {
         }
     }
 
-    /// Sets the targets of the decay times, size, diffusion and modulation from `controls`. The decays
-    /// are clamped to 50 ms to [`MaxDecay`] unless `None`, and the rate to 0.05 Hz to 5 Hz. The decay
-    /// rates, the diffusion and the depth each move in a line from where they are over 20 ms, and one
-    /// that is already at its target is left as it is (a value sent every block does not stretch its
-    /// ramp); a line's length moves half a frame a chunk.
+    /// Sets new settings, which the reverb glides to.
+    ///
+    /// Decay times are clamped to between 50 ms and the layout's [`MaxDecay`], and the rate to
+    /// between 0.05 and 5 Hz. A value already at its target is left alone, so sending it every
+    /// block is harmless.
     ///
     /// # Errors
     ///
-    /// [`FdnControlError`] for a time that is not finite and above zero, for bands that are not in
-    /// falling order (`low >= mid >= high`) and for a modulation rate that is not finite; the reverb is
-    /// left as it was.
+    /// Returns [`FdnControlError`], and leaves the reverb as it was, if a time is not finite and
+    /// above zero, the bands are not in falling order, or the rate is not finite.
+    ///
+    /// # Examples
+    ///
+    /// A longer low band than high is fine; the other way round is refused:
+    ///
+    /// ```
+    /// use tutti_dsp_reverb::{FdnControlError, FdnControls, FdnLayout, FdnReverb};
+    /// use tutti_units::{SampleRate, Seconds};
+    ///
+    /// let rate = SampleRate::HZ_48000;
+    /// let mut reverb = FdnReverb::<f32>::new(&FdnLayout::tuned(rate, 8), rate).unwrap();
+    /// assert!(reverb.retarget(&FdnControls::DEFAULT).is_ok());
+    ///
+    /// let upside_down = FdnControls {
+    ///     high: Some(Seconds::new(9.0)),
+    ///     ..FdnControls::DEFAULT
+    /// };
+    /// assert!(matches!(reverb.retarget(&upside_down), Err(FdnControlError::Decay(_))));
+    /// ```
     pub fn retarget(&mut self, controls: &FdnControls) -> Result<(), FdnControlError> {
         self.taken = self.clamp_controls(controls)?;
         self.aim();
         Ok(())
     }
 
-    /// As [`retarget`](Self::retarget), with controls it would refuse moved into range, so none is
-    /// refused: a decay at or under zero, or `-inf`, is 50 ms and one above the layout's
-    /// [`MaxDecay`], or `+inf`, is that; a NaN decay is 50 ms; each band is no longer than the band
-    /// below it (a `mid` over `low` is `low`, a `high` over `mid` is `mid`, a `None` being the
-    /// longest); a modulation rate that is not finite is clamped as one that is, a NaN being 0.05 Hz.
-    /// Controls that `retarget` takes have the effect they have there.
+    /// Sets new settings, moving any that [`retarget`](Self::retarget) would refuse into range.
+    ///
+    /// - A decay of zero or less, `-inf` or NaN becomes 50 ms; above [`MaxDecay`] or `+inf`, that.
+    /// - A band longer than the one below it is shortened to it, `None` being the longest.
+    /// - A rate that is not finite is clamped like any other; NaN becomes 0.05 Hz.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_reverb::{FdnControls, FdnLayout, FdnReverb};
+    /// use tutti_units::{SampleRate, Seconds};
+    ///
+    /// let rate = SampleRate::HZ_48000;
+    /// let mut reverb = FdnReverb::<f32>::new(&FdnLayout::tuned(rate, 8), rate).unwrap();
+    /// reverb.retarget_clamped(&FdnControls {
+    ///     low: Some(Seconds::new(-1.0)),
+    ///     ..FdnControls::DEFAULT
+    /// });
+    /// reverb.jump_to_target();
+    /// let [low, _] = reverb.network().rt60().map(Option::unwrap);
+    /// assert!((low.get() - 0.05).abs() < 1e-9);
+    /// ```
     pub fn retarget_clamped(&mut self, controls: &FdnControls) {
         self.taken = self.design(controls);
         self.aim();
     }
 
-    /// Freezes the reverb or thaws it: a frozen reverb has the loop at gain one (every band's decay
-    /// `None`, as [`FdnControls::LOSSLESS`]) and the input muted, so what is in the lines goes round
-    /// for ever (the freeze mode of Jezar's Freeverb: room size 1, damping 0 and the input gain 0, as its
-    /// `revmodel.cpp` sets them). The controls [`retarget`](Self::retarget) takes while frozen are kept and apply when it thaws.
-    /// The decay rates and the input's gain move on 20 ms ramps; [`jump_to_target`](Self::jump_to_target)
-    /// rests them now. A frozen reverb's [`tail`](Self::tail) is [`Tail::Unbounded`].
+    // Freezes the reverb or thaws it: a frozen reverb has the loop at gain one (every band's decay
+    // `None`, as [`FdnControls::LOSSLESS`]) and the input muted, so what is in the lines goes round
+    // for ever (the freeze mode of Jezar's Freeverb: room size 1, damping 0 and the input gain 0, as its
+    // `revmodel.cpp` sets them). The controls [`retarget`](Self::retarget) takes while frozen are kept and apply when it thaws.
+    // The decay rates and the input's gain move on 20 ms ramps; [`jump_to_target`](Self::jump_to_target)
+    // rests them now. A frozen reverb's [`tail`](Self::tail) is [`Tail::Unbounded`].
+    //
+    // The loop keeps its energy exactly when the modulation depth is zero: a modulated read
+    // interpolates and loses a little (see [`FdnControls::depth`]).
+    /// Freezes the reverb, so that what is in it rings for ever, or thaws it again.
     ///
-    /// The loop keeps its energy exactly when the modulation depth is zero: a modulated read
-    /// interpolates and loses a little (see [`FdnControls::depth`]).
+    /// While frozen the input is muted and nothing decays. Settings you send meanwhile apply when
+    /// it thaws.
+    ///
+    /// The change glides over 20 ms. A wavering line (a [`depth`](FdnControls::depth) above 0)
+    /// loses a little energy each trip, so it is only exactly endless without it.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_lti::TAIL_FLOOR;
+    /// use tutti_dsp_reverb::{FdnLayout, FdnReverb};
+    /// use tutti_units::{SampleRate, Tail};
+    ///
+    /// let rate = SampleRate::HZ_48000;
+    /// let mut reverb = FdnReverb::<f32>::new(&FdnLayout::tuned(rate, 4), rate).unwrap();
+    /// reverb.set_frozen(true);
+    /// assert!(reverb.is_frozen());
+    /// assert_eq!(reverb.tail(TAIL_FLOOR), Tail::Unbounded);
+    /// ```
     pub fn set_frozen(&mut self, frozen: bool) {
         self.frozen = frozen;
         self.aim();
     }
 
-    /// Whether the reverb is frozen: what [`set_frozen`](Self::set_frozen) was given.
+    /// Returns `true` if [`set_frozen`](Self::set_frozen) was last given `true`.
     #[must_use]
     pub fn is_frozen(&self) -> bool {
         self.frozen
@@ -711,8 +885,7 @@ impl<F: Float> FdnReverb<F> {
         }
     }
 
-    /// Rests the ramps on their targets and the lines on the size's lengths now, so a first design
-    /// starts at its settings.
+    /// Makes the settings and the size take effect at once, skipping the glide.
     pub fn jump_to_target(&mut self) {
         for ramp in &mut self.decay {
             ramp.jump_to_target();
@@ -728,9 +901,9 @@ impl<F: Float> FdnReverb<F> {
         (<f64 as Real>::round(self.nominal[i] as f64 * scale) as usize).max(1)
     }
 
-    /// Takes the chunk's constants from the ramps: every line's length a step nearer the size's (all the
-    /// way when `jump`), the modulation a chunk on, the line's absorption for that length and the
-    /// reflection of the diffusion.
+    /// Takes the chunk's constants from the ramps: every line's length a step nearer the size's
+    /// (all the way when `jump`), the modulation a chunk on, the line's absorption for that length
+    /// and the reflection of the diffusion.
     fn begin_chunk(&mut self, jump: bool) {
         let n = self.lines.len();
         let rates: [f64; 3] = [0, 1, 2].map(|b| self.decay[b].now().into());
@@ -759,9 +932,9 @@ impl<F: Float> FdnReverb<F> {
         self.set_reflection();
     }
 
-    /// Moves what `chunks` chunks change by themselves: the modulation's phase on and every line's length
-    /// a step a chunk nearer the size's. In constant time, with the bits of as many calls for one chunk:
-    /// a length is a whole number of steps of half a frame, so its sums are exact.
+    /// Moves what `chunks` chunks change by themselves: the modulation's phase on and every line's
+    /// length a step a chunk nearer the size's. In constant time, with the bits of as many calls
+    /// for one chunk: a length is a whole number of steps of half a frame, so its sums are exact.
     fn drift(&mut self, chunks: usize) {
         self.phase = sweep_phase(self.phase, Hz::new(self.taken.rate), self.rate, chunks);
         let reach = SLEW * chunks as f64;
@@ -771,8 +944,8 @@ impl<F: Float> FdnReverb<F> {
         }
     }
 
-    /// The reflection's unit vector `v` for the diffusion now: `(1 - d) e_0 + d u` over its length, for the
-    /// flat vector `u`.
+    /// The reflection's unit vector `v` for the diffusion now: `(1 - d) e_0 + d u` over its length,
+    /// for the flat vector `u`.
     fn set_reflection(&mut self) {
         let d: f64 = self.diffusion.now().into();
         let n = self.reflection.len();
@@ -784,10 +957,7 @@ impl<F: Float> FdnReverb<F> {
         }
     }
 
-    /// Silences the lines and the shelves. The signal state alone is cleared: the controls keep
-    /// their ramps, and the count of chunks, the modulation's phase and the lines' lengths keep
-    /// their values, so that `reset` and then [`advance`](Self::advance) leave them where a run of
-    /// silence puts them.
+    /// Silences the reverb. The settings, their glides and the wavering carry on.
     pub fn reset(&mut self) {
         for line in &mut self.lines {
             line.reset();
@@ -835,15 +1005,35 @@ impl<F: Float> FdnReverb<F> {
         }
     }
 
-    /// Moves the reverb on by `frames` frames without running them: the modulation's phase, the
-    /// count of chunks, the ramps and the lines' lengths are where `frames` frames of silent input
-    /// through [`process`](Self::process) would leave them, bit for bit. The lines and the shelves
-    /// are not touched: a caller that skips a silent stretch has just [reset](Self::reset) them
-    /// or has them silent. Constant time: the chunks are counted, and only the last two are designed.
+    // Moves the reverb on by `frames` frames without running them: the modulation's phase, the
+    // count of chunks, the ramps and the lines' lengths are where `frames` frames of silent input
+    // through [`process`](Self::process) would leave them, bit for bit. The lines and the shelves
+    // are not touched: a caller that skips a silent stretch has just [reset](Self::reset) them
+    // or has them silent. Constant time: the chunks are counted, and only the last two are designed.
+    //
+    // The modulation's phase is a fixed-point count of `2^-64` cycles, a whole step a chunk: it is
+    // within `1e-5` cycles of the exact phase after `2^40` chunks, at a rate of up to 5 Hz and a
+    // sample rate of 8 kHz or more.
+    /// Moves the settings on by `frames` frames of silence without processing any audio.
     ///
-    /// The modulation's phase is a fixed-point count of `2^-64` cycles, a whole step a chunk: it is
-    /// within `1e-5` cycles of the exact phase after `2^40` chunks, at a rate of up to 5 Hz and a
-    /// sample rate of 8 kHz or more.
+    /// Use it to skip silent input, when the lines are silent or have just been
+    /// [reset](Self::reset). The result is exactly that of processing the silence, in constant
+    /// time.
+    ///
+    /// The wavering's position is kept to within `1e-5` of a cycle for `2^40` steps of 32 frames,
+    /// at up to 5 Hz and at 8 kHz or more.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_reverb::{FdnLayout, FdnReverb};
+    /// use tutti_units::{SampleRate, Samples};
+    ///
+    /// let rate = SampleRate::HZ_48000;
+    /// let mut reverb = FdnReverb::<f32>::new(&FdnLayout::tuned(rate, 4), rate).unwrap();
+    /// reverb.advance(Samples::new(48_000));
+    /// assert!(reverb.is_at_rest());
+    /// ```
     pub fn advance(&mut self, frames: Samples) {
         self.advance_counting(frames);
     }
@@ -879,17 +1069,35 @@ impl<F: Float> FdnReverb<F> {
         starts
     }
 
-    /// Whether every state the next frame reads is exactly 0: the lines' contents and the shelves.
-    /// Silence in then gives exactly 0 out for ever, and [`advance`](Self::advance) is the same as running
-    /// the silence, bit for bit. The modulation's phase and the chunk count are not state, they move by
-    /// `advance`; the ramps are controls.
+    // Whether every state the next frame reads is exactly 0: the lines' contents and the shelves.
+    // Silence in then gives exactly 0 out for ever, and [`advance`](Self::advance) is the same as running
+    // the silence, bit for bit. The modulation's phase and the chunk count are not state, they move by
+    // `advance`; the ramps are controls.
+    //
+    // A line stores a word under [`negligible()`](tutti_dsp_section::negligible) as 0 and counts its
+    // consecutive exact-zero writes ([`DelayLine::is_at_rest`]): the reverb is at rest when every line
+    // is at rest and every shelf is 0. The work is a comparison a line, and nothing of a buffer
+    // is read. Under flush-to-zero (the renderer's) a ring comes to rest at 1e-19 in `f32`, 1e-150 in
+    // `f64`: the figure [`tail`](Self::tail) gives to that floor, and the longest line, bound the
+    // frames after the sound stops.
+    /// Returns `true` if silent input would give exactly silent output from now on.
     ///
-    /// A line stores a word under [`negligible()`](tutti_dsp_section::negligible) as 0 and counts its
-    /// consecutive exact-zero writes ([`DelayLine::is_at_rest`]): the reverb is at rest when every line
-    /// is at rest and every shelf is 0. The work is a comparison a line, and nothing of a buffer
-    /// is read. Under flush-to-zero (the renderer's) a ring comes to rest at 1e-19 in `f32`, 1e-150 in
-    /// `f64`: the figure [`tail`](Self::tail) gives to that floor, and the longest line, bound the
-    /// frames after the sound stops.
+    /// With flush-to-zero on, a fading reverb gets there by itself: at about `1e-19` in `f32` and
+    /// `1e-150` in `f64`. [`tail`](Self::tail) to that floor, plus the longest line, bounds how
+    /// long it takes.
+    ///
+    /// The check is cheap: it does not read the buffers.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_reverb::{FdnLayout, FdnReverb};
+    /// use tutti_units::SampleRate;
+    ///
+    /// let rate = SampleRate::HZ_48000;
+    /// let reverb = FdnReverb::<f32>::new(&FdnLayout::tuned(rate, 4), rate).unwrap();
+    /// assert!(reverb.is_at_rest());
+    /// ```
     #[must_use]
     pub fn is_at_rest(&self) -> bool {
         self.lines.iter().all(DelayLine::is_at_rest)
@@ -899,22 +1107,34 @@ impl<F: Float> FdnReverb<F> {
                 .all(|s| s.iter().all(|&s| s == FirstOrderState::default()))
     }
 
-    /// The processing latency: none, the reverb is the effect.
+    /// Returns zero: the reverb adds no processing delay.
     #[must_use]
     pub fn latency(&self) -> Latency {
         Latency::ZERO
     }
 
-    /// Sets the frames a processor in the feedback (a pitch shifter, in [`process_with`](Self::process_with))
-    /// adds to a trip round a line: the [`network`](Self::network)'s [`Fdn::loop_delay`], which its
-    /// [`rt60`](Fdn::rt60) and the reverb's tail count.
+    /// Tells the reverb that your feedback processing adds `delay` frames to every trip.
+    ///
+    /// Use it with [`process_with`](Self::process_with), so that the reverberation time and
+    /// [`tail`](Self::tail) count it.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_reverb::{FdnLayout, FdnReverb};
+    /// use tutti_units::{SampleRate, Samples};
+    ///
+    /// let rate = SampleRate::HZ_48000;
+    /// let mut reverb = FdnReverb::<f32>::new(&FdnLayout::tuned(rate, 4), rate).unwrap();
+    /// reverb.set_loop_delay(Samples::new(32));
+    /// assert_eq!(reverb.loop_delay(), Samples::new(32));
+    /// ```
     pub fn set_loop_delay(&mut self, delay: Samples) {
         self.loop_delay = delay;
         self.memo.set(None);
     }
 
-    /// The frames a processor in the feedback adds to a trip: what [`set_loop_delay`](Self::set_loop_delay)
-    /// was given.
+    /// Returns the frames set by [`set_loop_delay`](Self::set_loop_delay).
     #[must_use]
     pub fn loop_delay(&self) -> Samples {
         self.loop_delay
@@ -929,20 +1149,20 @@ impl<F: Float> FdnReverb<F> {
         self.memo.set(None);
     }
 
-    /// The frames the reverb rings at the controls of the low band `rates`, with lines of `length(i)`
-    /// frames, modulated by up to `depth` and mixed (`mixing`) or not; it may be longer than the true
-    /// ring-out, never shorter.
+    /// The frames the reverb rings at the controls of the low band `rates`, with lines of
+    /// `length(i)` frames, modulated by up to `depth` and mixed (`mixing`) or not; it may be longer
+    /// than the true ring-out, never shorter.
     ///
     /// The bound is the one of [`Fdn::tail`](crate::Fdn::tail) for this reverb's own lines: every
-    /// line `1 / sqrt(N)` in and `sqrt(width / N)` out of its channel, the matrix
-    /// orthogonal, and each line's filter the longest-delayed design its band can have, so that the
-    /// figure does not fall as the mid or the high decay does: the shelves' steps are the largest
-    /// ones (`min(2, 60 L / fs - dl)` decades each, where `dl` is the decades the low band loses a
-    /// trip and `60 L / fs` those of 50 ms), whose response on the circle of radius `1 / s` is the
-    /// largest (it rises with a shelf's step: the section's response over its DC gain rises with its
-    /// gain ratio at a fixed `s` and pole inside the circle). The low band is the one that falls
-    /// slowest (the loop's gain at no frequency passes its DC gain). A trip of line `i` is its
-    /// length, the modulation's excursion with the read a frame beyond it and the loop delay.
+    /// line `1 / sqrt(N)` in and `sqrt(width / N)` out of its channel, the matrix orthogonal, and
+    /// each line's filter the longest-delayed design its band can have, so that the figure does not
+    /// fall as the mid or the high decay does: the shelves' steps are the largest ones
+    /// (`min(2, 60 L / fs - dl)` decades each, where `dl` is the decades the low band loses a trip
+    /// and `60 L / fs` those of 50 ms), whose response on the circle of radius `1 / s` is the
+    /// largest (it rises with a shelf's step: the section's response over its DC gain rises with
+    /// its gain ratio at a fixed `s` and pole inside the circle). The low band is the one that
+    /// falls slowest (the loop's gain at no frequency passes its DC gain). A trip of line `i` is
+    /// its length, the modulation's excursion with the read a frame beyond it and the loop delay.
     /// All the bands `None` is the loop that never decays.
     fn figure(
         &self,
@@ -1023,27 +1243,53 @@ impl<F: Float> FdnReverb<F> {
         }
     }
 
-    /// Returns how long the reverb keeps ringing after its input stops, until the level is `floor`
-    /// down ([`TAIL_FLOOR`](tutti_dsp_lti::TAIL_FLOOR) is the usual one; a floor twice as deep takes
-    /// twice the trips). The result may be longer than the true ring-out but never shorter.
+    // At rest it is [`tail_at`](Self::tail_at) for the current controls; while a decay or a line
+    // length is still moving it is the longer of the figures for the controls it is leaving and the
+    // controls it is going to. Until the lines are silent ([at rest](Self::is_at_rest) with no
+    // [loop delay](Self::set_loop_delay), or [reset](Self::reset)) they also carry what earlier
+    // frames fed them, so the figure is at the slowest decay of each band, the deepest and fastest
+    // modulation, the shortest and longest lines and the mixing that frames have run. A frame that
+    // ran frozen, or a band that loses nothing, piled up or mixed what no figure from the controls
+    // bounds: from then until silence the figure is at the present controls, with the floor counted
+    // from the largest value written to a line over the peak of the input, and [`Tail::Unknown`]
+    // with a processor in the feedback. A reverb with a loop delay cannot see what its processor
+    // holds, and keeps what it was fed at until reset.
+    // [`Tail::Unbounded`] for a lossless loop, and [`Tail::Unknown`] where the
+    // modulation costs more a trip than the decay takes away.
+    //
+    // The figure designs the shelves of every line, which takes a few microseconds a line; the
+    // reverb keeps the last answer with what it was worked out from, so asking again once a block
+    // at rest is a comparison of the lines' lengths.
+    /// Returns how long the reverb keeps ringing after its input stops, until it is `floor` down.
     ///
-    /// At rest it is [`tail_at`](Self::tail_at) for the current controls; while a decay or a line
-    /// length is still moving it is the longer of the figures for the controls it is leaving and the
-    /// controls it is going to. Until the lines are silent ([at rest](Self::is_at_rest) with no
-    /// [loop delay](Self::set_loop_delay), or [reset](Self::reset)) they also carry what earlier
-    /// frames fed them, so the figure is at the slowest decay of each band, the deepest and fastest
-    /// modulation, the shortest and longest lines and the mixing that frames have run. A frame that
-    /// ran frozen, or a band that loses nothing, piled up or mixed what no figure from the controls
-    /// bounds: from then until silence the figure is at the present controls, with the floor counted
-    /// from the largest value written to a line over the peak of the input, and [`Tail::Unknown`]
-    /// with a processor in the feedback. A reverb with a loop delay cannot see what its processor
-    /// holds, and keeps what it was fed at until reset.
-    /// [`Tail::Unbounded`] for a lossless loop, and [`Tail::Unknown`] where the
-    /// modulation costs more a trip than the decay takes away.
+    /// The result may be longer than the true ring-out, never shorter.
     ///
-    /// The figure designs the shelves of every line, which takes a few microseconds a line; the
-    /// reverb keeps the last answer with what it was worked out from, so asking again once a block
-    /// at rest is a comparison of the lines' lengths.
+    /// - [`Tail::Unbounded`] for echoes that never die, such as a frozen reverb.
+    /// - [`Tail::Unknown`] if no length can be proven: the wavering costs more than the decay takes
+    ///   away, or the reverb was frozen and still holds that sound while feedback processing is in
+    ///   use.
+    ///
+    /// While settings glide, the longer of the figures is used. Until the reverb is silent, it also
+    /// counts the slower settings that earlier audio went through.
+    ///
+    /// The answer takes a few microseconds a line the first time, and is remembered until a setting
+    /// changes.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_lti::TAIL_FLOOR;
+    /// use tutti_dsp_reverb::{FdnControls, FdnLayout, FdnReverb};
+    /// use tutti_units::{SampleRate, Tail};
+    ///
+    /// let rate = SampleRate::HZ_48000;
+    /// let mut reverb = FdnReverb::<f32>::new(&FdnLayout::tuned(rate, 8), rate).unwrap();
+    /// // The defaults ring for a few seconds; a lossless room rings for ever.
+    /// assert!(reverb.tail(TAIL_FLOOR).samples().unwrap().get() > 2 * 48_000);
+    /// reverb.retarget(&FdnControls::LOSSLESS).unwrap();
+    /// reverb.jump_to_target();
+    /// assert_eq!(reverb.tail(TAIL_FLOOR), Tail::Unbounded);
+    /// ```
     #[must_use]
     pub fn tail(&self, floor: Db) -> Tail {
         self.tail_after(floor, self.is_silent())
@@ -1150,9 +1396,9 @@ impl<F: Float> FdnReverb<F> {
         }
     }
 
-    /// The figure for lines a lossless loop wrote, at the controls of `ask`: every line holds at most
-    /// the peak written, which is what an input of that peak on each line's own gain of one puts
-    /// there, so it is the figure with the floor that much further down. A processor in the
+    /// The figure for lines a lossless loop wrote, at the controls of `ask`: every line holds at
+    /// most the peak written, which is what an input of that peak on each line's own gain of one
+    /// puts there, so it is the figure with the floor that much further down. A processor in the
     /// feedback holds what this cannot see.
     fn figure_from_peak(&self, ask: Ask, floor: Db) -> Tail {
         // A loop that never decays says so.
@@ -1169,10 +1415,10 @@ impl<F: Float> FdnReverb<F> {
         self.figure_with_fed(ask, true, Db::new(floor.get() - over))
     }
 
-    /// Returns what [`tail`](Self::tail) to `floor` would return after [`retarget`](Self::retarget)
-    /// with `controls` and everything had reached steady state, without changing the reverb. The controls are clamped as
-    /// `retarget` clamps them, and ones it would refuse answer the [ceiling](Self::tail_ceiling). It
-    /// does not fall as `low`, `mid` or `high` rises.
+    /// Returns the [`tail`](Self::tail) the reverb would have after gliding to `controls`.
+    ///
+    /// It changes nothing. Settings that `retarget` would refuse give
+    /// [`tail_ceiling`](Self::tail_ceiling). It does not fall as a decay time rises.
     ///
     /// # Examples
     ///
@@ -1219,22 +1465,39 @@ impl<F: Float> FdnReverb<F> {
         }
     }
 
-    /// Returns the longest [`tail`](Self::tail) any controls make, which is [`Tail::Unbounded`]:
-    /// [`retarget`](Self::retarget) takes decays of `None`, [`FdnControls::LOSSLESS`] is the loop that
-    /// never decays, and a loop one bit short of it rings past any frame count a host can report. If
-    /// your decays are clamped to [`MaxDecay`], use
+    /// Returns the longest [`tail`](Self::tail) any settings can give: [`Tail::Unbounded`].
+    ///
+    /// That is because [`FdnControls::LOSSLESS`] is allowed. If your decays are never `None`, use
     /// [`finite_tail_ceiling`](Self::finite_tail_ceiling).
     #[must_use]
     pub fn tail_ceiling(&self) -> Tail {
         Tail::Unbounded
     }
 
-    /// Returns the longest [`tail`](Self::tail) to `floor` any finite controls make: the layout's
-    /// [`MaxDecay`] in the low band, the longest size and the deepest modulation, with the longest
-    /// group delay the shelves have, mixed or not; [`Tail::Unknown`] where one of them has a modulation
-    /// that costs more a trip than its decay takes away (see [`tail`](Self::tail)). Use it to report a worst case if your decays are
-    /// clamped to [`MaxDecay`] and never `None`. It designs the shelves of every line at each of 51
-    /// sizes (hundreds of microseconds), so it is for the control thread and not for a block.
+    // Returns the longest [`tail`](Self::tail) to `floor` any finite controls make: the layout's
+    // [`MaxDecay`] in the low band, the longest size and the deepest modulation, with the longest
+    // group delay the shelves have, mixed or not; [`Tail::Unknown`] where one of them has a modulation
+    // that costs more a trip than its decay takes away (see [`tail`](Self::tail)). Use it to report a worst case if your decays are
+    // clamped to [`MaxDecay`] and never `None`. It designs the shelves of every line at each of 51
+    // sizes (hundreds of microseconds), so it is for the control thread and not for a block.
+    /// Returns the longest [`tail`](Self::tail) any settings with finite decay times can give.
+    ///
+    /// It uses the layout's [`MaxDecay`], the largest size and the deepest wavering. It gives
+    /// [`Tail::Unknown`] if one of these has no provable length.
+    ///
+    /// It takes hundreds of microseconds, so call it from a control thread, not for every block.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_lti::TAIL_FLOOR;
+    /// use tutti_dsp_reverb::{FdnLayout, FdnReverb};
+    /// use tutti_units::{SampleRate, Tail};
+    ///
+    /// let rate = SampleRate::HZ_48000;
+    /// let reverb = FdnReverb::<f32>::new(&FdnLayout::tuned(rate, 4), rate).unwrap();
+    /// assert_ne!(reverb.finite_tail_ceiling(TAIL_FLOOR), Tail::Unbounded);
+    /// ```
     #[must_use]
     pub fn finite_tail_ceiling(&self, floor: Db) -> Tail {
         let rate = 3.0 / self.max_decay.get().get();
@@ -1275,9 +1538,23 @@ impl<F: Float> FdnReverb<F> {
         Tail::Finite(longest + Samples::new(trip))
     }
 
-    /// The reverb as a [`Network`], at the controls it was last given: one feedback stage whose lines carry
-    /// the [`Absorption`] designed for each length, with the modulation as their excursion and the
-    /// [loop delay](Self::set_loop_delay). Allocates, so it is not for a real-time audio callback.
+    /// Returns the reverb as a [`Network`], at the settings it was last given.
+    ///
+    /// Use it to ask how fast it decays. It allocates, so it is not for an audio callback.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_reverb::{FdnControls, FdnLayout, FdnReverb};
+    /// use tutti_units::{SampleRate, Seconds};
+    ///
+    /// let rate = SampleRate::HZ_48000;
+    /// let mut reverb = FdnReverb::<f32>::new(&FdnLayout::tuned(rate, 8), rate).unwrap();
+    /// reverb.retarget(&FdnControls { low: Some(Seconds::new(3.0)), ..FdnControls::DEFAULT }).unwrap();
+    /// reverb.jump_to_target();
+    /// let [low, high] = reverb.network().rt60().map(Option::unwrap);
+    /// assert!((low.get() - 3.0).abs() < 1e-6 && (high.get() - 1.2).abs() < 1e-6);
+    /// ```
     #[must_use]
     pub fn network(&self) -> Network {
         let excursion =
@@ -1324,32 +1601,87 @@ impl<F: Float> FdnReverb<F> {
         }
     }
 
-    /// Runs the mean of the block's input channels through the network into the output's channels
-    /// (line `i` into channel `i mod width`).
+    /// Processes a block: reads the input and writes the echoes.
+    ///
+    /// The input's channels are averaged. Line `i` goes to output channel `i mod width`.
     ///
     /// # Errors
     ///
-    /// [`BlockMismatch::Output`] when the block's output is not the layout's width. Nothing is
-    /// processed then.
+    /// Returns [`BlockMismatch::Output`] if the block's output is not the layout's width. Nothing
+    /// is processed then.
+    ///
+    /// # Examples
+    ///
+    /// A mono output does not fit a stereo reverb:
+    ///
+    /// ```
+    /// use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
+    /// use tutti_dsp_reverb::{FdnLayout, FdnReverb};
+    /// use tutti_units::SampleRate;
+    ///
+    /// let rate = SampleRate::HZ_48000;
+    /// let mut reverb = FdnReverb::<f32>::new(&FdnLayout::tuned(rate, 4), rate).unwrap();
+    /// let input = [0.0f32; 64];
+    /// let mut mono = [0.0f32; 64];
+    /// let mut block = Block::new(
+    ///     Planes::mono(&input),
+    ///     PlanesMut::new(&mut mono, ChannelCount::MONO).unwrap(),
+    /// )
+    /// .unwrap();
+    /// assert!(reverb.process(&mut block).is_err());
+    /// ```
     pub fn process(&mut self, block: &mut Block<'_, F>) -> Result<(), BlockMismatch> {
         self.process_with(block, |_, _| {})
     }
 
-    /// [`process`](Self::process) with `feedback` run on the feedback of every frame: after the lines'
-    /// outputs have gone through their absorption and the matrix, `f = A G(d)`, and before the input is added
-    /// and the lines are written. `feedback(into, f)` is given `into`, the frame's place in its chunk of
-    /// 32 frames counted from the build over the frames processed and [advanced](Self::advance), and `f`, one word a
-    /// line, to read and to change. A closure that works a chunk at a time collects `f` and acts
-    /// at `into == 31`, and the delay of that is the [loop delay](Self::set_loop_delay).
-    /// Nothing the closure does may allocate or wait.
+    // [`process`](Self::process) with `feedback` run on the feedback of every frame: after the lines'
+    // outputs have gone through their absorption and the matrix, `f = A G(d)`, and before the input is added
+    // and the lines are written. `feedback(into, f)` is given `into`, the frame's place in its chunk of
+    // 32 frames counted from the build over the frames processed and [advanced](Self::advance), and `f`, one word a
+    // line, to read and to change. A closure that works a chunk at a time collects `f` and acts
+    // at `into == 31`, and the delay of that is the [loop delay](Self::set_loop_delay).
+    // Nothing the closure does may allocate or wait.
+    /// Processes a block like [`process`](Self::process), running `feedback` on the fed-back
+    /// signal.
     ///
-    /// A closure that does nothing is [`process`](Self::process). One that scales `f` by `k`
-    /// multiplies the loop's gain by `k` (the decay of a loop whose gain is `g k` per trip).
+    /// Once a frame, `feedback(into, values)` gets one value for each line, after its filter and
+    /// the matrix and before the input is added. It may change them.
+    ///
+    /// `into` is the frame's place, 0 to 31, in a fixed chunk of 32 frames counted from the start,
+    /// [`advance`](Self::advance) included. To work a chunk at a time, collect the values and act
+    /// at 31, then report the delay with [`set_loop_delay`](Self::set_loop_delay).
+    ///
+    /// Your closure must not allocate or wait. Scaling the values by `k` scales the loop's gain by
+    /// `k`.
     ///
     /// # Errors
     ///
-    /// [`BlockMismatch::Output`] when the block's output is not the layout's width. Nothing is
-    /// processed then.
+    /// Returns [`BlockMismatch::Output`] if the block's output is not the layout's width. Nothing
+    /// is processed then.
+    ///
+    /// # Examples
+    ///
+    /// Muting the feedback leaves a single pass through the lines:
+    ///
+    /// ```
+    /// use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
+    /// use tutti_dsp_reverb::{FdnLayout, FdnReverb};
+    /// use tutti_units::SampleRate;
+    ///
+    /// let rate = SampleRate::HZ_44100;
+    /// let mut reverb = FdnReverb::<f32>::new(&FdnLayout::tuned(rate, 4), rate).unwrap();
+    /// let mut input = [0.0f32; 4_000];
+    /// input[0] = 1.0;
+    /// let mut output = [0.0f32; 2 * 4_000];
+    /// let mut block = Block::new(
+    ///     Planes::mono(&input),
+    ///     PlanesMut::new(&mut output, ChannelCount::STEREO).unwrap(),
+    /// )
+    /// .unwrap();
+    /// reverb.process_with(&mut block, |_, values| values.fill(0.0)).unwrap();
+    /// // The four lines are under 1,802 frames: after that nothing is left.
+    /// assert!(output[1_802..4_000].iter().all(|&y| y == 0.0));
+    /// ```
     pub fn process_with(
         &mut self,
         block: &mut Block<'_, F>,

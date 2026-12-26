@@ -35,33 +35,54 @@ fn scale_tuning(rate: SampleRate, tuning: usize) -> NonZeroUsize {
     NonZeroUsize::new(frames).unwrap_or(NonZeroUsize::MIN)
 }
 
-/// The two controls of [`Freeverb`], each from 0 to 1: `room` sets how long it rings and `damp` how
-/// quickly high frequencies die. The original's scalings of them are the comb's loop gain, `room *
-/// 0.28 + 0.7`, and the damping pole, `damp * 0.4`. A [`Mix`] is finite and in `0..=1`, so every
-/// control gives a stable loop.
+/// The two settings of a [`Freeverb`]: how big the room is and how soft its walls are.
+///
+/// Each is a [`Mix`], a number from 0 to 1, so every value makes a reverb that dies away.
+///
+/// # Examples
+///
+/// A big room with hard walls:
+///
+/// ```
+/// use tutti_dsp_reverb::FreeverbControls;
+/// use tutti_units::Mix;
+///
+/// let hall = FreeverbControls {
+///     room: Mix::new(0.9).unwrap(),
+///     damp: Mix::new(0.1).unwrap(),
+/// };
+/// // The settings become the feedback gain of the echoes and the damping of the high ones.
+/// assert!((hall.feedback().get() - (0.9 * 0.28 + 0.7)).abs() < 1e-12);
+/// assert!((hall.damping().get() - 0.04).abs() < 1e-12);
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct FreeverbControls {
-    /// The room size: the comb loop gain is `room * 0.28 + 0.7`, from 0.7 to 0.98.
+    /// The room size: the larger, the longer it rings.
+    ///
+    /// It sets the comb filters' *feedback* (how much of each echo goes round again) to
+    /// `room * 0.28 + 0.7`, from 0.7 to 0.98.
     pub room: Mix,
-    /// The damping: the pole of the one-pole in each comb's loop, `damp * 0.4`.
+    /// The damping: the larger, the faster the high frequencies die, as on soft walls.
+    ///
+    /// It sets the pole of the one-pole low-pass in each comb's loop to `damp * 0.4`.
     pub damp: Mix,
 }
 
 impl FreeverbControls {
-    /// A room and a damping of one half.
+    /// A room size and a damping of one half.
     pub const DEFAULT: Self = Self {
         room: Mix::new(0.5).unwrap(),
         damp: Mix::new(0.5).unwrap(),
     };
 
-    /// Returns the comb loop gain these controls make, `room * 0.28 + 0.7`, in `0.7..=0.98`.
+    /// Returns the feedback the room size makes, `room * 0.28 + 0.7`, from 0.7 to 0.98.
     #[must_use]
     pub fn feedback(&self) -> Feedback {
         Feedback::clamped(self.room.get() * 0.28 + 0.7)
     }
 
-    /// Returns the pole of the comb's damping, `damp * 0.4`, in `0..=0.4`.
+    /// Returns the damping pole the settings make, `damp * 0.4`, from 0 to 0.4.
     #[must_use]
     pub fn damping(&self) -> Normalized {
         Normalized::clamped(self.damp.get() * 0.4)
@@ -74,58 +95,93 @@ impl Default for FreeverbControls {
     }
 }
 
-/// Freeverb: a mono input (the mean of the input's channels) through eight parallel damped feedback
-/// combs and four all-passes in series on each of two channels, whose lines the right channel
-/// lengthens by 23 frames (at 44.1 kHz) so that the two are decorrelated.
+// A comb of `L` frames, gain `g` and damping pole `d` is the loop `v[n] = x[n] + g s[n]` with
+// `s[n] = (1 - d) y[n] + d s[n - 1]` of its output `y[n] = v[n - L]` (PASP, "Freeverb"): an impulse
+// comes back at `L`, and echo `k` at `kL` has been through `k - 1` passes of the one-pole, each
+// scaled by `g`. An all-pass of `D` frames and coefficient 0.5 is Freeverb's own,
+// `H(z) = ((1 + g) z^-D - 1) / (1 - g z^-D)`, which is not of unit magnitude. The input is scaled by
+// [`FIXED_GAIN`](Self::FIXED_GAIN), so a caller feeds it at the level it wants wet. Lengths are
+// Freeverb's, tuned at 44.1 kHz and scaled to the rate as given.
+//
+// The comb gain and the damping are the controls: each moves on a ramp the reverb owns, 20 ms in
+// chunks of 32 frames ([`retarget`](Self::retarget)), so the output does not click when they move
+// and does not depend on how the stream is cut into blocks. A NaN or an infinity that reaches a
+// line is passed on in the block that wrote it, and the line is reset after that block.
+//
+// Freeverb is the [`Network`] of one feedback stage of eight lines through the identity (the
+// combs are independent, [`Matrix::Identity`]) and four all-passes ([`network`](Self::network)): the
+// decay and the tail of the reverb are what that value says.
+/// The classic "Freeverb" room reverb: two settings, room size and damping.
 ///
-/// It is the public-domain reverb by Jezar at Dreampoint, as Julius O. Smith, *Physical Audio
-/// Signal Processing*, describes it ("Freeverb").
+/// Start here when you want a room around a dry sound and no more decisions. To choose the
+/// reverberation time in seconds, use [`FdnReverb`](crate::FdnReverb).
 ///
-/// A comb of `L` frames, gain `g` and damping pole `d` is the loop `v[n] = x[n] + g s[n]` with
-/// `s[n] = (1 - d) y[n] + d s[n - 1]` of its output `y[n] = v[n - L]` (PASP, "Freeverb"): an impulse
-/// comes back at `L`, and echo `k` at `kL` has been through `k - 1` passes of the one-pole, each
-/// scaled by `g`. An all-pass of `D` frames and coefficient 0.5 is Freeverb's own,
-/// `H(z) = ((1 + g) z^-D - 1) / (1 - g z^-D)`, which is not of unit magnitude. The input is scaled by
-/// [`FIXED_GAIN`](Self::FIXED_GAIN), so a caller feeds it at the level it wants wet. Lengths are
-/// Freeverb's, tuned at 44.1 kHz and scaled to the rate as given.
-///
-/// The comb gain and the damping are the controls: each moves on a ramp the reverb owns, 20 ms in
-/// chunks of 32 frames ([`retarget`](Self::retarget)), so the output does not click when they move
-/// and does not depend on how the stream is cut into blocks. A NaN or an infinity that reaches a
-/// line is passed on in the block that wrote it, and the line is reset after that block.
-///
-/// Freeverb is the [`Network`] of one feedback stage of eight lines through the identity (the
-/// combs are independent, [`Matrix::Identity`]) and four all-passes ([`network`](Self::network)): the
-/// decay and the tail of the reverb are what that value says.
-///
-/// [`set_frozen`](Self::set_frozen) is the original's freeze mode: every comb's loop gain one and
-/// damping zero, and the input muted, so what the combs hold goes round for ever.
-///
-/// Only [`new`](Self::new) allocates; every other method is allocation-free.
+/// It takes the mean of the input's channels and writes two output channels that differ, which
+/// gives a stereo image. The output is only the echoes, scaled by [`FIXED_GAIN`](Self::FIXED_GAIN),
+/// so mix the dry sound back in yourself.
 ///
 /// # Examples
+///
+/// A click comes back after the shortest echo has gone round:
 ///
 /// ```
 /// use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
 /// use tutti_dsp_reverb::{Freeverb, FreeverbControls};
-/// use tutti_units::SampleRate;
+/// use tutti_units::{Mix, SampleRate};
 ///
 /// let mut reverb = Freeverb::<f32>::new(SampleRate::HZ_44100);
-/// reverb.retarget(&FreeverbControls::DEFAULT);
-/// reverb.jump_to_target();
+/// reverb.retarget(&FreeverbControls {
+///     room: Mix::new(0.8).unwrap(),
+///     damp: Mix::new(0.5).unwrap(),
+/// });
+/// reverb.jump_to_target(); // start on these settings
+///
 /// let mut input = [0.0f32; 1_200];
 /// input[0] = 1.0;
 /// let mut output = [0.0f32; 2 * 1_200];
 /// let mut block = Block::new(
-///     Planes::new(&input, ChannelCount::MONO).unwrap(),
+///     Planes::mono(&input),
 ///     PlanesMut::new(&mut output, ChannelCount::STEREO).unwrap(),
 /// )
 /// .unwrap();
 /// reverb.process(&mut block).unwrap();
-/// // Nothing sounds before the shortest comb has gone round, 1116 frames; then the impulse, scaled.
-/// assert!(output[..1116].iter().all(|&y| y == 0.0));
-/// assert!((output[1116] - 0.015).abs() < 1e-6);
+///
+/// // The left channel first echoes at 1,116 frames, the right one 23 frames later.
+/// assert!(output[..1_116].iter().all(|&y| y == 0.0));
+/// assert!((output[1_116] - 0.015).abs() < 1e-6);
+/// assert!(output[1_200..1_200 + 1_139].iter().all(|&y| y == 0.0));
+/// assert!((output[1_200 + 1_139] - 0.015).abs() < 1e-6);
 /// ```
+///
+/// # What it is made of
+///
+/// Each output channel has eight damped comb filters side by side (a comb is a short echo that
+/// repeats), then four all-passes in series, which blur the echoes without changing their level
+/// much.
+///
+/// The right channel's lines are 23 frames longer, at 44.1 kHz. All lengths are Freeverb's, tuned
+/// at 44.1 kHz and scaled to your rate.
+///
+/// # Changing settings while it plays
+///
+/// [`retarget`](Self::retarget) sets new settings, which arrive over 20 ms in steps of 32 frames.
+/// The output does not click and does not depend on how you cut the stream into blocks.
+///
+/// [`set_frozen`](Self::set_frozen) is the original's freeze: what is in the reverb rings for ever.
+///
+/// # Bad input
+///
+/// A NaN or an infinity is passed on in the block that has it, and the line it reached is reset
+/// after that block.
+///
+/// # Real time
+///
+/// Only [`new`](Self::new) and [`network`](Self::network) allocate.
+///
+/// # Background
+///
+/// The public-domain reverb by Jezar at Dreampoint, as Julius O. Smith, *Physical Audio Signal
+/// Processing*, describes it ("Freeverb").
 #[derive(Clone, Debug)]
 pub struct Freeverb<F> {
     rate: SampleRate,
@@ -142,8 +198,8 @@ pub struct Freeverb<F> {
     gate: Ramp<F>,
     chunks: Chunks,
     fed: Fed,
-    /// The last [`tail`](Self::tail) worked out and what it was worked out from, so asking again costs a
-    /// comparison.
+    /// The last [`tail`](Self::tail) worked out and what it was worked out from, so asking again
+    /// costs a comparison.
     memo: Cell<Option<TailMemo>>,
 }
 
@@ -165,12 +221,15 @@ struct TailMemo {
 }
 
 impl<F: Float> Freeverb<F> {
-    /// The constant gain (0.015) that the input is multiplied by, as in the original.
+    /// The constant gain (0.015) applied to the input, as in the original.
     pub const FIXED_GAIN: Gain = Gain::new(0.015);
 
-    /// Creates a silent Freeverb at `rate`, on [`FreeverbControls::DEFAULT`]. Allocates the lines,
-    /// so call it when setting up and not from a real-time audio callback: each line is at least one
-    /// frame and at most 65,536 (a rate no device has saturates).
+    /// Creates a silent reverb at `rate`, on [`FreeverbControls::DEFAULT`].
+    ///
+    /// It allocates the delay lines, so call it while setting up and not in an audio callback. Each
+    /// line is at least one frame and at most 65,536 (only a rate no device has reaches that).
+    ///
+    /// See [`Freeverb`](Self#examples) for an example.
     #[must_use]
     pub fn new(rate: SampleRate) -> Self {
         let comb = |tuning: usize| {
@@ -214,26 +273,49 @@ impl<F: Float> Freeverb<F> {
         reverb
     }
 
-    /// Sets the targets of the comb loop gain and the damping from `controls`: each moves in a line
-    /// from where it is over 20 ms. A control that is already at its target is left as it is, so a
-    /// value sent every block does not stretch the ramp.
+    /// Sets new settings, which the reverb glides to over 20 ms.
+    ///
+    /// A setting already at its target is left as it is, so sending the same values every block
+    /// does not stretch the glide.
+    ///
+    /// # Examples
+    ///
+    /// The longer reverberation shows in the tail at once:
+    ///
+    /// ```
+    /// use tutti_dsp_lti::TAIL_FLOOR;
+    /// use tutti_dsp_reverb::{Freeverb, FreeverbControls};
+    /// use tutti_units::{Mix, SampleRate};
+    ///
+    /// let mut reverb = Freeverb::<f32>::new(SampleRate::HZ_44100);
+    /// let before = reverb.tail(TAIL_FLOOR).samples().unwrap();
+    /// reverb.retarget(&FreeverbControls { room: Mix::new(0.9).unwrap(), ..FreeverbControls::DEFAULT });
+    /// assert!(reverb.tail(TAIL_FLOOR).samples().unwrap() > before);
+    /// ```
     pub fn retarget(&mut self, controls: &FreeverbControls) {
         self.taken = *controls;
         self.aim();
     }
 
-    /// Freezes the reverb or thaws it, as the original's freeze mode does (Jezar's `revmodel.cpp`,
-    /// `update`: `if (mode >= freezemode) { roomsize1 = 1; damp1 = 0; gain = muted; }`, with `muted`
-    /// zero): every comb's loop gain is one and its damping zero, and the input is muted, so what the
-    /// combs hold goes round for ever. The controls [`retarget`](Self::retarget) takes while frozen
-    /// are kept and apply when it thaws. The loop gain, the damping and the input's gain move on
-    /// 20 ms ramps (the original steps them at once); [`jump_to_target`](Self::jump_to_target) rests
-    /// them now. A frozen reverb's [`tail`](Self::tail) is [`Tail::Unbounded`].
+    // Freezes the reverb or thaws it, as the original's freeze mode does (Jezar's `revmodel.cpp`,
+    // `update`: `if (mode >= freezemode) { roomsize1 = 1; damp1 = 0; gain = muted; }`, with `muted`
+    // zero): every comb's loop gain is one and its damping zero, and the input is muted, so what the
+    // combs hold goes round for ever. The controls [`retarget`](Self::retarget) takes while frozen
+    // are kept and apply when it thaws. The loop gain, the damping and the input's gain move on
+    // 20 ms ramps (the original steps them at once); [`jump_to_target`](Self::jump_to_target) rests
+    // them now. A frozen reverb's [`tail`](Self::tail) is [`Tail::Unbounded`].
+    //
+    // The combs are [frozen](CombFilter::set_frozen) once the ramps reach the loop gain one; until
+    // then the loop gain is the ramp's, at most [`Feedback::MAX_STABLE`]. The all-passes that follow
+    // the combs are not unit-magnitude, so the output's energy is constant only as an average over
+    // many comb periods.
+    /// Freezes the reverb, so that what is in it rings for ever, or thaws it again.
     ///
-    /// The combs are [frozen](CombFilter::set_frozen) once the ramps reach the loop gain one; until
-    /// then the loop gain is the ramp's, at most [`Feedback::MAX_STABLE`]. The all-passes that follow
-    /// the combs are not unit-magnitude, so the output's energy is constant only as an average over
-    /// many comb periods.
+    /// While frozen the input is muted, the echoes keep their level and the damping is off.
+    /// Settings you send meanwhile are kept and apply when it thaws.
+    ///
+    /// The change glides over 20 ms, and [`jump_to_target`](Self::jump_to_target) makes it at once.
+    /// The all-passes after the combs do not keep the level frame by frame, only on average.
     ///
     /// # Examples
     ///
@@ -246,13 +328,16 @@ impl<F: Float> Freeverb<F> {
     /// reverb.set_frozen(true);
     /// assert!(reverb.is_frozen());
     /// assert_eq!(reverb.tail(TAIL_FLOOR), Tail::Unbounded);
+    ///
+    /// reverb.set_frozen(false);
+    /// assert!(!reverb.is_frozen());
     /// ```
     pub fn set_frozen(&mut self, frozen: bool) {
         self.frozen = frozen;
         self.aim();
     }
 
-    /// Whether the reverb is frozen: what [`set_frozen`](Self::set_frozen) was given.
+    /// Returns `true` if [`set_frozen`](Self::set_frozen) was last given `true`.
     #[must_use]
     pub fn is_frozen(&self) -> bool {
         self.frozen
@@ -270,8 +355,10 @@ impl<F: Float> Freeverb<F> {
         self.gate.retarget(F::from_design(gate));
     }
 
-    /// Moves the controls, the freeze and the input's gain to their targets immediately, skipping
-    /// the transition. Call it after the first `retarget` so the reverb starts at its settings.
+    /// Makes the settings and the freeze take effect at once, skipping the glide.
+    ///
+    /// Call it after the first [`retarget`](Self::retarget) so that the reverb starts on your
+    /// settings.
     pub fn jump_to_target(&mut self) {
         self.feedback.jump_to_target();
         self.damp.jump_to_target();
@@ -279,10 +366,7 @@ impl<F: Float> Freeverb<F> {
         self.set_combs();
     }
 
-    /// Silences the lines. The signal state alone is cleared: the controls keep their ramps and
-    /// the count of chunks keeps its position, so that `reset` and then
-    /// [`advance`](Self::advance) leave the chunks on the frames a run of silence puts them. No
-    /// allocation.
+    /// Silences the reverb. The settings and their glides are kept.
     pub fn reset(&mut self) {
         for comb in self.combs.iter_mut().flatten() {
             comb.reset();
@@ -293,12 +377,17 @@ impl<F: Float> Freeverb<F> {
         self.fed = Fed::default();
     }
 
-    /// Moves the reverb on by `frames` frames without running them: the count of chunks and the ramps
-    /// of the loop gain, the damping and the input's gain are where `frames` frames of silent input
-    /// through [`process`](Self::process) would leave them, bit for bit, and the combs hold the
-    /// coefficients of the last chunk begun. The combs, the all-passes and their states are not
-    /// touched: a caller that skips a silent stretch has just [reset](Self::reset) them or has them
-    /// [at rest](Self::is_at_rest). Constant time; those are the only things that run free of the signal.
+    // Moves the reverb on by `frames` frames without running them: the count of chunks and the ramps
+    // of the loop gain, the damping and the input's gain are where `frames` frames of silent input
+    // through [`process`](Self::process) would leave them, bit for bit, and the combs hold the
+    // coefficients of the last chunk begun. The combs, the all-passes and their states are not
+    // touched: a caller that skips a silent stretch has just [reset](Self::reset) them or has them
+    // [at rest](Self::is_at_rest). Constant time; those are the only things that run free of the signal.
+    /// Moves the settings on by `frames` frames of silence without processing any audio.
+    ///
+    /// Use it to skip silent input, when the reverb is [at rest](Self::is_at_rest) or has just been
+    /// [reset](Self::reset). The result is exactly that of processing the silence, in constant
+    /// time.
     ///
     /// # Examples
     ///
@@ -323,14 +412,18 @@ impl<F: Float> Freeverb<F> {
         self.set_combs();
     }
 
-    /// Whether every state the next frame reads is exactly 0: every comb and all-pass
-    /// ([`CombFilter::is_at_rest`], [`AllPassFilter::is_at_rest`]). Silence in then gives exactly 0 out
-    /// for ever, and [`advance`](Self::advance) is the same as running the silence, bit for bit. The
-    /// chunk count and the ramps are not state, they move by `advance`. A line stores a word under
-    /// [`negligible()`](tutti_dsp_section::negligible) as 0, so under flush-to-zero (the renderer's)
-    /// a ring comes to rest, the damping one-poles falling to exactly 0 with it; a [frozen](Self::set_frozen)
-    /// reverb that holds sound never does. The work is a comparison a line, and nothing of a buffer
-    /// is read.
+    // Whether every state the next frame reads is exactly 0: every comb and all-pass
+    // ([`CombFilter::is_at_rest`], [`AllPassFilter::is_at_rest`]). Silence in then gives exactly 0 out
+    // for ever, and [`advance`](Self::advance) is the same as running the silence, bit for bit. The
+    // chunk count and the ramps are not state, they move by `advance`. A line stores a word under
+    // [`negligible()`](tutti_dsp_section::negligible) as 0, so under flush-to-zero (the renderer's)
+    // a ring comes to rest, the damping one-poles falling to exactly 0 with it; a [frozen](Self::set_frozen)
+    // reverb that holds sound never does. The work is a comparison a line, and nothing of a buffer
+    // is read.
+    /// Returns `true` if silent input would give exactly silent output from now on.
+    ///
+    /// With flush-to-zero on, a fading reverb gets there by itself. A [frozen](Self::set_frozen)
+    /// reverb that holds sound never does. The check is cheap: it does not read the buffers.
     ///
     /// # Examples
     ///
@@ -350,6 +443,7 @@ impl<F: Float> Freeverb<F> {
     /// .unwrap();
     /// reverb.process(&mut block).unwrap();
     /// assert!(!reverb.is_at_rest());
+    ///
     /// reverb.reset();
     /// assert!(reverb.is_at_rest());
     /// ```
@@ -377,28 +471,36 @@ impl<F: Float> Freeverb<F> {
         }
     }
 
-    /// The processing latency: none, the reverb is the effect.
+    /// Returns zero: the reverb adds no processing delay.
     #[must_use]
     pub fn latency(&self) -> Latency {
         Latency::ZERO
     }
 
-    /// Returns how long it rings after its input stops, until it is `floor` down:
-    /// [`TAIL_FLOOR`](tutti_dsp_lti::TAIL_FLOOR) is the usual floor, and a floor twice as deep takes
-    /// twice the trips. The result may be longer than the true ring-out but never shorter. A frozen
-    /// reverb never stops: [`Tail::Unbounded`].
+    // Returns how long it rings after its input stops, until it is `floor` down:
+    // [`TAIL_FLOOR`](tutti_dsp_lti::TAIL_FLOOR) is the usual floor, and a floor twice as deep takes
+    // twice the trips. The result may be longer than the true ring-out but never shorter. A frozen
+    // reverb never stops: [`Tail::Unbounded`].
+    //
+    // It is [`tail_at`](Self::tail_at) of the room and the damping it was last given or those it is
+    // leaving, whichever are larger. Until the lines are silent ([at rest](Self::is_at_rest) or
+    // [reset](Self::reset)) they also carry what earlier frames fed them, so the largest room and
+    // damping a frame with open input has run are counted where they are larger: a smaller room
+    // shortens the figure once the reverb has fallen silent, and after a thaw, whose ramp starts at
+    // a gain of one, the figure is at [`Feedback::MAX_STABLE`] until then. The bound is the combs' and then the all-passes', each to its share of the
+    // floor over the absolute sums of the others (an input of one sign adds every echo). A comb is bounded
+    // with its damping one-pole's response on a circle just outside the unit circle (the smear of the
+    // damping is in it), an all-pass of gain `g` sums to at most `1 + 1 / (1 - g)` and its echoes past
+    // the `n`th to at most `g^n / (1 - g)`. The figure is remembered until the
+    // controls or the floor change.
+    /// Returns how long the reverb keeps ringing after its input stops, until it is `floor` down.
     ///
-    /// It is [`tail_at`](Self::tail_at) of the room and the damping it was last given or those it is
-    /// leaving, whichever are larger. Until the lines are silent ([at rest](Self::is_at_rest) or
-    /// [reset](Self::reset)) they also carry what earlier frames fed them, so the largest room and
-    /// damping a frame with open input has run are counted where they are larger: a smaller room
-    /// shortens the figure once the reverb has fallen silent, and after a thaw, whose ramp starts at
-    /// a gain of one, the figure is at [`Feedback::MAX_STABLE`] until then. The bound is the combs' and then the all-passes', each to its share of the
-    /// floor over the absolute sums of the others (an input of one sign adds every echo). A comb is bounded
-    /// with its damping one-pole's response on a circle just outside the unit circle (the smear of the
-    /// damping is in it), an all-pass of gain `g` sums to at most `1 + 1 / (1 - g)` and its echoes past
-    /// the `n`th to at most `g^n / (1 - g)`. The figure is remembered until the
-    /// controls or the floor change.
+    /// The result may be longer than the true ring-out, never shorter. A frozen reverb gives
+    /// [`Tail::Unbounded`].
+    ///
+    /// While the settings glide, the longer of the two is used. Until the reverb is silent, echoes
+    /// of earlier and longer settings are counted too. The answer is remembered until a setting
+    /// changes.
     ///
     /// # Examples
     ///
@@ -425,12 +527,13 @@ impl<F: Float> Freeverb<F> {
         self.ring_with_fed(room.into(), damp.into(), floor)
     }
 
-    /// Returns what [`tail`](Self::tail) to `floor` would return after [`retarget`](Self::retarget)
-    /// with `controls` and the ramps had reached steady state, without changing the reverb. It does
-    /// not fall as the room or the damping rises. While the ramps move, [`tail`](Self::tail) is the longer of
-    /// `tail_at` of the controls they leave and of those they go to.
+    /// Returns the [`tail`](Self::tail) the reverb would have after gliding to `controls`.
+    ///
+    /// It changes nothing. It does not fall as `room` or `damp` rises.
     ///
     /// # Examples
+    ///
+    /// Asking first, then setting:
     ///
     /// ```
     /// use tutti_dsp_lti::TAIL_FLOOR;
@@ -471,8 +574,21 @@ impl<F: Float> Freeverb<F> {
         self.ring(loop_gain.min(most), damping.max(fed.damping), floor)
     }
 
-    /// Returns the longest [`tail`](Self::tail) to `floor` any controls make: the room at its
-    /// largest. Use it to report a worst case before the controls are known.
+    /// Returns the longest [`tail`](Self::tail) any settings can give.
+    ///
+    /// Use it to report a worst case before you know the settings.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_lti::TAIL_FLOOR;
+    /// use tutti_dsp_reverb::Freeverb;
+    /// use tutti_units::SampleRate;
+    ///
+    /// let reverb = Freeverb::<f32>::new(SampleRate::HZ_44100);
+    /// let worst = reverb.tail_ceiling(TAIL_FLOOR).samples().unwrap();
+    /// assert!(worst >= reverb.tail(TAIL_FLOOR).samples().unwrap());
+    /// ```
     #[must_use]
     pub fn tail_ceiling(&self, floor: Db) -> Tail {
         let through = |x: f64| -> f64 { F::from_design(x).into() };
@@ -481,8 +597,8 @@ impl<F: Float> Freeverb<F> {
 
     /// The tail for a loop gain and a damping, the one [`network`](Self::network) gives: the combs'
     /// bound and the all-passes' in turn, each to the share of `floor` that the others leave it
-    /// (see [`Network::tail`]). The input gain [`FIXED_GAIN`](Self::FIXED_GAIN) is not credited: the
-    /// network model has none. The answer is kept with what it was worked out from.
+    /// (see [`Network::tail`]). The input gain [`FIXED_GAIN`](Self::FIXED_GAIN) is not credited:
+    /// the network model has none. The answer is kept with what it was worked out from.
     fn ring(&self, loop_gain: f64, damping: f64, floor: Db) -> Tail {
         if let Some(memo) = self.memo.get()
             && memo.loop_gain == loop_gain
@@ -501,8 +617,8 @@ impl<F: Float> Freeverb<F> {
         tail
     }
 
-    /// The combs' tail, with the chain's absolute sum over the floor, and the all-passes' tails, with
-    /// the combs' absolute sum over theirs.
+    /// The combs' tail, with the chain's absolute sum over the floor, and the all-passes' tails,
+    /// with the combs' absolute sum over theirs.
     fn figure(&self, loop_gain: f64, damping: f64, floor: Db) -> Tail {
         let absorption = Absorption::new(
             PerTripDecay::clamped(loop_gain),
@@ -539,10 +655,22 @@ impl<F: Float> Freeverb<F> {
         ))
     }
 
-    /// The reverb as a [`Network`], at the controls it was last given (not the frozen loop, whose gain
-    /// of one a [`PerTripDecay`] cannot state): the longer, right channel's
-    /// eight combs through the identity (each with its gain and damping pole as an [`Absorption`])
-    /// and its four all-passes. Allocates, so it is not for a real-time audio callback.
+    /// Returns the reverb as a [`Network`], at the settings it was last given.
+    ///
+    /// Use it to ask how fast it decays. A frozen loop cannot be written there, so it gives the
+    /// unfrozen one. It allocates, so it is not for an audio callback.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_reverb::Freeverb;
+    /// use tutti_units::SampleRate;
+    ///
+    /// let reverb = Freeverb::<f32>::new(SampleRate::HZ_44100);
+    /// // The reverberation time, at low and at high frequencies: the highs die sooner.
+    /// let [low, high] = reverb.network().rt60().map(Option::unwrap);
+    /// assert!(high.get() < low.get());
+    /// ```
     #[must_use]
     pub fn network(&self) -> Network {
         let gain = PerTripDecay::clamped(self.taken.feedback().get());
@@ -569,14 +697,17 @@ impl<F: Float> Freeverb<F> {
         }
     }
 
-    /// Runs the mean of the block's input channels, scaled by [`FIXED_GAIN`](Self::FIXED_GAIN),
-    /// through the combs and all-passes of the left channel into output channel 0 and of the right
-    /// into channel 1.
+    /// Processes a block: reads the input and writes two channels of echoes.
+    ///
+    /// The input's channels are averaged, scaled by [`FIXED_GAIN`](Self::FIXED_GAIN), and fed to
+    /// both sides.
     ///
     /// # Errors
     ///
-    /// [`BlockMismatch::Output`] when the block's output is not two channels wide. Nothing is
+    /// Returns [`BlockMismatch::Output`] if the block's output is not two channels wide. Nothing is
     /// processed then.
+    ///
+    /// See [`Freeverb`](Self#examples) for an example.
     pub fn process(&mut self, block: &mut Block<'_, F>) -> Result<(), BlockMismatch> {
         block.check_output(ChannelCount::STEREO)?;
         let scale: F =

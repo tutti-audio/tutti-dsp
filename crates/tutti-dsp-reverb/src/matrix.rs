@@ -6,31 +6,31 @@ use tutti_units::Real;
 
 use crate::MAX_LINES;
 
-/// Why a [`Matrix`] cannot mix a given number of lines.
+/// Why a [`Matrix`] cannot be made, or cannot mix a number of lines.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, thiserror::Error)]
 #[non_exhaustive]
 pub enum MatrixError {
     /// There are no lines.
     #[error("a feedback matrix mixes at least one line")]
     Empty,
-    /// A Hadamard matrix has a power of two of lines.
+    /// A Hadamard matrix needs a number of lines that is a power of two.
     #[error("a Hadamard matrix mixes a power of two of lines, not {0}")]
     NotPowerOfTwo(usize),
-    /// A matrix that holds its entries mixes the number of lines it was made for and no other.
+    /// The matrix was made for another number of lines.
     #[error("a matrix of order {order} cannot mix {lines} lines")]
     Order {
-        /// The order of the matrix.
+        /// The number of lines the matrix was made for.
         order: usize,
         /// The number of lines it was asked to mix.
         lines: usize,
     },
-    /// An entry is NaN or an infinity.
+    /// An entry is NaN or infinite.
     #[error("a matrix entry is not finite")]
     NotFinite,
     /// A reflection vector of length zero has no direction.
     #[error("a reflection vector of length zero has no direction")]
     ZeroVector,
-    /// A dense matrix has `order * order` entries.
+    /// A dense matrix needs `order * order` entries.
     #[error("a dense matrix of order {order} has {} entries, not {len}", order * order)]
     NotSquare {
         /// The order given.
@@ -38,70 +38,98 @@ pub enum MatrixError {
         /// The number of entries given.
         len: usize,
     },
-    /// A matrix that holds its entries is of at most [`MAX_LINES`] lines.
+    /// A matrix with stored entries is at most [`MAX_LINES`] lines.
     #[error("a matrix of order {0} is past the {MAX_LINES} lines of a network")]
     TooLarge(usize),
-    /// `A^T A` is not the identity to [`Matrix::ORTHOGONAL_TOLERANCE`]: a loop through the matrix
-    /// would gain or lose energy.
+    /// The matrix is not orthogonal, so a loop through it would gain or lose energy.
     #[error("the matrix is not orthogonal: A^T A is not the identity")]
     NotOrthogonal,
 }
 
-/// The feedback matrix `A` of a feedback delay network, `N` by `N` and orthogonal (Julius O. Smith,
-/// *Physical Audio Signal Processing*, "Feedback Delay Networks"; Jot and Chaigne 1991): with
-/// every line's absorption at gain one, a loop through an orthogonal matrix keeps its energy, and
-/// with a gain below one it loses it at the rate the absorption sets, whatever the matrix.
+// The feedback matrix `A` of a feedback delay network, `N` by `N` and orthogonal (Julius O. Smith,
+// *Physical Audio Signal Processing*, "Feedback Delay Networks"; Jot and Chaigne 1991): with
+// every line's absorption at gain one, a loop through an orthogonal matrix keeps its energy, and
+// with a gain below one it loses it at the rate the absorption sets, whatever the matrix.
+//
+// [`Householder`], [`Hadamard`] and [`Identity`] are applied in place and without storing a matrix, in
+// `O(N)`, `O(N log N)` and `O(N)` where a dense product is `O(N^2)`. [`Reflection`](Self::Reflection)
+// is `O(N)`; [`Circulant`](Self::Circulant) and [`Dense`](Self::Dense) hold their entries, are made
+// by a constructor that refuses a matrix that is not orthogonal, and cost `O(N^2)` a frame.
+/// How the delay lines of a feedback delay network are mixed into each other.
 ///
-/// [`Householder`], [`Hadamard`] and [`Identity`] are applied in place and without storing a matrix, in
-/// `O(N)`, `O(N log N)` and `O(N)` where a dense product is `O(N^2)`. [`Reflection`](Self::Reflection)
-/// is `O(N)`; [`Circulant`](Self::Circulant) and [`Dense`](Self::Dense) hold their entries, are made
-/// by a constructor that refuses a matrix that is not orthogonal, and cost `O(N^2)` a frame.
+/// Every choice keeps the energy of the signal (it is *orthogonal*), so only the absorption decides
+/// how fast a reverb dies. [`Householder`](Self::Householder) is a good default.
 ///
-/// [`Householder`]: Self::Householder
-/// [`Hadamard`]: Self::Hadamard
-/// [`Identity`]: Self::Identity
+/// # Examples
+///
+/// A Householder matrix spreads one line into every line, keeping the energy:
+///
+/// ```
+/// use tutti_dsp_reverb::Matrix;
+///
+/// let mut lines = [1.0f64, 0.0, 0.0, 0.0];
+/// Matrix::Householder.apply(&mut lines);
+/// assert_eq!(lines, [0.5, -0.5, -0.5, -0.5]);
+/// assert_eq!(lines.iter().map(|x| x * x).sum::<f64>(), 1.0);
+/// ```
+///
+/// # Cost
+///
+/// [`Householder`](Self::Householder), [`Hadamard`](Self::Hadamard) and
+/// [`Identity`](Self::Identity) store no matrix and take `O(N)`, `O(N log N)` and `O(N)` for `N`
+/// lines. [`Reflection`](Self::Reflection) takes `O(N)`. [`Circulant`](Self::Circulant) and
+/// [`Dense`](Self::Dense) take `O(N^2)` a frame, and their constructors refuse a matrix that is not
+/// orthogonal.
+///
+/// # Background
+///
+/// Julius O. Smith, *Physical Audio Signal Processing*, "Feedback Delay Networks"; Jot and Chaigne
+/// 1991.
 #[derive(Clone, Debug, Default, PartialEq)]
 #[non_exhaustive]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Matrix {
-    /// The Householder reflection `I - (2 / N) 1 1^T` of the all-ones vector: every line feeds
-    /// every other, and it is the smooth end of the choice. It works for any `N`.
+    /// Every line feeds every other: the smooth choice, for any number of lines.
+    ///
+    /// It is the reflection `I - (2 / N) 1 1^T` of the all-ones vector.
     #[default]
     Householder,
-    /// The Hadamard matrix over `sqrt(N)`, whose entries are `+-1 / sqrt(N)`: every line feeds every
-    /// line at one gain. `N` is a power of two.
+    /// Every line feeds every line at the same level, `+-1 / sqrt(N)`.
+    ///
+    /// The number of lines must be a power of two.
     Hadamard,
-    /// The identity: each line feeds only itself, so the network is `N` parallel combs, the sparse
-    /// end of the choice (Freeverb's combs are this).
+    /// Each line feeds only itself: separate echoes, as in Freeverb's combs.
     Identity,
-    /// The reflection `I - 2 u u^T / |u|^2` of a vector `u` of the order of the network: a
-    /// [`Householder`](Self::Householder) matrix whose mirror is any direction. `u` along one line
-    /// couples nothing but negates it, and along the all-ones vector it is the Householder matrix; in
-    /// between the lines mix less than the Householder's.
+    /// A mirror in any direction, between no mixing and the Householder's full mixing.
     Reflection(Reflection),
-    /// A circulant matrix, each row the one above rotated one place right: the lines feed each other
-    /// by their distance round a ring. Orthogonal when the DFT of its first row has magnitude one at
-    /// every bin.
+    /// Lines feed each other by their distance round a ring.
     Circulant(Circulant),
-    /// Any orthogonal matrix, from its entries: the general case, when the rows are designed (a
-    /// product of rotations, a Hadamard matrix of a size that is not a power of two).
+    /// Any orthogonal matrix, from its entries, for mixing you design yourself.
     Dense(Dense),
 }
 
 impl Matrix {
-    /// The largest `|A^T A - I|` entry a [`Circulant`] or a [`Dense`] matrix may have and still be
-    /// taken as orthogonal: `1e-9`. A loop through a matrix that passes gains at most that much
-    /// energy a trip, and at gain one in the loop's absorption it would rise by it without limit; the
-    /// rounding of an orthogonal matrix written in `f64` is under `1e-15`.
+    /// How far `A^T A` may be from the identity and still count as orthogonal: `1e-9`.
+    ///
+    /// A matrix written in `f64` that is orthogonal is within `1e-15`.
     pub const ORTHOGONAL_TOLERANCE: f64 = 1e-9;
 
-    /// Whether the matrix mixes `lines` lines.
+    /// Checks that the matrix can mix `lines` lines.
     ///
     /// # Errors
     ///
-    /// [`MatrixError::Empty`] for no lines, [`MatrixError::NotPowerOfTwo`] for a Hadamard matrix of
-    /// another size and [`MatrixError::Order`] for a reflection, circulant or dense matrix made for
-    /// another number of lines.
+    /// - [`MatrixError::Empty`] for no lines.
+    /// - [`MatrixError::NotPowerOfTwo`] for a Hadamard matrix of another size.
+    /// - [`MatrixError::Order`] for a matrix made for another number of lines.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_reverb::{Matrix, MatrixError};
+    ///
+    /// assert_eq!(Matrix::Hadamard.validate(8), Ok(()));
+    /// assert_eq!(Matrix::Hadamard.validate(6), Err(MatrixError::NotPowerOfTwo(6)));
+    /// ```
     pub fn validate(&self, lines: usize) -> Result<(), MatrixError> {
         if lines == 0 {
             return Err(MatrixError::Empty);
@@ -124,8 +152,8 @@ impl Matrix {
 
     /// The most the matrix scales a vector's length: its 2-norm, as far as it is known. 1 for the
     /// matrices that are orthogonal by construction, and for a [`Circulant`] or a [`Dense`] one
-    /// that was checked to [`ORTHOGONAL_TOLERANCE`](Self::ORTHOGONAL_TOLERANCE), `sqrt(1 + n e)` for
-    /// `e` the tolerance (`|A^T A - I|` has an entry under `e` and so a 2-norm under `n e`).
+    /// that was checked to [`ORTHOGONAL_TOLERANCE`](Self::ORTHOGONAL_TOLERANCE), `sqrt(1 + n e)`
+    /// for `e` the tolerance (`|A^T A - I|` has an entry under `e` and so a 2-norm under `n e`).
     pub(crate) fn norm(&self) -> f64 {
         match self {
             Self::Circulant(c) => {
@@ -138,11 +166,26 @@ impl Matrix {
         }
     }
 
-    /// Replaces `v` with `A v`. `v` is as long as the lines the matrix was
-    /// [validated](Self::validate) for. For a length that is not a power of two, a Hadamard matrix
-    /// mixes the largest power of two inside it and leaves the trailing elements unchanged; a
-    /// reflection, circulant or dense matrix leaves a `v` that is not of its order unchanged. Does not
-    /// allocate.
+    /// Replaces `v` with the matrix times `v`, without allocating.
+    ///
+    /// `v` should be as long as the lines the matrix was [validated](Self::validate) for. Otherwise
+    /// a Hadamard matrix mixes the largest power of two inside it and leaves the rest, and a
+    /// reflection, circulant or dense matrix leaves `v` unchanged.
+    ///
+    /// # Examples
+    ///
+    /// The identity changes nothing; a Hadamard matrix of two lines gives their sum and difference
+    /// over `sqrt(2)`:
+    ///
+    /// ```
+    /// use tutti_dsp_reverb::Matrix;
+    ///
+    /// let mut v = [1.0f64, 1.0];
+    /// Matrix::Identity.apply(&mut v);
+    /// assert_eq!(v, [1.0, 1.0]);
+    /// Matrix::Hadamard.apply(&mut v);
+    /// assert!((v[0] - 2.0f64.sqrt()).abs() < 1e-12 && v[1] == 0.0);
+    /// ```
     #[inline]
     pub fn apply<F: Real>(&self, v: &mut [F]) {
         match self {
@@ -221,27 +264,25 @@ fn check_orthogonal(n: usize, entry: impl Fn(usize, usize) -> f64) -> Result<(),
     }
 }
 
-/// The reflection `I - 2 u u^T / |u|^2` of a vector `u`, the matrix of [`Matrix::Reflection`].
+/// A mirror in the direction of a vector `u`, the matrix of [`Matrix::Reflection`].
 ///
-/// It is symmetric and orthogonal for any `u` that is not zero (`R^T R = R R = I`), and applied in `O(N)`
-/// without a stored matrix: `R v = v - 2 (u . v) u / |u|^2`. With `u` the all-ones vector it is
-/// [`Matrix::Householder`]; with `u` along one line it only negates that line.
+/// It is orthogonal for any `u` that is not zero. With `u` along one line it only flips that line's
+/// sign; with `u` all ones it is [`Matrix::Householder`]. It costs `O(N)`.
 ///
 /// # Examples
+///
+/// A mirror between two lines swaps them:
 ///
 /// ```
 /// use tutti_dsp_reverb::{Matrix, Reflection};
 ///
-/// // The mirror of the diagonal of the first two lines swaps them and negates nothing else.
 /// let swap = Matrix::Reflection(Reflection::new(&[1.0, -1.0, 0.0]).unwrap());
 /// let mut v = [3.0f64, 5.0, 7.0];
 /// swap.apply(&mut v);
 /// assert_eq!(v, [5.0, 3.0, 7.0]);
 /// ```
 ///
-/// With the `serde` feature a reflection saves as its `vector` and is read back through
-/// [`new`](Self::new), which refuses an empty vector, a vector with an entry that is not finite and
-/// one of length zero.
+/// With the `serde` feature it saves as its `vector` and is read back through [`new`](Self::new).
 #[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(
     feature = "serde",
@@ -255,12 +296,15 @@ pub struct Reflection {
 }
 
 impl Reflection {
-    /// The reflection through the plane normal to `vector`, one entry a line. Allocates.
+    /// Creates the mirror normal to `vector`, one entry for each line. Allocates.
     ///
     /// # Errors
     ///
-    /// [`MatrixError::Empty`] for no entries, [`MatrixError::NotFinite`] for a NaN or an infinity (or a
-    /// vector whose squared length overflows) and [`MatrixError::ZeroVector`] for a vector of length zero.
+    /// [`MatrixError::Empty`] for no entries, [`MatrixError::NotFinite`] for a NaN or an infinity
+    /// (or a squared length that overflows), and [`MatrixError::ZeroVector`] for a vector of length
+    /// zero.
+    ///
+    /// See [`Reflection`](Self#examples) for an example.
     pub fn new(vector: &[f64]) -> Result<Self, MatrixError> {
         if vector.is_empty() {
             return Err(MatrixError::Empty);
@@ -279,13 +323,13 @@ impl Reflection {
         })
     }
 
-    /// The number of lines it mixes.
+    /// Returns the number of lines it mixes.
     #[must_use]
     pub fn order(&self) -> usize {
         self.vector.len()
     }
 
-    /// The vector `u`, as given.
+    /// Returns the vector, as given.
     #[must_use]
     pub fn vector(&self) -> &[f64] {
         &self.vector
@@ -307,29 +351,30 @@ impl Reflection {
     }
 }
 
-/// A circulant matrix from its first row `c`, the matrix of [`Matrix::Circulant`]: entry `(i, j)` is
-/// `c[(j - i) mod N]`, so `(A v)[i] = sum_k c[k] v[(i + k) mod N]`.
+/// A circulant matrix from its first row, the matrix of [`Matrix::Circulant`].
 ///
-/// The DFT diagonalises it: `A` has the Fourier modes for eigenvectors and the conjugates of the
-/// DFT of `c` for eigenvalues (the convolution theorem), so `A` is orthogonal exactly when that DFT has
-/// magnitude one at every bin. The constructor checks `A^T A = I` to [`Matrix::ORTHOGONAL_TOLERANCE`] and refuses the rest. It is applied in `O(N^2)` and
-/// of at most [`MAX_LINES`] lines.
+/// Each row is the one above moved one place to the right. Entry `(i, j)` is `row[(j - i) mod N]`.
 ///
 /// # Examples
+///
+/// The first row (1, 1, 1, -1) over 2 makes an orthogonal matrix:
 ///
 /// ```
 /// use tutti_dsp_reverb::{Circulant, Matrix};
 ///
-/// // The first row (1, 1, 1, -1) / 2 has a flat spectrum, so the matrix is orthogonal.
 /// let a = Matrix::Circulant(Circulant::new(&[0.5, 0.5, 0.5, -0.5]).unwrap());
 /// let mut v = [1.0f64, 0.0, 0.0, 0.0];
 /// a.apply(&mut v);
-/// // The first column: `c[(0 - i) mod 4]`.
+/// // The first column: `row[(0 - i) mod 4]`.
 /// assert_eq!(v, [0.5, -0.5, 0.5, 0.5]);
 /// ```
 ///
-/// With the `serde` feature a matrix saves as its first row and is read back through
-/// [`new`](Self::new), which checks that the matrix is orthogonal.
+/// # Which rows work
+///
+/// The matrix is orthogonal exactly when the discrete Fourier transform of the first row has size
+/// one at every frequency. It costs `O(N^2)`.
+///
+/// With the `serde` feature it saves as its first row and is read back through [`new`](Self::new).
 #[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(
     feature = "serde",
@@ -341,13 +386,14 @@ pub struct Circulant {
 }
 
 impl Circulant {
-    /// The circulant matrix of the first row `row`. Allocates.
+    /// Creates the circulant matrix whose first row is `row`. Allocates.
     ///
     /// # Errors
     ///
-    /// [`MatrixError::Empty`] for no entries, [`MatrixError::TooLarge`] for more than [`MAX_LINES`],
-    /// [`MatrixError::NotFinite`] for a NaN or an infinity and [`MatrixError::NotOrthogonal`] for a row
-    /// whose matrix is not orthogonal.
+    /// [`MatrixError::Empty`], [`MatrixError::TooLarge`] for more than [`MAX_LINES`],
+    /// [`MatrixError::NotFinite`], or [`MatrixError::NotOrthogonal`].
+    ///
+    /// See [`Circulant`](Self#examples) for an example.
     pub fn new(row: &[f64]) -> Result<Self, MatrixError> {
         let n = row.len();
         if n == 0 {
@@ -361,13 +407,13 @@ impl Circulant {
         Ok(Self { row: row.into() })
     }
 
-    /// The number of lines it mixes.
+    /// Returns the number of lines it mixes.
     #[must_use]
     pub fn order(&self) -> usize {
         self.row.len()
     }
 
-    /// The first row, as given.
+    /// Returns the first row, as given.
     #[must_use]
     pub fn first_row(&self) -> &[f64] {
         &self.row
@@ -395,25 +441,26 @@ impl Circulant {
     }
 }
 
-/// An orthogonal matrix from its entries, the matrix of [`Matrix::Dense`]: row-major, `N` by `N`.
-/// The constructor checks `A^T A = I` to [`Matrix::ORTHOGONAL_TOLERANCE`]. It is applied in `O(N^2)` and
-/// of at most [`MAX_LINES`] lines.
+/// Any orthogonal matrix from its entries, the matrix of [`Matrix::Dense`].
 ///
 /// # Examples
+///
+/// A quarter turn of two lines:
 ///
 /// ```
 /// use tutti_dsp_reverb::{Dense, Matrix, MatrixError};
 ///
-/// // A rotation of the first two lines by a quarter turn.
 /// let quarter = Matrix::Dense(Dense::new(2, &[0.0, -1.0, 1.0, 0.0]).unwrap());
 /// let mut v = [1.0f64, 0.0];
 /// quarter.apply(&mut v);
 /// assert_eq!(v, [0.0, 1.0]);
+///
+/// // A shear does not keep the energy, so it is refused.
 /// assert_eq!(Dense::new(2, &[1.0, 1.0, 0.0, 1.0]), Err(MatrixError::NotOrthogonal));
 /// ```
 ///
-/// With the `serde` feature a matrix saves as its order and entries and is read back through
-/// [`new`](Self::new), which checks the count of entries and that the matrix is orthogonal.
+/// It costs `O(N^2)`. With the `serde` feature it saves as its order and entries and is read back
+/// through [`new`](Self::new).
 #[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(
     feature = "serde",
@@ -428,14 +475,15 @@ pub struct Dense {
 }
 
 impl Dense {
-    /// The matrix of `order` rows and columns whose entries are `entries`, row by row. Allocates.
+    /// Creates the matrix of `order` rows and columns from `entries`, row by row. Allocates.
     ///
     /// # Errors
     ///
-    /// [`MatrixError::Empty`] for order zero, [`MatrixError::TooLarge`] for an order past
-    /// [`MAX_LINES`], [`MatrixError::NotSquare`] when `entries` is not `order * order` long,
-    /// [`MatrixError::NotFinite`] for a NaN or an infinity and [`MatrixError::NotOrthogonal`] for a
-    /// matrix that is not orthogonal.
+    /// [`MatrixError::Empty`] for order zero, [`MatrixError::TooLarge`] past [`MAX_LINES`],
+    /// [`MatrixError::NotSquare`] if `entries` is not `order * order` long,
+    /// [`MatrixError::NotFinite`], or [`MatrixError::NotOrthogonal`].
+    ///
+    /// See [`Dense`](Self#examples) for an example.
     pub fn new(order: usize, entries: &[f64]) -> Result<Self, MatrixError> {
         if order == 0 {
             return Err(MatrixError::Empty);
@@ -460,13 +508,13 @@ impl Dense {
         })
     }
 
-    /// The number of lines it mixes.
+    /// Returns the number of lines it mixes.
     #[must_use]
     pub fn order(&self) -> usize {
         self.order
     }
 
-    /// The entries, row by row, as given.
+    /// Returns the entries, row by row, as given.
     #[must_use]
     pub fn entries(&self) -> &[f64] {
         &self.entries

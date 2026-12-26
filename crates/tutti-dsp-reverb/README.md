@@ -2,54 +2,63 @@
 
 [![license](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
 [![rust 1.100+](https://img.shields.io/badge/rust-1.100%2B-orange.svg)](https://github.com/tutti-audio/tutti-dsp/blob/main/Cargo.toml)
+[![CI](https://github.com/tutti-audio/tutti-dsp/actions/workflows/ci.yml/badge.svg)](https://github.com/tutti-audio/tutti-dsp/actions/workflows/ci.yml)
 
-Artificial reverberation: Freeverb, a feedback delay network, a plate, a spring, and the early-reflection and decorrelation stages that go with them. After Julius O. Smith, *Physical Audio Signal Processing*.
+Put a room around a sound: reverb, early echoes and a wider stereo image.
 
-`Freeverb`, `FdnReverb` (a feedback delay network through a Householder, Hadamard, identity, reflection, circulant or dense orthogonal `Matrix`, each line absorbing as `Absorption` says, Jot's loop filter from the decay times of three bands, with a size, a diffusion and a modulation), `PlateReverb` (Dattorro's figure-eight tank) and `SpringReverb` (a dispersive loop) process a block, their decay controls moving on ramps they own. With the `fft` feature, `Shimmer` is an `FdnReverb` whose feedback goes partly through a pitch shifter, its gain bounded so that the loop never gains and its tail stated. `Network` is a reverb as a value that says how it decays and how long it rings without running it, and each reverb gives its own. `NestedAllPass` is a Gardner diffuser, an all-pass inside an all-pass. `EarlyReflections` is a tapped delay line, `ShoeboxRoom` makes its taps by the image-source method, and `Decorrelator` runs a `VelvetNoise` filter on each channel.
+- A simple room reverb with two settings, room size and damping.
+- Rooms and halls whose reverberation time you set in seconds.
+- The sound of a studio plate, or of a guitar amplifier's spring.
+- The first echoes of a room you describe by its size.
+- Safe to run in a real-time audio callback: processing never allocates.
+
+## Example
+
+```toml
+[dependencies]
+tutti-dsp-reverb = { git = "https://github.com/tutti-audio/tutti-dsp" }
+tutti-buffers = { git = "https://github.com/tutti-audio/tutti-buffers", rev = "c7a169b9d93cc75959d4bd389025eefb3ce7f18a" }
+tutti-units = { git = "https://github.com/tutti-audio/tutti-units", rev = "3c1b1b05e59207b4966eac702d26c956ed9b8d39" }
+```
+
+Each `rev` must be the one in tutti-dsp's [`Cargo.toml`](https://github.com/tutti-audio/tutti-dsp/blob/main/Cargo.toml), or Cargo builds two copies of a crate whose types do not match.
+
+One click in, a room around it, and the click added back:
 
 ```rust
 use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
-use tutti_dsp_lti::TAIL_FLOOR;
-use tutti_dsp_reverb::{FdnControls, FdnLayout, FdnReverb};
-use tutti_units::{SampleRate, Seconds};
+use tutti_dsp_reverb::Freeverb;
+use tutti_units::SampleRate;
 
-// Eight lines through a Householder matrix at 48 kHz: 3 s at DC, 1.5 s in the mid band and 0.6 s at Nyquist.
-let rate = SampleRate::HZ_48000;
-let mut reverb = FdnReverb::<f32>::new(&FdnLayout::tuned(rate, 8), rate).unwrap();
-reverb
-    .retarget(&FdnControls {
-        low: Some(Seconds::new(3.0)),
-        mid: Some(Seconds::new(1.5)),
-        high: Some(Seconds::new(0.6)),
-        ..FdnControls::DEFAULT
-    })
-    .unwrap();
-reverb.jump_to_target();
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mut room = Freeverb::<f32>::new(SampleRate::HZ_44100);
+    let mut dry = [0.0f32; 4_410]; // a tenth of a second
+    dry[0] = 1.0;
 
-let mut input = [0.0f32; 4_800];
-input[0] = 1.0;
-let mut output = [0.0f32; 2 * 4_800];
-let mut block = Block::new(
-    Planes::mono(&input),
-    PlanesMut::new(&mut output, ChannelCount::STEREO).unwrap(),
-)
-.unwrap();
-reverb.process(&mut block).unwrap();
+    // Two output channels of 4,410 frames, the left one first.
+    let mut wet = [0.0f32; 2 * 4_410];
+    let mut block = Block::new(
+        Planes::mono(&dry),
+        PlanesMut::new(&mut wet, ChannelCount::STEREO)?,
+    )?;
+    room.process(&mut block)?;
+    // Nothing comes back before the sound has crossed the room once, 1,116 frames.
+    assert!(wet[..1_116].iter().all(|&y| y == 0.0));
 
-// The network says the decay asked for, and the tail it declares covers the ring-out.
-let [dc, nyquist] = reverb.network().rt60().map(Option::unwrap);
-assert!((dc.get() - 3.0).abs() < 1e-6 && (nyquist.get() - 0.6).abs() < 1e-6);
-assert!(reverb.tail(TAIL_FLOOR).samples().is_some());
+    // The reverb gives only the echoes (the "wet" sound). Add the original (the "dry" sound).
+    for channel in wet.chunks_mut(4_410) {
+        for (out, &x) in channel.iter_mut().zip(&dry) {
+            *out += x;
+        }
+    }
+    assert_eq!(wet[0], 1.0);
+    Ok(())
+}
 ```
 
-The crate is `no_std` without `fft` (with `alloc` for the lines), has no `unsafe`, builds for `wasm32-unknown-unknown`, and depends on [`tutti-units`](https://github.com/tutti-audio/tutti-units), [`tutti-buffers`](https://github.com/tutti-audio/tutti-buffers), `tutti-dsp-delay-line` (the lines and all-passes), `tutti-dsp-section` (the damping one-pole), `tutti-dsp-interpolation` (the ramp), `tutti-dsp-lti` (the tail floor), `rand_xoshiro` and `rand_core` (the velvet-noise sequences) and `thiserror`. The tutti crates outside this repository are git dependencies pinned by revision until they are on crates.io.
+The [documentation of the crate](https://github.com/tutti-audio/tutti-dsp/blob/main/crates/tutti-dsp-reverb/src/lib.rs) says which reverb to use for what. Build it with `cargo doc --open -p tutti-dsp-reverb`.
 
-Requires Rust 1.100 or later. The minimum is raised only in a minor release.
-
-## Features
-
-- `fft` (off by default): `Shimmer`. It depends on `tutti-dsp-stft` and makes the crate `std`.
-- `serde` (off by default): `Serialize` and `Deserialize` of the feedback matrices, the layouts and controls of the reverbs, the shoebox room, the taps and all-passes, and the range-checked values. It enables no `std`.
+The crate is `no_std` (with `alloc`) unless the `fft` feature, which adds a pitch-climbing "shimmer" reverb, is on. The `serde` feature saves and loads settings. It needs Rust 1.100 or later; that minimum is raised only in a minor release.
 
 ## License
 
