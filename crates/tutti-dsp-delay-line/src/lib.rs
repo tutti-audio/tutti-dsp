@@ -1,105 +1,155 @@
-//! Delay lines and the effects built from them: an interpolating delay line, comb and all-pass
-//! filters, and a multi-channel feedback delay.
+//! Echoes and the effects built from them: delay lines, comb filters, all-pass filters and a
+//! multi-channel feedback delay.
 //!
-//! After Julius O. Smith, *Physical Audio Signal Processing* ("Delay Lines", "Comb Filters",
-//! "Allpass Filters", "Delay-Line Interpolation"), cited as *PASP* and found at
-//! <https://ccrma.stanford.edu/~jos/pasp/>. A *frame* is one sample of every channel.
-//! [`Tail`](tutti_units::Tail) is how long a processor keeps producing output after its input has
-//! gone silent: `Tail::Finite(n)` is `n` frames, `Tail::Unbounded` is forever (it never fades),
-//! `Tail::Unknown` is a ring that fades with no length proven and `Tail::None` is none. Every
-//! `Tail::Finite` here may be longer than the true ring-out but never shorter. Every runner with a
-//! delay line or a feedback state has `is_at_rest`: true when every state the next frame reads is
-//! exactly 0, so that silent input gives exactly 0 for ever. A line writes a word under
-//! [`negligible`](tutti_dsp_section::negligible) as 0, so a loop that fades reaches it. A recursive
-//! processor's `tail(floor)` takes the level it rings down to, as a [`Db`](tutti_units::Db) below its peak, and
-//! `tail_at(&controls, floor)` is what `tail(floor)` would return after `retarget` with those controls.
-//! `retarget` sets the target of a control, which is reached by a ramp over the `steps` frames
-//! the processor was built with, and `jump_to_target` skips the ramp.
+//! A *delay line* remembers the last samples of a signal so that you can play them back a moment
+//! later. Add some of that back to the input and you have an echo; with very short delays you get
+//! a comb filter, the metallic coloring behind flangers and reverbs. This crate has both the raw
+//! buffer and finished effects, for `f32` and `f64` audio.
 //!
-//! - [`DelayLine`] stores the last frames of a signal and reads any of them back, at a whole or
-//!   fractional delay, as an [`InterpolationMode`] says (nearest, linear, cubic Hermite, or a
-//!   Lagrange polynomial of a [`LagrangeOrder`]). Delay 0 is the frame pushed last, and
-//!   its capacity is fixed when it is built.
-//! - [`FeedbackLine`] is a line in a feedback loop whose delay may move at any rate: what it feeds
-//!   back is limited so that the loop cannot grow, and [`echo_train_to_input_limited`] is how long
-//!   it rings.
-//! - [`ThiranAllPass`] is a fractional delay as an all-pass filter of a [`ThiranOrder`], flat in
-//!   group delay at DC; it is recursive, so it is for a delay that stays put and not a swept one.
-//! - [`CombFilter`] is a comb ([`CombForm`]) and [`AllPassFilter`] a Schroeder all-pass
-//!   ([`AllPassForm`]) on one line: the loop `v[n] = x[n] + g v[n - D]` that their outputs are read
-//!   from. Each takes its own coefficient (`retarget`), and the feedback comb's loop takes the
-//!   damping of a [`OnePole`](tutti_dsp_section::OnePole). [`Comb`] runs a comb on every channel of
-//!   a block with its coefficient on a ramp it owns.
-//! - [`Delay`] is a feedback delay of any width over a block, with the times, feedbacks and
-//!   cross-feedback of its [`DelayControls`] on ramps it owns, a time that follows a tempo through
-//!   [`NoteTimes`], a [`FeedbackRouting`] between the channels, and [`DelaySignals`], the per-frame
-//!   offsets added to the time and the feedback after their ramps. [`DelayLayout`] is what it is built to, [`DelayTime`] the
-//!   longest delay it holds, and [`DELAY_SLEW`] the speed at which a delay time may move.
-//! - [`stable_pair`] scales a feedback and a cross-feedback that feed one loop to a sum under
-//!   [`Feedback::MAX_STABLE`](tutti_units::Feedback::MAX_STABLE).
-//! - [`loop_gain`] is the gain per trip that makes a loop fall 60 dB in a given time, and
-//!   [`echo_train_to_input`] is how long a loop of a given gain rings, for every input.
+//! Throughout, a *frame* is one time step of audio: one sample for each channel.
 //!
-//! Only the constructors allocate; every other method is allocation-free and safe to call from a
-//! real-time audio callback. A filter or a delay whose loop a NaN or an infinity reached is reset
-//! after the block that wrote it (the line asks [`is_finite`](DelayLine::is_finite) of one
-//! accumulated sum, and does not scan itself).
+//! # Quick start
 //!
-//! **Lengths.** A span of frames is [`Samples`](tutti_units::Samples), and zero is valid: a
-//! [`DelayLine::new`] capacity of 0 holds delay 0 only. A loop of `D >= 1` frames, where zero is
-//! wrong, is a `NonZeroUsize`: [`CombFilter::new`], [`AllPassFilter::new`] and [`Comb::new`]
-//! take one, and [`CombFilter::delay`], [`AllPassFilter::delay`] and [`Comb::delay`] return one. A capacity is at most
-//! [`MAX_CAPACITY`] frames: [`DelayLine::new`] saturates to it and
-//! [`capacity`](DelayLine::capacity) reports what was built.
-//!
-//! **A loop of `D` frames.** The feedback tap is read at `D - 1` before the push
-//! ([`DelayLine::loop_tap`]) and the output at `D` after it, so the period is `D`. A line of
-//! capacity `D` runs [`DelayLine::tick`], which is that for one feedback gain. A [`CombFilter`] or an [`AllPassFilter`]
-//! reads its output before the push, the same frame, so its line has capacity `D - 1`. A feedback
-//! matrix or a filter in the loop is `loop_tap`, `push` and `read` composed by the caller. A
-//! waveguide's fine tuning is `AllPassFilter::new(AllPassForm::Lattice, NonZeroUsize::MIN, g)`
-//! in series with a whole delay (or a [`ThiranAllPass`], which tunes at DC): all-pass interpolation is stateful (it keeps the previous
-//! output), so it is not a read mode of the `&self` [`DelayLine::read`], and PASP recommends it for
-//! a fixed tuning, not for modulation. [`DelayTime::frames`] is a ceiling that sizes a capacity,
-//! not a tuning. A wave injected at a point along a line is [`DelayLine::add`].
-//!
-//! **Non-finite and denormal values.** [`DelayLine::is_finite`] is `false` once a NaN or an infinity
-//! has entered since the last reset, and stays so while the value circulates or not: a feedforward
-//! consumer, which does not recirculate, does not reset on it. An `f32` line in a decaying loop
-//! runs through the subnormals on its way to zero (a feedback comb of `D = 100` at gain 0.9 produced
-//! 1170 subnormal outputs after an impulse), so the caller wraps the render in flush-to-zero. The
-//! other crates of this family leave the same wrapping to the caller.
-//!
-//! The crate is `no_std` and uses `alloc` for the lines and the per-channel states.
-//!
-//! # Features
-//!
-//! - `serde` (off by default): `Serialize` and `Deserialize` of the delay controls, the layout and its routing and times, and the range-checked values and vocabularies they hold. It enables no `std`.
-//!
-//! # Examples
-//!
-//! A damped feedback comb, as Freeverb runs one: 1116 frames, a loop gain of 0.84 and a one-pole
-//! in the loop that loses a fifth of the highs on each trip:
+//! An echo of 20 frames at half the level each time, fed one click:
 //!
 //! ```
-//! use core::num::NonZeroUsize;
-//! use tutti_dsp_delay_line::{CombFilter, CombForm};
-//! use tutti_dsp_section::OnePole;
-//! use tutti_units::Bipolar;
+//! use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
+//! use tutti_dsp_delay_line::{Delay, DelayControls, DelayLayout, DelaySignals, DelayTime};
+//! use tutti_dsp_interpolation::{Modulation, Offset};
+//! use tutti_units::{Feedback, SampleRate, Samples, Seconds};
 //!
-//! let mut comb = CombFilter::<f32>::new(
-//!     CombForm::Feedback,
-//!     NonZeroUsize::new(1116).unwrap(),
-//!     Bipolar::new(0.84).unwrap(),
+//! // A mono delay of up to a second, at 1 kHz, so that 1 frame is 1 ms.
+//! let rate = SampleRate::new(1_000.0).unwrap();
+//! let longest = DelayTime::new(Seconds::new(1.0)).unwrap();
+//! let layout = DelayLayout::new(ChannelCount::MONO, longest);
+//! let mut delay = Delay::<f32>::new(&layout, rate, Samples::new(16));
+//! delay.retarget(
+//!     &DelayControls {
+//!         time: Seconds::new(0.02),
+//!         feedback: Feedback::new(0.5).unwrap(),
+//!         ..DelayControls::DEFAULT
+//!     },
+//!     None,
 //! );
-//! comb.retarget_damping(OnePole::from_coefficient(1.0 - 0.2));
-//! let mut y = vec![0.0f32; 2300];
-//! y[0] = 1.0;
-//! comb.process(&mut y);
-//! // The first echo is the impulse itself, at one trip; the second has been through the loop.
-//! assert_eq!(y[1116], 1.0);
-//! assert!(y[2232] > 0.0 && y[2232] < 0.84);
+//! delay.jump_to_target();
+//!
+//! let mut input = [0.0f32; 64];
+//! input[0] = 1.0;
+//! let mut output = [0.0f32; 64];
+//! let mut block = Block::new(
+//!     Planes::new(&input, ChannelCount::MONO).unwrap(),
+//!     PlanesMut::new(&mut output, ChannelCount::MONO).unwrap(),
+//! )
+//! .unwrap();
+//! // Nothing modulates the time or the feedback: offsets of zero leave them as they are.
+//! let zeros = [0.0f32; 64];
+//! let none = Modulation { law: Offset::Linear, frames: &zeros };
+//! delay.process(DelaySignals { time: none, feedback: none }, &mut block).unwrap();
+//! // The click comes back 20 frames later, and each echo is half the last.
+//! assert_eq!((output[20], output[40], output[60]), (1.0, 0.5, 0.25));
 //! ```
+//!
+//! # Which type should you use?
+//!
+//! For a finished effect:
+//!
+//! - An echo on one or many channels, set in seconds or in notes at a tempo, with ping-pong
+//!   (echoes that bounce between left and right): [`Delay`]. It is built from a [`DelayLayout`] and changed with [`DelayControls`]; its
+//!   longest delay is a [`DelayTime`], its channels feed each other by a [`FeedbackRouting`], and
+//!   its time and feedback can be modulated sample by sample with [`DelaySignals`].
+//! - A comb filter, the short delay that colors a sound: [`Comb`] for a block of channels,
+//!   [`CombFilter`] for one.
+//! - An all-pass filter, which smears a sound in time without coloring it: [`AllPassFilter`].
+//!
+//! To build your own:
+//!
+//! - To store a signal and read it back later: [`DelayLine`], with an [`InterpolationMode`] for
+//!   delays between two samples.
+//! - For a feedback loop whose delay is swept: [`FeedbackLine`], which cannot run away.
+//! - For a fixed delay of a fraction of a sample, without dulling the sound: [`ThiranAllPass`].
+//!
+//! For the numbers a loop needs:
+//!
+//! - [`loop_gain`] gives the feedback that makes a loop die away in a chosen time.
+//! - [`stable_pair`] scales two feedback paths so that together they cannot run away.
+//! - [`echo_train_to_input`], [`echo_train_to_input_moving`] and
+//!   [`echo_train_to_input_limited`] say how long a loop keeps sounding.
+//!
+//! # Changing settings while playing
+//!
+//! `retarget` changes a control. [`Delay`] and [`Comb`] then glide to it over the `steps` frames
+//! they were built with (a delay time glides at [`DELAY_SLEW`]), so that nothing clicks, and
+//! their `jump_to_target` skips the glide. The `retarget` of [`CombFilter`], [`AllPassFilter`]
+//! and [`ThiranAllPass`] takes effect at once.
+//!
+//! # How long it keeps sounding
+//!
+//! The *tail* of an effect is how long it keeps producing output after its input stops. A
+//! `tail(floor)` method takes the level to wait for, as a [`Db`](tutti_units::Db) below the peak
+//! of the input, and returns a [`Tail`](tutti_units::Tail): `Finite(n)` is `n` frames,
+//! `Unbounded` never fades, `Unknown` means no length is proven and `None` means there is no
+//! tail. A `Finite` answer here may be longer than the real tail but never shorter.
+//! [`Delay::tail_at`] answers for settings you have not applied yet.
+//!
+//! # Skipping silence
+//!
+//! Each delay line and filter here has `is_at_rest`: `true` when everything it remembers is
+//! exactly 0, so that silent input gives exactly silent output. You can then skip processing.
+//! [`Delay::advance`] and [`Comb::advance`] move their gliding settings on for the frames you
+//! skipped.
+//!
+//! # Real-time use
+//!
+//! Only constructors and cloning allocate. Processing and changing settings never do, so they are
+//! safe in an audio callback.
+//!
+//! # NaN, infinity and tiny numbers
+//!
+//! A NaN or an infinity that enters a feedback loop stays in it. The `process` method of each
+//! filter and delay resets the loop after a block that received one. If you process frame by
+//! frame with `tick`, check `is_finite` after each block and call `reset`.
+//!
+//! A delay line stores a value quieter than
+//! [`negligible`](tutti_dsp_section::negligible) as exactly 0, so a fading echo reaches silence.
+//! [`ThiranAllPass`] has no such cut: run audio code with *flush-to-zero* on (tiny numbers
+//! become 0, as `flush_denormals::with_no_denormals` does), as the rest of tutti-dsp expects.
+//!
+//! # Lengths
+//!
+//! A number of frames is [`Samples`](tutti_units::Samples). A [`DelayLine`] of capacity 0 is
+//! valid and holds only delay 0. A loop needs at least one frame, so [`CombFilter::new`],
+//! [`AllPassFilter::new`] and [`Comb::new`] take a `NonZeroUsize`. No line is longer than
+//! [`MAX_CAPACITY`]: a longer request is shortened to it.
+//!
+//! # Building a feedback loop
+//!
+//! A loop of `D` frames reads the value to feed back at `D - 1`, before it pushes
+//! ([`DelayLine::loop_tap`]), and reads its output at `D` after. [`DelayLine::tick`] does this
+//! for a single feedback gain. To put a filter or a mixing matrix in the loop, call `loop_tap`,
+//! [`push`](DelayLine::push) and [`read`](DelayLine::read) yourself. A [`CombFilter`] and an
+//! [`AllPassFilter`] read their output before the push, so their lines hold `D - 1` frames.
+//! [`DelayLine::add`] feeds a signal into the middle of a line.
+//!
+//! To tune a loop to a fraction of a frame, as in a simulated string, put a fractional delay in
+//! series with a whole one: a [`ThiranAllPass`], or a one-frame lattice
+//! (`AllPassFilter::new(AllPassForm::Lattice, NonZeroUsize::MIN, g)`). An all-pass keeps a
+//! memory, so it is not a mode of [`DelayLine::read`]. It suits a fixed tuning, not a modulated
+//! one, as Smith advises. [`DelayTime::frames`] rounds up to size a buffer and is not a tuning.
+//!
+//! # Background
+//!
+//! The crate follows Julius O. Smith, *Physical Audio Signal Processing* ("Delay Lines", "Comb
+//! Filters", "Allpass Filters", "Delay-Line Interpolation"), at
+//! <https://ccrma.stanford.edu/~jos/pasp/>.
+//!
+//! # Crate features
+//!
+//! - `serde` (off by default): `Serialize` and `Deserialize` for [`DelayControls`],
+//!   [`DelayLayout`] with its routing and times, and the crate's enums and range-checked values.
+//!   It does not turn on `std`.
+//!
+//! The crate is `no_std` and needs `alloc`. It has no `unsafe` code and builds for
+//! `wasm32-unknown-unknown`.
 #![forbid(unsafe_code)]
 #![cfg_attr(not(test), no_std)]
 #![deny(missing_docs)]

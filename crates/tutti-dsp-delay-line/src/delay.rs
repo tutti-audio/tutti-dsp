@@ -14,20 +14,28 @@ use crate::{
     InterpolationMode, NoteTimes,
 };
 
-/// The per-frame offsets a delay adds to its controls, in the audio's float. Both are required: a
-/// control that nothing drives takes a signal of zeros, which leaves the control's value as it is,
-/// bit for bit. A signal is at least as long as the frames a call renders:
-/// [`process`](Delay::process) refuses a shorter one and renders nothing.
+/// Per-frame changes to a delay's time and feedback while it processes a block.
+///
+/// Use it to *modulate* a delay: move its time or feedback sample by sample, for example with a
+/// low-frequency oscillator, which turns a short delay into a flanger. Each signal is added on top
+/// of the settings from [`Delay::retarget`], after their smoothing, and is not smoothed itself.
+///
+/// Both signals are required. For a control you do not want to modulate, pass frames of 0 with
+/// [`Offset::Linear`](tutti_dsp_interpolation::Offset::Linear): the setting is then used exactly.
+/// A signal must be at least as long as the block, or [`process`](Delay::process) refuses it.
 #[derive(Clone, Copy, Debug)]
 pub struct DelaySignals<'a, F> {
-    /// The offset of the delay time, of every channel, added by its law to each channel's ramped
-    /// time in seconds (a [`Linear`](tutti_dsp_interpolation::Offset::Linear) offset is seconds)
-    /// while the delay is [`Free`](DelaySync::Free); while it is [`Synced`](DelaySync::Synced) the
-    /// signal moves nothing. The sum is clamped into the line: a delay past the longest reads the longest and one below 0
-    /// is no delay.
+    /// The offset of the delay time, applied to every channel.
+    ///
+    /// The signal's *law* says how each value is applied to the time in seconds. With
+    /// [`Linear`](tutti_dsp_interpolation::Offset::Linear) it is added, so the values are seconds. The
+    /// result is clamped to between 0 and the longest delay.
+    ///
+    /// It has no effect while the delay is [`Synced`](DelaySync::Synced) to the tempo.
     pub time: Modulation<'a, F>,
-    /// The offset of the feedback, added by its law to the ramped feedback. The sum is clamped into
-    /// `0..=`[`Feedback::MAX_STABLE`].
+    /// The offset of the feedback, applied by its law.
+    ///
+    /// The result is clamped to `0..=`[`Feedback::MAX_STABLE`].
     pub feedback: Modulation<'a, F>,
 }
 
@@ -40,72 +48,107 @@ struct Fed {
     moved: bool,
 }
 
-/// A feedback delay of any width: a [`FeedbackLine`] per channel, the loop that recirculates each
-/// line's tap into itself and, through a [`FeedbackRouting`], into the others, and the ramps that
-/// carry the times and the feedbacks from one control to the next (Julius O. Smith, *Physical Audio
-/// Signal Processing*, "Delay Lines", "Feedback Comb Filters").
+/// An echo effect: plays its input again after a delay, and again, a little quieter each time.
 ///
-/// One frame of an uncoupled channel is [`FeedbackLine::tick`]: the feedback tap is read one frame
-/// nearer than the output, the line takes `x + feedback * tap`, and the output is read at the delay
-/// `d` after it, so the loop's period is `d` and the impulse response is `feedback^k` at `(k + 1) d`
-/// frames (a whole `d`). A coupled frame reads every channel's tap before any line is written, adds
-/// the routed taps scaled by the cross-feedback to each line's input, then reads the outputs. The
-/// output is the delayed signal alone, the wet signal: the blend with the dry input is the graph's
-/// mix.
+/// The *delay time* sets how far apart the echoes are. The *feedback* sets how much of each echo
+/// goes round again: at 0 there is one echo, and near 1 they fade very slowly. Each channel has its
+/// own delay line, and a [`FeedbackRouting`] can send one channel's echoes into another, which is
+/// how a ping-pong delay is made.
 ///
-/// **Time**, while the delay is [`Free`](DelaySync::Free), is channel 0's control, and the channels
-/// past the first follow it ([`ChannelTimes::linked`]) or hold a time of their own. While it is
-/// [`Synced`](DelaySync::Synced) each channel's time is its note's duration at the tempo, and a
-/// tempo that moves moves the time through the same ramp. Every channel has a time ramp of its own,
-/// so a switch between the two moves each channel from where it is. The time ramps at most
-/// [`DELAY_SLEW`] frames of delay per frame (a moving delay is a pitch bend, so its speed is
-/// bounded and not its duration); the feedback and the cross-feedback ramp over the `steps` the
-/// delay was built with. A [`DelaySignals`] frame is added to the ramped time or feedback of that
-/// frame and is never ramped itself: a delay time moved at audio rate is a flanger, and a jump of the
-/// control under it still ramps.
+/// The output holds only the echoes (the *wet* signal). To hear the original sound too, mix it
+/// back in yourself. The exception is a delay time under one frame, which passes some or all of
+/// the input straight through.
 ///
-/// **The loop cannot grow,** at any feedback and any movement of the time: each line is a
-/// [`FeedbackLine`], which limits what it feeds back to the window's peak times `min(w, (3 + g) /
-/// (4 g))`, `g` the feedback and the cross-feedback together and `w` the read's weight sum. A
-/// nearest or linear read is never limited, nor a cubic read at `g` of 0.75 or less.
-///
-/// The delay owns its ramps, and its render does not depend on where the stream is cut into blocks.
-///
-/// A NaN or an infinity in the input reaches a line's loop and would recirculate: a line that was
-/// pushed one is reset after the block, so the block that wrote it is passed on and the next one
-/// starts from silence. The echoes in flight in that line are dropped with it.
-///
-/// Only [`new`](Self::new) allocates; every other method is allocation-free.
+/// A [`DelayLayout`] fixes what is chosen once: the number of channels and the longest delay.
+/// [`DelayControls`] are what you change while it plays. For a single channel without smoothing,
+/// see [`CombFilter`](crate::CombFilter).
 ///
 /// # Examples
 ///
-/// A mono delay of 20 frames at a rate of 1 kHz, with the impulse appearing 20 frames later:
+/// A stereo ping-pong: a click on the left is echoed on the left, then on the right, then on the
+/// left again:
 ///
 /// ```
 /// use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
 /// use tutti_dsp_delay_line::{Delay, DelayControls, DelayLayout, DelaySignals, DelayTime};
 /// use tutti_dsp_interpolation::{Modulation, Offset};
-/// use tutti_units::{SampleRate, Samples, Seconds};
+/// use tutti_units::{Feedback, SampleRate, Samples, Seconds};
 ///
+/// // Up to 1 s of delay at 1 kHz, so that 1 frame is 1 ms.
 /// let rate = SampleRate::new(1_000.0).unwrap();
-/// let layout = DelayLayout::new(ChannelCount::MONO, DelayTime::new(Seconds::new(1.0)).unwrap());
+/// let longest = DelayTime::new(Seconds::new(1.0)).unwrap();
+/// let layout = DelayLayout::new(ChannelCount::STEREO, longest);
 /// let mut delay = Delay::<f32>::new(&layout, rate, Samples::new(16));
-/// delay.retarget(&DelayControls { time: Seconds::new(0.02), ..DelayControls::DEFAULT }, None);
+/// let controls = DelayControls {
+///     time: Seconds::new(0.02),
+///     cross_feedback: Feedback::new(0.5).unwrap(),
+///     ..DelayControls::DEFAULT
+/// };
+/// delay.retarget(&controls, None);
 /// delay.jump_to_target();
 ///
-/// let mut input = [0.0f32; 64];
+/// // Planar blocks of 64 frames: the left channel, then the right.
+/// let mut input = [0.0f32; 128];
 /// input[0] = 1.0;
-/// let mut output = [0.0f32; 64];
+/// let mut output = [0.0f32; 128];
 /// let mut block = Block::new(
-///     Planes::new(&input, ChannelCount::MONO).unwrap(),
-///     PlanesMut::new(&mut output, ChannelCount::MONO).unwrap(),
+///     Planes::new(&input, ChannelCount::STEREO).unwrap(),
+///     PlanesMut::new(&mut output, ChannelCount::STEREO).unwrap(),
 /// )
 /// .unwrap();
 /// let zeros = [0.0f32; 64];
-/// let silent = Modulation { law: Offset::Linear, frames: &zeros };
-/// delay.process(DelaySignals { time: silent, feedback: silent }, &mut block).unwrap();
-/// assert_eq!(output.iter().position(|&y| y != 0.0), Some(20));
+/// let none = Modulation { law: Offset::Linear, frames: &zeros };
+/// delay.process(DelaySignals { time: none, feedback: none }, &mut block).unwrap();
+///
+/// let (left, right) = output.split_at(64);
+/// assert_eq!((left[20], right[40], left[60]), (1.0, 0.5, 0.25));
 /// ```
+///
+/// # Changing settings while playing
+///
+/// [`retarget`](Self::retarget) sets new targets, and the delay moves to them gradually so that
+/// nothing clicks. Feedback and cross-feedback arrive after the `steps` frames given to
+/// [`new`](Self::new). The delay time moves at most [`DELAY_SLEW`] frames of delay per frame,
+/// because moving it bends the pitch of the echoes: its speed is limited, not how long the move
+/// takes. Call [`jump_to_target`](Self::jump_to_target) to skip the glide, as after the first
+/// `retarget`.
+///
+/// The output does not depend on how you split the stream into blocks.
+///
+/// # Delay times per channel
+///
+/// While the delay is [`Free`](DelaySync::Free) the first channel uses
+/// [`DelayControls::time`]. The others follow it, or keep their own times
+/// ([`ChannelTimes`]). While it is [`Synced`](DelaySync::Synced) each channel lasts its own note at
+/// the tempo, and a tempo change moves the time the same gradual way.
+///
+/// # Stability
+///
+/// No feedback setting and no movement of the delay time makes the echoes grow without limit.
+/// Feedback and cross-feedback are scaled to sum to at most 0.99 (see [`stable_pair`]), and each
+/// line limits what it feeds back, as [`FeedbackLine`] describes. With linear or nearest
+/// interpolation that limit never changes the sound, and with cubic only above a feedback of 0.75.
+///
+/// # Bad input
+///
+/// A NaN or an infinity in the input would circulate for ever. A channel whose line received one
+/// is reset after that block: the block is passed on as it came out, the echoes still waiting in
+/// that line are lost, and the next block starts from silence.
+///
+/// # Algorithm
+///
+/// For a channel that no other feeds, one frame is [`FeedbackLine::tick`]: read the value to feed
+/// back, store `input + feedback * that`, then read the output `d` frames back. The loop repeats
+/// every `d` frames, so for a whole `d` an impulse comes out as `feedback^k` at `(k + 1) * d`.
+/// With routing, every channel's feedback is read before any line is written, the routed values
+/// are scaled by the cross-feedback and added to each line's input, and then the outputs are read.
+///
+/// See Julius O. Smith, *Physical Audio Signal Processing*, "Delay Lines" and "Feedback Comb
+/// Filters".
+///
+/// # Memory and real-time use
+///
+/// Only [`new`](Self::new) (and cloning) allocates. Processing and changing settings never do.
 #[derive(Clone, Debug)]
 pub struct Delay<F> {
     lines: Box<[FeedbackLine<F>]>,
@@ -137,10 +180,18 @@ pub struct Delay<F> {
 }
 
 impl<F: Float> Delay<F> {
-    /// Creates a silent delay of `layout` at `rate`: a line per channel of `ceil(max_delay * rate)`
-    /// frames, starting on no delay and no feedback. The feedback and cross-feedback take `steps`
-    /// frames to reach a new control. Allocates, so call it when setting up and not from a
-    /// real-time audio callback.
+    /// Creates a silent delay built to `layout`, running at `rate` frames per second.
+    ///
+    /// Each channel gets a buffer long enough for the layout's longest delay at this rate. The delay
+    /// starts with a time of 0 and no feedback, so call [`retarget`](Self::retarget) and
+    /// [`jump_to_target`](Self::jump_to_target) before the first block. `steps` is how many frames a
+    /// new feedback value takes to arrive.
+    ///
+    /// It allocates, so call it while setting up and not from a real-time audio callback.
+    ///
+    /// A layout of more than 64 channels
+    /// ([`MAX_CHANNELS`]) is accepted here, but
+    /// [`retarget`](Self::retarget) then panics.
     #[must_use]
     pub fn new(layout: &DelayLayout, rate: SampleRate, steps: Samples) -> Self {
         let width = layout.width().count();
@@ -171,27 +222,31 @@ impl<F: Float> Delay<F> {
         }
     }
 
-    /// The number of channels.
+    /// Returns the number of channels.
     #[must_use]
     pub fn width(&self) -> ChannelCount {
         ChannelCount::clamped(self.lines.len())
     }
 
-    /// The rate the lines were sized at.
+    /// Returns the sample rate the delay was built for.
     #[must_use]
     pub fn sample_rate(&self) -> SampleRate {
         self.rate
     }
 
-    /// Whether every line is [at rest](FeedbackLine::is_at_rest): silent input gives exactly 0 out for ever,
-    /// whatever the ramps do. One comparison a channel.
+    /// Returns `true` if every line holds only zeros.
+    ///
+    /// Silent input then gives exactly silent output until something else goes in, whatever settings
+    /// are still gliding, so a caller can skip processing. See [`advance`](Self::advance).
     #[must_use]
     pub fn is_at_rest(&self) -> bool {
         self.lines.iter().all(FeedbackLine::is_at_rest)
     }
 
-    /// Silences every line. The ramps keep their targets, and [`tail`](Self::tail) no longer counts
-    /// what earlier feedbacks and signals fed the lines.
+    /// Silences the echoes.
+    ///
+    /// Settings and their glides are kept. [`tail`](Self::tail) stops counting what earlier feedback
+    /// settings and signals put into the delay.
     pub fn reset(&mut self) {
         for line in &mut self.lines {
             line.reset();
@@ -201,12 +256,12 @@ impl<F: Float> Delay<F> {
         self.fed = Fed::default();
     }
 
-    /// Moves the ramps of the times, the feedback and the cross-feedback on by `frames` frames, as
-    /// processing that many does, without touching the lines, in constant time. For a delay whose
-    /// lines are [at rest](Self::is_at_rest) this is a run of `frames` frames of silent input at
-    /// offsets of zero, bit for bit: a caller that skips such a stretch calls it with the frames it
-    /// skipped, and a ramp in flight is where the run leaves it. A delay that still echoes is not
-    /// moved on by this.
+    /// Moves the gliding settings forward by `frames` frames without processing any audio.
+    ///
+    /// Use it when you skip processing silent input while the delay is
+    /// [at rest](Self::is_at_rest): the settings end up exactly where processing those frames of
+    /// silence, with zero signals, would have left them. It takes constant time. Do not use it in place
+    /// of processing while echoes are still sounding.
     ///
     /// # Examples
     ///
@@ -229,8 +284,9 @@ impl<F: Float> Delay<F> {
         self.cross.advance(frames);
     }
 
-    /// Moves every ramp to its target immediately, skipping the transition. Call it after the first
-    /// `retarget` so the delay starts at its settings and does not fade in.
+    /// Moves every setting to its target at once, with no glide.
+    ///
+    /// Call it after the first [`retarget`](Self::retarget), so that the delay starts at its settings.
     pub fn jump_to_target(&mut self) {
         for time in &mut self.time {
             time.jump_to_target();
@@ -275,20 +331,28 @@ impl<F: Float> Delay<F> {
             })
     }
 
-    /// Sets the targets of the delay's ramps from `controls` and the current `tempo` (`None` when no
-    /// tempo is known yet).
+    /// Changes the settings. The delay glides to them as audio is processed.
     ///
-    /// While [`Free`](DelaySync::Free) each channel's time goes to its seconds: a time past the
-    /// longest reads as the longest and one that is not finite as none. While
-    /// [`Synced`](DelaySync::Synced) it goes to its note at `tempo`, clamped into the line; with no
-    /// tempo yet the times keep their targets. Either way a time reaches its target at no more than
-    /// [`DELAY_SLEW`] frames of delay per frame from where it is, so switching
-    /// [`DelayControls::sync`] glides the delay time (and bends the pitch briefly) instead of
-    /// clicking, and setting the same target again leaves the ramp as it is.
+    /// `tempo` is the current tempo, or `None` if it is not known yet. It is used only when
+    /// `controls.sync` is [`Synced`](DelaySync::Synced).
+    ///
+    /// - While [`Free`](DelaySync::Free), each channel's time is in seconds. A time past the longest
+    ///   delay is treated as the longest, and a NaN or infinite one as 0.
+    /// - While [`Synced`](DelaySync::Synced), each channel's time is its note at `tempo`, up to the
+    ///   longest delay. With no tempo the times keep their targets.
+    ///
+    /// The time glides at no more than [`DELAY_SLEW`] frames of delay per frame, so switching between
+    /// seconds and notes bends the pitch briefly and does not click. Cross-feedback is ignored if the
+    /// routing feeds no channel into another. Setting the same target again does not restart a glide.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the delay has more than 64 channels
+    /// ([`MAX_CHANNELS`]).
     ///
     /// # Examples
     ///
-    /// A quarter note at 120 beats a minute is 500 ms, which is 500 frames at 1 kHz:
+    /// A quarter note at 120 beats per minute is 500 ms, which is 500 frames at 1 kHz:
     ///
     /// ```
     /// use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
@@ -348,50 +412,55 @@ impl<F: Float> Delay<F> {
         self.cross.retarget_by(cross, steps);
     }
 
-    /// The processing latency: none, the echo is the effect.
+    /// Returns zero: the delay adds no processing latency. The echo is the effect, not a lag to
+    /// compensate.
     #[must_use]
     pub fn latency(&self) -> Latency {
         Latency::ZERO
     }
 
-    /// How long the delay rings after its input stops, until it is `floor` down, for the controls
-    /// it was last given. The result may be longer than the true ring-out but never shorter, and is
-    /// at most a finite [`DelayLayout::tail`] at the same `floor`. `tutti-dsp-lti`'s `TAIL_FLOOR`
-    /// is the usual `floor`.
+    /// Returns how long the delay keeps sounding after its input stops.
     ///
-    /// `floor` is read against the peak of the input, whatever the input: one of a single sign adds
-    /// every echo, so the figure is the passes after which the echoes still to come sum to the floor
-    /// (see [`echo_train_to_input_limited`]), a pass keeping `g = feedback + cross_feedback` of what it
-    /// carries (a routing's rows sum to at most 1 in magnitude, and [`stable_pair`] bounds the pair
-    /// to [`Feedback::MAX_STABLE`] where it is read).
+    /// This is its *tail*. `floor` is the level it must fall to, in decibels below the peak of the
+    /// input; -60 dB is usual (`TAIL_FLOOR` in `tutti-dsp-lti`). The answer may be longer than the
+    /// real tail but never shorter. It holds for any input, including one that stays on one side of
+    /// zero, where every echo adds to the next.
     ///
-    /// A pass takes at most the longest channel's delay and the spread of its read. The figure is the
-    /// first echo and the passes to the floor, each that long, at the longer of the delay and the
-    /// larger of the gain over the ramps where they are and where they go: a ramp in flight has each
-    /// of its two feedbacks between its own ends.
+    /// It is always [`Tail::Finite`], and never longer than [`DelayLayout::tail`] at the same `floor`.
+    /// To ask about settings before applying them, use [`tail_at`](Self::tail_at).
     ///
-    /// **What the lines already carry** was fed round by the frames that ran. Until they are silent
-    /// ([`reset`](Self::reset) or [at rest](Self::is_at_rest)), the passes are counted at the
-    /// greatest `g` a frame has run if it is the larger, so a lower feedback shortens the figure
-    /// only then, and a time ramp or a signal that has run leaves the delay counted as moving.
+    /// # Panics
     ///
-    /// **A read with negative weights** (cubic, or Lagrange of order 2 or more) may answer more
-    /// than the frames it reads, so past a `g` of `3 / (4 w - 1)`, `w` its weights' sum (0.75 for a
-    /// cubic read), the figure is [`echo_train_to_input_limited`]'s: a pass keeps at most `(3 + g) /
-    /// 4` and reads as far back as the limit's window, 1288 frames past the delay. Up to it a delay
-    /// at rest is bounded through the read's response and a moving one (a time ramp on its way, or
-    /// [`Synced`](DelaySync::Synced), whose tempo moves the times between blocks without a control
-    /// moving) through the sum of its weights. A synced figure is for the longest delay the line
-    /// holds.
+    /// Can panic if the delay has more than 64 channels, as [`retarget`](Self::retarget) does.
     ///
-    /// **With [signals](DelaySignals).** While the last call that ran a frame had one that was not
-    /// zero, what the next frames are moved by is not known, so the figure is the most any signal
-    /// reaches: the longest line, `g` at [`Feedback::MAX_STABLE`] and a moving time, which is
-    /// [`DelayLayout::tail`]'s figure. Every delay is clamped into the line and the pair of
-    /// feedbacks into the stable range whatever the signals say, and a pass keeps at most `p = min(w
-    /// g, (3 + g) / 4)` of the peak it reads, so the echoes of more than `n` passes add to at most
-    /// `w p^n / (1 - p)` of the input's peak: the level is covered as well as the length. Once the
-    /// signals are zero again, the `g` they reached counts as what any frame ran does.
+    /// # What it takes into account
+    ///
+    /// The figure uses the settings last given to [`retarget`](Self::retarget), and the larger of
+    /// where each gliding value is now and where it is going. It also remembers the past: until the
+    /// delay is silent (after [`reset`](Self::reset), or [at rest](Self::is_at_rest)), a higher
+    /// feedback used earlier still counts, so lowering the feedback shortens the figure only then, and
+    /// a delay time that has moved is still treated as moving.
+    ///
+    /// - A [`Synced`](DelaySync::Synced) delay is counted as the longest delay, with a moving time,
+    ///   because a tempo change moves it without any new setting.
+    /// - With cubic or higher Lagrange interpolation and a combined feedback above `3 / (4w - 1)`
+    ///   (0.75 for cubic; `w` is the read's weight sum), the line's limiter can act. The figure is then
+    ///   much longer: see [`echo_train_to_input_limited`]. Below that feedback, a moving delay time
+    ///   still counts for longer than a fixed one.
+    /// - While the last processed block had a [modulating signal](DelaySignals) that was not all
+    ///   zeros, the delay cannot know what comes next. It returns the worst case: the longest delay,
+    ///   moving, at [`Feedback::MAX_STABLE`]. Once the signals are zero again, the highest feedback
+    ///   they reached counts as past feedback does.
+    ///
+    /// # Algorithm
+    ///
+    /// One pass round the loop keeps `g = feedback + cross_feedback` of the level (a routing's rows
+    /// sum to at most 1) and takes at most the longest channel's delay, plus a few frames for the
+    /// read. The figure is the first echo and as many passes as it takes for all the echoes still to
+    /// come to add up to less than `floor`. See [`echo_train_to_input`](crate::echo_train_to_input),
+    /// and [`echo_train_to_input_limited`] for the limited case, where a pass keeps at most
+    /// `p = min(w * g, (3 + g) / 4)` and the echoes past `n` passes add to at most `w p^n / (1 - p)` of
+    /// the input's peak.
     #[must_use]
     pub fn tail(&self, floor: Db) -> Tail {
         if self.driving {
@@ -406,9 +475,14 @@ impl<F: Float> Delay<F> {
         )
     }
 
-    /// Returns what [`tail`](Self::tail) to `floor` would return after [`retarget`](Self::retarget) with
-    /// `controls`, without changing the delay. The tempo does not matter: a
-    /// [`Synced`](DelaySync::Synced) delay is the longest the line holds.
+    /// Returns what [`tail`](Self::tail) would return after [`retarget`](Self::retarget) with
+    /// `controls`, without changing the delay.
+    ///
+    /// The tempo is not needed: a [`Synced`](DelaySync::Synced) delay is counted as the longest one.
+    ///
+    /// # Panics
+    ///
+    /// Can panic if the delay has more than 64 channels, as [`retarget`](Self::retarget) does.
     ///
     /// # Examples
     ///
@@ -508,20 +582,21 @@ impl<F: Float> Delay<F> {
         echo_train_to_input_limited(trip, 2, taps, gain, moving, floor)
     }
 
-    /// Runs the block's input through the delay into its output, frame `i` at the ramps' step
-    /// `taken + 1 + i`.
+    /// Processes one block: writes the echoes of the block's input to its output.
     ///
-    /// Channel `c` of the input feeds channel `c` of the output. Each channel's time is its ramped
-    /// time moved by the time signal's offset of the frame, and the feedback is the ramped feedback
-    /// moved by the feedback signal's: the sum is clamped into the line and into the stable range,
-    /// and an offset that is not finite is 0. A signal of zeros is the controls alone, bit for bit, and a call whose signals are all zero
-    /// takes the loop that reads no signal.
+    /// Input channel `c` feeds output channel `c`, plus whatever the routing sends elsewhere. The
+    /// output buffer is overwritten, not mixed into. `signals` modulates the time and feedback frame
+    /// by frame; a value that is not finite counts as 0.
     ///
     /// # Errors
     ///
-    /// [`BlockMismatch`] when the block's input or output is not the delay's width, or
-    /// [`BlockMismatch::Frames`] when a signal in `signals` is shorter than the block. Nothing is
+    /// Returns a [`BlockMismatch`] if the block's input or output does not have the delay's number of
+    /// channels, or [`BlockMismatch::Frames`] if a signal is shorter than the block. Nothing is
     /// processed then.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the delay has more than 64 channels.
     pub fn process(
         &mut self,
         signals: DelaySignals<'_, F>,

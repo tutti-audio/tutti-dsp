@@ -1,9 +1,15 @@
 use tutti_buffers::MAX_CHANNELS;
 use tutti_music::NoteDuration;
 
-/// The note of each channel of a tempo-synced delay: a quarter note, a dotted eighth, a half-note
-/// triplet. At a tempo a note is its [`NoteDuration::to_beat_duration`] of beats, and a delay of
-/// that many beats.
+/// The note length of each channel of a tempo-synced delay.
+///
+/// For example a quarter note on the left and a dotted eighth on the right. At a given tempo, each
+/// channel's delay lasts as long as its note ([`NoteDuration::to_beat_duration`] beats). Give it
+/// to [`DelayLayout::with_notes`](crate::DelayLayout::with_notes). It is used while the delay is
+/// [`Synced`](crate::DelaySync::Synced).
+///
+/// Use [`linked`](Self::linked) for one note on every channel, or [`TryFrom`] for a list with one
+/// note per channel.
 ///
 /// # Examples
 ///
@@ -19,9 +25,10 @@ use tutti_music::NoteDuration;
 /// assert!(NoteTimes::linked(NoteDuration::QUARTER).is_linked());
 /// ```
 ///
-/// With the `serde` feature the notes save as `Linked` with the note or as `Each` with the note of
-/// each channel, and are read back through [`TryFrom`], which refuses an empty list and more notes
-/// than there are channels.
+/// # Saving
+///
+/// With the `serde` feature the notes are saved as `Linked` with the note, or as `Each` with the
+/// list. Loading goes through [`TryFrom`], so it refuses what `TryFrom` refuses.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(
     feature = "serde",
@@ -39,25 +46,25 @@ struct Notes {
     notes: [NoteDuration; MAX_CHANNELS],
 }
 
-/// Why a [`NoteTimes`] could not be built.
+/// The error returned when a [`NoteTimes`] cannot be built from a list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, thiserror::Error)]
 #[non_exhaustive]
 pub enum NoteTimesError {
-    /// No note was given.
+    /// The list is empty.
     #[error("a synced delay has a note for each channel: none given")]
     Empty,
-    /// More notes than [`MAX_CHANNELS`].
+    /// The list is longer than [`MAX_CHANNELS`].
     #[error("{count} note times: at most {max} channels are supported")]
     TooMany {
-        /// The notes given.
+        /// The number of notes given.
         count: usize,
-        /// The most channels there are.
+        /// The longest list accepted.
         max: usize,
     },
 }
 
 impl NoteTimes {
-    /// Returns the notes of a delay whose every channel plays `note`.
+    /// Returns the setting where every channel plays `note`.
     #[must_use]
     pub const fn linked(note: NoteDuration) -> Self {
         Self(Notes {
@@ -67,13 +74,13 @@ impl NoteTimes {
         })
     }
 
-    /// Returns the notes given: one when every channel plays the same.
+    /// Returns the notes: a single one when [linked](Self::is_linked), otherwise one per channel.
     #[must_use]
     pub fn notes(&self) -> &[NoteDuration] {
         &self.0.notes[..self.0.count]
     }
 
-    /// Returns whether every channel plays one note.
+    /// Returns `true` if every channel plays one shared note.
     #[must_use]
     pub const fn is_linked(&self) -> bool {
         self.0.linked
@@ -92,12 +99,14 @@ impl NoteTimes {
 impl TryFrom<&[NoteDuration]> for NoteTimes {
     type Error = NoteTimesError;
 
-    /// Builds one note per channel, starting at channel 0.
+    /// Builds one note per channel, starting with the first.
+    ///
+    /// A list of one note is not [linked](NoteTimes::linked): it suits a one-channel delay only.
     ///
     /// # Errors
     ///
-    /// [`NoteTimesError::Empty`] for an empty slice, and [`NoteTimesError::TooMany`] for more than
-    /// [`MAX_CHANNELS`] notes.
+    /// - Returns [`NoteTimesError::Empty`] if the list is empty.
+    /// - Returns [`NoteTimesError::TooMany`] if there are more than [`MAX_CHANNELS`] notes.
     fn try_from(notes: &[NoteDuration]) -> Result<Self, NoteTimesError> {
         let Some(&first) = notes.first() else {
             return Err(NoteTimesError::Empty);

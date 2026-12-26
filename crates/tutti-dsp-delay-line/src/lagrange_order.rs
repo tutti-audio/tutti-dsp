@@ -1,10 +1,13 @@
 use tutti_units::Unit;
 
-/// The order of a Lagrange read, `1..=7`: the degree of the polynomial through the order plus one
-/// frames. Order 1 is the linear read.
+/// The order of a Lagrange interpolation, from 1 to 7.
 ///
-/// The cap keeps the read a fixed, small number of operations on the audio thread. [`new`](Self::new)
-/// refuses anything else and never clamps.
+/// It is the `order` of [`InterpolationMode::Lagrange`](crate::InterpolationMode::Lagrange): a read
+/// combines `order + 1` stored frames with a polynomial of that degree. Order 1 is the same as a
+/// linear read. A higher order keeps more treble and costs more. The upper limit keeps the cost of
+/// a read small and fixed.
+///
+/// [`new`](Self::new) returns `None` outside `1..=7`. It never clamps.
 ///
 /// # Examples
 ///
@@ -21,19 +24,10 @@ use tutti_units::Unit;
 pub struct LagrangeOrder(u8);
 
 impl LagrangeOrder {
-    /// The most a read of this order weighs the frames it reads, as the sum of the weights' absolute
-    /// values, at any fraction: the most a read keeps of the peak of its input. It is
-    /// `1 + 2 N` for `N` the magnitude of the weights below zero, so a read with none (order 1)
-    /// keeps 1, and the figures are `1`, `5/4`, `5/4`, `89/64`, `89/64`, `381/256`, `381/256` for
-    /// orders 1 to 7.
+    /// Returns how many times louder than its input a read of this order can peak, at worst.
     ///
-    /// Inside the interval a read centres on (the delay between the middle two nodes of an odd
-    /// order, and in the interval one before the middle node for an even one) each weight keeps one
-    /// sign, so the sum is a polynomial of the fraction `t` that rises to `t = 1/2` and falls from it (the
-    /// tests check it on a grid of 4096 fractions), where the weights are products of odd multiples of one half. The cubic Hermite read
-    /// ([`InterpolationMode::CubicHermite`](crate::InterpolationMode::CubicHermite)) weighs `1 + t (1 - t)`,
-    /// at most `5/4` too. Every read the line offers is centred (a delay near the newest frame
-    /// reads a lower order, see [`InterpolationMode::Lagrange`](crate::InterpolationMode::Lagrange)), so these figures hold at every delay.
+    /// It matters in a feedback loop: a value over 1 means one pass can raise a peak. The values for
+    /// orders 1 to 7 are 1, 5/4, 5/4, 89/64, 89/64, 381/256 and 381/256. They hold at every delay.
     ///
     /// # Examples
     ///
@@ -44,6 +38,16 @@ impl LagrangeOrder {
     /// assert_eq!(LagrangeOrder::MID.weight_sum(), 1.25);
     /// assert_eq!(LagrangeOrder::MAX.weight_sum(), 381.0 / 256.0);
     /// ```
+    ///
+    /// # Background
+    ///
+    /// The figure is the sum of the absolute values of the weights a read gives its frames, at the
+    /// worst fraction of a frame: `1 + 2N`, where `N` is the total size of the negative weights. In
+    /// the interval a centred read covers, each weight keeps one sign, so the sum is a polynomial of
+    /// the fraction that peaks at one half. The cubic Hermite read weighs `1 + t (1 - t)`, so it too
+    /// is at most 5/4. A read near the newest frame uses a lower, centred order (see
+    /// [`InterpolationMode::Lagrange`](crate::InterpolationMode::Lagrange)), so these figures still
+    /// hold there.
     #[must_use]
     pub const fn weight_sum(self) -> f64 {
         match self.0 {

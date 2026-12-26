@@ -7,38 +7,56 @@ use crate::feedback_line::{PEAK_REACH, limit_above, pass_gain};
 /// The most frames a count of trips is searched over before the figure saturates.
 const MAX_TRIPS: usize = 1 << 20;
 
-/// The frames a loop of `trip` frames rings after its input stops, until nothing it can still output
-/// is above `floor` of the input's peak, whatever the input: `ceil((1 + trips)(trip + spread))`.
+/// Returns how long a feedback loop keeps sounding after its input stops.
 ///
-/// `floor` is read against the input's peak, not against the first echo of an impulse: an input of one
-/// sign adds every echo of the loop at once: the echoes past the `n`th are `gain^n` as high each, and they
-/// sum to `gain^n / (1 - gain)` (a full-scale step through a loop of gain 0.9 reads 10). `trips` is
-/// the `n` where that sum is at `floor`, as [`ring_summed`](tutti_dsp_section::ring_summed()) gives it.
+/// This is its *tail*, in frames, until nothing it can still output is above `floor` of the
+/// input's peak, whatever the input. The answer may be longer than the real tail but never
+/// shorter. The crate's filters already have a `tail` method; use this for a loop you built
+/// yourself whose delay does not move (its feedback may). For a moving delay use
+/// [`echo_train_to_input_moving`], and for a [`FeedbackLine`](crate::FeedbackLine),
+/// [`echo_train_to_input_limited`].
 ///
-/// A read of fewer than 3 taps (no read, or linear) has weights that do not change sign, so a pass
-/// keeps `gain` of the peak and the sum above holds. A read of more taps has negative weights and a
-/// pass may keep more than `gain` of the peak; the sum is then bounded through the read's response,
-/// which has a magnitude of at most 1 at every frequency (a cubic Hermite read, or a Lagrange read of
-/// any order the line offers): the `n + 1` passes of echo `n` are a response of `(n + 1)(taps - 1) + 1`
-/// frames and a total energy of at most 1, so its absolute sum is at most the square root of its
-/// length. The figure holds for a loop that does not change in time (its feedback may); for one whose
-/// delay moves see [`echo_train_to_input_moving`]. A gain of 0 is the first echo alone, and a gain of 1
-/// or more saturates. A floor of 0 dB or above is not the first echo alone: the echoes of an input of
-/// one sign add to `1 / (1 - gain)` of its peak, and the trips count what is past them as at any floor.
+/// - `trip` is the loop length in frames.
+/// - `spread` is how many extra frames one pass may smear a sound over. The crate's own loops pass
+///   2.
+/// - `taps` is how many stored values one read combines ([`InterpolationMode::taps`]).
+/// - `gain` is the feedback. Its sign is ignored.
+/// - `floor` is a level in decibels, for example -60.
+///
+/// A gain of 0 gives one pass. A gain of 1 or more never dies, and the result saturates at the
+/// largest count.
+///
+/// [`InterpolationMode::taps`]: crate::InterpolationMode::taps
 ///
 /// # Examples
+///
+/// At a gain of one half, the echoes after the 11th add up to less than -60 dB:
 ///
 /// ```
 /// use tutti_dsp_delay_line::echo_train_to_input;
 /// use tutti_units::Db;
 ///
-/// // A gain of one half: the echoes past the `n`th sum to `0.5^n / 0.5`, under 0.001 from the
-/// // 11th, so the first echo and 11 trips of 102 frames.
 /// let floor = Db::new(-60.0);
+/// // The first echo and 11 more, each of 100 + 2 frames.
 /// assert_eq!(echo_train_to_input(100.0, 2, 2, 0.5, floor).get(), 12 * 102);
-/// // No feedback is the first echo alone.
+/// // No feedback: the first echo only.
 /// assert_eq!(echo_train_to_input(100.0, 2, 2, 0.0, floor).get(), 102);
 /// ```
+///
+/// # Algorithm
+///
+/// The result is `ceil((1 + trips)(trip + spread))`. `floor` is read against the peak of the input
+/// and not against the first echo, because an input that stays on one side of zero adds up all the
+/// echoes: a full-scale step through a loop of gain 0.9 reads 10. So `trips` is the `n` at which
+/// the echoes after the `n`th, `gain^n / (1 - gain)` in sum, are at `floor`
+/// ([`ring_summed`](tutti_dsp_section::ring_summed())). A floor of 0 dB or above still counts the
+/// echoes past it, the same way.
+///
+/// A read of fewer than 3 taps has no negative weights, so a pass keeps exactly `gain` of the peak.
+/// A read of more taps can keep more. The sum is then bounded through the read's frequency
+/// response, which is at most 1 everywhere: echo `n` is a response of `(n + 1)(taps - 1) + 1`
+/// frames with a total energy of at most 1, so its absolute sum is at most the square root of that
+/// length. A count that would take more than 2^20 further passes saturates.
 #[must_use]
 pub fn echo_train_to_input(trip: f64, spread: usize, taps: usize, gain: f64, floor: Db) -> Samples {
     let trips = echoes_to_input(gain.abs(), taps, floor);
@@ -46,34 +64,19 @@ pub fn echo_train_to_input(trip: f64, spread: usize, taps: usize, gain: f64, flo
     Samples::new(<f64 as Real>::ceil((1.0 + trips) * (trip + spread as f64)) as usize)
 }
 
-/// Like [`echo_train_to_input`], for a loop whose delay moves, or [`Tail::Unknown`] where no figure
-/// is proven and [`Tail::Unbounded`] for a gain of 1 or more.
+/// Returns how long a feedback loop with a moving delay keeps sounding after its input stops.
 ///
-/// A moving read has no response to take the energy of: a delay that moves squeezes and stretches the
-/// signal, so a pass may keep more energy than it took in. What bounds it is the most one pass keeps
-/// of the peak, the sum of its weights' absolute values at the worst fraction,
-/// [`LagrangeOrder::weight_sum`](crate::LagrangeOrder::weight_sum) for the read of `taps` frames (1
-/// for fewer than 3 taps, where no weight is negative; `sqrt(taps)` past 8, which a response of
-/// magnitude at most 1 allows). Call it `k`. The loop's output is read through one more pass than
-/// the loop makes, so echo `n` (the paths of `n` trips) is at most `gain^n k^(n + 1)` of the peak at
-/// every frame, whatever the delay does (a bound on every input, since each read weighs the frames it
-/// reads by at most `k` in all), and the echoes from the `n`th on sum to at most
-/// `k (k gain)^n / (1 - k gain)`. The figure is the trips `n` where that is at `floor`, each as long
-/// as `trip + spread`: a pass takes at most that many frames, so the frames past `(1 + n)` of them
-/// hold only paths of more than `n` trips, which is one trip fewer than the sum covers.
+/// It is [`echo_train_to_input`] for a plain loop ([`DelayLine::tick`](crate::DelayLine::tick))
+/// whose delay changes, with the same arguments. It returns:
 ///
-/// This is the figure of a plain loop of [`DelayLine::tick`](crate::DelayLine::tick); a
-/// [`FeedbackLine`](crate::FeedbackLine) limits what it feeds back and rings as
-/// [`echo_train_to_input_limited`] says.
+/// - [`Tail::Finite`] when a length is proven: always for a gain under 1 with fewer than 3 taps.
+/// - [`Tail::Unknown`] when a cubic or higher read could let a moving delay keep the sound going.
+///   For a cubic read that is a gain of 0.8 or more, and for the highest Lagrange orders 0.672 or
+///   more.
+/// - [`Tail::Unbounded`] for a gain of 1 or more.
 ///
-/// Where `k gain` is 1 or more the bound does not fall, and none exists for every trajectory of the
-/// delay: moved at an audio rate, each new frame can be read through the weights that add up what the
-/// line holds, and the loop grows in silence without limit (a cubic read swept at half the sample
-/// rate at a gain of 0.85, or at 2.4 kHz at 0.99, both at 48 kHz). The answer is [`Tail::Unknown`]:
-/// a delay that moves slowly may well fade, but no length is claimed that is not proven, and a
-/// faster one may not fade at all. For a cubic read that is a gain of 0.8 and over, and for the
-/// highest Lagrange orders 0.672 and over. A gain of 0 is
-/// the first echo alone, and a gain of 1 or more never fades.
+/// A [`FeedbackLine`](crate::FeedbackLine) limits its feedback and so has a length at every gain
+/// under 1: see [`echo_train_to_input_limited`].
 ///
 /// # Examples
 ///
@@ -82,19 +85,34 @@ pub fn echo_train_to_input(trip: f64, spread: usize, taps: usize, gain: f64, flo
 /// use tutti_units::{Db, Samples, Tail};
 ///
 /// let floor = Db::new(-60.0);
-/// // A read of non-negative weights is the same moving or not.
+/// // With a linear read, moving the delay changes nothing.
 /// assert_eq!(
 ///     echo_train_to_input_moving(100.0, 2, 2, 0.5, floor),
 ///     Tail::Finite(echo_train_to_input(100.0, 2, 2, 0.5, floor))
 /// );
-/// // A cubic read at 0.7 keeps 1.25 * 0.7 = 0.875 of the peak a pass.
+/// // A cubic read at 0.7 can keep 1.25 * 0.7 = 0.875 of the peak on each pass.
 /// let Tail::Finite(moving) = echo_train_to_input_moving(100.0, 3, 4, 0.7, floor) else {
 ///     unreachable!()
 /// };
 /// assert!(moving > Samples::new(40 * 103));
-/// // At 0.8 and over a pass may keep all of it: no figure is proven.
+/// // At 0.8 it may keep all of it, so no length is claimed.
 /// assert_eq!(echo_train_to_input_moving(100.0, 3, 4, 0.8, floor), Tail::Unknown);
 /// ```
+///
+/// # Algorithm
+///
+/// A moving delay squeezes and stretches the signal, so the only bound is on the peak. Let `k` be
+/// the most one read can multiply it by ([`LagrangeOrder::weight_sum`](crate::LagrangeOrder::weight_sum)
+/// for the read of `taps` values, 1 for fewer than 3 taps, `sqrt(taps)` past 8 taps). The output is
+/// read one time more than the loop goes round, so echo `n` is at most `gain^n k^(n + 1)` of the
+/// input's peak, and the echoes from the `n`th on sum to at most `k (k gain)^n / (1 - k gain)`. The
+/// figure is the `n` at which that is at `floor`, times `trip + spread`, plus one pass.
+///
+/// Where `k gain` is 1 or more, no bound holds for every movement of the delay. Moved at audio
+/// rate, each new value can be read through the weights that add up what the line holds, and the
+/// loop grows in silence without limit (for example a cubic read swept at half the sample rate at a
+/// gain of 0.85, or at 2.4 kHz at a gain of 0.99, both at 48 kHz). A delay that moves slowly may
+/// well fade, but that is not proven, so the answer is [`Tail::Unknown`].
 #[must_use]
 pub fn echo_train_to_input_moving(
     trip: f64,
@@ -122,18 +140,12 @@ pub fn echo_train_to_input_moving(
     ))
 }
 
-/// Like [`echo_train_to_input`], for the loop of a [`FeedbackLine`](crate::FeedbackLine) of feedback
-/// `gain` whose longest delay is `trip`: finite for every gain under 1 and every trajectory of the
-/// delay, and [`Tail::Unbounded`] for a gain of 1 or more.
+/// Returns how long a [`FeedbackLine`](crate::FeedbackLine) loop keeps sounding after its input
+/// stops, however its delay moves.
 ///
-/// With `w` the weight sum of a read of `taps` frames (1 for fewer than 3 taps) a pass keeps at most
-/// `p = min(w gain, (3 + gain) / 4)` of the peak it reads. While `w gain` is the smaller no value is
-/// limited: a delay that stays is the linear loop of [`echo_train_to_input`], and one that moves
-/// (`moving`) that of [`echo_train_to_input_moving`]. Past it (a cubic read above 0.75) the limit may
-/// act, moving or not. A pass then reads no further back than `T = trip + spread + 1288` frames,
-/// the window of the limit, so an input of peak 1 leaves at most `p^(n + 1) / (1 - p)` in the line
-/// from `n T` frames after it stops, and the figure is `(1 + n) T` for the least `n` where
-/// `w p^n / (1 - p)` is at `floor`.
+/// `trip` is the longest delay in frames. `moving` says whether the delay changes. The other
+/// arguments are those of [`echo_train_to_input`]. The result is [`Tail::Finite`] for every gain
+/// under 1, and [`Tail::Unbounded`] for a gain of 1 or more.
 ///
 /// # Examples
 ///
@@ -142,18 +154,27 @@ pub fn echo_train_to_input_moving(
 /// use tutti_units::{Db, Samples, Tail};
 ///
 /// let floor = Db::new(-60.0);
-/// // A cubic loop at 0.5 that stays is never limited.
+/// // A cubic loop at 0.5 with a still delay is never limited.
 /// assert_eq!(
 ///     echo_train_to_input_limited(100.0, 3, 4, 0.5, false, floor),
 ///     Tail::Finite(echo_train_to_input(100.0, 3, 4, 0.5, floor))
 /// );
-/// // At 0.9 a pass keeps at most 0.975: `1.25 * 0.975^n / 0.025` is at 0.001 from the 427th, and
-/// // each pass is at most 100 + 3 + 1288 frames.
+/// // At 0.9 the limit keeps each pass to 0.975, and a pass is at most 100 + 3 + 1288 frames.
 /// assert_eq!(
 ///     echo_train_to_input_limited(100.0, 3, 4, 0.9, true, floor),
 ///     Tail::Finite(Samples::new(429 * 1391))
 /// );
 /// ```
+///
+/// # Algorithm
+///
+/// Let `w` be the weight sum of a read of `taps` values (1 for fewer than 3 taps). A pass keeps at
+/// most `p = min(w gain, (3 + gain) / 4)` of the peak it reads. Up to a gain of `3 / (4w - 1)`
+/// nothing is limited, and the figure is that of [`echo_train_to_input`], or of
+/// [`echo_train_to_input_moving`] when `moving`. Above it the limit may act, moving or not. A pass
+/// then reads at most `T = trip + spread + 1288` frames back, the reach of the limit's window. So
+/// an input of peak 1 leaves at most `p^(n + 1) / (1 - p)` in the line from `n T` frames after it
+/// stops, and the figure is `(1 + n) T` for the least `n` where `w p^n / (1 - p)` is at `floor`.
 #[must_use]
 pub fn echo_train_to_input_limited(
     trip: f64,

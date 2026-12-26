@@ -9,28 +9,15 @@ use tutti_units::{Bipolar, Db, Latency, Samples, Tail};
 
 use crate::{CombFilter, CombForm};
 
-/// A comb of one form and delay on every channel of a [`Block`], at one coefficient: a
-/// [`CombFilter`] per channel, and the [`Ramp`] that carries the coefficient from one value to the
-/// next (Julius O. Smith, *Physical Audio Signal Processing*, "Comb Filters").
+/// A comb filter on every channel of a block, with a gain that changes smoothly.
 ///
-/// The comb owns the ramp, so the caller never smooths a value the comb smooths. [`retarget`] sets
-/// the target of the coefficient, clamped to the range of the comb's form ([`CombForm::clamp`]); it
-/// reaches it in the `steps` the comb was built with and moves the same way however the stream is
-/// cut into blocks, because step `k` of `n` is read in closed form from the two ends. A feedback
-/// comb's [damping](Self::retarget_damping) is not ramped: it moves the loop's cutoff and keeps the
-/// loop's state, so the output has no step to smooth.
-///
-/// A channel whose loop holds a NaN or an infinity after a block is reset after that block: the
-/// block that wrote it is passed on, and the next one starts from silence. A feedforward comb has
-/// no loop and passes the frame on until it leaves its `D` frames.
-///
-/// Only [`new`](Self::new) allocates; every other method is allocation-free.
-///
-/// [`retarget`]: Self::retarget
+/// It is a [`CombFilter`] per channel, all with the same delay and gain, and it glides to a new
+/// gain so that nothing clicks. Use it to process multi-channel blocks; use [`CombFilter`] for one
+/// channel, for freezing or for a delay that moves. For what a comb does, see [`CombForm`].
 ///
 /// # Examples
 ///
-/// A stereo feedback comb of 4 frames, whose coefficient moves from 0.5 to 0.25 over 8 frames:
+/// A stereo feedback comb of 4 frames, whose gain glides from 0.5 to 0.25 over 8 frames:
 ///
 /// ```
 /// use core::num::NonZeroUsize;
@@ -47,6 +34,7 @@ use crate::{CombFilter, CombForm};
 /// );
 /// comb.retarget(Bipolar::new(0.25).unwrap());
 ///
+/// // Planar blocks of 16 frames: the left channel, then the right.
 /// let mut input = [0.0f32; 2 * 16];
 /// input[0] = 1.0;
 /// input[16] = 1.0;
@@ -59,6 +47,23 @@ use crate::{CombFilter, CombForm};
 /// comb.process(&mut block).unwrap();
 /// assert_eq!(output[4], 1.0);
 /// ```
+///
+/// # Changing settings while playing
+///
+/// [`retarget`](Self::retarget) sets a new gain, reached in a straight line over the `steps` frames
+/// given to [`new`](Self::new). The output does not depend on how you split the stream into blocks.
+/// A new [damping](Self::retarget_damping) applies at once: it keeps the filter's state, so there
+/// is no jump to smooth.
+///
+/// # Bad input
+///
+/// A channel whose loop holds a NaN or an infinity is reset after that block: the block is passed
+/// on, and the next starts from silence. A feedforward comb has no loop, and passes a bad value on
+/// until it is `D` frames old.
+///
+/// # Real-time use
+///
+/// Only [`new`](Self::new) (and cloning) allocates.
 #[derive(Clone, Debug)]
 pub struct Comb<F> {
     form: CombForm,
@@ -70,9 +75,11 @@ pub struct Comb<F> {
 }
 
 impl<F: Float> Comb<F> {
-    /// A silent comb of `form` on `width` channels, each `delay` frames, at `gain` clamped to
-    /// the form's range. A new coefficient set by [`retarget`](Self::retarget) takes `steps` frames
-    /// to arrive. Allocates, so call it when setting up and not from a real-time audio callback.
+    /// Creates a silent comb on `width` channels, each with a delay of `delay` frames.
+    ///
+    /// `gain` is limited by [`CombForm::clamp`]. A later [`retarget`](Self::retarget) takes `steps`
+    /// frames to arrive. It allocates, so call it while setting up and not from a real-time audio
+    /// callback.
     #[must_use]
     pub fn new(
         width: ChannelCount,
@@ -91,39 +98,39 @@ impl<F: Float> Comb<F> {
         }
     }
 
-    /// The number of channels.
+    /// Returns the number of channels.
     #[must_use]
     pub fn width(&self) -> ChannelCount {
         ChannelCount::clamped(self.filters.len())
     }
 
-    /// The delay in frames, as [`CombFilter::delay`] answers it.
+    /// Returns the delay in frames, as [`CombFilter::delay`] does.
     #[must_use]
     pub fn delay(&self) -> NonZeroUsize {
         self.delay
     }
 
-    /// Sets the target of the coefficient to `gain`, clamped to the form's range: it moves in a line
-    /// from where it is over the comb's `steps`. The loops keep what they hold. A `gain` that is
-    /// already the target leaves the ramp as it is.
+    /// Glides to a new gain, limited by [`CombForm::clamp`], over the comb's `steps` frames.
+    ///
+    /// The echoes are kept. Setting the same target again does not restart the glide.
     pub fn retarget(&mut self, gain: Bipolar) {
         self.gain.retarget(F::from_unit(self.form.clamp(gain)));
     }
 
-    /// Takes the one-pole `damping` of every channel's loop, from the next frame on: see
-    /// [`CombFilter::retarget_damping`]. A feedforward comb has no loop, so it changes nothing
-    /// there.
+    /// Sets the low-pass in every channel's loop, from the next frame.
+    ///
+    /// See [`CombFilter::retarget_damping`]. A feedforward comb ignores it.
     pub fn retarget_damping(&mut self, damping: OnePole<F>) {
         for filter in &mut self.filters {
             filter.retarget_damping(damping);
         }
     }
 
-    /// Moves the coefficient's ramp on by `frames` frames, as processing that many does, without
-    /// touching the loops, in constant time. For a comb that is [at rest](Self::is_at_rest) this is
-    /// a run of `frames` frames of silent input, bit for bit: a caller that skips such a stretch
-    /// calls it with the frames it skipped, and a ramp in flight is where the run leaves it. A comb
-    /// that still rings is not moved on by this.
+    /// Moves the gain's glide forward by `frames` frames without processing any audio.
+    ///
+    /// Use it when you skip processing silent input while the comb is [at rest](Self::is_at_rest): the
+    /// gain ends up exactly where processing those frames of silence would have left it. It takes
+    /// constant time. Do not use it in place of processing while echoes are still sounding.
     ///
     /// # Examples
     ///
@@ -143,13 +150,14 @@ impl<F: Float> Comb<F> {
         self.gain.advance(frames);
     }
 
-    /// Moves the coefficient to its target immediately, skipping the transition. Call it after the
-    /// first `retarget` so the comb starts at its settings and does not fade in.
+    /// Moves the gain to its target at once, with no glide.
+    ///
+    /// Call it after the first [`retarget`](Self::retarget), so that the comb starts at its setting.
     pub fn jump_to_target(&mut self) {
         self.gain.jump_to_target();
     }
 
-    /// Silences every channel's loop. The coefficient and the damping keep their targets.
+    /// Silences every channel. Gain and damping targets are kept.
     pub fn reset(&mut self) {
         for filter in &mut self.filters {
             filter.reset();
@@ -157,26 +165,28 @@ impl<F: Float> Comb<F> {
         self.fed = 0.0;
     }
 
-    /// Whether every channel's comb [is at rest](CombFilter::is_at_rest): silent input gives exactly 0
-    /// out for ever, whatever the coefficient's ramp does. The ramp's position is not state this reads: a
-    /// ramp still moving moves only as frames are rendered.
+    /// Returns `true` if every channel [is at rest](CombFilter::is_at_rest).
+    ///
+    /// Silent input then gives exactly silent output, even while the gain is still gliding. A glide
+    /// moves only when frames are processed or [`advance`](Self::advance)d.
     #[must_use]
     pub fn is_at_rest(&self) -> bool {
         self.filters.iter().all(CombFilter::is_at_rest)
     }
 
-    /// The processing latency: none, the echo is the effect.
+    /// Returns zero: the comb adds no processing latency. The delay is the effect.
     #[must_use]
     pub fn latency(&self) -> Latency {
         Latency::ZERO
     }
 
-    /// Returns how long the comb rings after its input stops, until it is `floor` down the peak of
-    /// its input. A feedback comb's is taken at the largest of the coefficient the ramp is at, the
-    /// one it is aimed at (the ramp is a straight line between them, so no later frame's gain is
-    /// past them) and every one a frame has run since the loops were last at rest or reset, which
-    /// is what they were fed round at. The result may be longer than the true ring-out but never
-    /// shorter. See [`CombFilter::tail`].
+    /// Returns how long the comb keeps sounding after its input stops, until it is `floor` below the
+    /// input's peak.
+    ///
+    /// The answer may be longer than the real tail but never shorter. A feedforward comb returns its
+    /// delay. A feedback comb uses the largest of the current gain, the target, and every gain used
+    /// since it was last at rest or reset. A comb with no channels returns [`Tail::Unknown`] in
+    /// feedback form. See [`CombFilter::tail`].
     #[must_use]
     pub fn tail(&self, floor: Db) -> Tail {
         match self.form {
@@ -197,15 +207,14 @@ impl<F: Float> Comb<F> {
         }
     }
 
-    /// Runs channel `c` of the block's input through the comb into channel `c` of its output.
+    /// Processes one block: each input channel through its comb into the same output channel.
     ///
-    /// The coefficient moves one step along its ramp for every frame, so the result does not depend
-    /// on how the stream is split into blocks.
+    /// The gain moves one step along its glide every frame.
     ///
     /// # Errors
     ///
-    /// [`BlockMismatch`] when the block's input or output is not the comb's width. Nothing is
-    /// processed then.
+    /// Returns a [`BlockMismatch`] if the block's input or output does not have the comb's number of
+    /// channels. Nothing is processed then.
     pub fn process(&mut self, block: &mut Block<'_, F>) -> Result<(), BlockMismatch> {
         let width = self.width();
         block.check_channels(width, width)?;

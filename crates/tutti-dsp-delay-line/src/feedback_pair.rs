@@ -1,13 +1,17 @@
 use tutti_units::Feedback;
 
-/// Returns the pair `(direct, cross)`, scaled down together if needed, keeping their
-/// ratio, so that their sum is at most [`Feedback::MAX_STABLE`] (to within `f64`
-/// rounding).
+/// Scales two feedback amounts down, if needed, so that together they stay below runaway.
 ///
-/// Use it when two feedback paths feed the same loop, as in a stereo delay with
-/// cross-feedback: each at the maximum would give a combined 1.98, and the loop would
-/// grow without end. A pair already within the limit is returned unchanged. `Feedback` has no
-/// `+` or `*`, because the result could leave the range, so this is how two paths are scaled.
+/// Use it when two paths feed the same loop, as in a stereo delay with cross-feedback (one
+/// channel's echo fed into the other). Each may be up to
+/// [`Feedback::MAX_STABLE`] (0.99), and at that setting together they would give 1.98, so every
+/// echo would be louder than the last. [`Delay`](crate::Delay) does this for you.
+///
+/// If `direct + cross` is at most `MAX_STABLE`, the pair is returned unchanged. Otherwise both are
+/// scaled by the same factor so that they sum to `MAX_STABLE`, to within `f64` rounding.
+/// `Feedback` has no `+` or `*`, because a result could leave its range.
+///
+/// # Examples
 ///
 /// ```
 /// use tutti_dsp_delay_line::stable_pair;

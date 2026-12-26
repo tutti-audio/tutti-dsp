@@ -1,10 +1,14 @@
 use tutti_buffers::MAX_CHANNELS;
 use tutti_units::Seconds;
 
-/// The delay times of the channels past the first, in seconds: a stereo delay's right channel
-/// longer than its left, say. Channel 0's time is the control's.
+/// Separate delay times for the channels after the first, in seconds.
 ///
-/// By default the channels are [linked](Self::linked): every channel follows the control.
+/// Use it to make, say, the right channel of a stereo delay echo later than the left. The first
+/// channel's time is always [`DelayControls::time`](crate::DelayControls::time). By default the
+/// channels are [linked](Self::linked): all of them follow that one setting.
+///
+/// Build a list with [`TryFrom`], one time for each channel after the first, and give it to
+/// [`DelayLayout::with_times`](crate::DelayLayout::with_times).
 ///
 /// # Examples
 ///
@@ -17,9 +21,10 @@ use tutti_units::Seconds;
 /// assert!(ChannelTimes::linked().is_linked());
 /// ```
 ///
-/// With the `serde` feature the times save as `Linked` or as `Each` with the time of each channel past
-/// the first, and are read back through [`TryFrom`], which refuses a time that is not finite or is
-/// negative and more times than there are channels.
+/// # Saving
+///
+/// With the `serde` feature the times are saved as `Linked`, or as `Each` with the list. Loading
+/// goes through [`TryFrom`], so it refuses what `TryFrom` refuses.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(
     feature = "serde",
@@ -37,30 +42,30 @@ struct Times {
     times: [Seconds; MAX_CHANNELS - 1],
 }
 
-/// Why a [`ChannelTimes`] could not be built.
+/// The error returned when a [`ChannelTimes`] cannot be built from a list.
 #[derive(Clone, Copy, Debug, PartialEq, thiserror::Error)]
 #[non_exhaustive]
 pub enum ChannelTimesError {
     /// A time is NaN, infinite or negative.
     #[error("the time of channel {channel} is {time:?}: it must be finite and not negative")]
     NotATime {
-        /// The channel, counted from 1.
+        /// The channel, counting the first channel as 0, so the first time in the list is channel 1.
         channel: usize,
-        /// The time.
+        /// The value that was refused.
         time: Seconds,
     },
-    /// More times than [`MAX_CHANNELS`] less the first channel.
+    /// The list is longer than [`MAX_CHANNELS`] minus 1.
     #[error("{count} channel times: at most {max} are supported past the first channel")]
     TooMany {
-        /// The times given.
+        /// The number of times given.
         count: usize,
-        /// The most there are room for.
+        /// The longest list accepted.
         max: usize,
     },
 }
 
 impl ChannelTimes {
-    /// Returns the times of a delay whose every channel follows the control.
+    /// Returns the setting where every channel follows the delay time.
     #[must_use]
     pub const fn linked() -> Self {
         Self(Times {
@@ -70,13 +75,13 @@ impl ChannelTimes {
         })
     }
 
-    /// Returns whether every channel follows the control.
+    /// Returns `true` if every channel follows the delay time.
     #[must_use]
     pub const fn is_linked(&self) -> bool {
         self.0.linked
     }
 
-    /// Returns the times of channels 1 and up, empty when linked.
+    /// Returns the times of the second channel onward, or an empty slice when linked.
     #[must_use]
     pub fn fixed(&self) -> &[Seconds] {
         &self.0.times[..self.0.count]
@@ -86,12 +91,12 @@ impl ChannelTimes {
 impl TryFrom<&[Seconds]> for ChannelTimes {
     type Error = ChannelTimesError;
 
-    /// Builds the times of channels 1 and up, each finite and not negative.
+    /// Builds the times of the second channel onward.
     ///
     /// # Errors
     ///
-    /// [`ChannelTimesError::TooMany`] for more than `MAX_CHANNELS - 1` times, and
-    /// [`ChannelTimesError::NotATime`] for a time that is NaN, infinite or negative.
+    /// - Returns [`ChannelTimesError::TooMany`] if there are more than `MAX_CHANNELS - 1` times.
+    /// - Returns [`ChannelTimesError::NotATime`] if a time is NaN, infinite or negative.
     fn try_from(times: &[Seconds]) -> Result<Self, ChannelTimesError> {
         if times.len() > MAX_CHANNELS - 1 {
             return Err(ChannelTimesError::TooMany {

@@ -29,51 +29,22 @@ pub(crate) fn limit_above(weights: f64) -> f64 {
     3.0 / (4.0 * weights - 1.0)
 }
 
-/// A [`DelayLine`] in a feedback loop whose delay may move however it likes, at any rate: what it
-/// feeds back is limited so that the loop cannot grow.
+/// A delay line for a feedback loop whose delay time can change as fast as you like without the
+/// loop running away.
 ///
-/// A read with negative weights (cubic Hermite, or Lagrange of order 2 or more) may answer more than
-/// any frame it reads, up to the sum of its weights' magnitudes (5/4 for a cubic read,
-/// [`LagrangeOrder::weight_sum`] for the others). A delay that moves at an audio rate can pick such a
-/// fraction on every pass, and a loop of [`DelayLine::tick`] then grows in silence. Here the value
-/// that [`loop_tap`](Self::loop_tap) answers, which the loop scales by its feedback and writes back,
-/// is limited; [`read`](Self::read), the output, is not.
+/// In a feedback loop the output is scaled and fed back into the line. With cubic or higher
+/// Lagrange interpolation, a read can peak higher than the samples it reads. A delay that is swept
+/// very fast can pick such a peak on every pass, and a loop built on [`DelayLine::tick`] then gets
+/// louder and louder, even with silent input. This type limits the value fed back so that cannot
+/// happen. What you hear, [`read`](Self::read), is not limited.
 ///
-/// **The limit.** Call `g` the loop's feedback, the sum of the magnitudes of all that is fed to one
-/// line, at most 1. The value fed back is then at most `k M` in magnitude, with
-/// `k = min(w, (3 + g) / (4 g))`, `w` the read's weight sum and `M` the largest magnitude stored in
-/// a window around the read that reaches at most 1288 frames past the loop's delay. A pass
-/// therefore keeps at most `p = g k = min(w g, (3 + g) / 4)` of the window's peak:
-///
-/// - **The loop cannot grow.** `|v[n]| <= |x[n]| + p max |v[n - j]|`, `j` from 1 to `T`, `T` the
-///   longest delay and 1288 frames. With `p < 1` for `g < 1`, an input of peak 1 keeps `v` within
-///   `1 / (1 - p)`, and once it stops the peak of every further `T` frames is at most `p` times the
-///   peak before: a finite ring-out for every trajectory of the delay
-///   ([`echo_train_to_input_limited`](crate::echo_train_to_input_limited)). At `g = 1` (a frozen
-///   loop) `p` is 1 and the peak never rises.
-/// - **Several lines** that feed each other have the same bound over the largest window of them all,
-///   `g` being the sum of the magnitudes that feed a line, since each value fed is within `k M`.
-/// - **A filter in the loop**, between [`loop_tap`](Self::loop_tap) and [`push`](Self::push),
-///   leaves the loop unable to grow when the absolute values of its impulse response sum to at most
-///   1, as those of a one-pole lowpass of unity gain at DC do: the peak of all `v` so far is then
-///   within the input's over `1 - p`. It rings for its own memory too, which the figure of
-///   `echo_train_to_input_limited` does not count. A filter that can raise a peak breaks the bound.
-/// - **A ramp** of the feedback or the delay changes `g` and `T` from frame to frame; the bound
-///   holds at the largest of each.
-///
-/// Up to `g = 3 / (4 w - 1)` (0.75 for a cubic read) `k` is `w`, no value can pass it, and the loop
-/// is [`DelayLine::tick`] bit for bit; a [`Nearest`](InterpolationMode::Nearest) or
-/// [`Linear`](InterpolationMode::Linear) read is never limited, at any feedback. Above it the limit
-/// acts on a crest that stands over every stored sample around it, so a loud high tone or noise in a
-/// loop at a high feedback is trimmed a little where a sweep or the signal brings such a crest up.
-///
-/// The window's maxima are kept in stretches of 256 frames; a frame costs a comparison to push, and
-/// at most 10 more where the read stands above its neighbours. Only [`new`](Self::new) allocates.
+/// Use it for a swept or modulated loop. For a fixed delay, or a delay that only reads and never
+/// feeds back, a [`DelayLine`] is enough. [`Delay`](crate::Delay) is built from these.
 ///
 /// # Examples
 ///
-/// A cubic loop of feedback 0.99 whose delay swaps between seven and a half and four and a half
-/// frames every frame, a trajectory a plain loop grows without limit through:
+/// A cubic loop at feedback 0.99 whose delay jumps between 7.5 and 4.5 frames every frame. The
+/// plain loop grows without limit; this one stays small:
 ///
 /// ```
 /// use tutti_dsp_delay_line::{DelayLine, FeedbackLine, InterpolationMode};
@@ -93,6 +64,46 @@ pub(crate) fn limit_above(weights: f64) -> f64 {
 /// assert!(grown > 1e6);
 /// assert!(kept < 4.0);
 /// ```
+///
+/// # When the limit acts
+///
+/// It never acts with [`Nearest`](InterpolationMode::Nearest) or
+/// [`Linear`](InterpolationMode::Linear) interpolation, which cannot peak above their input. With
+/// the others it acts only above a feedback of `3 / (4w - 1)`, where `w` is the read's
+/// [weight sum](LagrangeOrder::weight_sum): 0.75 for cubic. Below that the loop gives exactly the
+/// same samples as [`DelayLine::tick`].
+///
+/// Above it, a sharp peak that stands higher than every stored sample around it is trimmed. A loud
+/// high tone or noise at a high feedback can lose a little of its peaks.
+///
+/// # How the limit works
+///
+/// Call `g` the feedback: the sum of the magnitudes of everything fed into one line, at most 1. The
+/// value fed back is at most `k * M`, where `k = min(w, (3 + g) / (4 g))` and `M` is the largest
+/// magnitude stored in a window around the read. The window reaches at most 1288 frames past the
+/// loop's delay. So one pass keeps at most `p = g * k = min(w g, (3 + g) / 4)` of that peak. This
+/// gives:
+///
+/// - The loop cannot grow. `|v[n]| <= |x[n]| + p * max |v[n - j]|` for `j` from 1 to `T`, where
+///   `v` is what is stored, `x` the input and `T` the longest delay plus 1288 frames. For `g < 1`,
+///   an input of peak 1 keeps `v` within `1 / (1 - p)`, and after the input stops the peak of
+///   each further `T` frames is at most `p` times the one before. So the ring-out is finite
+///   however the delay moves ([`echo_train_to_input_limited`](crate::echo_train_to_input_limited)).
+/// - At `g = 1` (a frozen loop) `p` is 1 and the peak never rises.
+/// - Several lines that feed each other have the same bound over the largest of their windows,
+///   with `g` the sum of the magnitudes that feed one line.
+/// - A filter in the loop, between [`loop_tap`](Self::loop_tap) and [`push`](Self::push), keeps
+///   the loop from growing if the absolute values of its impulse response sum to at most 1, as
+///   those of a one-pole low-pass with unity gain at 0 Hz do. The peak of `v` is then within the
+///   input's divided by `1 - p`. The filter rings for its own memory too, which the figure of
+///   `echo_train_to_input_limited` does not count. A filter that can raise a peak breaks the bound.
+/// - While the feedback or delay glides, `g` and `T` change from frame to frame, and the bound
+///   holds at the largest of each.
+///
+/// # Memory
+///
+/// Only [`new`](Self::new) (and cloning) allocates. Keeping track of the peaks costs a comparison
+/// a frame, and at most 10 more when a read stands above its neighbours.
 #[derive(Clone, Debug)]
 pub struct FeedbackLine<F> {
     line: DelayLine<F>,
@@ -106,8 +117,9 @@ pub struct FeedbackLine<F> {
 }
 
 impl<F: Real> FeedbackLine<F> {
-    /// A silent line of `capacity` frames, saturated to [`MAX_CAPACITY`](crate::MAX_CAPACITY), read
-    /// as `mode` says. Allocates.
+    /// Creates a silent line that can delay by up to `capacity` frames and reads as `mode` says.
+    ///
+    /// The capacity is limited to [`MAX_CAPACITY`](crate::MAX_CAPACITY). It allocates.
     #[must_use]
     pub fn new(capacity: Samples, mode: InterpolationMode) -> Self {
         let line = DelayLine::new(capacity);
@@ -129,7 +141,7 @@ impl<F: Real> FeedbackLine<F> {
         self.line.capacity()
     }
 
-    /// Writes one frame, as [`DelayLine::push`] does.
+    /// Appends one value, as [`DelayLine::push`] does.
     #[inline]
     pub fn push(&mut self, x: F) {
         self.line.push(x);
@@ -144,16 +156,19 @@ impl<F: Real> FeedbackLine<F> {
         }
     }
 
-    /// Reads the output `delay` back from the last push, as [`DelayLine::read`] does: not limited.
+    /// Returns the output `delay` frames back from the last push, with no limit applied, as
+    /// [`DelayLine::read`] does.
     #[inline]
     #[must_use]
     pub fn read(&self, delay: ReadPosition) -> F {
         self.line.read(delay, self.mode)
     }
 
-    /// The value a loop of period `delay` feeds back, read before the push as
-    /// [`DelayLine::loop_tap`] reads it, and limited for a loop whose feedback is `gain`: the sum of
-    /// the magnitudes of everything that scales such values into one line.
+    /// Returns the value to feed back in a loop that repeats every `delay` frames, limited.
+    ///
+    /// Use it as [`DelayLine::loop_tap`] is used: before the push. `gain` is the loop's feedback: the
+    /// sum of the magnitudes of everything that scales the values fed back into one line. The sign of
+    /// `gain` is ignored.
     #[inline]
     #[must_use]
     pub fn loop_tap(&self, delay: ReadPosition, gain: F) -> F {
@@ -205,8 +220,8 @@ impl<F: Real> FeedbackLine<F> {
         }
     }
 
-    /// Runs one frame of a feedback delay, as [`DelayLine::tick`] does with what is fed back
-    /// limited.
+    /// Runs one frame of a feedback echo, as [`DelayLine::tick`] does, with the fed-back value
+    /// limited, and returns the output.
     #[inline]
     pub fn tick(&mut self, x: F, delay: ReadPosition, feedback: F) -> F {
         let tap = self.loop_tap(delay, feedback);
@@ -214,20 +229,20 @@ impl<F: Real> FeedbackLine<F> {
         self.read(delay)
     }
 
-    /// Returns `false` if a NaN or an infinity has been pushed since the line was built or last
+    /// Returns `false` if a NaN or an infinity has been pushed since the line was built or
     /// [reset](Self::reset).
     #[must_use]
     pub fn is_finite(&self) -> bool {
         self.line.is_finite()
     }
 
-    /// Whether every frame the line holds is exactly 0 ([`DelayLine::is_at_rest`]).
+    /// Returns `true` if every value in the line is exactly 0 (see [`DelayLine::is_at_rest`]).
     #[must_use]
     pub fn is_at_rest(&self) -> bool {
         self.line.is_at_rest()
     }
 
-    /// Silences the line.
+    /// Fills the line with silence.
     pub fn reset(&mut self) {
         self.line.reset();
         if let Some(peaks) = &mut self.peaks {

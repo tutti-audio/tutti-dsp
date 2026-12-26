@@ -1,12 +1,20 @@
 use tutti_buffers::{ChannelCount, MAX_CHANNELS};
 use tutti_units::{Amplitude, Gain};
 
-/// Which channel's delayed tap recirculates into which channel's line: the cross-feedback of a
-/// stereo ping-pong, or a ring of channels. The weight at `(to, from)` scales the tap of channel
-/// `from` into the line of channel `to`, before the cross-feedback of the controls scales it again.
+/// Which channel's echoes feed which channel in a multi-channel delay.
 ///
-/// The weights of one row sum to at most 1 in magnitude, so the cross-feedback and the feedback of
-/// the controls (bounded as a pair) keep the loop under its stable gain whatever the routing.
+/// It is a square table of weights. The weight at `(to, from)` says how much of channel `from`'s
+/// echo goes into channel `to`. The delay's cross-feedback setting scales all of it again. Channels
+/// are numbered from 0.
+///
+/// For the common cases use [`swap`](Self::swap) (ping-pong), [`ring`](Self::ring) or
+/// [`none`](Self::none). Use [`new`](Self::new) for a table of your own. Give the result to
+/// [`DelayLayout::with_routing`](crate::DelayLayout::with_routing).
+///
+/// The magnitudes of the weights in one row sum to at most 1, so no routing can make a delay run
+/// away.
+///
+/// A routing holds at most 64 channels ([`MAX_CHANNELS`]).
 ///
 /// # Examples
 ///
@@ -22,9 +30,11 @@ use tutti_units::{Amplitude, Gain};
 /// assert!(FeedbackRouting::none(ChannelCount::STEREO).is_none());
 /// ```
 ///
-/// With the `serde` feature a routing saves as its width and its weights row by row, and is read
-/// back through the check of [`new`](Self::new): a matrix of the wrong size, a weight that is not
-/// finite and a row that sums past 1 (by more than the rounding of a normalized row) are refused.
+/// # Saving
+///
+/// With the `serde` feature a routing is saved as its width and its weights, row by row. Loading
+/// applies the checks of [`new`](Self::new): it refuses a table of the wrong size, a weight that is
+/// not finite and a row that sums past 1 by more than rounding error.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(
     feature = "serde",
@@ -36,50 +46,50 @@ pub struct FeedbackRouting {
     weights: [[Gain; MAX_CHANNELS]; MAX_CHANNELS],
 }
 
-/// A refused [`FeedbackRouting`].
+/// The error returned when a [`FeedbackRouting`] cannot be built or used.
 #[derive(Clone, Copy, Debug, PartialEq, thiserror::Error)]
 #[non_exhaustive]
 pub enum FeedbackRoutingError {
-    /// The matrix has the wrong number of weights.
+    /// The table does not have `width * width` weights.
     #[error("a {width}-channel routing has {expected} weights, not {got}")]
     Length {
-        /// The channels of the routing.
+        /// The number of channels of the routing.
         width: usize,
-        /// The weights a matrix of that width has.
+        /// The number of weights a table of that width has.
         expected: usize,
-        /// The weights given.
+        /// The number of weights given.
         got: usize,
     },
-    /// A weight is not a finite number.
+    /// A weight is NaN or infinite.
     #[error("the weight at row {row}, column {column} is {weight}, not finite")]
     NotFinite {
-        /// The channel fed.
+        /// The channel that would be fed.
         row: usize,
-        /// The channel read.
+        /// The channel that would be read.
         column: usize,
-        /// The weight.
+        /// The value that was refused.
         weight: Gain,
     },
-    /// A row's weights sum past 1 in magnitude.
+    /// The weights of a row sum past 1 in magnitude.
     #[error("row {row} sums to {sum}, past 1")]
     Row {
-        /// The channel fed.
+        /// The channel that would be fed.
         row: usize,
-        /// The sum of the magnitudes of the row.
+        /// The sum of the magnitudes of that row.
         sum: Amplitude,
     },
-    /// The routing is for another width than the delay.
+    /// The routing is for a different number of channels than the delay.
     #[error("a routing for {routing} channels on a {delay}-channel delay")]
     Width {
-        /// The channels of the routing.
+        /// The number of channels of the routing.
         routing: usize,
-        /// The channels of the delay.
+        /// The number of channels of the delay.
         delay: usize,
     },
 }
 
 impl FeedbackRouting {
-    /// A routing of `width` channels that feeds none into another: the cross-feedback is inert.
+    /// Creates a routing in which no channel feeds another, so cross-feedback has no effect.
     #[must_use]
     pub const fn none(width: ChannelCount) -> Self {
         Self {
@@ -88,7 +98,7 @@ impl FeedbackRouting {
         }
     }
 
-    /// The stereo ping-pong: each channel feeds the other and not itself.
+    /// Creates the stereo ping-pong: each of two channels feeds the other and not itself.
     #[must_use]
     pub const fn swap() -> Self {
         let mut routing = Self::none(ChannelCount::STEREO);
@@ -97,8 +107,14 @@ impl FeedbackRouting {
         routing
     }
 
-    /// A ring: each channel feeds the channel after it, and the last feeds the first. A width of
-    /// one or none has no other channel to feed.
+    /// Creates a ring: each channel feeds the next, and the last feeds the first.
+    ///
+    /// With one channel or none there is nothing to feed, so the result is the same as
+    /// [`none`](Self::none).
+    ///
+    /// # Panics
+    ///
+    /// Panics if `width` is more than 64.
     #[must_use]
     pub fn ring(width: ChannelCount) -> Self {
         let mut routing = Self::none(width);
@@ -111,25 +127,33 @@ impl FeedbackRouting {
         routing
     }
 
-    /// A routing from a row-major `matrix` of `width` by `width` weights, row `to` and column
-    /// `from`.
+    /// Creates a routing from a table of weights, given row by row: all of channel 0's row (what feeds
+    /// channel 0), then channel 1's, and so on.
     ///
     /// # Errors
     ///
-    /// [`FeedbackRoutingError::Length`] for a matrix of another size,
-    /// [`FeedbackRoutingError::NotFinite`] for a weight that is NaN or infinite, and
-    /// [`FeedbackRoutingError::Row`] for a row whose weights sum past 1 in magnitude.
+    /// - Returns [`FeedbackRoutingError::Length`] if `matrix` does not have `width * width` weights.
+    /// - Returns [`FeedbackRoutingError::NotFinite`] if a weight is NaN or infinite.
+    /// - Returns [`FeedbackRoutingError::Row`] if the magnitudes in a row sum past 1.
+    ///
+    /// # Panics
+    ///
+    /// Can panic if `width` is more than 64 and `matrix` has `width * width` finite weights.
     pub fn new(width: ChannelCount, matrix: &[Gain]) -> Result<Self, FeedbackRoutingError> {
         Self::from_matrix(width, matrix, false, 1.0)
     }
 
-    /// Like [`new`](Self::new), but a row that sums past 1 in magnitude is scaled down to 1 in place
-    /// of refused.
+    /// Creates a routing like [`new`](Self::new), but scales down a row that sums past 1 in place of
+    /// refusing it.
     ///
     /// # Errors
     ///
-    /// [`FeedbackRoutingError::Length`] and [`FeedbackRoutingError::NotFinite`], as for
-    /// [`new`](Self::new).
+    /// - Returns [`FeedbackRoutingError::Length`] if `matrix` does not have `width * width` weights.
+    /// - Returns [`FeedbackRoutingError::NotFinite`] if a weight is NaN or infinite.
+    ///
+    /// # Panics
+    ///
+    /// Can panic if `width` is more than 64 and `matrix` has `width * width` finite weights.
     pub fn normalized(width: ChannelCount, matrix: &[Gain]) -> Result<Self, FeedbackRoutingError> {
         Self::from_matrix(width, matrix, true, 1.0)
     }
@@ -176,14 +200,15 @@ impl FeedbackRouting {
         Ok(routing)
     }
 
-    /// The channels the routing is for.
+    /// Returns the number of channels.
     #[must_use]
     pub const fn width(&self) -> ChannelCount {
         self.width
     }
 
-    /// The weight of channel `from`'s tap into channel `to`'s line; silence for a channel the
-    /// routing does not have.
+    /// Returns how much of channel `from`'s echo goes into channel `to`.
+    ///
+    /// For a channel the routing does not have, this is 0.
     #[must_use]
     pub fn weight(&self, to: usize, from: usize) -> Gain {
         if to < MAX_CHANNELS && from < MAX_CHANNELS {
@@ -193,7 +218,7 @@ impl FeedbackRouting {
         }
     }
 
-    /// Whether no channel feeds another.
+    /// Returns `true` if no channel feeds another.
     #[must_use]
     pub fn is_none(&self) -> bool {
         self.weights.iter().flatten().all(|&w| w == Gain::SILENT)

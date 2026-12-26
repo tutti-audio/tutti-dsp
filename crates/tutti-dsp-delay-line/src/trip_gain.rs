@@ -1,21 +1,22 @@
 use tutti_units::{Db, PerTripDecay, Real, Seconds};
 
-/// Returns the gain per trip of a loop of `trip` seconds whose signal falls 60 dB in `t60`
-/// seconds (the T60 decay time): `exp(-3 ln(10) trip / t60)`, so that after `t60 / trip` trips the
-/// amplitude is `1/1000` of what it was. A `t60` of `None` has no limit: the loop never decays.
+/// Returns the feedback gain that makes a loop die away in a given time.
 ///
-/// The gain is below 1 for every finite `t60` above zero and a trip above zero. The edge cases
-/// are:
+/// `trip` is how long one time round the loop takes. `t60` is how long the sound should take to
+/// fall by 60 dB, to a thousandth of its level (the usual measure of reverb time). Multiply the
+/// loop's signal by the result once per trip: `exp(-3 ln(10) * trip / t60)`. A `t60` of `None`
+/// means the loop should not die away.
 ///
-/// - A `t60` of `None`, or a `trip` of zero, gives [`PerTripDecay::LONGEST`]: the loop does not
-///   decay.
-/// - A `t60` that is not above zero, a `t60` or a `trip` that is infinite or negative, and a NaN
-///   in either give [`PerTripDecay::SILENT`]: the loop does not ring.
+/// The result is always below 1:
+///
+/// - A `t60` of `None` gives [`PerTripDecay::LONGEST`], the largest gain below 1, if `trip` is 0
+///   or more and finite. So does a `trip` of 0 with a valid `t60`.
+/// - A `t60` that is 0, negative, infinite or NaN gives [`PerTripDecay::SILENT`] (a gain of 0).
+/// - A `trip` that is negative, infinite or NaN gives [`PerTripDecay::SILENT`].
 ///
 /// # Examples
 ///
-/// A loop of 10 ms that falls 60 dB in 1 s makes 100 trips in that time, so each keeps
-/// `10^(-3/100)` of the level:
+/// A 10 ms loop that falls 60 dB in 1 s goes round 100 times in that second:
 ///
 /// ```
 /// use tutti_dsp_delay_line::loop_gain;
