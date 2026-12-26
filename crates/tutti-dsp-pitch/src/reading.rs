@@ -1,32 +1,34 @@
 use tutti_units::{Hz, Normalized};
 
-/// What a detector reports for one frame: the pitch of the frame, a frequency and how sure the
-/// detector is of it, or no pitch.
+/// The pitch of one frame of audio, or the fact that it has none.
 ///
-/// A track is a [`Series`](tutti_spectrum::Series) of readings, one per frame, so the frequency and
-/// the certainty of a frame cannot fall out of step as two parallel series would.
+/// A pitch track is a [`Series`](tutti_spectrum::Series) of these, one for each frame.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum PitchReading {
-    /// No pitch: the frame is silent, noisy or otherwise not periodic.
+    /// No pitch: the frame is silent, noisy or otherwise does not repeat.
     #[default]
     Unvoiced,
-    /// A periodic frame.
+    /// The frame has a pitch.
     Voiced {
         /// The fundamental frequency.
         frequency: Hz,
-        /// How sure the reading is: `1 - d'` at the chosen lag for [`Yin`](crate::Yin).
+        /// How sure the reading is, from 0 to 1.
+        ///
+        /// From [`Yin`](crate::Yin) it is `1 - d'` at the chosen period (see
+        /// [`Yin`](crate::Yin#algorithm)). From [`Pyin`](crate::Pyin) it is the probability that
+        /// the frame is voiced.
         certainty: Normalized,
     },
 }
 
 impl PitchReading {
-    /// Whether the frame has a pitch.
+    /// Returns `true` if the frame has a pitch.
     #[must_use]
     pub fn is_voiced(self) -> bool {
         matches!(self, Self::Voiced { .. })
     }
 
-    /// The fundamental frequency, or `None` for an unvoiced frame.
+    /// Returns the fundamental frequency, or `None` for an unvoiced frame.
     #[must_use]
     pub fn frequency(self) -> Option<Hz> {
         match self {
@@ -35,7 +37,7 @@ impl PitchReading {
         }
     }
 
-    /// The certainty of the reading; an unvoiced frame has none, which reads 0.
+    /// Returns how sure the reading is, which is 0 for an unvoiced frame.
     #[must_use]
     pub fn certainty(self) -> Normalized {
         match self {

@@ -1,40 +1,67 @@
-//! Monophonic pitch tracking: the fundamental frequency of one voice or instrument at a time.
+//! Tells what note a voice or an instrument is playing.
 //!
-//! - [`Yin`] is the detector of de Cheveigne and Kawahara (2002), *J. Acoust. Soc. Am.* 111(4):
-//!   the difference function by FFT, its cumulative mean normalized form, an absolute threshold
-//!   and parabolic interpolation. It reads one frame, which the caller cuts, and returns a
-//!   [`PitchReading`]: a frequency with a certainty, or unvoiced. It allocates nothing after
-//!   [`Yin::new`].
-//! - [`Pyin`] is the tracker of Mauch and Dixon (2014): the same difference function read under a
-//!   Beta prior on the threshold, which gives each frame pitch candidates with probabilities, and a
-//!   two-layer (voiced and unvoiced) hidden Markov model decoded over the whole track by Viterbi.
-//!   It is offline: it takes the frames of a track and returns a [`PitchReading`] for each.
-//! - [`median_filter`] and [`penalize_jumps`] clean a track of readings, a
-//!   [`Series`](tutti_spectrum::Series) with one per frame: the first removes a lone octave error
-//!   by a median over neighbouring frames, the second lowers the certainty of a frame that leaps
-//!   further than a melodic line does.
+//! A musical note repeats its waveform many times a second. That rate, in hertz (Hz, times a
+//! second), is its *fundamental frequency*, and it is what we hear as the pitch: the A above middle
+//! C is 440 Hz.
 //!
-//! There is no framing driver: the caller cuts the frames, at the hop it wants.
+//! This crate measures it for one note at a time, a singer or a flute, not a chord.
 //!
-//! The crate needs `std`: it computes the difference function with the FFT of `tutti-dsp-analysis`
-//! (its `fft` feature). It has no `unsafe`, builds for `wasm32-unknown-unknown`, and depends on
-//! `tutti-units`, `tutti-spectrum`, `tutti-dsp-analysis` and `thiserror`.
+//! # Quick start
 //!
-//! # Features
-//!
-//! - `serde` (off by default): `Serialize` and `Deserialize` of the settings of the two detectors and their range-checked values. The crate needs `std` with or without it.
-//!
-//! # Examples
+//! Name the note of a 440 Hz tone. A *frame* here is one short stretch of audio, long enough to
+//! hold two waves of the lowest note searched:
 //!
 //! ```
 //! use tutti_dsp_pitch::{PitchReading, Yin, YinConfig};
 //! use tutti_units::SampleRate;
 //!
+//! // 48,000 samples a second.
 //! let rate = SampleRate::new(48_000.0).unwrap();
-//! let mut yin = Yin::new(YinConfig::new(rate)).unwrap();
+//! let mut yin = Yin::new(YinConfig::new(rate))?;
+//!
+//! let tone: Vec<f32> = (0..yin.frame_len().get())
+//!     .map(|n| (std::f64::consts::TAU * 440.0 * n as f64 / 48_000.0).sin() as f32)
+//!     .collect();
+//! let hz = yin.process(&tone)?.frequency().unwrap().get();
+//! assert!((hz - 440.0).abs() < 0.5);
+//!
+//! // Counted in semitones, with A4 as note 69, as MIDI does.
+//! let note = (69.0 + 12.0 * (hz / 440.0).log2()).round();
+//! assert_eq!(note, 69.0);
+//!
+//! // Silence has no pitch.
 //! let silence = vec![0.0f32; yin.frame_len().get()];
-//! assert_eq!(yin.process(&silence).unwrap(), PitchReading::Unvoiced);
+//! assert_eq!(yin.process(&silence)?, PitchReading::Unvoiced);
+//! # Ok::<(), tutti_dsp_pitch::YinError>(())
 //! ```
+//!
+//! A frame with a pitch is called *voiced*, and one without (silence, noise, a drum hit)
+//! *unvoiced*.
+//!
+//! # Which one should you use?
+//!
+//! - [`Yin`] reads one frame at once, and can run while the sound plays.
+//! - [`Pyin`] reads a whole recording and returns its *pitch track*, one reading a frame. It makes
+//!   fewer mistakes, because each frame is judged with its neighbours.
+//! - [`median_filter`] removes single wrong readings from a track.
+//! - [`penalize_jumps`] lowers the certainty of readings that leap further than a melody does.
+//!
+//! You cut the frames yourself, as far apart as you like.
+//!
+//! A common mistake of any detector is an *octave error*: reading half or twice the frequency.
+//!
+//! # Background
+//!
+//! [`Yin`] is the detector of de Cheveigné and Kawahara (2002), *J. Acoust. Soc. Am.* 111(4), and
+//! [`Pyin`] the tracker of Mauch and Dixon, *ICASSP* 2014.
+//!
+//! # Crate features
+//!
+//! - `serde` (off by default): `Serialize` and `Deserialize` for the settings of the two detectors
+//!   and their range-checked values.
+//!
+//! The crate needs `std`, with or without features, because it computes through an FFT (fast
+//! Fourier transform). It builds for `wasm32-unknown-unknown`.
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 

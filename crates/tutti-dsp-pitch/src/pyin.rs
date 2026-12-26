@@ -9,9 +9,9 @@ const BIN_CENTS: f64 = 10.0;
 /// The default band: A1 to A5.
 const DEFAULT_LOWEST: PositiveHz = PositiveHz::new(55.0).unwrap();
 const DEFAULT_HIGHEST: PositiveHz = PositiveHz::new(880.0).unwrap();
-/// The Beta prior's first shape parameter. The paper's second shape parameters 18, 11 1/3 and 8 give
-/// its means 0.1, 0.15 and 0.2 at this value (Sec. 2.1, Fig. 2); its text prints alpha = 1, which
-/// gives 0.053, 0.081 and 0.111 for them.
+/// The Beta prior's first shape parameter. The paper's second shape parameters 18, 11 1/3 and 8
+/// give its means 0.1, 0.15 and 0.2 at this value (Sec. 2.1, Fig. 2); its text prints alpha = 1,
+/// which gives 0.053, 0.081 and 0.111 for them.
 const ALPHA: f64 = 2.0;
 /// The thresholds the prior is taken at: `1/100` to `100/100`.
 const THRESHOLDS: usize = 100;
@@ -20,11 +20,16 @@ const THRESHOLDS: usize = 100;
 const EMISSION_FLOOR: f64 = 1e-12;
 /// The copies of the pitch grid: voiced, then unvoiced.
 const LAYERS: u16 = 2;
-/// The most frames one track decodes, which bounds the back pointers of the decoding.
+/// The most frames [`Pyin::track`] reads in one call: 65,536.
 pub const MAX_FRAMES: usize = 1 << 16;
 
-/// The mean of the Beta prior on the threshold, within `0.02..=0.5` (the paper uses 0.1, 0.15 and
-/// 0.2, Sec. 2.1): lower trusts only deep dips, higher accepts shallower ones. The default is 0.1.
+/// How closely a frame must repeat for [`Pyin`] to believe in a pitch: from 0.02 to 0.5.
+///
+/// It is the average of the range of thresholds that [`Pyin`] tries. A lower value trusts only
+/// clean tones, and a higher one accepts noisier ones. The default is 0.1, and the paper uses 0.1,
+/// 0.15 and 0.2 (Sec. 2.1).
+///
+/// # Examples
 ///
 /// ```
 /// use tutti_dsp_pitch::ThresholdMean;
@@ -37,8 +42,12 @@ pub const MAX_FRAMES: usize = 1 << 16;
 #[cfg_attr(feature = "serde", unit(Serde))]
 pub struct ThresholdMean(f64);
 
-/// The probability of the track changing between voiced and unvoiced from one frame to the next,
-/// within `(0, 0.5]`. The default is 0.01.
+/// How likely a pitch track is to change between voiced and unvoiced from one frame to the next.
+///
+/// It is above 0 and at most 0.5. A lower value gives longer unbroken notes and silences. The
+/// default is 0.01.
+///
+/// # Examples
 ///
 /// ```
 /// use tutti_dsp_pitch::SwitchProbability;
@@ -52,8 +61,12 @@ pub struct ThresholdMean(f64);
 #[cfg_attr(feature = "serde", unit(Serde))]
 pub struct SwitchProbability(f64);
 
-/// The largest pitch change between frames, within 10 to 1200 cents (one grid step to an octave),
-/// taken in whole grid steps: rounded down to a multiple of 10 cents. The default is 250 cents.
+/// The furthest the pitch of a track may move from one frame to the next, in cents.
+///
+/// A *cent* is a hundredth of a semitone, and 1200 cents are an octave. The range is 10 to 1200,
+/// taken in steps of 10, rounded down. The default is 250.
+///
+/// # Examples
 ///
 /// ```
 /// use tutti_dsp_pitch::PitchTransitionWidth;
@@ -68,7 +81,7 @@ pub struct SwitchProbability(f64);
 pub struct PitchTransitionWidth(f64);
 
 impl PitchTransitionWidth {
-    /// The width as [`Cents`].
+    /// Returns the width as [`Cents`].
     #[must_use]
     pub fn cents(self) -> Cents {
         Cents::new(self.get())
@@ -77,9 +90,13 @@ impl PitchTransitionWidth {
 
 /// The settings of a [`Pyin`] tracker.
 ///
+/// # Examples
+///
+/// The default range is four octaves, A1 to A5:
+///
 /// ```
 /// use tutti_dsp_pitch::PyinConfig;
-/// use tutti_units::{Hz, SampleRate};
+/// use tutti_units::SampleRate;
 ///
 /// let config = PyinConfig::new(SampleRate::new(16_000.0).unwrap());
 /// assert_eq!((config.lowest.get(), config.highest.get()), (55.0, 880.0));
@@ -88,33 +105,37 @@ impl PitchTransitionWidth {
 /// # Serde
 ///
 /// With the `serde` feature a config saves as its fields, each read back through its own type. The
-/// order of the band and its fit to the rate are checked by [`Pyin::new`], as for a config built by
-/// hand.
+/// order of the range and its fit to the sample rate are checked by [`Pyin::new`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub struct PyinConfig {
-    /// The sample rate of the frames.
+    /// The sample rate of the frames, in samples a second.
     pub sample_rate: SampleRate,
-    /// The lowest pitch tracked, the first bin of the grid. It sets the frame length, twice its
-    /// period.
+    /// The lowest pitch tracked.
+    ///
+    /// It sets the frame length, which is two of its periods.
     pub lowest: PositiveHz,
-    /// The highest pitch tracked, above `lowest` and at most half the sample rate. The grid runs
-    /// in 10 cent steps to the last bin within it.
+    /// The highest pitch tracked, above `lowest` and at most half the sample rate.
+    ///
+    /// Pitches are told apart in steps of 10 cents from `lowest` up to the last step within
+    /// `highest`.
     pub highest: PositiveHz,
-    /// The mean of the Beta prior on the threshold.
+    /// How closely a frame must repeat.
     pub threshold_mean: ThresholdMean,
-    /// The probability of the track changing between voiced and unvoiced from one frame to the
-    /// next.
+    /// How likely the track is to change between voiced and unvoiced.
     pub switch: SwitchProbability,
-    /// The largest pitch change between frames.
+    /// The furthest the pitch may move from one frame to the next.
     pub transition_width: PitchTransitionWidth,
 }
 
 impl PyinConfig {
-    /// The paper's four octaves from 55 Hz to 880 Hz, its switch probability of 0.01 and its
-    /// transition width of 25 bins, 250 cents (Sec. 2.2), and a prior mean of 0.1, the least of its
-    /// three means (Sec. 2.1).
+    /// Creates the default settings for audio at `rate`.
+    ///
+    /// They are the paper's: 55 to 880 Hz, a switch probability of 0.01 and a transition width of
+    /// 250 cents (Sec. 2.2), and a threshold mean of 0.1, the least of its three (Sec. 2.1).
+    ///
+    /// See [`PyinConfig`](Self#examples) for an example.
     #[must_use]
     pub fn new(rate: SampleRate) -> Self {
         Self {
@@ -128,33 +149,36 @@ impl PyinConfig {
     }
 }
 
-/// What [`Pyin::new`] and [`Pyin::track`] refuse.
+/// The reason [`Pyin::new`] or [`Pyin::track`] failed.
 #[derive(Clone, Copy, Debug, PartialEq, thiserror::Error)]
 #[non_exhaustive]
 pub enum PyinError {
-    /// The band or the rate is not one a [`Yin`] detector takes.
+    /// The range of pitches or the sample rate cannot be searched, as [`Yin::new`] says.
     #[error("the band cannot be searched: {0}")]
     Band(#[from] YinError),
-    /// The pitch grid is not a model the decoder takes. A band that passes the checks above never
-    /// reaches it.
+    /// The grid of pitches does not fit the decoder.
+    ///
+    /// A range that passes the other checks never leads here.
     #[error("the pitch grid is not a decoder model: {0}")]
     Model(#[from] BandedTransitionError),
-    /// A track of more frames than the decoder's back pointers are bounded for.
+    /// There are more frames than [`MAX_FRAMES`].
     #[error("{frames} frames are more than the {MAX_FRAMES} a track decodes")]
     TooManyFrames {
-        /// The frames given.
+        /// The number of frames given.
         frames: usize,
     },
-    /// A track whose decoding needs more back pointers (two bytes each, a frame and a state, and
-    /// the states are two layers of the band's bins) than [`MAX_BACK_POINTERS`](tutti_dsp_analysis::MAX_BACK_POINTERS) allows.
+    /// Decoding would need more memory than allowed.
+    ///
+    /// It needs two bytes for each frame and state, up to
+    /// [`MAX_BACK_POINTERS`](tutti_dsp_analysis::MAX_BACK_POINTERS) of them.
     #[error("{frames} frames of {states} states need more back pointers than a decode keeps")]
     TooLarge {
-        /// The frames given.
+        /// The number of frames given.
         frames: usize,
-        /// The states of the decoder: two layers of the band's bins.
+        /// The decoder's states: two for each pitch step, voiced and unvoiced.
         states: usize,
     },
-    /// A frame is not [`frame_len`](Pyin::frame_len) samples.
+    /// A frame is not [`frame_len`](Pyin::frame_len) samples long.
     #[error("frame {frame}: {error}")]
     Frame {
         /// The first frame with the fault.
@@ -162,49 +186,26 @@ pub enum PyinError {
         /// What is wrong with it.
         error: YinError,
     },
-    /// A frame has a sample that is NaN or infinite.
+    /// A frame holds a NaN or an infinity.
     #[error("frame {frame} has a sample that is not finite, at {sample}")]
     NonFinite {
-        /// The first frame with a non-finite sample.
+        /// The first frame with such a sample.
         frame: FrameIndex,
-        /// The first such sample in it.
+        /// The first such sample in the frame.
         sample: usize,
     },
 }
 
-/// pYIN: [`Yin`] with a probabilistic threshold and a decoded track, the tracker of Mauch and
-/// Dixon, "pYIN: A fundamental frequency estimator using probabilistic threshold distributions",
-/// *ICASSP* 2014, over the difference function of [`Yin`].
+/// A pitch tracker that reads a whole recording: the pYIN method.
 ///
-/// 1. **Candidates.** The threshold on `d'` is a random variable with a Beta prior of shape
-///    `alpha = 2` and `beta = alpha (1 - m) / m`, whose mean is `m`
-///    ([`PyinConfig::threshold_mean`]). The prior is taken at 100 thresholds, 0.01 to 1.00, each
-///    weighted by its density, the weights normalized to sum to 1. A threshold selects what YIN
-///    selects under it: the first lag where `d'` falls below it, walked down to its minimum and
-///    refined by the parabola. A frame's candidates are the pitches so selected, each with the
-///    summed weight of the thresholds that selected it; the weight of the thresholds that selected
-///    nothing (or a pitch off the grid) is the frame's probability of being unvoiced. The paper
-///    gives a threshold with no lag under it the global minimum of `d'` at the small weight
-///    `p_a = 0.01` (Sec. 2.1, Eqs. 4 and 5); this type gives it none, so the whole of that
-///    weight is the unvoiced probability.
-/// 2. **Decoding.** A hidden Markov model over pitch states on a grid of 10 cents, in a voiced
-///    and an unvoiced copy. A candidate's weight is the emission of its nearest voiced bin; the
-///    unvoiced mass is spread evenly over the unvoiced bins. A move changes the pitch by at most
-///    [`PyinConfig::transition_width`] with a triangular weight, and the voiced or unvoiced
-///    copy with probability [`PyinConfig::switch`]. The best path is found by
-///    [`viterbi`] over a [`BandedTransition`].
+/// It builds on [`Yin`]. Each frame proposes several pitches with a probability each. Then one path
+/// through all frames is chosen, so a frame that might be an octave off follows its neighbours.
 ///
-/// A voiced frame reports the centre of its decoded bin, within 5 cents of the candidate that put
-/// the path there, and as its certainty the frame's own probability of being voiced under the
-/// prior (an unvoiced frame has none to report). Continuity is what the decoding adds: a frame
-/// whose candidates split between a pitch and its octave follows its neighbours, because an octave
-/// jump is farther than a transition width and costs the emissions of the bins it crosses. A bin no
-/// candidate reaches has the emission `1e-12`, so a path may cross it at a fixed cost and never at
-/// probability zero.
+/// Because it needs every frame before it answers, it cannot run while you record.
 ///
-/// The decoding needs every frame of the track, so [`track`](Self::track) is offline: it allocates
-/// the back pointers (two bytes a state a frame) and the track it returns. The caller cuts the
-/// frames, at the hop it wants.
+/// # Examples
+///
+/// Half a second of a 220 Hz tone, with a frame every 10 ms:
 ///
 /// ```
 /// use tutti_dsp_pitch::{Pyin, PyinConfig};
@@ -213,7 +214,6 @@ pub enum PyinError {
 /// let rate = SampleRate::new(16_000.0).unwrap();
 /// let mut pyin = Pyin::new(PyinConfig::new(rate)).unwrap();
 /// let frame = pyin.frame_len().get();
-/// // Half a second of a 220 Hz sine, a frame every 10 ms.
 /// let x: Vec<f32> = (0..8_000)
 ///     .map(|n| (std::f64::consts::TAU * 220.0 * n as f64 / 16_000.0).sin() as f32)
 ///     .collect();
@@ -221,6 +221,47 @@ pub enum PyinError {
 /// let hz = track[10].frequency().unwrap().get();
 /// assert!((hz - 220.0).abs() < 2.0);
 /// ```
+///
+/// # Accuracy
+///
+/// A voiced reading gives the centre of the 10 cent step chosen, within 5 cents of the frame's own
+/// candidate there.
+///
+/// Its certainty is the frame's own probability of being voiced.
+///
+/// # Algorithm
+///
+/// The method is Mauch and Dixon, "pYIN: A fundamental frequency estimator using probabilistic
+/// threshold distributions", *ICASSP* 2014, over the difference function of [`Yin`].
+///
+/// **Candidates.** The threshold on `d'` is random, with a Beta prior of shape `alpha = 2` and
+/// `beta = alpha (1 - m) / m`, whose mean is `m` ([`PyinConfig::threshold_mean`]). It is taken at
+/// 100 thresholds from 0.01 to 1.00, weighted by the density, the weights adding to 1.
+///
+/// Each threshold selects what [`Yin`] would: the first lag where `d'` falls below it, followed to
+/// its minimum and refined. A candidate's weight is the sum over the thresholds that selected it.
+/// The weight of thresholds that selected nothing, or a pitch off the grid, is the probability that
+/// the frame is unvoiced.
+///
+/// The paper gives a threshold with no lag under it the global minimum at the small weight
+/// `p_a = 0.01` (Sec. 2.1, Eqs. 4 and 5). This type gives it none.
+///
+/// **Decoding.** A hidden Markov model has pitch states on a grid of 10 cents, in a voiced and an
+/// unvoiced copy. A candidate's weight is the emission of its nearest voiced state, and the
+/// unvoiced probability is spread evenly over the unvoiced states.
+///
+/// A move changes the pitch by at most [`PyinConfig::transition_width`], with a triangular weight,
+/// and switches copy with probability [`PyinConfig::switch`]. The best path is found by [`viterbi`]
+/// over a [`BandedTransition`].
+///
+/// An octave jump is wider than a transition and costs the emissions of the steps it crosses, which
+/// is why the track resists it. A state no candidate reaches has the emission `1e-12`, so a path
+/// may cross it at a fixed cost and never at probability zero.
+///
+/// # Memory
+///
+/// [`track`](Self::track) allocates two bytes for each state and frame, and the track it returns.
+/// Run it off the audio thread.
 #[derive(Clone, Debug)]
 pub struct Pyin {
     yin: Yin,
@@ -234,13 +275,24 @@ pub struct Pyin {
 }
 
 impl Pyin {
-    /// A tracker for `config`.
+    /// Creates a tracker with the settings in `config`.
     ///
     /// # Errors
     ///
-    /// [`PyinError::Band`] for what [`Yin::new`] refuses of the band and the rate;
-    /// [`PyinError::Model`] for a grid the decoder cannot hold, which a band that passes the
-    /// checks above does not give.
+    /// - [`PyinError::Band`] for a range or sample rate that [`Yin::new`] refuses.
+    /// - [`PyinError::Model`] for a grid the decoder cannot hold, which does not happen for a range
+    ///   that passes the check above.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_pitch::{Pyin, PyinConfig, PyinError};
+    /// use tutti_units::{PositiveHz, SampleRate};
+    ///
+    /// let mut config = PyinConfig::new(SampleRate::new(16_000.0).unwrap());
+    /// config.highest = PositiveHz::new(20_000.0).unwrap();
+    /// assert!(matches!(Pyin::new(config), Err(PyinError::Band(_))));
+    /// ```
     pub fn new(config: PyinConfig) -> Result<Self, PyinError> {
         let PyinConfig {
             sample_rate: rate,
@@ -280,28 +332,30 @@ impl Pyin {
         })
     }
 
-    /// The length of the frames [`track`](Self::track) reads: twice the period of the lowest
+    /// Returns the length of each frame [`track`](Self::track) reads: two periods of the lowest
     /// pitch.
     #[must_use]
     pub fn frame_len(&self) -> Samples {
         self.yin.frame_len()
     }
 
-    /// The pitch track of `frames`, one [`PitchReading`] each, decoded over all of them.
+    /// Returns the pitch track of `frames`: one [`PitchReading`] for each.
     ///
-    /// Each frame is [`frame_len`](Self::frame_len) samples; a frame is cut from the signal at a
-    /// hop of the caller's choosing, as `signal.windows(len).step_by(hop)` does. It allocates the
-    /// decoder's tables and the track returned, and runs off the audio thread. No frames is an
-    /// empty track.
+    /// Each frame is [`frame_len`](Self::frame_len) samples. Cut them as far apart as you like, for
+    /// instance with `signal.windows(len).step_by(hop)`. No frames give an empty track.
+    ///
+    /// See [`Pyin`](Self#examples) for an example.
     ///
     /// # Errors
     ///
-    /// [`PyinError::TooManyFrames`] past [`MAX_FRAMES`]; [`PyinError::TooLarge`] when the frames
-    /// and the band's bins need more than [`MAX_BACK_POINTERS`](tutti_dsp_analysis::MAX_BACK_POINTERS) back pointers (about 256 MiB),
-    /// before any frame is read; [`PyinError::Frame`] for a frame of the
-    /// wrong length and [`PyinError::NonFinite`] for a NaN or an infinity in one, each naming the
-    /// first such frame, at which the track stops: no later frame is read. Nothing is returned
-    /// then.
+    /// - [`PyinError::TooManyFrames`] for more than [`MAX_FRAMES`].
+    /// - [`PyinError::TooLarge`] if frames times states passes
+    ///   [`MAX_BACK_POINTERS`](tutti_dsp_analysis::MAX_BACK_POINTERS) (about 256 MiB). This is
+    ///   checked before any frame is read.
+    /// - [`PyinError::Frame`] for a frame of the wrong length, and [`PyinError::NonFinite`] for a
+    ///   NaN or an infinity. Each names the first such frame, and no later one is read.
+    ///
+    /// On an error nothing is returned.
     pub fn track<'a, F: Real + 'a>(
         &mut self,
         mut frames: impl ExactSizeIterator<Item = &'a [F]>,

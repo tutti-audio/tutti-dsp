@@ -14,20 +14,23 @@ fn median_key(reading: PitchReading) -> f64 {
     reading.frequency().map_or(0.0, Hz::get)
 }
 
-/// A post-filter of a pitch track, a median filter over `window` frames: each frame takes the
-/// reading, of the `2 * (window / 2) + 1` around it, whose frequency is the median of theirs.
-/// [`penalize_jumps`] is the other post-filter, the penalty on implausible jumps.
+/// Smooths a pitch track: each frame takes the middle reading of those around it.
 ///
-/// The reading that has the median frequency is taken whole, so its certainty goes with it; an
-/// unvoiced frame counts as 0 Hz. A one-frame octave error in a steady track is a lone outlier of
-/// any window of 3 or more and is replaced by its neighbour, and a window of `w` removes an
-/// outlier run shorter than `w / 2 + 1` frames. The first and last `window / 2` frames have no full
-/// window and are kept. A window of 0 or 1 frame, or one longer than the track, returns the track
-/// unchanged (it has no frame with a full window). An even window is one frame wider than it
-/// says, to have a middle.
+/// A single wrong reading in a steady note, such as an octave error, is replaced by its neighbours.
+/// It takes the reading whose frequency is the *median* (the middle value) of a `window` of frames,
+/// with its certainty. An unvoiced frame counts as 0 Hz.
 ///
-/// The count is in frames, not samples. It allocates the track it returns and one buffer for the
-/// window, so it is for the control or offline side, not the audio thread.
+/// A window of `w` frames removes a group of wrong readings shorter than `w / 2 + 1`. An even
+/// window is widened by one frame, to have a middle.
+///
+/// The first and last `window / 2` frames are kept as they are. A window of 0 or 1 frame, or longer
+/// than the track, changes nothing.
+///
+/// The window counts frames, not samples. This allocates, so run it off the audio thread.
+///
+/// # Examples
+///
+/// One frame jumps an octave:
 ///
 /// ```
 /// use tutti_dsp_pitch::{PitchReading, median_filter};
@@ -38,7 +41,6 @@ fn median_key(reading: PitchReading) -> f64 {
 ///     frequency: Hz::new(hz),
 ///     certainty: Normalized::new(0.9).unwrap(),
 /// };
-/// // One frame jumps an octave.
 /// let track = [voiced(220.0), voiced(220.0), voiced(440.0), voiced(220.0), voiced(220.0)];
 /// let smooth = median_filter(FrameCount::new(3), Series::new(&track));
 /// assert_eq!(smooth[2], voiced(220.0));
@@ -71,18 +73,21 @@ pub fn median_filter(window: FrameCount, readings: Series<'_, PitchReading>) -> 
         .collect()
 }
 
-/// A post-filter of a pitch track, the penalty on implausible jumps: it lowers the certainty of
-/// each frame that jumps further from the one before it than a melodic line plausibly does, and
-/// returns the track. [`median_filter`] is the other post-filter.
+/// Lowers the certainty of each reading that leaps far from the one before.
 ///
-/// A line seldom leaps more than a major third between two frames, so a larger jump is usually an
-/// octave error. The reading is kept and its certainty is multiplied by `exp(-penalty * cost)`,
-/// where `cost = max(0, |ln(f / f_before)| / ln(2^(1/3)) - 1)`: 0 up to a major third either way,
-/// 1 at a minor sixth (800 cents) and 2 at an octave, so an octave costs `exp(-2 * penalty)`. The
-/// caller decides what certainty is enough. A frame next to an unvoiced one, and the first frame,
-/// have no jump to judge. A penalty of 0 returns the track unchanged.
+/// A melody seldom leaps more than a major third (4 semitones) between two frames, so a larger jump
+/// is often a mistake. The frequency is kept, and the certainty is multiplied by
+/// `exp(-penalty * cost)`.
 ///
-/// It allocates the track it returns, so it is for the control or offline side.
+/// The cost is 0 up to a major third up or down, 1 at a minor sixth (800 cents) and 2 at an octave.
+/// In general it is `max(0, |ln(f / f_before)| / ln(2^(1/3)) - 1)`.
+///
+/// The first frame, and a frame next to an unvoiced one, are not changed. A penalty of 0 changes
+/// nothing. This allocates, so run it off the audio thread.
+///
+/// # Examples
+///
+/// An octave up, at a penalty of 0.5:
 ///
 /// ```
 /// use tutti_dsp_pitch::{PitchReading, penalize_jumps};

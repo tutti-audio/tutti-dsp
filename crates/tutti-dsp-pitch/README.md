@@ -3,27 +3,45 @@
 [![license](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
 [![rust 1.100+](https://img.shields.io/badge/rust-1.100%2B-orange.svg)](https://github.com/tutti-audio/tutti-dsp/blob/main/Cargo.toml)
 
-Monophonic pitch tracking: the YIN detector (de Cheveigne and Kawahara, 2002), which reads one frame of audio and returns a `PitchReading`, a frequency with a certainty or unvoiced, and pYIN (Mauch and Dixon, 2014), which reads a Beta prior over YIN's threshold and decodes a voiced and unvoiced track over all the frames by Viterbi. The caller cuts the frames; the detector allocates nothing after it is built, and pYIN, which needs the whole track, allocates its decoding. A track of readings (a `Series` from `tutti-spectrum`) is cleaned by `median_filter`, which removes a lone octave error, and `penalize_jumps`, which lowers the certainty of a frame that leaps further than a melodic line does.
+Tell what note a voice or an instrument is playing.
 
-```rust
-use tutti_dsp_pitch::{PitchReading, Yin, YinConfig};
-use tutti_units::SampleRate;
+- The pitch of a short stretch of audio, while it plays.
+- The pitch of a whole recording, frame by frame, with fewer octave mistakes.
+- A certainty with every reading, and "no pitch" for silence and noise.
+- One note at a time: a singer or a flute, not a chord.
 
-let rate = SampleRate::new(48_000.0).unwrap();
-let mut yin = Yin::new(YinConfig::new(rate)).unwrap();
-let silence = vec![0.0f32; yin.frame_len().get()];
-assert_eq!(yin.process(&silence).unwrap(), PitchReading::Unvoiced);
+## Example
+
+```toml
+[dependencies]
+tutti-dsp-pitch = { git = "https://github.com/tutti-audio/tutti-dsp" }
+tutti-units = { git = "https://github.com/tutti-audio/tutti-units", rev = "3c1b1b05e59207b4966eac702d26c956ed9b8d39" }
 ```
 
-The crate needs `std` (the difference function is taken through the FFT of `tutti-dsp-analysis`), has no `unsafe`, builds for `wasm32-unknown-unknown`, and depends on [`tutti-units`](https://github.com/tutti-audio/tutti-units), [`tutti-spectrum`](https://github.com/tutti-audio/tutti-buffers), `tutti-dsp-analysis` and `thiserror`. The tutti crates are git dependencies pinned by revision until they are on crates.io.
+The `rev` must be the one in tutti-dsp's [`Cargo.toml`](https://github.com/tutti-audio/tutti-dsp/blob/main/Cargo.toml), or Cargo builds two copies of `tutti-units` whose types do not match.
 
-## Features
+The frequency of a 440 Hz tone (the A above middle C):
 
-- `serde` (off by default): `Serialize` and `Deserialize` of the settings of the two detectors and their range-checked values. The crate needs `std` with or without it.
+```rust
+use tutti_dsp_pitch::{Yin, YinConfig};
+use tutti_units::SampleRate;
 
-## Minimum Rust version
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let rate = SampleRate::new(48_000.0).ok_or("not a sample rate")?;
+    let mut yin = Yin::new(YinConfig::new(rate))?;
 
-Requires Rust 1.100 or later. The minimum is raised only in a minor release.
+    let tone: Vec<f32> = (0..yin.frame_len().get())
+        .map(|n| (std::f64::consts::TAU * 440.0 * n as f64 / 48_000.0).sin() as f32)
+        .collect();
+    let hz = yin.process(&tone)?.frequency().ok_or("no pitch")?;
+    assert!((hz.get() - 440.0).abs() < 0.5);
+    Ok(())
+}
+```
+
+Read more with `cargo doc --open -p tutti-dsp-pitch`.
+
+The crate needs `std`. The optional `serde` feature saves and loads settings. It needs Rust 1.100 or later; that minimum is raised only in a minor release.
 
 ## License
 

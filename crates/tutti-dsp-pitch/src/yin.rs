@@ -3,8 +3,10 @@ use tutti_units::{Hz, Normalized, PositiveHz, Real, SampleRate, Samples, Unit};
 
 use crate::PitchReading;
 
-/// The longest period `Yin` searches, in samples. A band whose lowest frequency needs more is
-/// refused when the detector is built, so the cost of a frame has a bound fixed there.
+/// The longest wave [`Yin`] searches for, in samples.
+///
+/// A *period* is the length of one wave. A lowest frequency whose period is longer is refused by
+/// [`Yin::new`], which bounds the work of a frame.
 pub const MAX_PERIOD: usize = 1 << 16;
 
 /// With no lag under the threshold the global minimum of `d'` is taken only if it is under this;
@@ -18,8 +20,12 @@ const GLOBAL_MINIMUM_LIMIT: f64 = 0.5;
 /// nothing; a sum under this share of the frame's energy is that, and `d'` reads 1 (no dip).
 const SILENCE_SHARE: f64 = 1e-10;
 
-/// The absolute threshold on the cumulative mean normalized difference, within `0.01..=0.5`. The
-/// default is 0.1, the value the paper uses for its error rates (Sec. II D); a lower one finds fewer pitches and fewer octave errors.
+/// How closely a frame must repeat for [`Yin`] to accept a pitch at once: from 0.01 to 0.5.
+///
+/// A lower value accepts only clean tones. It finds fewer pitches and makes fewer octave errors.
+/// The default is 0.1, the value the paper uses for its error rates (Sec. II D).
+///
+/// # Examples
 ///
 /// ```
 /// use tutti_dsp_pitch::YinThreshold;
@@ -36,37 +42,53 @@ pub struct YinThreshold(f64);
 const DEFAULT_LOWEST: PositiveHz = PositiveHz::new(50.0).unwrap();
 const DEFAULT_HIGHEST: PositiveHz = PositiveHz::new(2000.0).unwrap();
 
-/// The settings of a [`Yin`] detector.
+/// The settings of a [`Yin`] detector: the sample rate, the range of pitches and the threshold.
+///
+/// # Examples
+///
+/// The default range is 50 Hz to 2 kHz. Narrowing it to your instrument gives shorter frames:
 ///
 /// ```
-/// use tutti_dsp_pitch::YinConfig;
-/// use tutti_units::{Hz, SampleRate};
+/// use tutti_dsp_pitch::{Yin, YinConfig};
+/// use tutti_units::{PositiveHz, SampleRate};
 ///
-/// let config = YinConfig::new(SampleRate::new(44_100.0).unwrap());
+/// let mut config = YinConfig::new(SampleRate::new(48_000.0).unwrap());
 /// assert_eq!((config.lowest.get(), config.highest.get()), (50.0, 2000.0));
+/// assert_eq!(Yin::new(config)?.frame_len().get(), 1_920);
+///
+/// config.lowest = PositiveHz::new(200.0).unwrap();
+/// assert_eq!(Yin::new(config)?.frame_len().get(), 480);
+/// # Ok::<(), tutti_dsp_pitch::YinError>(())
 /// ```
 ///
 /// # Serde
 ///
 /// With the `serde` feature a config saves as its fields, each read back through its own type. The
-/// order of the band and its fit to the rate are checked by [`Yin::new`], as for a config built by
-/// hand.
+/// order of the range and its fit to the sample rate are checked by [`Yin::new`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub struct YinConfig {
-    /// The sample rate of the frames.
+    /// The sample rate of the frames, in samples a second.
     pub sample_rate: SampleRate,
-    /// The lowest fundamental searched. It sets the frame length, twice its period.
+    /// The lowest fundamental searched.
+    ///
+    /// It sets the frame length, which is two of its periods.
     pub lowest: PositiveHz,
-    /// The highest fundamental searched, above `lowest` and at most half the sample rate.
+    /// The highest fundamental searched.
+    ///
+    /// It must be above `lowest` and at most half the sample rate, the highest frequency the
+    /// samples can hold (the *Nyquist* frequency).
     pub highest: PositiveHz,
-    /// The absolute threshold on the cumulative mean normalized difference.
+    /// How closely a frame must repeat.
     pub threshold: YinThreshold,
 }
 
 impl YinConfig {
-    /// The vocal and instrument band of 50 Hz to 2 kHz and the threshold 0.1 (Sec. II D of the paper).
+    /// Creates the default settings for audio at `rate`: 50 Hz to 2 kHz, for voices and most
+    /// instruments, and a threshold of 0.1 (Sec. II D of the paper).
+    ///
+    /// See [`YinConfig`](Self#examples) for an example.
     #[must_use]
     pub fn new(rate: SampleRate) -> Self {
         Self {
@@ -78,11 +100,12 @@ impl YinConfig {
     }
 }
 
-/// What [`Yin::new`] and [`Yin::process`] refuse.
+/// The reason [`Yin::new`] or [`Yin::process`] failed.
 #[derive(Clone, Copy, Debug, PartialEq, thiserror::Error)]
 #[non_exhaustive]
 pub enum YinError {
-    /// The band is not ordered (`lowest` below `highest`), or it holds no whole lag.
+    /// The lowest frequency is not below the highest, or no whole number of samples lies between
+    /// their periods.
     #[error("the band {lowest} to {highest} is not an ordered pair that holds a lag")]
     Band {
         /// The lowest frequency asked for.
@@ -90,7 +113,7 @@ pub enum YinError {
         /// The highest frequency asked for.
         highest: Hz,
     },
-    /// The highest frequency is above Nyquist.
+    /// The highest frequency is above half the sample rate.
     #[error("the band top {highest} is above Nyquist {nyquist}")]
     AboveNyquist {
         /// The highest frequency asked for.
@@ -98,17 +121,18 @@ pub enum YinError {
         /// Half the sample rate.
         nyquist: Hz,
     },
-    /// The lowest frequency needs a period longer than [`MAX_PERIOD`].
+    /// The period of the lowest frequency is longer than [`MAX_PERIOD`].
     #[error("a period of {samples} samples is longer than {MAX_PERIOD}")]
     Period {
-        /// The period of the lowest frequency, in samples (rounded down; saturated when huge).
+        /// The period in samples, rounded down, or the largest `usize` if it does not fit.
         samples: usize,
     },
-    /// The correlator refused its transform size. A band that passes the checks above never
-    /// reaches it.
+    /// The internal transform refused its size.
+    ///
+    /// A range that passes the other checks never leads here.
     #[error("the correlator refused its size: {0}")]
     Correlator(#[from] CorrelatorError),
-    /// A frame is not the detector's frame length.
+    /// A frame is not [`frame_len`](Yin::frame_len) samples long.
     #[error("a frame of {got} samples is not the {expected} the detector reads")]
     FrameLength {
         /// The detector's [`frame_len`](Yin::frame_len).
@@ -118,29 +142,13 @@ pub enum YinError {
     },
 }
 
-/// The YIN fundamental frequency estimator of de Cheveigné and Kawahara, "YIN, a fundamental
-/// frequency estimator for speech and music", *J. Acoust. Soc. Am.* 111(4), 2002, whose method has
-/// six steps (Sec. II A to F). This type does the second to the fifth:
+/// A pitch detector that reads one frame at a time: the YIN method.
 ///
-/// 1. the difference function (step 2) `d(tau) = sum_j (x[j] - x[j + tau])^2`, over a window of one
-///    longest period, taken through the FFT ([`Correlator`]) as
-///    `d(tau) = r(0) + e(tau) - 2 r(tau)`, which replaces the autocorrelation of step 1;
-/// 2. the cumulative mean normalized difference (step 3)
-///    `d'(tau) = d(tau) / ((1 / tau) sum_{j <= tau} d(j))`, with `d'(0) = 1`;
-/// 3. the absolute threshold (step 4): the first lag whose `d'` is under the threshold, walked down
-///    to the local minimum, which keeps a deeper dip at a multiple of the period from being taken
-///    (the octave error of the global minimum); with no lag under the threshold the paper takes
-///    the global minimum, and this type takes it only if its `d'` is under 0.5 (this crate's
-///    own limit), and the frame is unvoiced otherwise;
-/// 4. parabolic interpolation of the minimum (step 5, [`parabolic_peak`] of the negated `d'`).
+/// Cut [`frame_len`](Self::frame_len) samples from your audio and give them to
+/// [`process`](Self::process). Each frame is read by itself, so what came before makes no
+/// difference. To read a whole recording with continuity, use [`Pyin`](crate::Pyin).
 ///
-/// The paper's step 6, the best local estimate over neighbouring frames, is not done.
-///
-/// A frame is [`frame_len`](Self::frame_len) samples: twice the longest period of the band, which
-/// the caller cuts from its signal. A frame reads the same whatever came before it. The plans, the
-/// scratch and the correlator are made in [`new`](Self::new), so [`process`](Self::process)
-/// allocates nothing and may run on the audio thread. The loop bounds are the lag range fixed
-/// there.
+/// # Examples
 ///
 /// ```
 /// use tutti_dsp_pitch::{PitchReading, Yin, YinConfig};
@@ -157,6 +165,32 @@ pub enum YinError {
 /// };
 /// assert!((frequency.get() - 480.0).abs() < 0.1);
 /// ```
+///
+/// # Memory and real-time use
+///
+/// [`new`](Self::new) allocates everything. [`process`](Self::process) does not, so it may run in
+/// an audio callback. Its loops are bounded by the range of pitches fixed at the start.
+///
+/// # Algorithm
+///
+/// The method is de Cheveigné and Kawahara, "YIN, a fundamental frequency estimator for speech and
+/// music", *J. Acoust. Soc. Am.* 111(4), 2002. It has six steps (Sec. II A to F), and this type
+/// does the second to the fifth:
+///
+/// 1. The difference function `d(tau) = sum_j (x[j] - x[j + tau])^2`, over a window of one longest
+///    period. It is computed through the FFT as `d(tau) = r(0) + e(tau) - 2 r(tau)`, which takes
+///    the place of the autocorrelation of the paper's step 1.
+/// 2. The cumulative mean normalized difference
+///    `d'(tau) = d(tau) / ((1 / tau) sum_{j <= tau} d(j))`, with `d'(0) = 1`.
+/// 3. The threshold: the first lag whose `d'` is under it, followed down to the local minimum. This
+///    keeps a deeper dip at a multiple of the period from winning, which would be an octave error.
+/// 4. Parabolic interpolation of that minimum.
+///
+/// With no lag under the threshold the paper takes the global minimum. This type takes it only if
+/// its `d'` is under 0.5, and calls the frame unvoiced otherwise. That limit is this crate's own:
+/// at 0.5 about half the power of the frame does not repeat (Sec. II D, Eq. 10).
+///
+/// The paper's step 6, choosing the best estimate over neighbouring frames, is not done.
 #[derive(Clone, Debug)]
 pub struct Yin {
     rate: f64,
@@ -177,14 +211,27 @@ pub struct Yin {
 }
 
 impl Yin {
-    /// A detector for `config`.
+    /// Creates a detector with the settings in `config`.
     ///
     /// # Errors
     ///
-    /// [`YinError::Band`] for a band that is not ordered or holds no lag;
-    /// [`YinError::AboveNyquist`]; [`YinError::Period`] past [`MAX_PERIOD`];
-    /// [`YinError::Correlator`] for a transform size the correlator refuses, which a band that
-    /// passes the other checks does not give.
+    /// - [`YinError::Band`] if `lowest` is not below `highest`, or no whole lag lies between their
+    ///   periods.
+    /// - [`YinError::AboveNyquist`] if `highest` is above half the sample rate.
+    /// - [`YinError::Period`] if the period of `lowest` is longer than [`MAX_PERIOD`].
+    /// - [`YinError::Correlator`] if the internal transform refuses its size, which does not happen
+    ///   for a range that passes the checks above.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_pitch::{Yin, YinConfig, YinError};
+    /// use tutti_units::{PositiveHz, SampleRate};
+    ///
+    /// let mut config = YinConfig::new(SampleRate::new(8_000.0).unwrap());
+    /// config.highest = PositiveHz::new(5_000.0).unwrap();
+    /// assert!(matches!(Yin::new(config), Err(YinError::AboveNyquist { .. })));
+    /// ```
     pub fn new(config: YinConfig) -> Result<Self, YinError> {
         let YinConfig {
             sample_rate: rate,
@@ -234,23 +281,36 @@ impl Yin {
         })
     }
 
-    /// The length of the frame [`process`](Self::process) reads: twice the period of the lowest
+    /// Returns the number of samples [`process`](Self::process) reads: two periods of the lowest
     /// frequency.
     #[must_use]
     pub fn frame_len(&self) -> Samples {
         Samples::new(2 * self.max_period)
     }
 
-    /// The pitch of `frame`, which is [`frame_len`](Self::frame_len) samples.
+    /// Returns the pitch of `frame`, which must be [`frame_len`](Self::frame_len) samples long.
     ///
-    /// A frame with a NaN or an infinity reads [`PitchReading::Unvoiced`], as does one with no
-    /// difference to measure (silence, a constant). A voiced reading's frequency is the sample
-    /// rate over the refined period, and its certainty is `1 - d'` at the chosen integer lag. It
-    /// allocates nothing.
+    /// The frame is [`Unvoiced`](PitchReading::Unvoiced) if it holds a NaN or an infinity, or if
+    /// nothing in it changes (silence or a constant).
+    ///
+    /// A voiced reading's frequency is the sample rate over the period, refined between samples.
+    /// Its certainty is `1 - d'` at the whole-sample period chosen.
     ///
     /// # Errors
     ///
-    /// [`YinError::FrameLength`] when `frame` is not [`frame_len`](Self::frame_len) long.
+    /// Returns [`YinError::FrameLength`] if `frame` has the wrong length.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_pitch::{Yin, YinConfig, YinError};
+    /// use tutti_units::SampleRate;
+    ///
+    /// let mut yin = Yin::new(YinConfig::new(SampleRate::new(48_000.0).unwrap()))?;
+    /// let short = [0.0f32; 100];
+    /// assert!(matches!(yin.process(&short), Err(YinError::FrameLength { .. })));
+    /// # Ok::<(), YinError>(())
+    /// ```
     pub fn process<F: Real>(&mut self, frame: &[F]) -> Result<PitchReading, YinError> {
         if self.load(frame)?.is_some() {
             return Ok(PitchReading::Unvoiced);
@@ -284,8 +344,8 @@ impl Yin {
         Ok(None)
     }
 
-    /// Steps 2 and 3 of the paper over the loaded frame: fills `d` and `d'`. Energies that overflow `f64` make
-    /// `d'` NaN or 1, so no lag is under any threshold and the frame is unvoiced.
+    /// Steps 2 and 3 of the paper over the loaded frame: fills `d` and `d'`. Energies that overflow
+    /// `f64` make `d'` NaN or 1, so no lag is under any threshold and the frame is unvoiced.
     pub(crate) fn compute(&mut self) {
         let window = self.max_period;
         self.prefix[0] = 0.0;
@@ -344,7 +404,8 @@ impl Yin {
         (best < GLOBAL_MINIMUM_LIMIT).then_some((lag, best))
     }
 
-    /// Step 5 of the paper: the period of the minimum at `lag`, refined by the parabola through its neighbours.
+    /// Step 5 of the paper: the period of the minimum at `lag`, refined by the parabola through its
+    /// neighbours.
     pub(crate) fn refined_period(&self, lag: usize) -> f64 {
         if lag < 1 || lag >= self.max_period {
             return lag as f64;
