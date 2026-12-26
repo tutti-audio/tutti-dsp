@@ -38,16 +38,25 @@ const FULL_SCALE: f64 = 1.0;
 /// cap, against `4e-4` V at three (the measured sweep of the tests).
 pub(crate) const TUBE_NEWTON_CAP: usize = 4;
 
-/// The corner of the output coupling capacitor, 10 Hz: below the audible range, with a time constant
-/// of about 16 ms (`1 / (2 pi 10 Hz)`). At a sample rate under 40 Hz it is limited to a quarter of
-/// the rate.
+/// The corner of a [`TubeStage`]'s output capacitor: 10 Hz, below what is heard.
+///
+/// It is what removes the DC offset. At a sample rate under 40 Hz it is a quarter of the rate.
 pub const COUPLING_CORNER: Hz = Hz::new(10.0);
 
-/// The gain into a [`TubeStage`], in decibels over 1 V per unit of signal: from
-/// [`MIN`](Self::MIN) (-60 dB) to [`MAX`](Self::MAX) (+30 dB, a grid swing of 31.6 V), the range
-/// the Newton solve was measured over.
+/// How hard a signal drives a [`TubeStage`], in decibels, from -60 to +30.
 ///
-/// [`new`](Self::new) refuses a value outside it, and NaN, and never clamps.
+/// At 0 dB, a signal of 1 is 1 V at the tube's input. [`new`](Self::new) refuses a value outside
+/// the range, or NaN, and never clamps.
+///
+/// # Examples
+///
+/// ```
+/// use tutti_dsp_nonlinear::TubeDrive;
+/// use tutti_units::Db;
+///
+/// assert!(TubeDrive::new(Db::new(6.0)).is_some());
+/// assert_eq!(TubeDrive::new(Db::new(40.0)), None);
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq, Unit)]
 #[unit(range(
     what = "a drive from -60 dB to +30 dB",
@@ -59,15 +68,24 @@ pub struct TubeDrive(Db);
 impl TubeDrive {
     /// The lowest drive: -60 dB.
     pub const MIN: Self = Self(Db::new(-60.0));
-    /// The highest drive: +30 dB, a grid swing of 31.6 V.
+    /// The highest drive: +30 dB, a swing of 31.6 V.
     pub const MAX: Self = Self(Db::new(30.0));
-    /// +6 dB, the [`TubeStageControls::DEFAULT`] drive: a 2 V grid swing against the rest
-    /// bias of about -1.2 V.
+    /// +6 dB, the drive of [`TubeStageControls::DEFAULT`].
     pub const DEFAULT: Self = Self(Db::new(6.0));
 
-    /// `raw` limited to `MIN..=MAX`, and [`DEFAULT`](Self::DEFAULT) for a NaN. Use it for a control
-    /// that changes every frame, where there is nobody to return an error to; use
-    /// [`new`](Self::new) to validate a setting, which returns `None` instead of changing the value.
+    /// Returns `raw` moved into the range, and [`DEFAULT`](Self::DEFAULT) for a NaN.
+    ///
+    /// Use it for a value that changes every frame, where there is nobody to return an error to.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_nonlinear::TubeDrive;
+    /// use tutti_units::Db;
+    ///
+    /// assert_eq!(TubeDrive::clamped(Db::new(100.0)), TubeDrive::MAX);
+    /// assert_eq!(TubeDrive::clamped(Db::new(f64::NAN)), TubeDrive::DEFAULT);
+    /// ```
     #[must_use]
     pub fn clamped(raw: Db) -> Self {
         let db = raw.get();
@@ -78,11 +96,11 @@ impl TubeDrive {
     }
 }
 
-/// The controls of a [`TubeStage`].
+/// The settings of a [`TubeStage`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct TubeStageControls {
-    /// The gain into the tube; in range by its type.
+    /// How hard the signal drives the tube.
     pub drive: TubeDrive,
 }
 
@@ -267,112 +285,29 @@ impl Operating {
     }
 }
 
-/// A model of a 12AX7 triode gain stage, of any width in the float `F`: a common-cathode stage with a
-/// bypassed cathode resistor, a plate load and a coupling capacitor at the output, after Koren (1996).
-/// The supply is 250 V, the plate load 100 kOhm and the cathode resistor 1.5 kOhm.
+/// A vacuum tube amplifier stage (a 12AX7 triode), for the warm distortion of tube gear.
 ///
-/// The output is the plate voltage's change from its rest value, scaled so that a small signal at 0
-/// dB drive passes with gain 1: the tube's inversion is undone, and silence gives 0. The drive
-/// ([`TubeDrive`]) is decibels over 1 V of grid voltage per unit of signal.
+/// A tube bends the top and bottom of a wave differently, so it adds even harmonics as well as odd
+/// ones. A quiet signal at 0 dB drive passes with gain 1, and silence gives 0.
 ///
-/// A tube creates harmonics that fold at a low rate, so build the stage for an oversampled rate and
-/// filter with an [`Oversampler`](tutti_dsp_fir::Oversampler). The drive is a [`Ramp`] the stage
-/// owns: [`retarget`](Self::retarget) aims it at a new value, which it reaches in the `steps` the
-/// stage was built with, in a line that does not depend on how the stream is cut into blocks.
-///
-/// The plate is asymmetric: a sine at the grid gains even harmonics as well as odd ones, which the
-/// odd waveshaping [`Curve`](crate::Curve)s do not.
-///
-/// A NaN or an infinity in the input is passed on as a NaN, and a channel whose coupling capacitor
-/// holds it after a block is reset after that block: the next one starts from the discharged
-/// capacitor.
-///
-/// Everything is allocated in [`new`](Self::new); [`process`](Self::process) allocates nothing.
-///
-/// # The circuit
-///
-/// A triode with its grid driven, a plate load `R_p` to a supply `B+`, and a coupling
-/// capacitor at the output. The plate current follows Koren's model (Koren 1996, "Improved
-/// vacuum tube models for SPICE simulations"), with `V_gk` the grid-to-cathode and `V_pk` the
-/// plate-to-cathode voltage:
-///
-/// ```text
-/// E1 = (V_pk / Kp) ln(1 + exp(Kp (1 / mu + V_gk / sqrt(KVB + V_pk^2))))
-/// I_p = (E1^Ex / KG1) (1 + sgn E1)
-/// ```
-///
-/// The parameters are the 12AX7 set of Koren's paper (`mu` 100, `Ex` 1.4, `KG1` 1060, `Kp` 600,
-/// `KVB` 300); the supply 250 V, the plate load 100 kOhm and the cathode resistor 1.5 kOhm are the
-/// usual values of a 12AX7 gain stage and named constants of the implementation (`tutti_units` has
-/// no volt or ohm unit, and the user sets a drive in decibels, not a circuit). The plate voltage is
-/// the root of the load line
-///
-/// ```text
-/// f(V_pk) = V_pk - B+ + R_p I_p(V_pk, V_gk) = 0
-/// ```
-///
-/// # The stage
-///
-/// The cathode resistor is bypassed by a capacitor large enough that it carries the DC current
-/// alone: the cathode sits at the rest voltage `V_k = I_p0 R_k` and the grid sees
-/// `V_gk = -V_k + g x`, with `x` the input and `g` the drive's gain in volts per unit of
-/// signal. The plate is memoryless in `V_gk` (the tube's capacitances are far above the audio
-/// band), and a coupling capacitor of corner [`COUPLING_CORNER`] takes it to the output: the
-/// first-order high-pass of [`FirstOrder::dc_blocker`]. The rest point `(V_gk, V_pk)` is
-/// solved when the stage is built, by bisection on the self-bias condition `I_p R_k = -V_gk`
-/// and on the load line.
-///
-/// **Normalization.** The output is `(V_p0 - V_pk) / (|A| 1 V)`, with `A = -g_m (r_p || R_p)`
-/// the small-signal gain at the rest point: a small signal at drive 0 dB has gain 1 (the
-/// stage's inversion is undone), `A = -R_p I_g / (1 + R_p I_v)` for `I_g = dI_p / dV_gk` and
-/// `I_v = dI_p / dV_pk`.
-///
-/// # The solve
-///
-/// `I_p` rises with `V_pk` (`dI_p / dV_pk >= 0`; the tests sweep it), so `f` is
-/// increasing with slope `f' = 1 + R_p I_v >= 1` and has one root, in `0 < V_pk <= B+`, and a
-/// Newton iterate's distance from it is at most `|f|`. Newton from `V_pk = 0` or below, where the
-/// tube is cut off and `f' = 1`, overshoots to `B+` and oscillates, so the start is the
-/// closed-form **seed** of the saturated tube: positive where the tube conducts, and `B+` where it
-/// does not.
-///
-/// With `z0 = Kp (1 / mu + V_gk / sqrt KVB)` (the exponent at `V_pk` small against `sqrt KVB`),
-/// `a = softplus(z0) / Kp` and `c = R_p (2 / KG1) a^Ex`, the load line reads
-/// `V + c V^Ex = B+`. With `c^(-1 / Ex) = kappa / a`, `kappa = (R_p 2 / KG1)^(-1 / Ex)` a
-/// constant, its first approximation is `V = (B+ / c)^(1 / Ex) = B+^(1 / Ex) kappa / a` (the term
-/// `c V^Ex` carries the load), refined by two steps of
-/// `V <- ((B+ - V) / c)^(1 / Ex) = (B+ - V)^(1 / Ex) kappa / a`, a contraction of ratio
-/// `V / (Ex (B+ - V))`. A seed past `B+` (the tube cut off) is `B+`.
-///
-/// The solver takes `TUBE_NEWTON_CAP` steps from the seed alone: the grid voltage fixes the
-/// plate voltage, and a warm start from the previous sample is no better (the step from the
-/// seed is the same whatever the signal did before, so the render is a function of each
-/// sample alone). The cap is 4. The error is measured by the tests, sweeping `V_gk`
-/// from -35 V to +35 V in 0.05 V steps: at worst `0.5` V after two steps, `4e-4` V after three
-/// and `2.8e-10` V after four. The error in the solution bounds the residual `f` by `f'` times
-/// it, and `f' >= 1` bounds the error by the residual.
-///
-/// The grid voltage is not bounded by a grid current (the tube's grid diode is not
-/// modelled): a drive's peak reaches `V_gk` of `+/- 32` V, over which the Koren expression
-/// stays smooth, and the plate current at the saturated seed's `V_pk` is the model's.
+/// The model is Koren's, "Improved vacuum tube models for SPICE simulations", 1996, with a 250 V
+/// supply, a 100 kOhm plate load and a 1.5 kOhm cathode resistor.
 ///
 /// # Examples
+///
+/// A 1 mV sine at 0 dB drive comes out at the same size:
 ///
 /// ```
 /// use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
 /// use tutti_dsp_nonlinear::{TubeDrive, TubeStage, TubeStageControls};
 /// use tutti_units::{Db, SampleRate, Samples};
 ///
-/// let mut stage = TubeStage::<f32>::new(
-///     ChannelCount::MONO,
-///     SampleRate::new(192_000.0).unwrap(),
-///     Samples::new(960),
-/// );
-/// stage
-///     .retarget(&TubeStageControls { drive: TubeDrive::new(Db::new(0.0)).unwrap() });
+/// let rate = SampleRate::new(192_000.0).unwrap();
+/// let mut stage = TubeStage::<f32>::new(ChannelCount::MONO, rate, Samples::new(960));
+/// stage.retarget(&TubeStageControls { drive: TubeDrive::new(Db::new(0.0)).unwrap() });
 /// stage.jump_to_target();
 ///
-/// // Ten periods of a 1 kHz sine of 1 mV: a small signal at 0 dB drive has gain 1.
+/// // Ten periods of 1 kHz.
 /// let input: Vec<f32> = (0..1_920)
 ///     .map(|n| 0.001 * (core::f64::consts::TAU * f64::from(n) / 192.0).sin() as f32)
 ///     .collect();
@@ -386,6 +321,94 @@ impl Operating {
 /// let peak = output[1_728..].iter().fold(0.0f32, |p, &y| p.max(y.abs()));
 /// assert!((peak - 0.001).abs() < 2e-5, "{peak}");
 /// ```
+///
+/// # The tube
+///
+/// The plate current `I_p` follows Koren's formula, with `V_gk` the grid and `V_pk` the plate
+/// voltage:
+///
+/// ```text
+/// E1 = (V_pk / Kp) ln(1 + exp(Kp (1 / mu + V_gk / sqrt(KVB + V_pk^2))))
+/// I_p = (E1^Ex / KG1) (1 + sgn E1)
+/// ```
+///
+/// Each sample solves for the plate voltage with a fixed number of Newton steps. A capacitor then
+/// removes the DC offset ([`COUPLING_CORNER`]).
+///
+/// # Aliasing and changes
+///
+/// A tube makes high harmonics that fold back as false tones (*aliasing*). Build the stage for a
+/// higher rate and filter around it with an [`Oversampler`](tutti_dsp_fir::Oversampler). The drive
+/// glides to a new value over the `steps` given to [`new`](Self::new).
+///
+/// A NaN or infinite input comes out as NaN, and the channel starts from rest after that block.
+/// Only [`new`](Self::new) and cloning allocate.
+// # The circuit
+//
+// A triode with its grid driven, a plate load `R_p` to a supply `B+`, and a coupling
+// capacitor at the output. The plate current follows Koren's model (Koren 1996, "Improved
+// vacuum tube models for SPICE simulations"), with `V_gk` the grid-to-cathode and `V_pk` the
+// plate-to-cathode voltage:
+//
+// ```text
+// E1 = (V_pk / Kp) ln(1 + exp(Kp (1 / mu + V_gk / sqrt(KVB + V_pk^2))))
+// I_p = (E1^Ex / KG1) (1 + sgn E1)
+// ```
+//
+// The parameters are the 12AX7 set of Koren's paper (`mu` 100, `Ex` 1.4, `KG1` 1060, `Kp` 600,
+// `KVB` 300); the supply 250 V, the plate load 100 kOhm and the cathode resistor 1.5 kOhm are the
+// usual values of a 12AX7 gain stage and named constants of the implementation (`tutti_units` has
+// no volt or ohm unit, and the user sets a drive in decibels, not a circuit). The plate voltage is
+// the root of the load line
+//
+// ```text
+// f(V_pk) = V_pk - B+ + R_p I_p(V_pk, V_gk) = 0
+// ```
+//
+// # The stage
+//
+// The cathode resistor is bypassed by a capacitor large enough that it carries the DC current
+// alone: the cathode sits at the rest voltage `V_k = I_p0 R_k` and the grid sees
+// `V_gk = -V_k + g x`, with `x` the input and `g` the drive's gain in volts per unit of
+// signal. The plate is memoryless in `V_gk` (the tube's capacitances are far above the audio
+// band), and a coupling capacitor of corner [`COUPLING_CORNER`] takes it to the output: the
+// first-order high-pass of [`FirstOrder::dc_blocker`]. The rest point `(V_gk, V_pk)` is
+// solved when the stage is built, by bisection on the self-bias condition `I_p R_k = -V_gk`
+// and on the load line.
+//
+// **Normalization.** The output is `(V_p0 - V_pk) / (|A| 1 V)`, with `A = -g_m (r_p || R_p)`
+// the small-signal gain at the rest point: a small signal at drive 0 dB has gain 1 (the
+// stage's inversion is undone), `A = -R_p I_g / (1 + R_p I_v)` for `I_g = dI_p / dV_gk` and
+// `I_v = dI_p / dV_pk`.
+//
+// # The solve
+//
+// `I_p` rises with `V_pk` (`dI_p / dV_pk >= 0`; the tests sweep it), so `f` is
+// increasing with slope `f' = 1 + R_p I_v >= 1` and has one root, in `0 < V_pk <= B+`, and a
+// Newton iterate's distance from it is at most `|f|`. Newton from `V_pk = 0` or below, where the
+// tube is cut off and `f' = 1`, overshoots to `B+` and oscillates, so the start is the
+// closed-form **seed** of the saturated tube: positive where the tube conducts, and `B+` where it
+// does not.
+//
+// With `z0 = Kp (1 / mu + V_gk / sqrt KVB)` (the exponent at `V_pk` small against `sqrt KVB`),
+// `a = softplus(z0) / Kp` and `c = R_p (2 / KG1) a^Ex`, the load line reads
+// `V + c V^Ex = B+`. With `c^(-1 / Ex) = kappa / a`, `kappa = (R_p 2 / KG1)^(-1 / Ex)` a
+// constant, its first approximation is `V = (B+ / c)^(1 / Ex) = B+^(1 / Ex) kappa / a` (the term
+// `c V^Ex` carries the load), refined by two steps of
+// `V <- ((B+ - V) / c)^(1 / Ex) = (B+ - V)^(1 / Ex) kappa / a`, a contraction of ratio
+// `V / (Ex (B+ - V))`. A seed past `B+` (the tube cut off) is `B+`.
+//
+// The solver takes `TUBE_NEWTON_CAP` steps from the seed alone: the grid voltage fixes the
+// plate voltage, and a warm start from the previous sample is no better (the step from the
+// seed is the same whatever the signal did before, so the render is a function of each
+// sample alone). The cap is 4. The error is measured by the tests, sweeping `V_gk`
+// from -35 V to +35 V in 0.05 V steps: at worst `0.5` V after two steps, `4e-4` V after three
+// and `2.8e-10` V after four. The error in the solution bounds the residual `f` by `f'` times
+// it, and `f' >= 1` bounds the error by the residual.
+//
+// The grid voltage is not bounded by a grid current (the tube's grid diode is not
+// modelled): a drive's peak reaches `V_gk` of `+/- 32` V, over which the Koren expression
+// stays smooth, and the plate current at the saturated seed's `V_pk` is the model's.
 #[derive(Clone, Debug)]
 pub struct TubeStage<F: Float> {
     triode: Triode<F>,
@@ -408,9 +431,12 @@ pub struct TubeStage<F: Float> {
 }
 
 impl<F: Float> TubeStage<F> {
-    /// A stage of `width` channels running at `rate`, at [`TubeStageControls::DEFAULT`]. A new
-    /// drive reached by [`retarget`](Self::retarget) takes `steps` frames to arrive. Allocates. Do
-    /// not call it from the audio thread.
+    /// Creates a stage of `width` channels running at `rate`, with the default drive.
+    ///
+    /// A new drive glides over `steps` frames. It allocates, so do not call it from the audio
+    /// thread.
+    ///
+    /// See [`TubeStage`] for an example.
     #[must_use]
     pub fn new(width: ChannelCount, rate: SampleRate, steps: Samples) -> Self {
         let operating = Operating::solve();
@@ -439,36 +465,50 @@ impl<F: Float> TubeStage<F> {
         stage
     }
 
-    /// The number of channels.
+    /// Returns the number of channels.
     #[must_use]
     pub fn width(&self) -> ChannelCount {
         ChannelCount::clamped(self.state.len())
     }
 
-    /// Aims the drive at `controls`: it moves in a line from where it is over the stage's
-    /// `steps`. A drive that is already the target leaves the ramp as it is. Allocates nothing.
+    /// Changes the drive, which glides to its new value. It does not allocate.
+    ///
+    /// A drive is in range by its type, so nothing is refused.
+    ///
+    /// See [`TubeStage`] for an example.
     pub fn retarget(&mut self, controls: &TubeStageControls) {
         let drive = F::from_design(controls.drive.get().to_amplitude().get());
         self.drive.retarget_by(drive, Steps::Fixed(self.steps));
     }
 
-    /// Rests the drive on its target now.
+    /// Sets the drive to its new value at once, without the glide.
     pub fn jump_to_target(&mut self) {
         self.drive.jump_to_target();
         self.gain = self.design(self.drive.now());
     }
 
-    /// Back to rest: the coupling capacitor is discharged. The signal state alone is cleared: the
-    /// drive keeps its ramp, and the position in the chunk of 16 frames and the chunk's gain keep
-    /// their values.
+    /// Discharges the output capacitor. The drive, its glide and the position in the 16-frame step
+    /// are kept.
     pub fn reset(&mut self) {
         self.state.fill(FirstOrderState::default());
     }
 
-    /// Moves the ramp of the drive and the position in the chunk of 16 frames on as `frames` frames of
-    /// processing would, in a time that does not depend on `frames`, without touching the coupling capacitor.
-    /// Call it for the frames a node skips: [`reset`](Self::reset) and then `advance(n)` leave the
-    /// stage as `n` frames of silent input leave one whose the coupling capacitor is at rest.
+    /// Moves the glide on by `frames` of silence without processing them, in constant time.
+    ///
+    /// Call it for skipped frames: [`reset`](Self::reset) and then this leave the stage as that
+    /// much silent input leaves one whose capacitor is at rest.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use tutti_buffers::ChannelCount;
+    /// # use tutti_dsp_nonlinear::{TubeDrive, TubeStage, TubeStageControls};
+    /// # use tutti_units::{Db, SampleRate, Samples};
+    /// # let rate = SampleRate::new(192_000.0).unwrap();
+    /// # let mut stage = TubeStage::<f32>::new(ChannelCount::MONO, rate, Samples::new(960));
+    /// stage.reset();
+    /// stage.advance(Samples::new(192_000)); // a second of silence, skipped
+    /// ```
     pub fn advance(&mut self, frames: Samples) {
         let n = frames.get();
         if n == 0 {
@@ -484,16 +524,31 @@ impl<F: Float> TubeStage<F> {
         self.into = (self.into + n % CHUNK) % CHUNK;
     }
 
-    /// The processing latency: none, the plate answers from its first frame.
+    /// Returns no latency.
     #[must_use]
     pub fn latency(&self) -> Latency {
         Latency::ZERO
     }
 
-    /// How long the stage rings after its input stops: the frame past which the output stays under
-    /// `floor` of the input's peak for every input ([`FirstOrder::tail`] of the coupling high-pass,
-    /// whose floor is lowered by `input_ratio`). Only that high-pass has memory.
-    /// The ratio is taken at the highest drive, so the figure does not depend on the drive.
+    /// Returns how long the stage rings after its input stops, to within `floor` of the input's
+    /// peak.
+    ///
+    /// Only the output capacitor remembers. The figure is taken at the highest drive, so it does
+    /// not depend on the drive.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use tutti_buffers::ChannelCount;
+    /// # use tutti_dsp_nonlinear::{TubeDrive, TubeStage, TubeStageControls};
+    /// # use tutti_units::{Db, SampleRate, Samples};
+    /// # let rate = SampleRate::new(192_000.0).unwrap();
+    /// # let mut stage = TubeStage::<f32>::new(ChannelCount::MONO, rate, Samples::new(960));
+    /// use tutti_dsp_lti::TAIL_FLOOR;
+    /// use tutti_units::Tail;
+    ///
+    /// assert!(matches!(stage.tail(TAIL_FLOOR), Tail::Finite(_)));
+    /// ```
     #[must_use]
     pub fn tail(&self, floor: Db) -> Tail {
         let ratio: f64 = self.input_ratio();
@@ -501,19 +556,21 @@ impl<F: Float> TubeStage<F> {
         self.coupling.tail(lowered)
     }
 
-    /// A bound of the coupling high-pass's input per unit of the stage's input peak, `|u| <= ratio *
-    /// peak`, at the highest drive: `u = (V_p0 - V_p) per_volt + x`.
+    /// A bound of the coupling high-pass's input per unit of the stage's input peak,
+    /// `|u| <= ratio * peak`, at the highest drive: `u = (V_p0 - V_p) per_volt + x`.
     ///
-    /// *Proof.* The plate voltage `V` at grid voltage `V_g` is the root of `V + R_p I_p(V, V_g) = B+`
-    /// in `0 <= V <= B+`, so `R_p I_p <= B+` there: `I_p = 2 E1^Ex / KG1` (zero where `E1 <= 0`) gives
-    /// `E1 <= (KG1 B+ / (2 R_p))^(1 / Ex)`. By the implicit function theorem `dV / dV_g = -R_p I_g / (1 + R_p
-    /// I_v)` with `I_v = dI_p / dV >= 0`, so `|dV / dV_g| <= R_p I_g`. With `E1 = (V / Kp) ln(1 + e^z)`,
+    /// *Proof.* The plate voltage `V` at grid voltage `V_g` is the root of
+    /// `V + R_p I_p(V, V_g) = B+` in `0 <= V <= B+`, so `R_p I_p <= B+` there:
+    /// `I_p = 2 E1^Ex / KG1` (zero where `E1 <= 0`) gives `E1 <= (KG1 B+ / (2 R_p))^(1 / Ex)`. By
+    /// the implicit function theorem `dV / dV_g = -R_p I_g / (1 + R_p I_v)` with
+    /// `I_v = dI_p / dV >= 0`, so `|dV / dV_g| <= R_p I_g`. With `E1 = (V / Kp) ln(1 + e^z)`,
     /// `z = Kp (1 / mu + V_g / sqrt(KVB + V^2))`: `dE1 / dV_g = sigma(z) V / sqrt(KVB + V^2) <= 1`
-    /// (`sigma` the logistic function, `V >= 0`), so `I_g = 2 Ex E1^(Ex - 1) (dE1 / dV_g) / KG1 <= 2 Ex
-    /// E1max^(Ex - 1) / KG1`. Hence `|dV / dV_g| <= L = R_p 2 Ex E1max^(Ex - 1) / KG1` (about 286) at every
-    /// grid voltage, and a grid swing of `drive x` volts moves the plate by at most `L drive |x|`
-    /// (the mean value theorem on the segment from the rest grid voltage). The output is `per_volt`
-    /// times that plus `x`, so `ratio = 1 + L drive per_volt`.
+    /// (`sigma` the logistic function, `V >= 0`), so
+    /// `I_g = 2 Ex E1^(Ex - 1) (dE1 / dV_g) / KG1 <= 2 Ex E1max^(Ex - 1) / KG1`. Hence
+    /// `|dV / dV_g| <= L = R_p 2 Ex E1max^(Ex - 1) / KG1` (about 286) at every grid voltage, and a
+    /// grid swing of `drive x` volts moves the plate by at most `L drive |x|` (the mean value
+    /// theorem on the segment from the rest grid voltage). The output is `per_volt` times that plus
+    /// `x`, so `ratio = 1 + L drive per_volt`.
     fn input_ratio(&self) -> f64 {
         let peak_drive = TubeDrive::MAX.get().to_amplitude().get();
         let e1_max = <f64 as Real>::powf(KG1 * SUPPLY / (2.0 * PLATE_LOAD), 1.0 / EX);
@@ -527,17 +584,16 @@ impl<F: Float> TubeStage<F> {
         drive * F::from_design(FULL_SCALE)
     }
 
-    /// Runs channel `c` of the block's input through the stage into channel `c` of its output; at
-    /// rest the output is 0 and a small signal at drive 0 dB has gain 1. Allocates nothing.
+    /// Turns the block's input into its output, each channel through the tube.
     ///
-    /// The drive's gain is recomputed every 16 frames, counted from [`new`](Self::new) over
-    /// everything processed and [`advance`](Self::advance)d, so the output is the same however the
-    /// signal is split into blocks.
+    /// It does not allocate. The result does not depend on how the sound is cut into blocks.
     ///
     /// # Errors
     ///
-    /// [`BlockMismatch`] when the block's input or output is not the stage's width. Nothing is
-    /// processed then.
+    /// Returns [`BlockMismatch`] if the block's input or output is not the stage's width. Nothing
+    /// is processed then.
+    ///
+    /// See [`TubeStage`] for an example.
     pub fn process(&mut self, block: &mut Block<'_, F>) -> Result<(), BlockMismatch> {
         let width = self.width();
         block.check_channels(width, width)?;

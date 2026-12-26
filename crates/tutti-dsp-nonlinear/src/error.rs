@@ -1,10 +1,10 @@
 use core::fmt;
 
-/// A control that must be a number is NaN or infinite.
+/// The error returned when a setting is NaN or infinite.
 ///
-/// A control signal that arrives every frame has no caller to refuse it to, so a drive read per
-/// frame is limited to its range and a NaN reads as the default (`ClipperDrive::clamped`). A control
-/// handed to `retarget` has a caller, so it is refused by name and nothing changes.
+/// `retarget` refuses such a value and changes nothing. A value read every frame has no caller to
+/// refuse, so it is moved into range instead (for example by
+/// [`ClipperDrive::clamped`](crate::ClipperDrive::clamped)).
 ///
 /// # Examples
 ///
@@ -23,7 +23,7 @@ use core::fmt;
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct NonFiniteControl {
-    /// The name of the control, as its field is named.
+    /// The name of the field that was refused.
     pub control: &'static str,
     /// The value given.
     pub value: f64,

@@ -48,10 +48,20 @@ const LANGEVIN_SERIES: [f64; 8] = [
     -3_617.0 / 162_820_783_125.0,
 ];
 
-/// The field into a [`Hysteresis`] in decibels over one `a` (the model's field scale) per
-/// unit of signal: from [`MIN`](Self::MIN) (-24 dB) to [`MAX`](Self::MAX) (+18 dB).
+/// How strong a field a signal makes in a [`Hysteresis`], in decibels, from -24 to +18.
 ///
-/// [`new`](Self::new) refuses a value outside it, and NaN, and never clamps.
+/// At 0 dB a signal of 1 is one unit of the material's field scale. [`new`](Self::new) refuses a
+/// value outside the range, or NaN, and never clamps.
+///
+/// # Examples
+///
+/// ```
+/// use tutti_dsp_nonlinear::HysteresisDrive;
+/// use tutti_units::Db;
+///
+/// assert!(HysteresisDrive::new(Db::new(12.0)).is_some());
+/// assert_eq!(HysteresisDrive::new(Db::new(30.0)), None);
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq, Unit)]
 #[unit(range(
     what = "a drive from -24 dB to +18 dB",
@@ -61,16 +71,26 @@ const LANGEVIN_SERIES: [f64; 8] = [
 pub struct HysteresisDrive(Db);
 
 impl HysteresisDrive {
-    /// The lowest drive: -24 dB, a field of 0.063 `a` at full scale, where the loop is thin.
+    /// The lowest drive: -24 dB, where the material barely distorts.
     pub const MIN: Self = Self(Db::new(-24.0));
-    /// The highest drive: +18 dB, a field of 7.9 `a` at full scale, deep in saturation.
+    /// The highest drive: +18 dB, deep in saturation.
     pub const MAX: Self = Self(Db::new(18.0));
-    /// +12 dB, a field of 4 `a`: the [`HysteresisControls::DEFAULT`] drive.
+    /// +12 dB, the drive of [`HysteresisControls::DEFAULT`].
     pub const DEFAULT: Self = Self(Db::new(12.0));
 
-    /// `raw` limited to `MIN..=MAX`, and [`DEFAULT`](Self::DEFAULT) for a NaN. Use it for a control
-    /// that changes every frame, where there is nobody to return an error to; use
-    /// [`new`](Self::new) to validate a setting, which returns `None` instead of changing the value.
+    /// Returns `raw` moved into the range, and [`DEFAULT`](Self::DEFAULT) for a NaN.
+    ///
+    /// Use it for a value that changes every frame, where there is nobody to return an error to.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_nonlinear::HysteresisDrive;
+    /// use tutti_units::Db;
+    ///
+    /// assert_eq!(HysteresisDrive::clamped(Db::new(100.0)), HysteresisDrive::MAX);
+    /// assert_eq!(HysteresisDrive::clamped(Db::new(f64::NAN)), HysteresisDrive::DEFAULT);
+    /// ```
     #[must_use]
     pub fn clamped(raw: Db) -> Self {
         let db = raw.get();
@@ -81,10 +101,9 @@ impl HysteresisDrive {
     }
 }
 
-/// The material of a [`Hysteresis`]: the two numbers that set its loop, fixed when it is built.
+/// The two numbers that shape a [`Hysteresis`], fixed when it is built.
 ///
-/// [`Default`] is the steel of the [`Hysteresis`] figures: a saturation of 0.2 and a coercivity of
-/// 0.5.
+/// The default is a steel with a saturation of 0.2 and a coercivity of 0.5.
 ///
 /// # Examples
 ///
@@ -92,18 +111,21 @@ impl HysteresisDrive {
 /// use tutti_dsp_nonlinear::HysteresisMaterial;
 /// use tutti_units::Normalized;
 ///
-/// // A wider loop than the default steel: a quarter of the way up the coercivity scale.
+/// // A wider loop than the default steel.
 /// let hard = HysteresisMaterial { coercivity: Normalized::new(0.75).unwrap(), ..Default::default() };
 /// assert_ne!(hard, HysteresisMaterial::default());
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct HysteresisMaterial {
-    /// The share of the magnetization that is reversible, from 0 (the widest loop the pinning
-    /// allows) to 1 (no loop: a memoryless saturating curve).
+    /// The share of the magnetization that is reversible, from 0 to 1.
+    ///
+    /// 0 gives the widest loop, and 1 none at all: a plain saturating curve.
     pub saturation: Normalized,
-    /// The loop's width: 0.5 is the default steel (pinning `k` of 400 A/m), and each half of the
-    /// scale changes the pinning by a factor of 16 (0 is 16 times softer, 1 is 16 times harder).
+    /// The width of the loop, 0.5 being the default steel.
+    ///
+    /// From there, each half of the scale is a factor of 16: 0 is 16 times softer and 1 is 16 times
+    /// harder. A value near 0 gives a thin loop.
     pub coercivity: Normalized,
 }
 
@@ -116,16 +138,16 @@ impl Default for HysteresisMaterial {
     }
 }
 
-/// The live controls of a [`Hysteresis`].
+/// The settings of a [`Hysteresis`] that can change while it runs.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct HysteresisControls {
-    /// The field into the material; in range by its type.
+    /// How strong a field the signal makes.
     pub drive: HysteresisDrive,
 }
 
 impl HysteresisControls {
-    /// +12 dB.
+    /// A drive of +12 dB.
     pub const DEFAULT: Self = Self {
         drive: HysteresisDrive::DEFAULT,
     };
@@ -365,134 +387,27 @@ impl<F: Real> Model<F> {
 /// advanced, so the render does not depend on where blocks fall.
 const CHUNK: usize = 16;
 
-/// A model of magnetic hysteresis (the Jiles-Atherton model) of any width in the float `F`: the
-/// output depends on the path the input has taken, not on its present value alone.
+/// The saturation of magnetic tape and transformers: the output depends on where the signal has
+/// been, not only on where it is.
 ///
-/// Every channel is a piece of magnetic material driven by the signal as its field, the output its
-/// magnetization in units of the saturation (`-1..1`). The figures of the material are typical of
-/// the Jiles-Atherton literature for a steel, not the 1986 paper's table, so do not expect its
-/// published loops. A [`HysteresisMaterial`] sets the loop's shape and the saturation share:
-/// `saturation` is the share of the magnetization that is reversible, from 0 (the widest loop the
-/// pinning allows) to 1 (no loop), and `coercivity` is the loop's width, 0.5 being the default steel.
+/// A magnet keeps some of its magnetization. So the output takes a different path when the signal
+/// rises than when it falls, which gives a soft, warm distortion. Every channel is its own piece of
+/// material. The output is its magnetization, from -1 to 1.
 ///
-/// The material keeps its remanence: when the input stops at 0 the output holds the
-/// magnetization it was left at, a constant that never decays, so the tail is unbounded (a graph
-/// blocks it with a DC blocker where it is unwanted). The nonlinearity creates harmonics that an
-/// oversampled stage ([`Oversampler`](tutti_dsp_fir::Oversampler)) filters out. The drive is a
-/// [`Ramp`] the stage owns: [`retarget`](Self::retarget) aims it at a new value, which it reaches
-/// in the `steps` the stage was built with, in a line that does not depend on how the stream is
-/// cut into blocks.
-///
-/// A channel whose state holds a NaN or an infinity after a block is reset after that block (the
-/// material demagnetized): the block that wrote it is passed on and the next one starts from rest.
-///
-/// Everything is allocated in [`new`](Self::new); [`process`](Self::process) allocates nothing.
-///
-/// **Cost.** The work of a sample grows with how far the field moves: the path is marched in
-/// steps of the effective field (see "The discretization"), each one evaluation of the Langevin
-/// function, and ends with four more to place the field it arrives at. It does not depend on the
-/// material. A field that moves a tenth of `a` a sample takes about six evaluations, and the most
-/// a sample of an input within magnitude 2 takes is under 90. Measured in `f32` at the default
-/// drive against a full-scale 440 Hz sine at 48 kHz: a 7 kHz sine costs 3 times as much, uniform
-/// noise 5 times, and a full-scale swing at every sample at the highest drive 13 times. Budget the
-/// real-time cost for the last, not for a sine.
-///
-/// A magnetically soft material (a coercivity near 0) has a thin loop close to the anhysteretic
-/// curve `m = L(h + alpha' m)`.
-///
-/// # The model
-///
-/// A ferromagnet's magnetization `M` follows the applied field `H` along a loop that depends
-/// on where it has been (Jiles and Atherton 1986, "Theory of ferromagnetic hysteresis"). The
-/// effective field is `H_e = H + alpha M`, the field without loss is Langevin's
-/// `M_an = M_s L(H_e / a)` with `L(x) = coth x - 1 / x`, and `M` is pulled toward `M_an` by
-/// pinning of strength `k`, `c` of the pull being reversible. The form solved here has the total
-/// magnetization in the irreversible term (in place of the irreversible part alone), and its
-/// slope is taken against the effective field:
-///
-/// ```text
-/// dM/dH_e = (1 - c) max(0, delta (M_an - M)) / k + c dM_an/dH_e,    H = H_e - alpha M
-/// ```
-///
-/// with `delta = sign(dH)`. The `max(0, ..)` is the model's `delta_M`: magnetization never
-/// moves away from the curve it is pulled toward.
-///
-/// # The dimensionless form
-///
-/// With `h = H / a`, `m = M / M_s`, `kappa = k / a` and `alpha' = alpha M_s / a` the model is
-/// `x_e = h + alpha' m`, `m_an = L(x_e)`,
-///
-/// ```text
-/// dm/dx_e = chi = (1 - c) max(0, delta (L(x_e) - m)) / kappa + c L'(x_e),     h = x_e - alpha' m
-/// ```
-///
-/// so the model is three numbers, `alpha'`, `kappa` and `c`; `M_s` is the unit of the output
-/// (`m` reaches 1 at saturation) and `a` the unit of the input. The physical set is the one
-/// of the Jiles-Atherton literature for a steel (`M_s` 1.6e6 A/m, `a` 1100 A/m, `k` 400 A/m,
-/// `alpha` 1.6e-3, `c` 0.2); the figures are constants of the implementation. The set is not
-/// checked against the 1986 paper's tables: tests compare the discretization with this
-/// equation, not the set's published loop.
-///
-/// The user's controls map onto the set as follows. The signal is the field in units of
-/// `a`: `h = amplitude(drive) x`, so a sample of 1 at 0 dB drive is `H = a`. Saturation is
-/// `c` itself, the share of the magnetization that is reversible: 0 is the widest loop the
-/// pinning allows and 1 a memoryless saturating curve. The coercivity position `w` in
-/// `0..=1` sets `kappa = kappa_ref 16^(2 w - 1)`: `w = 0.5` is the set's `k = 400 A/m`, and
-/// each half of the scale is a factor of 16. `alpha'` stays the set's (2.327): `alpha' / 3 < 1`,
-/// so the material has no spontaneous magnetization. `|m| <= 1` on every path from rest:
-/// `m = c L(x_e) + w`, where `w` only ever moves toward `(1 - c) L(x_e)`.
-///
-/// Against the field `h` itself the slope is `chi / (1 - alpha' chi)`, which has a pole where
-/// `alpha' chi` reaches 1. There `h` turns back as `x_e` goes on, and the material, which cannot
-/// follow it backward, jumps at a constant field. `chi` itself has no pole, so the model is solved
-/// along `x_e`, and the jump is where it comes out.
-///
-/// # The discretization
-///
-/// The model is rate independent: the loop depends on the path of `h`, not on how fast it is
-/// walked. A move of the field from `h_p` to `h` takes `x_e` from `h_p + alpha' m_p` the way the
-/// field goes, to the first `x_e` with `x_e - alpha' m(x_e) = h`. A field that has not moved
-/// leaves `m` as it was.
-///
-/// Across a step of `x_e` the curve `L` is taken as linear, and the equation is then solved
-/// exactly. With `p = delta (L - m)` the pull, `dL` the rise of `L` toward `delta` and
-/// `z = (1 - c) |dx_e| / kappa`, a pulled step (`p >= 0`) ends at
-///
-/// ```text
-/// p = p_0 e^-z + (1 - c) dL (1 - e^-z) / z,        m = L - delta p
-/// ```
-///
-/// and where `m` is ahead of the curve it moves by `c dL` until the curve catches it. So at any
-/// step length `m` moves the way the field moves or not at all, from short of the anhysteretic
-/// root `m* = L(h + alpha' m*)` it does not pass it, and at `c = 1` it is `L(x_e)`.
-///
-/// A step is `max(BASE_STEP, STEP_RATIO |x_e|)` long: short where `L` curves and longer as it
-/// flattens, and it does not pass the knee of `L` from far away. Past `REACH`, which no input
-/// within magnitude 2 reaches at any drive, one step covers the rest of the way, so a sample
-/// takes at most `MAX_STEPS` steps for a field of any size. The step that passes `h` is cut back
-/// to it by `CROSSING_ITERATIONS` of regula falsi with the Illinois rule.
-///
-/// The error depends on the length of the steps. Against a fine-step reference along `x_e` it was
-/// at most `6e-4` of the saturation (-65 dB), measured on 440 Hz and 7 kHz sines at 48 kHz,
-/// uniform noise, a square and a swing of 2 at every sample, at +12 and +18 dB, over materials
-/// from no reversible part to 0.6 and coercivities from 0 to 1; on the default material's loop
-/// of a slow sine it was under `1e-4`.
-///
-/// The Langevin function below `SERIES_BELOW` is evaluated from the series
-/// `x / 3 - x^3 / 45 + 2 x^5 / 945 - ..` (eight terms, truncation under `1e-19` at the
-/// threshold): the closed form loses `eps / x` there to cancellation between terms of size
-/// `1 / x`.
+/// The model is Jiles and Atherton's ("Theory of ferromagnetic hysteresis", 1986). The material is
+/// a typical steel, not the paper's own table, so do not expect its published loops.
 ///
 /// # Examples
+///
+/// A signal goes up to 1 and back to 0, and the output stays where it was left:
 ///
 /// ```
 /// use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
 /// use tutti_dsp_nonlinear::{Hysteresis, HysteresisMaterial};
 /// use tutti_units::Samples;
 ///
-/// let mut material =
+/// let mut tape =
 ///     Hysteresis::<f64>::new(ChannelCount::MONO, HysteresisMaterial::default(), Samples::new(240));
-/// // A field that rises from 0 to 1 and falls back to 0, then stays at 0.
 /// let input: Vec<f64> = (0..464)
 ///     .map(|n| match n {
 ///         0..200 => f64::from(n) / 200.0,
@@ -506,12 +421,127 @@ const CHUNK: usize = 16;
 ///     PlanesMut::new(&mut output, ChannelCount::MONO).unwrap(),
 /// )
 /// .unwrap();
-/// material.process(&mut block).unwrap();
-/// // With the field gone the material holds the magnetization it was left at, which is not 0
-/// // (the output followed the way up, not the way down), and it does not decay.
+/// tape.process(&mut block).unwrap();
+/// // The input is back at 0, the output is not, and it does not decay.
 /// assert!(output[400] > 0.1);
 /// assert_eq!(output[400], output[463]);
 /// ```
+///
+/// The work of a sample does not depend on the material. A field that moves a tenth of `a` a sample
+// takes about six evaluations of the Langevin function, and the most a sample of an input within
+// magnitude 2 takes is under 90.
+//
+// # The model
+///
+/// With `h` the field, `m` the magnetization, `x_e = h + alpha' m` the effective field and
+/// `L(x) = coth x - 1 / x`:
+///
+/// ```text
+/// dm/dx_e = (1 - c) max(0, delta (L(x_e) - m)) / kappa + c L'(x_e),   delta = sign(dh)
+/// ```
+///
+/// `c` is the [`saturation`](HysteresisMaterial::saturation) and `kappa` comes from the
+/// [`coercivity`](HysteresisMaterial::coercivity).
+///
+/// # Remanence and aliasing
+///
+/// Because the material remembers, the [`tail`](Self::tail) is unbounded. A DC blocker after it
+/// removes the constant that is left. It makes high harmonics, which an
+/// [`Oversampler`](tutti_dsp_fir::Oversampler) around it filters out.
+///
+/// # Cost
+///
+/// A sample costs more the farther the field moves. Against a full-scale 440 Hz sine at 48 kHz, in
+/// `f32` at the default drive, a 7 kHz sine costs 3 times as much, noise 5 times and a full swing
+/// every sample at the highest drive 13 times. Plan your budget for the last.
+///
+/// # Changes and bad input
+///
+/// The drive glides to a new value over the `steps` given to [`new`](Self::new). A channel that
+/// holds a NaN or an infinity after a block is demagnetized before the next. Only
+/// [`new`](Self::new) and cloning allocate.
+// # The model
+//
+// A ferromagnet's magnetization `M` follows the applied field `H` along a loop that depends
+// on where it has been (Jiles and Atherton 1986, "Theory of ferromagnetic hysteresis"). The
+// effective field is `H_e = H + alpha M`, the field without loss is Langevin's
+// `M_an = M_s L(H_e / a)` with `L(x) = coth x - 1 / x`, and `M` is pulled toward `M_an` by
+// pinning of strength `k`, `c` of the pull being reversible. The form solved here has the total
+// magnetization in the irreversible term (in place of the irreversible part alone), and its
+// slope is taken against the effective field:
+//
+// ```text
+// dM/dH_e = (1 - c) max(0, delta (M_an - M)) / k + c dM_an/dH_e,    H = H_e - alpha M
+// ```
+//
+// with `delta = sign(dH)`. The `max(0, ..)` is the model's `delta_M`: magnetization never
+// moves away from the curve it is pulled toward.
+//
+// # The dimensionless form
+//
+// With `h = H / a`, `m = M / M_s`, `kappa = k / a` and `alpha' = alpha M_s / a` the model is
+// `x_e = h + alpha' m`, `m_an = L(x_e)`,
+//
+// ```text
+// dm/dx_e = chi = (1 - c) max(0, delta (L(x_e) - m)) / kappa + c L'(x_e),     h = x_e - alpha' m
+// ```
+//
+// so the model is three numbers, `alpha'`, `kappa` and `c`; `M_s` is the unit of the output
+// (`m` reaches 1 at saturation) and `a` the unit of the input. The physical set is the one
+// of the Jiles-Atherton literature for a steel (`M_s` 1.6e6 A/m, `a` 1100 A/m, `k` 400 A/m,
+// `alpha` 1.6e-3, `c` 0.2); the figures are constants of the implementation. The set is not
+// checked against the 1986 paper's tables: tests compare the discretization with this
+// equation, not the set's published loop.
+//
+// The user's controls map onto the set as follows. The signal is the field in units of
+// `a`: `h = amplitude(drive) x`, so a sample of 1 at 0 dB drive is `H = a`. Saturation is
+// `c` itself, the share of the magnetization that is reversible: 0 is the widest loop the
+// pinning allows and 1 a memoryless saturating curve. The coercivity position `w` in
+// `0..=1` sets `kappa = kappa_ref 16^(2 w - 1)`: `w = 0.5` is the set's `k = 400 A/m`, and
+// each half of the scale is a factor of 16. `alpha'` stays the set's (2.327): `alpha' / 3 < 1`,
+// so the material has no spontaneous magnetization. `|m| <= 1` on every path from rest:
+// `m = c L(x_e) + w`, where `w` only ever moves toward `(1 - c) L(x_e)`.
+//
+// Against the field `h` itself the slope is `chi / (1 - alpha' chi)`, which has a pole where
+// `alpha' chi` reaches 1. There `h` turns back as `x_e` goes on, and the material, which cannot
+// follow it backward, jumps at a constant field. `chi` itself has no pole, so the model is solved
+// along `x_e`, and the jump is where it comes out.
+//
+// # The discretization
+//
+// The model is rate independent: the loop depends on the path of `h`, not on how fast it is
+// walked. A move of the field from `h_p` to `h` takes `x_e` from `h_p + alpha' m_p` the way the
+// field goes, to the first `x_e` with `x_e - alpha' m(x_e) = h`. A field that has not moved
+// leaves `m` as it was.
+//
+// Across a step of `x_e` the curve `L` is taken as linear, and the equation is then solved
+// exactly. With `p = delta (L - m)` the pull, `dL` the rise of `L` toward `delta` and
+// `z = (1 - c) |dx_e| / kappa`, a pulled step (`p >= 0`) ends at
+//
+// ```text
+// p = p_0 e^-z + (1 - c) dL (1 - e^-z) / z,        m = L - delta p
+// ```
+//
+// and where `m` is ahead of the curve it moves by `c dL` until the curve catches it. So at any
+// step length `m` moves the way the field moves or not at all, from short of the anhysteretic
+// root `m* = L(h + alpha' m*)` it does not pass it, and at `c = 1` it is `L(x_e)`.
+//
+// A step is `max(BASE_STEP, STEP_RATIO |x_e|)` long: short where `L` curves and longer as it
+// flattens, and it does not pass the knee of `L` from far away. Past `REACH`, which no input
+// within magnitude 2 reaches at any drive, one step covers the rest of the way, so a sample
+// takes at most `MAX_STEPS` steps for a field of any size. The step that passes `h` is cut back
+// to it by `CROSSING_ITERATIONS` of regula falsi with the Illinois rule.
+//
+// The error depends on the length of the steps. Against a fine-step reference along `x_e` it was
+// at most `6e-4` of the saturation (-65 dB), measured on 440 Hz and 7 kHz sines at 48 kHz,
+// uniform noise, a square and a swing of 2 at every sample, at +12 and +18 dB, over materials
+// from no reversible part to 0.6 and coercivities from 0 to 1; on the default material's loop
+// of a slow sine it was under `1e-4`.
+//
+// The Langevin function below `SERIES_BELOW` is evaluated from the series
+// `x / 3 - x^3 / 45 + 2 x^5 / 945 - ..` (eight terms, truncation under `1e-19` at the
+// threshold): the closed form loses `eps / x` there to cancellation between terms of size
+// `1 / x`.
 #[derive(Clone, Debug)]
 pub struct Hysteresis<F: Float> {
     model: Model<F>,
@@ -527,9 +557,12 @@ pub struct Hysteresis<F: Float> {
 }
 
 impl<F: Float> Hysteresis<F> {
-    /// A stage of `width` channels of `material`, at [`HysteresisControls::DEFAULT`]. A new drive
-    /// reached by [`retarget`](Self::retarget) takes `steps` frames to arrive. Allocates. Do not
-    /// call it from the audio thread.
+    /// Creates a stage of `width` channels of `material`, with the default drive.
+    ///
+    /// A new drive glides over `steps` frames. It allocates, so do not call it from the audio
+    /// thread.
+    ///
+    /// See [`Hysteresis`] for an example.
     #[must_use]
     pub fn new(width: ChannelCount, material: HysteresisMaterial, steps: Samples) -> Self {
         let drive = F::from_design(HysteresisControls::DEFAULT.drive.get().to_amplitude().get());
@@ -543,35 +576,59 @@ impl<F: Float> Hysteresis<F> {
         }
     }
 
-    /// The number of channels.
+    /// Returns the number of channels.
     #[must_use]
     pub fn width(&self) -> ChannelCount {
         ChannelCount::clamped(self.state.len())
     }
 
-    /// Aims the drive at `controls`: it moves in a line from where it is over the stage's
-    /// `steps`. A drive that is already the target leaves the ramp as it is. Allocates nothing.
+    /// Changes the drive, which glides to its new value. It does not allocate.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use tutti_buffers::ChannelCount;
+    /// # use tutti_dsp_nonlinear::{Hysteresis, HysteresisControls, HysteresisDrive, HysteresisMaterial};
+    /// # use tutti_units::{Db, Samples};
+    /// # let mut tape =
+    /// #     Hysteresis::<f32>::new(ChannelCount::MONO, HysteresisMaterial::default(), Samples::new(240));
+    /// let drive = HysteresisDrive::new(Db::new(6.0)).unwrap();
+    /// tape.retarget(&HysteresisControls { drive });
+    /// tape.jump_to_target();
+    /// ```
     pub fn retarget(&mut self, controls: &HysteresisControls) {
         let drive = F::from_design(controls.drive.get().to_amplitude().get());
         self.drive.retarget_by(drive, Steps::Fixed(self.steps));
     }
 
-    /// Sets the drive to its target at once, without ramping.
+    /// Sets the drive to its new value at once, without the glide.
     pub fn jump_to_target(&mut self) {
         self.drive.jump_to_target();
         self.gain = self.drive.now();
     }
 
-    /// Back to rest: demagnetized. The signal state alone is cleared: the drive keeps its ramp,
-    /// and the position in the chunk of 16 frames and the chunk's gain keep their values.
+    /// Demagnetizes the material. The drive, its glide and the position in the 16-frame step are
+    /// kept.
     pub fn reset(&mut self) {
         self.state.fill((F::ZERO, F::ZERO));
     }
 
-    /// Moves the ramp of the drive and the position in the chunk of 16 frames on as `frames` frames of
-    /// processing would, in a time that does not depend on `frames`, without touching the material.
-    /// Call it for the frames a node skips: [`reset`](Self::reset) and then `advance(n)` leave the
-    /// stage as `n` frames of silent input leave one whose the material is at rest.
+    /// Moves the glide on by `frames` of silence without processing them, in constant time.
+    ///
+    /// Call it for skipped frames: [`reset`](Self::reset) and then this leave the stage as that
+    /// much silent input leaves one whose material is at rest.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use tutti_buffers::ChannelCount;
+    /// # use tutti_dsp_nonlinear::{Hysteresis, HysteresisControls, HysteresisDrive, HysteresisMaterial};
+    /// # use tutti_units::{Db, Samples};
+    /// # let mut tape =
+    /// #     Hysteresis::<f32>::new(ChannelCount::MONO, HysteresisMaterial::default(), Samples::new(240));
+    /// tape.reset();
+    /// tape.advance(Samples::new(48_000)); // a second of silence, skipped
+    /// ```
     pub fn advance(&mut self, frames: Samples) {
         let n = frames.get();
         if n == 0 {
@@ -587,32 +644,42 @@ impl<F: Float> Hysteresis<F> {
         self.into = (self.into + n % CHUNK) % CHUNK;
     }
 
-    /// The processing latency: none, the material answers from its first frame.
+    /// Returns no latency.
     #[must_use]
     pub fn latency(&self) -> Latency {
         Latency::ZERO
     }
 
-    /// How long the stage sounds after its input stops, until its output has fallen `floor` below
-    /// the level it had: without end at every `floor`. With the input at 0 the field does not
-    /// move, so the step that follows leaves the magnetization exactly where it was: the memory is
-    /// a constant that nothing in the model decays, and `floor` does not bound it.
+    /// Returns [`Tail::Unbounded`]: the material keeps its magnetization, whatever `floor` is.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use tutti_buffers::ChannelCount;
+    /// # use tutti_dsp_nonlinear::{Hysteresis, HysteresisControls, HysteresisDrive, HysteresisMaterial};
+    /// # use tutti_units::{Db, Samples};
+    /// # let mut tape =
+    /// #     Hysteresis::<f32>::new(ChannelCount::MONO, HysteresisMaterial::default(), Samples::new(240));
+    /// use tutti_units::Tail;
+    ///
+    /// assert_eq!(tape.tail(Db::new(-120.0)), Tail::Unbounded);
+    /// ```
     #[must_use]
     pub fn tail(&self, _floor: Db) -> Tail {
         Tail::Unbounded
     }
 
-    /// Runs channel `c` of the block's input through the material into channel `c` of its output.
-    /// Allocates nothing; the work of a sample is bounded (see the type's cost note).
+    /// Turns the block's input into its output, each channel through its material.
     ///
-    /// The gain is recomputed every 16 frames, counted from [`new`](Self::new) over everything
-    /// processed and [`advance`](Self::advance)d, so the output is the same however the signal is
-    /// split into blocks.
+    /// It does not allocate, and a sample's work has a limit (see [Cost](Hysteresis#cost)). The
+    /// result does not depend on how the sound is cut into blocks.
     ///
     /// # Errors
     ///
-    /// [`BlockMismatch`] when the block's input or output is not the stage's width. Nothing is
-    /// processed then.
+    /// Returns [`BlockMismatch`] if the block's input or output is not the stage's width. Nothing
+    /// is processed then.
+    ///
+    /// See [`Hysteresis`] for an example.
     pub fn process(&mut self, block: &mut Block<'_, F>) -> Result<(), BlockMismatch> {
         let width = self.width();
         block.check_channels(width, width)?;

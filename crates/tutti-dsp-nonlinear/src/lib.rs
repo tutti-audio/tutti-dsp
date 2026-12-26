@@ -1,61 +1,67 @@
-//! Nonlinear processing, after Vadim Zavalishin, *The Art of VA Filter Design*, chapter 6
-//! ("Nonlinearities": 6.1 "Waveshaping", 6.2 "Saturators", 6.4 "Nonlinear zero-delay feedback
-//! equation", 6.5 "Iterative methods", 6.13 "Antialiasing of waveshaping"), and the circuit models
-//! of the literature named at each type.
+//! Warmth and distortion for audio: waveshapers, a diode pedal, a tube stage and tape-like
+//! saturation.
 //!
-//! - [`Curve`] is a memoryless waveshaping curve (`tanh`, `atan`, softsign, the hard clip, the
-//!   triangle fold, two staircases, and the asymmetric `TanhClip`, whose sine has even harmonics
-//!   and a DC offset that [`FirstOrder::dc_blocker`](tutti_dsp_section::FirstOrder::dc_blocker)
-//!   removes). [`Waveshape`] is a curve with the order of
-//!   [`Antialiasing`] it is shaped with: the antiderivative antialiasing of Parker, Zavalishin and
-//!   Le Bivic (DAFx 2016) replaces the curve at a sample by its mean over the segment from the
-//!   input before, to the second order for the two curves that have an elementary second
-//!   antiderivative ([`SecondOrderCurve`]). [`Waveshaper`] runs a [`Waveshape`] over a block, at a
-//!   drive it ramps. Shaping at a higher rate between the half-band
-//!   [`Oversampler`](tutti_dsp_fir::Oversampler) of `tutti-dsp-fir` keeps the harmonics from
-//!   folding; [`Antialiasing::latency`] and [`Antialiasing::tail`] count the delay and the
-//!   ring-out of the antialiasing at that rate.
-//! - [`ChebyshevShaper`] applies a [`ChebyshevCurve`], a weight for each harmonic over the Chebyshev
-//!   polynomials, so a full-scale sine comes out as exactly those harmonics. [`Wavefolder`] applies
-//!   the [`LockhartFold`], the Lockhart wavefolder's transfer function in closed form on
-//!   [`wright_omega`] (Esqueda, Pöntynen, Parker and Bilbao 2017). Both take the first order of
-//!   [`Antialiasing`], from the closed-form antiderivative, and the drive of a [`Waveshaper`].
-//! - [`newton`] and [`newton_warm`] find a root of `f` with a fixed number `CAP` of Newton steps,
-//!   a count you pass as a const generic ([`NEWTON_CAP`], 2, is the count that suffices when you
-//!   start from a close closed-form guess), and [`wright_omega`] is the closed form of
-//!   `a u + b e^u = q`; a nonlinear feedback loop that cannot be solved in closed form (a ladder
-//!   stage, a circuit) takes its solve from them.
-//! - [`DiodeClipper`] (an RC-loaded antiparallel diode pair, Yeh, Abel and Smith 2007) and
-//!   [`TubeStage`] (a 12AX7 gain stage after Koren 1996, with its coupling capacitor as the
-//!   [`FirstOrder::dc_blocker`](tutti_dsp_section::FirstOrder::dc_blocker)) are circuits solved
-//!   by the trapezoidal rule with a capped Newton step per sample. [`Hysteresis`] (the
-//!   Jiles-Atherton model of magnetic hysteresis, Jiles and Atherton 1986) is solved along the
-//!   effective field in a bounded number of steps.
+//! All of these bend the samples of a sound. A *sample* is one number of the sound, between -1 and
+//! 1 at full scale. A straight line leaves the sound alone. A bent one adds *harmonics*: new tones
+//! at multiples of each note's frequency, heard as warmth when there are few and as distortion when
+//! there are many. The *drive* is a gain on the way in: the louder the signal gets there, the more
+//! it is bent.
 //!
-//! - [`rectify`] is the half-wave to full-wave rectifier as a function of one sample and an amount.
-//!
-//! Every processor here takes a [`Block`](tutti_buffers::Block) of its width, owns the ramp of its
-//! drive (and the diode clipper's cutoff), gives the same output however the signal is split into
-//! blocks, and resets a channel whose state holds a NaN or an infinity after the block that wrote it.
-//! A control that is not a finite number is refused when it is given ([`NonFiniteControl`]). The
-//! crate is `no_std` and uses `alloc` for the per-channel states. Nothing allocates after a value
-//! is built.
-//!
-//! The tube stage and the diode clipper run through the subnormals on their way to zero in `f32`
-//! (after a short burst a 192 kHz tube stage's output was subnormal for about a third of the next
-//! 400 000 frames), so a caller that cannot afford the cost wraps the render in
-//! `flush_denormals::with_no_denormals`, as the filters of `tutti-dsp-section` ask.
-//!
-//! # Features
-//!
-//! - `serde` (off by default): `Serialize` and `Deserialize` of the curves and shapes, the controls, the material and the range-checked values. It enables no `std`.
-//! - `param` (off by default): `ClipperDrive`, `TubeDrive` and `HysteresisDrive` are each a `tutti_param::ParamValue` that holds the drive's decibels, so each can be a `tutti_param::Param`. It enables no `std`.
+//! In an audio graph, the nodes of `tutti-nodes-distortion` wrap these processors.
 //!
 //! # Examples
 //!
-//! A step from 0 to 1 through the hard clip at drive 1: the curve at each sample jumps to 1 at the
-//! step, and the antiderivative form of first order gives the mean of the curve over the segment
-//! the input crossed, `(1/2 - 0) / (1 - 0)`, which is half.
+//! A `tanh` waveshaper leaves a quiet sample nearly alone and squashes a loud one:
+//!
+//! ```
+//! use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
+//! use tutti_dsp_nonlinear::{Curve, Waveshape, Waveshaper};
+//! use tutti_units::Samples;
+//!
+//! let glide = Samples::new(240); // a new drive glides over 240 frames
+//! let mut shaper = Waveshaper::<f32>::new(ChannelCount::MONO, Waveshape::new(Curve::Tanh), glide);
+//!
+//! let input = [0.01f32, 2.0]; // quiet, then loud
+//! let mut output = [0.0f32; 2];
+//! let mut block = Block::new(Planes::mono(&input), PlanesMut::mono(&mut output)).unwrap();
+//! shaper.process(None, &mut block).unwrap(); // `None`: no per-sample drive
+//!
+//! assert!((output[0] - 0.01).abs() < 1e-6); // quiet: unchanged
+//! assert!(output[1] > 0.96 && output[1] < 1.0); // loud: bent toward 1
+//! ```
+//!
+//! # What is here
+//!
+//! For a simple distortion curve:
+//!
+//! - [`Waveshaper`] bends every sample through a [`Curve`].
+//! - [`Wavefolder`] turns loud signals back on themselves.
+//! - [`ChebyshevShaper`] adds exactly the harmonics you choose.
+//! - [`rectify`] flips or silences the negative half of a wave.
+//!
+//! For the sound of a circuit or a material:
+//!
+//! - [`DiodeClipper`] is the clipping of a guitar pedal.
+//! - [`TubeStage`] is a vacuum tube amplifier stage.
+//! - [`Hysteresis`] is the saturation of tape and transformers.
+//!
+//! To build your own circuit model, [`newton`] solves an equation in a fixed number of steps and
+//! [`wright_omega`] solves a diode's in closed form.
+//!
+//! # Aliasing
+//!
+//! The *sample rate* is how many samples there are in a second. It can only store tones below half
+//! of that, the *Nyquist frequency*. Harmonics above it do not vanish: they fold back as false,
+//! out-of-tune tones, called *aliasing*.
+//!
+//! There are two ways to reduce it:
+//!
+//! - Antialiasing in the shaper itself ([`Antialiasing`]).
+//! - Running the processor at a higher rate, with an
+//!   [`Oversampler`](tutti_dsp_fir::Oversampler) around it.
+//!
+//! Antialiasing replaces the curve by its average between two inputs. For a step from 0 to 1
+//! through the hard clip, that gives one half instead of a jump:
 //!
 //! ```
 //! use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
@@ -79,6 +85,31 @@
 //! assert_eq!(render(Waveshape::new(Curve::HardClip))[2], 1.0);
 //! assert_eq!(render(Waveshape::new(Curve::HardClip).with_first_order_antialiasing())[2], 0.5);
 //! ```
+//!
+//! # Using a processor
+//!
+//! A processor is made with its number of channels, and `retarget` changes its settings. A setting
+//! that is not a finite number is refused ([`NonFiniteControl`]). New settings glide, so they do
+//! not click. Cutting a sound into blocks differently does not change the output.
+//!
+//! Only constructing and cloning allocate, so `process` and `retarget` are safe on an audio thread.
+//! A channel that holds a NaN or an infinity after a block starts from rest at the next one.
+//!
+//! In `f32`, the tube stage and the diode clipper fade through *subnormal* numbers, which are very
+//! slow on some CPUs. After a short burst, a 192 kHz tube stage's output was subnormal for about a
+//! third of the next 400 000 frames. Where that matters, render inside
+//! `flush_denormals::with_no_denormals`.
+//!
+//! For the theory, see Vadim Zavalishin, *The Art of VA Filter Design*, chapter 6.
+//!
+//! # Crate features
+//!
+//! - `serde` (off by default): `Serialize` and `Deserialize` for the curves, settings, material and
+//!   drive types.
+//! - `param` (off by default): `ClipperDrive`, `TubeDrive` and `HysteresisDrive` are each a
+//!   `tutti_param::ParamValue`, so each can be a `tutti_param::Param`.
+//!
+//! The crate is `no_std`, and uses `alloc`.
 #![forbid(unsafe_code)]
 #![cfg_attr(not(test), no_std)]
 #![deny(missing_docs)]

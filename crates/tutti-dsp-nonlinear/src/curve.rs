@@ -6,74 +6,83 @@ mod adaa;
 
 pub(crate) use adaa::{Guard, History, each_frame};
 
-/// A memoryless waveshaping curve: a function `y = g(x)` applied to each sample alone
-/// (Zavalishin, *The Art of VA Filter Design*, 6.1 "Waveshaping" and 6.2 "Saturators").
+/// A shape that bends each sample: the simplest kind of distortion.
 ///
-/// Every curve passes `0` to `0`, and every curve but [`TanhClip`](Self::TanhClip) is odd
-/// (`g(-x) = -g(x)`, the staircases too), so a sine gains only odd harmonics; `TanhClip` has
-/// different positive and negative knees, so a sine gains even harmonics as well and a mean (a DC
-/// offset), which no curve removes: follow it with a DC blocker
-/// ([`FirstOrder::dc_blocker`](tutti_dsp_section::FirstOrder::dc_blocker)). The saturators `Tanh`, `Atan` and `Softsign` have unit slope at the
-/// origin, so at drive 1 a small signal passes unchanged and a larger one is bent toward `+-1`.
-/// There is no `Default`: every use picks a curve.
-///
-/// The drive is the gain into the curve, floored at 0. For the two staircases it is instead the
-/// number of levels per unit, floored at 1 (fewer than one level per unit is not a staircase).
+/// A curve is a function `y = g(x)` applied to one sample at a time. It leaves quiet samples nearly
+/// alone and squashes loud ones, which adds *harmonics*: new tones at multiples of the note's
+/// frequency. The *drive* is a gain on the way in, so more drive means more distortion.
 ///
 /// # Examples
+///
+/// A quiet sample passes `tanh` almost unchanged, and a loud one is bent toward 1:
 ///
 /// ```
 /// use tutti_dsp_nonlinear::Curve;
 /// use tutti_units::Drive;
 ///
-/// // `softsign` of `x = 1` is `x / (1 + |x|) = 1/2`.
+/// let quiet = Curve::Tanh.apply(0.01f64, Drive::UNITY);
+/// assert!((quiet - 0.01).abs() < 1e-6);
+/// let loud = Curve::Tanh.apply(2.0f64, Drive::UNITY);
+/// assert!(loud > 0.96 && loud < 1.0);
+///
+/// // `softsign` of 1 is 1 / (1 + 1), and the hard clip stops at 1.
 /// assert_eq!(Curve::Softsign.apply(1.0f64, Drive::UNITY), 0.5);
-/// // The hard clip stops at 1.
 /// assert_eq!(Curve::HardClip.apply(0.75f64, Drive::new(2.0)), 1.0);
 /// ```
+///
+/// # Which curves add what
+///
+/// Every curve maps 0 to 0. All but [`TanhClip`](Self::TanhClip) treat both signs alike, so they
+/// add only *odd* harmonics (3, 5, ...). `TanhClip` adds even ones too, and a *DC offset* (the
+/// average moves off 0). Remove that with a DC blocker after it
+/// ([`FirstOrder::dc_blocker`](tutti_dsp_section::FirstOrder::dc_blocker)).
+///
+/// At drive 1, `Tanh`, `Atan` and `Softsign` have slope 1 at 0. For the two staircases the drive is
+/// instead the number of steps per unit, at least 1.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub enum Curve {
     /// `tanh(d x)`: smooth, tube-like saturation.
     Tanh,
-    /// `2 / pi atan(pi / 2 d x)`: a slightly harder knee than `Tanh`, rescaled to saturate at
-    /// `+-1` with unit slope at the origin.
+    /// `2 / pi atan(pi / 2 d x)`: a slightly harder corner than `Tanh`.
     Atan,
     /// `d x / (1 + |d x|)`: a gentle saturation.
     Softsign,
-    /// `clamp(d x, -1, 1)`: the hard clip.
+    /// `clamp(d x, -1, 1)`: the hard clip, which cuts off the tops.
     HardClip,
-    /// The triangle fold (a wavefolder): the input, at the drive, reflected back into `-1..=1`
-    /// at each edge instead of stopping there, so it is the identity inside `-1..=1`, `2 - u`
-    /// from 1 to 3, `u - 4` from 3 to 5, and so on with a period of 4 (`2 / pi asin(sin(pi u /
-    /// 2))`, `u = d x`). Unlike the clip it stays in range by turning, so a driven signal gains
-    /// harmonics as it folds.
-    TriangleFold,
-    /// A staircase of `d` levels per unit: `round(d x) / d`, the quantizer of a bit crusher.
-    Crush,
-    /// A smoothed staircase: each step of `Crush` joined by the ninth-order smoothstep, so every
-    /// step is a smooth S rather than a jump.
-    SoftCrush,
-    /// A stylised asymmetric saturator: `tanh(d x)` for `x >= 0` and `clamp(d x, -1, 1)` below, so
-    /// the positive half bends softly toward `+1` and the negative half runs straight to a hard
-    /// stop at `-1`. The slope is 1 at the origin on both sides and the curve is continuous with a
-    /// continuous first derivative there, so a small signal passes unchanged at drive 1.
+    /// The triangle fold: a sample past 1 is reflected back instead of stopping there.
     ///
-    /// It is not odd, so a sine of amplitude `A` gains even harmonics: for `A d` small the second
-    /// is `4 A^3 d^3 / (15 pi)` and the mean (the DC offset of the output) is `-2 A^3 d^3 / (9 pi)`
-    /// (the cubic term of `tanh`, `-u^3 / 3`, acts on the positive half-cycle alone), growing with
-    /// the amplitude; the offset is part of the output and the curve does not remove it. It has
-    /// the first order of [`Antialiasing`](crate::Antialiasing) and no second.
+    /// Inside -1 to 1 it changes nothing. From 1 to 3 it gives `2 - u`, from 3 to 5 `u - 4`, and so
+    /// on every 4, with `u = d x`. A driven signal gains more harmonics the more it folds.
+    TriangleFold,
+    /// A staircase of `d` steps per unit, `round(d x) / d`: the sound of a bit crusher.
+    Crush,
+    /// The staircase of [`Crush`](Self::Crush) with each step rounded into a smooth S (the
+    /// ninth-order smoothstep).
+    SoftCrush,
+    /// An asymmetric saturator: `tanh(d x)` above 0 and a hard clip below.
+    ///
+    /// The top bends softly toward 1 and the bottom stops dead at -1. Small signals pass unchanged
+    /// at drive 1. Because the two halves differ, it adds even harmonics and a DC offset. It has no
+    /// second-order [`Antialiasing`](crate::Antialiasing).
+    // It is not odd, so a sine of amplitude `A` gains even harmonics: for `A d` small the second
+    // is `4 A^3 d^3 / (15 pi)` and the mean (the DC offset of the output) is `-2 A^3 d^3 / (9 pi)`
+    // (the cubic term of `tanh`, `-u^3 / 3`, acts on the positive half-cycle alone), growing with
+    // the amplitude; the offset is part of the output and the curve does not remove it. It has
+    // the first order of [`Antialiasing`](crate::Antialiasing) and no second.
     TanhClip,
 }
 
 impl Curve {
-    /// Shapes one sample: `x` through this curve at `drive`, in the float `F`.
+    /// Returns `x` shaped by this curve at `drive`.
     ///
-    /// Gives a finite result for every finite `x` and any drive: a drive is read from
+    /// The result is finite for every finite `x`. A drive outside
     /// [`MIN_DRIVE`](crate::WaveshaperControls::MIN_DRIVE) to
-    /// [`MAX_DRIVE`](crate::WaveshaperControls::MAX_DRIVE), a NaN as the lower bound.
+    /// [`MAX_DRIVE`](crate::WaveshaperControls::MAX_DRIVE) is moved to the nearer end, and a NaN to
+    /// the lower one.
+    ///
+    /// See [`Curve`] for an example.
     #[inline]
     #[must_use]
     pub fn apply<F: Real>(self, x: F, drive: Drive) -> F {

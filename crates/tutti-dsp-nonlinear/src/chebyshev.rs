@@ -4,37 +4,40 @@ use tutti_units::{Gain, Latency, OutOfRange, Real, Samples, Tail, Unit};
 use crate::shaped::{Shape, Shaped};
 use crate::{Antialiasing, NonFiniteControl, WaveshaperControls};
 
-/// The most harmonics a curve has.
+/// The most harmonics a [`ChebyshevCurve`] has.
 pub const MAX_HARMONICS: usize = 16;
 
-/// How many harmonics a [`ChebyshevCurve`] has: `1..=16`.
+/// How many harmonics a [`ChebyshevCurve`] has: 1 to 16.
 ///
-/// `new` refuses a count outside the range and never clamps.
+/// [`new`](Self::new) refuses a count outside the range and never clamps.
+///
+/// # Examples
+///
+/// ```
+/// use tutti_dsp_nonlinear::HarmonicCount;
+///
+/// assert_eq!(HarmonicCount::new(3).unwrap().get(), 3);
+/// assert_eq!(HarmonicCount::new(0), None);
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Unit)]
 #[unit(range(min = 1, max = 16))]
 #[cfg_attr(feature = "serde", unit(Serde))]
 pub struct HarmonicCount(u8);
 
-/// The curve `y = sum over n of w_n T_n(x)` for `x` in `-1..=1`, from the weights `w_1, w_2, ...` of
-/// the harmonics: the first is the fundamental, which `T_1(x) = x` passes, and the others are the
-/// polynomials' of that order. There is no `T_0`, so no offset.
+/// A curve built from the harmonics you want: give each a level, and a full-scale sine comes out as
+/// exactly those.
 ///
-/// The Chebyshev polynomial of the first kind `T_n` has `T_n(cos t) = cos(n t)`, so a sine of
-/// amplitude 1 through `T_n` comes out as the `n`th harmonic alone, and through a weighted sum
-/// `sum w_n T_n` as the harmonics with exactly those amplitudes: the `n`th harmonic is at the
-/// amplitude `|w_n|` (a negative weight shifts it by half a cycle) and no other line is.
-/// Waveshaping with these polynomials is a standard synthesis technique; that identity is the
-/// polynomial's definition. The input is cut to `-1..=1`, where the polynomials are bounded by 1
-/// and the identity holds; a smaller signal gets the harmonics of its own amplitude, which are not
-/// the weights. Built from a slice of [`Gain`]s, between 1 and [`MAX_HARMONICS`] of them.
+/// A *harmonic* is a tone at a whole multiple of a note's frequency. The first is the note itself,
+/// the second an octave up. The weights start at the first harmonic.
 ///
 /// # Examples
+///
+/// The third harmonic alone, `T_3(x) = 4 x^3 - 3 x`:
 ///
 /// ```
 /// use tutti_dsp_nonlinear::ChebyshevCurve;
 /// use tutti_units::Gain;
 ///
-/// // The third harmonic alone: `T_3(x) = 4 x^3 - 3 x`.
 /// let weights = [Gain::SILENT, Gain::SILENT, Gain::UNITY];
 /// let cubic = ChebyshevCurve::try_from(&weights[..]).unwrap();
 /// let x = 0.5f64;
@@ -43,9 +46,17 @@ pub struct HarmonicCount(u8);
 /// assert_eq!(cubic.apply(7.0f64), cubic.apply(1.0));
 /// ```
 ///
-/// With the `serde` feature a curve saves as the list of its weights, from the fundamental, and is
-/// read back through the [`TryFrom`] above, which refuses an empty list, a list past
-/// [`MAX_HARMONICS`] and a weight that is not finite.
+/// # How it works
+///
+/// The curve is `y = w_1 T_1(x) + w_2 T_2(x) + ...`, with `T_n` the *Chebyshev polynomial* of the
+/// first kind. Since `T_n(cos t) = cos(n t)`, a sine of amplitude 1 gives the `n`th harmonic at
+/// amplitude `|w_n|`, and nothing else. A negative weight flips it. There is no constant term, so
+/// no offset of its own.
+///
+/// The input is cut to -1..=1. A quieter signal gets the harmonics of its own level, which are not
+/// the weights.
+///
+/// With the `serde` feature a curve saves as its list of weights, and is checked when read back.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(
     feature = "serde",
@@ -57,12 +68,18 @@ pub struct ChebyshevCurve {
     count: HarmonicCount,
 }
 
-/// The curve of the `weights`, in order from the fundamental.
+/// The curve of the `weights`, from the first harmonic up.
 ///
-/// # Errors
+/// It fails if the slice is empty or longer than [`MAX_HARMONICS`], or a weight is not finite. The
+/// error carries the count that was refused, at most `u8::MAX`.
 ///
-/// When the slice is empty or longer than [`MAX_HARMONICS`], or a weight is not finite; the error
-/// carries the count that was refused (saturated at `u8::MAX`).
+/// ```
+/// use tutti_dsp_nonlinear::ChebyshevCurve;
+/// use tutti_units::Gain;
+///
+/// assert!(ChebyshevCurve::try_from(&[][..] as &[Gain]).is_err());
+/// assert!(ChebyshevCurve::try_from(&[Gain::UNITY; 17][..]).is_err());
+/// ```
 impl TryFrom<&[Gain]> for ChebyshevCurve {
     type Error = OutOfRange<HarmonicCount>;
 
@@ -102,13 +119,24 @@ impl TryFrom<alloc::vec::Vec<Gain>> for ChebyshevCurve {
 }
 
 impl ChebyshevCurve {
-    /// How many harmonics the curve has.
+    /// Returns how many harmonics the curve has.
     #[must_use]
     pub const fn count(&self) -> HarmonicCount {
         self.count
     }
 
-    /// The weight of harmonic `n` (1 is the fundamental), or `None` past the last.
+    /// Returns the weight of harmonic `n` (1 is the note itself), or `None` past the last.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_nonlinear::ChebyshevCurve;
+    /// use tutti_units::Gain;
+    ///
+    /// let curve = ChebyshevCurve::try_from(&[Gain::UNITY][..]).unwrap();
+    /// assert_eq!(curve.weight(1), Some(Gain::UNITY));
+    /// assert_eq!(curve.weight(2), None);
+    /// ```
     #[must_use]
     pub fn weight(&self, n: usize) -> Option<Gain> {
         (1..=usize::from(self.count.get()))
@@ -116,7 +144,9 @@ impl ChebyshevCurve {
             .then(|| Gain::new(self.weights[n - 1]))
     }
 
-    /// The curve at `x`, in the float `F`: `x` is cut to `-1..=1`. A NaN gives NaN.
+    /// Returns the curve at `x`, with `x` cut to -1..=1. A NaN gives NaN.
+    ///
+    /// See [`ChebyshevCurve`] for an example.
     #[inline]
     #[must_use]
     pub fn apply<F: Real>(&self, x: F) -> F {
@@ -195,24 +225,21 @@ impl<F: Float> Shape<F> for ChebyshevIn<F> {
     }
 }
 
-/// A Chebyshev waveshaper of any width in the float `F`: a [`ChebyshevCurve`] applied to every
-/// channel at a drive it ramps, with the antialiasing it was built with, as a
-/// [`Waveshaper`](crate::Waveshaper) is.
+/// Adds chosen harmonics to a sound: a [`ChebyshevCurve`] applied to every channel.
 ///
-/// A full-scale sine at unity drive comes out as the harmonics of the weights alone, when the
-/// shaper is memoryless; first-order antiderivative antialiasing ([`with_first_order_antialiasing`](Self::with_first_order_antialiasing))
-/// keeps the high harmonics, which a polynomial of high order makes in quantity, from folding back
-/// below Nyquist as aliases, at half a frame of delay. A drive over 1 clips the signal at the ends
-/// of the curve.
+/// At unity drive a full-scale sine comes out as the weighted harmonics. A drive over 1 clips at
+/// the ends of the curve.
 ///
 /// # Examples
+///
+/// The second harmonic doubles the frequency:
 ///
 /// ```
 /// use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
 /// use tutti_dsp_nonlinear::{ChebyshevCurve, ChebyshevShaper, WaveshaperControls};
 /// use tutti_units::{Gain, Samples};
 ///
-/// let weights = [Gain::SILENT, Gain::UNITY]; // the second harmonic
+/// let weights = [Gain::SILENT, Gain::UNITY];
 /// let curve = ChebyshevCurve::try_from(&weights[..]).unwrap();
 /// let mut shaper = ChebyshevShaper::<f64>::new(ChannelCount::MONO, curve, Samples::new(240));
 /// shaper.retarget(&WaveshaperControls::default()).unwrap();
@@ -226,9 +253,12 @@ impl<F: Float> Shape<F> for ChebyshevIn<F> {
 /// )
 /// .unwrap();
 /// shaper.process(None, &mut block).unwrap();
-/// // `T_2(x) = 2 x^2 - 1` doubles the frequency: -1, 1, -1, 1.
 /// assert_eq!(output, [-1.0, 1.0, -1.0, 1.0]);
 /// ```
+///
+/// Harmonics above half the sample rate fold back as false tones (*aliasing*). Turn on
+/// [`with_first_order_antialiasing`](Self::with_first_order_antialiasing) to reduce that, at half a
+/// frame of delay.
 #[derive(Clone, Debug)]
 pub struct ChebyshevShaper<F: Float> {
     curve: ChebyshevCurve,
@@ -236,9 +266,12 @@ pub struct ChebyshevShaper<F: Float> {
 }
 
 impl<F: Float> ChebyshevShaper<F> {
-    /// A shaper of `width` channels of `curve`, memoryless, at unity drive. A new drive reached by
-    /// [`retarget`](Self::retarget) takes `steps` frames to arrive. Allocates. Do not call it from
-    /// the audio thread.
+    /// Creates a shaper of `width` channels with `curve`, at unity drive and no antialiasing.
+    ///
+    /// A new drive glides over `steps` frames. It allocates, so do not call it from the audio
+    /// thread.
+    ///
+    /// See [`ChebyshevShaper`] for an example.
     #[must_use]
     pub fn new(width: ChannelCount, curve: ChebyshevCurve, steps: Samples) -> Self {
         Self {
@@ -247,7 +280,20 @@ impl<F: Float> ChebyshevShaper<F> {
         }
     }
 
-    /// The shaper with first-order antiderivative antialiasing ([`Antialiasing::FirstOrder`]).
+    /// Returns the shaper with first-order antialiasing.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_buffers::ChannelCount;
+    /// use tutti_dsp_nonlinear::{Antialiasing, ChebyshevCurve, ChebyshevShaper};
+    /// use tutti_units::{Gain, Samples};
+    ///
+    /// let curve = ChebyshevCurve::try_from(&[Gain::UNITY][..]).unwrap();
+    /// let shaper = ChebyshevShaper::<f32>::new(ChannelCount::MONO, curve, Samples::new(240))
+    ///     .with_first_order_antialiasing();
+    /// assert_eq!(shaper.antialiasing(), Antialiasing::FirstOrder);
+    /// ```
     #[must_use]
     pub fn with_first_order_antialiasing(mut self) -> Self {
         self.core = Shaped::new(
@@ -259,66 +305,78 @@ impl<F: Float> ChebyshevShaper<F> {
         self
     }
 
-    /// The number of channels.
+    /// Returns the number of channels.
     #[must_use]
     pub fn width(&self) -> ChannelCount {
         self.core.width()
     }
 
-    /// The curve the shaper applies.
+    /// Returns the curve it applies.
     #[must_use]
     pub fn curve(&self) -> ChebyshevCurve {
         self.curve
     }
 
-    /// The order of antialiasing: [`Off`](Antialiasing::Off) or
-    /// [`FirstOrder`](Antialiasing::FirstOrder).
+    /// Returns [`Off`](Antialiasing::Off) or [`FirstOrder`](Antialiasing::FirstOrder).
     #[must_use]
     pub fn antialiasing(&self) -> Antialiasing {
         self.core.antialiasing()
     }
 
-    /// Aims the drive at `controls`: it moves in a line over the shaper's `steps`. Allocates nothing.
+    /// Changes the drive, which glides to its new value. It does not allocate.
     ///
     /// # Errors
     ///
-    /// [`NonFiniteControl`] for a drive that is NaN or infinite; nothing changes then.
+    /// Returns [`NonFiniteControl`] if the drive is NaN or infinite, and nothing changes.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use tutti_buffers::ChannelCount;
+    /// # use tutti_dsp_nonlinear::{ChebyshevCurve, ChebyshevShaper, WaveshaperControls};
+    /// # use tutti_units::{Drive, Gain, Samples};
+    /// # let curve = ChebyshevCurve::try_from(&[Gain::UNITY][..]).unwrap();
+    /// # let mut shaper = ChebyshevShaper::<f64>::new(ChannelCount::MONO, curve, Samples::new(240));
+    /// assert!(shaper.retarget(&WaveshaperControls { drive: Drive::new(0.5) }).is_ok());
+    /// assert!(shaper.retarget(&WaveshaperControls { drive: Drive::new(f64::NAN) }).is_err());
+    /// ```
     pub fn retarget(&mut self, controls: &WaveshaperControls) -> Result<(), NonFiniteControl> {
         self.core.retarget(controls)
     }
 
-    /// Sets the drive to its target at once, without ramping.
+    /// Sets the drive to its new value at once, without the glide.
     pub fn jump_to_target(&mut self) {
         self.core.jump_to_target();
     }
 
-    /// Silences every channel's history. The drive keeps its target.
+    /// Forgets the past inputs. The drive keeps its value.
     pub fn reset(&mut self) {
         self.core.reset();
     }
 
-    /// The processing latency, in frames of the rate it runs at: the antialiasing's.
+    /// Returns the delay of the antialiasing, in frames of the rate it runs at.
     #[must_use]
     pub fn latency(&self) -> Latency {
         self.core.antialiasing().latency(None)
     }
 
-    /// How long it rings after its input stops: the antialiasing's.
+    /// Returns how long it rings after its input stops, which is the antialiasing's tail.
     #[must_use]
     pub fn tail(&self) -> Tail {
         self.core.antialiasing().tail(None)
     }
 
-    /// Runs channel `c` of the block's input through the curve into channel `c` of its output;
-    /// `drive` is the drive per frame where a signal drives it, as [`Waveshaper::process`] has it.
-    /// Allocates nothing.
+    /// Turns the block's input into its output, each channel through the curve.
+    ///
+    /// `drive` is `None` or one drive per frame, as for
+    /// [`Waveshaper::process`](crate::Waveshaper::process). It does not allocate.
     ///
     /// # Errors
     ///
-    /// [`BlockMismatch`] when the block's input or output is not the shaper's width, or when `drive`
-    /// is shorter than the block. Nothing is processed then.
+    /// Returns [`BlockMismatch`] if the block's channels are not the shaper's width, or `drive` is
+    /// shorter than the block. Nothing is processed then.
     ///
-    /// [`Waveshaper::process`]: crate::Waveshaper::process
+    /// See [`ChebyshevShaper`] for an example.
     pub fn process(
         &mut self,
         drive: Option<&[F]>,

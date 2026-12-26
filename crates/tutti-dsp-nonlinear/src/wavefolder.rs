@@ -15,10 +15,10 @@ const THERMAL_VOLTAGE: f64 = 0.025_864;
 /// `eta V_T`, volts.
 const SLOPE_VOLTAGE: f64 = IDEALITY * THERMAL_VOLTAGE;
 
-/// The load resistance `R_L` of a [`LockhartFold`], in ohms, from 1 kOhm to 50 kOhm, the range the
-/// paper simulates: a larger load makes the fold sharper and the sound brighter.
+/// The load resistance of a [`LockhartFold`], from 1 kOhm to 50 kOhm.
 ///
-/// [`new`](Self::new) refuses a value outside it and never clamps.
+/// A larger load folds more sharply and sounds brighter. A value outside the range is refused,
+/// never clamped.
 ///
 /// # Examples
 ///
@@ -34,50 +34,11 @@ const SLOPE_VOLTAGE: f64 = IDEALITY * THERMAL_VOLTAGE;
 #[cfg_attr(feature = "serde", unit(Serde))]
 pub struct FoldLoad(f64);
 
-/// The transfer function of the Lockhart wavefolder at a load: its output in volts for an
-/// input in volts, `f(x) = alpha x - sgn(x) eta V_T omega(ln Delta + beta |x|)` (Esqueda, Pöntynen,
-/// Parker and Bilbao 2017; the circuit below derives its parts).
+/// The curve of the Lockhart wavefolder, an analog synthesizer circuit.
 ///
-/// It is odd, passes small signals with the gain `alpha = 2 R_L / R` and folds the signal back from
-/// about 0.3 V.
-///
-/// # The circuit
-///
-/// F. Esqueda, H. Pöntynen, J. D. Parker and S. Bilbao, "Virtual Analog Models of the Lockhart and
-/// Serge Wavefolders", Applied Sciences 7(12), 1328, 2017 (read in full, open access): an NPN and a
-/// PNP transistor joined at their bases and collectors, each emitter through a resistor `R` to its
-/// supply, the collector node loaded by `R_L`. With the base-emitter drops constant, the collector
-/// diodes antiparallel and one conducting at a time, Kirchhoff's laws give (their equation 21) the
-/// implicit relation of the input `v_in` and the collector voltage `v`
-///
-/// ```text
-/// v = -(2 R_L / R) v_in + sgn(v_in) R_L I_s exp(sgn(v_in) (v_in - v) / (eta V_T)),
-/// ```
-///
-/// with `I_s` the saturation current, `eta` the ideality factor and `V_T` the thermal voltage. The
-/// output is the inverted collector voltage, `-v`, and with the Lambert W function
-/// (the principal branch `W`, which `wright_omega` evaluates as `omega(y) = W(e^y)`) it is
-/// (their equations 26 and 28)
-///
-/// ```text
-/// f(x) = alpha x - sgn(x) eta V_T W(Delta exp(beta |x|))
-///      = alpha x - sgn(x) eta V_T omega(ln Delta + beta |x|),
-/// alpha = 2 R_L / R,   beta = (1 + alpha) / (eta V_T),   Delta = R_L I_s / (eta V_T).
-/// ```
-///
-/// Small inputs pass with the gain `alpha` (the exponential is of the order `Delta`, about
-/// `1e-11`), until the input is large enough for the diode to conduct, near
-/// `|x| = (alpha + ln alpha - ln Delta) / beta` volts, where `f` peaks at `alpha (x - eta V_T)`;
-/// past it the slope falls through 0 to the asymptote `-1`: the signal is folded back, the more
-/// sharply for a larger `R_L`. The model was checked in the paper against SPICE to within 1 mV.
-///
-///
-/// # Units
-///
-/// As [`DiodeClipper`](crate::DiodeClipper), no electrical quantity is a unit type: one unit of
-/// signal at unity drive is one volt into the circuit, and the output is in volts. The series
-/// resistor `R` is 15 kOhm, `I_s` 1e-17 A, `eta` 1 and `V_T` 25.864 mV (the paper's table 2); the
-/// load `R_L` is the parameter ([`FoldLoad`]).
+/// A *wavefolder* does not clip a loud signal: it turns it back, adding many harmonics. This one
+/// passes small signals with a fixed gain and starts to fold near 0.3 V. It treats both signs
+/// alike.
 ///
 /// # Examples
 ///
@@ -85,11 +46,25 @@ pub struct FoldLoad(f64);
 /// use tutti_dsp_nonlinear::{FoldLoad, LockhartFold};
 ///
 /// let fold = LockhartFold::new(FoldLoad::new(10_000.0).unwrap());
-/// // Under the knee the gain is `2 R_L / R = 4/3`.
+/// // Quiet: the gain is 4/3 (twice the load over the 15 kOhm series resistor).
 /// assert!((fold.apply(0.01f64) - 0.01 * 4.0 / 3.0).abs() < 1e-9);
-/// // Past it the signal comes back: 0.31 V peaks, 0.6 V is lower.
+/// // Loud: the signal comes back, so 0.6 V gives less than 0.31 V.
 /// assert!(fold.apply(0.6f64) < fold.apply(0.31f64));
 /// ```
+///
+/// # The formula
+///
+/// With `R` = 15 kOhm, `R_L` the load and `omega` the [`wright_omega`] function:
+///
+/// ```text
+/// f(x) = alpha x - sgn(x) eta V_T omega(ln Delta + beta |x|)
+/// alpha = 2 R_L / R,   beta = (1 + alpha) / (eta V_T),   Delta = R_L I_s / (eta V_T)
+/// ```
+///
+/// One unit of signal at unity drive is 1 V, and the output is in volts. The source is F. Esqueda,
+/// H. Pöntynen, J. D. Parker and S. Bilbao, "Virtual Analog Models of the Lockhart and Serge
+/// Wavefolders", *Applied Sciences* 7(12), 1328, 2017, which checked the model against a circuit
+/// simulator to within 1 mV.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(
     feature = "serde",
@@ -101,25 +76,29 @@ pub struct LockhartFold {
 }
 
 impl LockhartFold {
-    /// The fold at the load `load`.
+    /// Creates the fold at `load`.
+    ///
+    /// See [`LockhartFold`] for an example.
     #[must_use]
     pub const fn new(load: FoldLoad) -> Self {
         Self { load }
     }
 
-    /// The load.
+    /// Returns the load.
     #[must_use]
     pub const fn load(&self) -> FoldLoad {
         self.load
     }
 
-    /// `alpha = 2 R_L / R`: the gain under the knee.
+    /// Returns the gain for quiet signals, `2 R_L / R`.
     #[must_use]
     pub fn gain(&self) -> f64 {
         2.0 * self.load.get() / SERIES_RESISTANCE
     }
 
-    /// The output for the input `x` volts, in the float `F`. Finite for a finite `x`.
+    /// Returns the output, in volts, for `x` volts in. It is finite for a finite `x`.
+    ///
+    /// See [`LockhartFold`] for an example.
     #[inline]
     #[must_use]
     pub fn apply<F: Real>(&self, x: F) -> F {
@@ -182,27 +161,10 @@ impl<F: Float> Shape<F> for FoldIn<F> {
     }
 }
 
-/// A wavefolder of any width in the float `F`: the [`LockhartFold`] applied to every channel at a
-/// drive it ramps, with the antialiasing it was built with, as a [`Waveshaper`](crate::Waveshaper) is.
+/// Turns loud signals back on themselves, for the bright, buzzing sound of a wavefolder.
 ///
-/// A signal of 1 at unity drive is 1 V into the circuit, so it folds (the fold begins near 0.3 V);
-/// a drive below 0.3 passes the signal at the gain of the circuit. Memoryless unless
-/// [`with_first_order_antialiasing`](Self::with_first_order_antialiasing) is on, when each channel keeps its last input. A channel
-/// whose block that contained a NaN or an infinity has its history cleared after the block; the NaN
-/// reaches the output at its own frame and the frame after it reads its segment from 0. Everything
-/// is allocated in [`new`](Self::new).
-///
-/// The circuit is one of volts, made for audio signals at the drives they are played at: in `f32`
-/// a drive times a sample past about `1e16` V can overflow the series, and the frame is then NaN.
-///
-/// # Antialiasing
-///
-/// The first-order antiderivative of `f` is also closed in `omega` (their equation 46): with
-/// `w = omega(ln Delta + beta |x|)`, `F(x) = alpha x^2 / 2 - eta V_T w (w + 2) / (2 beta)`, because
-/// `d omega / dx = beta omega / (1 + omega)`. The first order of [`Antialiasing`] replaces `f` at a
-/// sample by the mean of `f` between this input and the one before, `(F(x) - F(x')) / (x - x')`,
-/// and by `f` at their midpoint where they are closer than the [guard](crate::Waveshaper) (their
-/// equation 50). The second order is not offered: the second antiderivative has no form here.
+/// It puts every channel through a [`LockhartFold`] after a *drive* gain. At unity drive a
+/// full-scale signal is 1 V into the circuit, so it folds. Under a drive of 0.3 it does not.
 ///
 /// # Examples
 ///
@@ -224,9 +186,26 @@ impl<F: Float> Shape<F> for FoldIn<F> {
 /// )
 /// .unwrap();
 /// folder.process(None, &mut block).unwrap();
-/// // 0.8 V is folded back below 0.4 V's output.
+/// // 0.8 V is folded back below the output of 0.4 V.
 /// assert!(output[3] < output[2]);
 /// ```
+///
+/// # Antialiasing
+///
+/// Folding makes many high harmonics, which fold back as false tones (*aliasing*). Turn on
+/// [`with_first_order_antialiasing`](Self::with_first_order_antialiasing) to reduce it. There is no
+/// second order.
+///
+/// # Bad input
+///
+/// A NaN reaches the output at its own frame, and after the block the channel starts from rest. In
+/// `f32`, a drive times a sample over about `1e16` V can overflow, giving NaN for that frame.
+// The first-order antiderivative of `f` is closed in `omega` (Esqueda et al. equation 46): with
+// `w = omega(ln Delta + beta |x|)`, `F(x) = alpha x^2 / 2 - eta V_T w (w + 2) / (2 beta)`, because
+// `d omega / dx = beta omega / (1 + omega)`. The first order replaces `f` at a sample by the mean of
+// `f` between this input and the one before, `(F(x) - F(x')) / (x - x')`, and by `f` at their
+// midpoint where they are closer than the guard (their equation 50). The second antiderivative has
+// no form here, so there is no second order.
 #[derive(Clone, Debug)]
 pub struct Wavefolder<F: Float> {
     fold: LockhartFold,
@@ -234,9 +213,12 @@ pub struct Wavefolder<F: Float> {
 }
 
 impl<F: Float> Wavefolder<F> {
-    /// A wavefolder of `width` channels of `fold`, memoryless, at unity drive. A new drive reached
-    /// by [`retarget`](Self::retarget) takes `steps` frames to arrive. Allocates. Do not call it
-    /// from the audio thread.
+    /// Creates a wavefolder of `width` channels with `fold`, at unity drive and no antialiasing.
+    ///
+    /// A new drive glides over `steps` frames. It allocates, so do not call it from the audio
+    /// thread.
+    ///
+    /// See [`Wavefolder`] for an example.
     #[must_use]
     pub fn new(width: ChannelCount, fold: LockhartFold, steps: Samples) -> Self {
         Self {
@@ -245,7 +227,20 @@ impl<F: Float> Wavefolder<F> {
         }
     }
 
-    /// The wavefolder with first-order antiderivative antialiasing ([`Antialiasing::FirstOrder`]).
+    /// Returns the wavefolder with first-order antialiasing.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_buffers::ChannelCount;
+    /// use tutti_dsp_nonlinear::{Antialiasing, FoldLoad, LockhartFold, Wavefolder};
+    /// use tutti_units::Samples;
+    ///
+    /// let fold = LockhartFold::new(FoldLoad::new(10_000.0).unwrap());
+    /// let folder = Wavefolder::<f32>::new(ChannelCount::MONO, fold, Samples::new(240))
+    ///     .with_first_order_antialiasing();
+    /// assert_eq!(folder.antialiasing(), Antialiasing::FirstOrder);
+    /// ```
     #[must_use]
     pub fn with_first_order_antialiasing(mut self) -> Self {
         self.core = Shaped::new(
@@ -261,67 +256,78 @@ impl<F: Float> Wavefolder<F> {
         self.core.steps()
     }
 
-    /// The number of channels.
+    /// Returns the number of channels.
     #[must_use]
     pub fn width(&self) -> ChannelCount {
         self.core.width()
     }
 
-    /// The fold the wavefolder applies.
+    /// Returns the fold it applies.
     #[must_use]
     pub fn fold(&self) -> LockhartFold {
         self.fold
     }
 
-    /// The order of antialiasing: [`Off`](Antialiasing::Off) or
-    /// [`FirstOrder`](Antialiasing::FirstOrder).
+    /// Returns [`Off`](Antialiasing::Off) or [`FirstOrder`](Antialiasing::FirstOrder).
     #[must_use]
     pub fn antialiasing(&self) -> Antialiasing {
         self.core.antialiasing()
     }
 
-    /// Aims the drive at `controls`: it moves in a line over the wavefolder's `steps`. No
-    /// allocation.
+    /// Changes the drive, which glides to its new value. It does not allocate.
     ///
     /// # Errors
     ///
-    /// [`NonFiniteControl`] for a drive that is NaN or infinite; nothing changes then.
+    /// Returns [`NonFiniteControl`] if the drive is NaN or infinite, and nothing changes.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use tutti_buffers::ChannelCount;
+    /// # use tutti_dsp_nonlinear::{FoldLoad, LockhartFold, Wavefolder, WaveshaperControls};
+    /// # use tutti_units::{Drive, Samples};
+    /// # let fold = LockhartFold::new(FoldLoad::new(10_000.0).unwrap());
+    /// # let mut folder = Wavefolder::<f64>::new(ChannelCount::MONO, fold, Samples::new(240));
+    /// assert!(folder.retarget(&WaveshaperControls { drive: Drive::new(2.0) }).is_ok());
+    /// assert!(folder.retarget(&WaveshaperControls { drive: Drive::new(f64::NAN) }).is_err());
+    /// ```
     pub fn retarget(&mut self, controls: &WaveshaperControls) -> Result<(), NonFiniteControl> {
         self.core.retarget(controls)
     }
 
-    /// Sets the drive to its target at once, without ramping.
+    /// Sets the drive to its new value at once, without the glide.
     pub fn jump_to_target(&mut self) {
         self.core.jump_to_target();
     }
 
-    /// Silences every channel's history. The drive keeps its target.
+    /// Forgets the past inputs. The drive keeps its value.
     pub fn reset(&mut self) {
         self.core.reset();
     }
 
-    /// The processing latency, in frames of the rate it runs at: the antialiasing's.
+    /// Returns the delay of the antialiasing, in frames of the rate it runs at.
     #[must_use]
     pub fn latency(&self) -> Latency {
         self.core.antialiasing().latency(None)
     }
 
-    /// How long it rings after its input stops: the antialiasing's.
+    /// Returns how long it rings after its input stops, which is the antialiasing's tail.
     #[must_use]
     pub fn tail(&self) -> Tail {
         self.core.antialiasing().tail(None)
     }
 
-    /// Runs channel `c` of the block's input through the fold into channel `c` of its output;
-    /// `drive` is the drive per frame where a signal drives it, as [`Waveshaper::process`] has it.
-    /// Allocates nothing.
+    /// Turns the block's input into its output, each channel through the fold.
+    ///
+    /// `drive` is `None` or one drive per frame, as for
+    /// [`Waveshaper::process`](crate::Waveshaper::process). It does not allocate.
     ///
     /// # Errors
     ///
-    /// [`BlockMismatch`] when the block's input or output is not the wavefolder's width, or when
-    /// `drive` is shorter than the block. Nothing is processed then.
+    /// Returns [`BlockMismatch`] if the block's channels are not the wavefolder's width, or `drive`
+    /// is shorter than the block. Nothing is processed then.
     ///
-    /// [`Waveshaper::process`]: crate::Waveshaper::process
+    /// See [`Wavefolder`] for an example.
     pub fn process(
         &mut self,
         drive: Option<&[F]>,

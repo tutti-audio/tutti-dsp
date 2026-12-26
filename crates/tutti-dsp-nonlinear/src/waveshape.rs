@@ -3,40 +3,47 @@ use tutti_units::{Latency, Samples, Tail};
 
 use crate::Curve;
 
-/// How a [`Waveshaper`](crate::Waveshaper) reduces aliasing: not at all, or by antiderivative
-/// antialiasing (ADAA) of the first or second order.
+/// How a waveshaper fights *aliasing*: not at all, or with a first or second-order method.
 ///
-/// A curve that bends a signal makes harmonics above half the sample rate that fold back as
-/// aliasing. ADAA replaces the curve at a sample with its average over the stretch between this
-/// input and the previous one (first order) or the last two (second order). A higher order aliases
-/// less and delays and rings a little more. For related work on the aliasing of waveshaping see
-/// Parker, Zavalishin and Le Bivic, "Reducing the aliasing of nonlinear waveshaping using
-/// continuous-time convolution", DAFx 2016.
+/// A curve makes harmonics. Those above half the sample rate cannot be stored, and fold back as
+/// false, out-of-tune tones: aliasing. The method here is *antiderivative antialiasing* (ADAA). It
+/// replaces the curve at a sample with the curve's average over the stretch from the previous
+/// input to this one.
 ///
-/// With `F1` the antiderivative of the curve `g` and `F2` that of `F1`, **first-order** ADAA
-/// outputs, from the input `x` and the one before it `x'`, `(F1(x) - F1(x')) / (x - x')`: the mean
-/// of `g` over the segment between them, and `g(x)` where they are the same.
+/// A higher order aliases less, and delays and rings a little more. See Parker, Zavalishin and Le
+/// Bivic, "Reducing the aliasing of nonlinear waveshaping using continuous-time convolution", DAFx
+/// 2016.
 ///
-/// **Second-order** ADAA, from `x`, `x'` and `x''`, with `D(p, q) = (F2(p) - F2(q)) / (p - q)`,
-/// outputs `2 (D(x, x') - D(x', x'')) / (x - x'')`.
+/// # Examples
 ///
-/// The orders delay the signal: half a frame at first order, a whole frame at second
-/// ([`latency`](Self::latency)), and the output reads back as many inputs as the order, so it
-/// rings that many frames after the input stops ([`tail`](Self::tail)). Every [`Curve`] has the
-/// first order and [`SecondOrderCurve`] the second ([`Waveshape`]); `Off` is the memoryless curve.
+/// ```
+/// use tutti_dsp_nonlinear::Antialiasing;
+/// use tutti_units::{Samples, Tail};
+///
+/// assert_eq!(Antialiasing::default(), Antialiasing::Off);
+/// assert_eq!(Antialiasing::SecondOrder.tail(None), Tail::Finite(Samples::new(2)));
+/// ```
+///
+/// Every [`Curve`] has the first order. Only the curves of [`SecondOrderCurve`] have the second.
+// With `F1` the antiderivative of the curve `g` and `F2` that of `F1`, **first-order** ADAA
+// outputs, from the input `x` and the one before it `x'`, `(F1(x) - F1(x')) / (x - x')`: the mean
+// of `g` over the segment between them, and `g(x)` where they are the same.
+//
+// **Second-order** ADAA, from `x`, `x'` and `x''`, with `D(p, q) = (F2(p) - F2(q)) / (p - q)`,
+// outputs `2 (D(x, x') - D(x', x'')) / (x - x'')`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub enum Antialiasing {
-    /// The curve at each sample: no delay, no ring-out, and the most aliasing.
+    /// The curve at each sample: no delay, no tail and the most aliasing.
     #[default]
     Off,
-    /// The mean of the curve over the segment between two inputs: half a frame of delay and one
-    /// frame of ring-out.
+    /// The average between two inputs: half a frame of delay, one frame of tail.
     FirstOrder,
-    /// The second-order form over three inputs, of the curves of [`SecondOrderCurve`]: a whole
-    /// frame of delay and two of ring-out, and the least aliasing. The quotient of differences
-    /// loses digits: up to a drive of 100, the `f32` output is within 1e-4 of the `f64` one.
+    /// The method over three inputs: one frame of delay, two of tail and the least aliasing.
+    ///
+    /// It loses precision in `f32`: up to a drive of 100 the output is within 1e-4 of the `f64`
+    /// one.
     SecondOrder,
 }
 
@@ -51,14 +58,17 @@ impl Antialiasing {
         }
     }
 
-    /// The delay, in whole frames of the signal, of a waveshaper running at `factor` times the
-    /// signal's rate (`None`: at the signal's own rate), rounded to the nearest frame, a half
-    /// rounding up: a first-order waveshaper at the rate itself delays by half a frame, which a
-    /// whole-frame latency reports as one.
+    /// Returns the delay in whole frames of the signal, when running at `factor` times its rate.
     ///
-    /// The oversampler's own latency is [`OversamplingPlan::latency`], not included.
+    /// `None` means the signal's own rate. Half a frame rounds up, so first order at the signal's
+    /// rate reports one frame. The oversampler's own delay
+    /// ([`OversamplingPlan::latency`](tutti_dsp_fir::OversamplingPlan::latency)) is not included.
     ///
-    /// [`OversamplingPlan::latency`]: tutti_dsp_fir::OversamplingPlan::latency
+    /// # Panics
+    ///
+    /// Never: the delay is at most one frame.
+    ///
+    /// # Examples
     ///
     /// ```
     /// use tutti_dsp_fir::OversamplingFactor;
@@ -68,15 +78,8 @@ impl Antialiasing {
     /// assert_eq!(Antialiasing::Off.latency(None), Latency::ZERO);
     /// assert_eq!(Antialiasing::FirstOrder.latency(None), Latency::new(Samples::new(1)).unwrap());
     /// // At 4 times the rate the half frame is an eighth of a frame of the signal: none.
-    /// assert_eq!(
-    ///     Antialiasing::FirstOrder.latency(Some(OversamplingFactor::X4)),
-    ///     Latency::ZERO,
-    /// );
+    /// assert_eq!(Antialiasing::FirstOrder.latency(Some(OversamplingFactor::X4)), Latency::ZERO);
     /// ```
-    ///
-    /// # Panics
-    ///
-    /// Never: the figure is at most one frame.
     #[must_use]
     pub fn latency(self, factor: Option<OversamplingFactor>) -> Latency {
         let factor = factor.map_or(1, OversamplingFactor::get);
@@ -84,9 +87,12 @@ impl Antialiasing {
             .expect("the depth of an antialiasing filter is at most 2 frames")
     }
 
-    /// The frames of the signal the output rings after the input stops, at `factor` times the
-    /// signal's rate (`None`: at its own), rounded up: the output reads back as many inputs as the
-    /// order.
+    /// Returns how many frames of the signal the output rings after the input stops.
+    ///
+    /// `factor` is how many times the signal's rate this runs at (`None`: its own), and the result
+    /// is rounded up.
+    ///
+    /// # Examples
     ///
     /// ```
     /// use tutti_dsp_nonlinear::Antialiasing;
@@ -105,12 +111,20 @@ impl Antialiasing {
     }
 }
 
-/// The curves whose antiderivative has an elementary second antiderivative: the two a
-/// [`Waveshape`] takes at the [second order](Antialiasing::SecondOrder)
-/// ([`Waveshape::second_order`]). The others' antiderivatives are elementary to the first order
-/// only: `Tanh` (`ln cosh`), `Atan`, `TanhClip` (`ln cosh` and a parabola), `Crush` and `SoftCrush` (a polynomial per step). A [`Curve`]
-/// converts from one ([`From`]) and back when it has a second order ([`TryFrom`], the error is
-/// the curve that has none).
+/// The curves that have the second order of [`Antialiasing`].
+///
+/// The second order needs a function these two have in closed form and the others do not. A
+/// [`Curve`] converts from one with [`From`], and back with [`TryFrom`], whose error is the curve
+/// that has no second order.
+///
+/// # Examples
+///
+/// ```
+/// use tutti_dsp_nonlinear::{Curve, SecondOrderCurve};
+///
+/// assert_eq!(Curve::from(SecondOrderCurve::HardClip), Curve::HardClip);
+/// assert_eq!(SecondOrderCurve::try_from(Curve::Tanh), Err(Curve::Tanh));
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum SecondOrderCurve {
@@ -152,11 +166,10 @@ pub(crate) enum Form {
     SecondOrder(SecondOrderCurve),
 }
 
-/// A waveshaper's curve and the order of antialiasing it is shaped with: every curve has the
-/// first order, and [`SecondOrderCurve`] has the second, so a pair that does not exist is not
-/// writable.
+/// A curve and the order of antialiasing it is used with.
 ///
-/// A curve without an elementary second antiderivative has no second order:
+/// Every curve has the first order, and only a [`SecondOrderCurve`] has the second, so a pair that
+/// does not exist cannot be written:
 ///
 /// ```compile_fail,E0308
 /// use tutti_dsp_nonlinear::{Curve, Waveshape};
@@ -175,10 +188,8 @@ pub(crate) enum Form {
 /// assert_eq!((clip.curve(), clip.antialiasing()), (Curve::HardClip, Antialiasing::SecondOrder));
 /// ```
 ///
-/// With the `serde` feature a shape saves as its form: `Memoryless`, `FirstOrder` or `SecondOrder`
-/// with the curve. Every pair the form can name exists, so a read cannot make one that does not: a
-/// second order of a curve that has none is not a variant of [`SecondOrderCurve`], and the read
-/// refuses it.
+/// With the `serde` feature a shape saves as `Memoryless`, `FirstOrder` or `SecondOrder` with its
+/// curve, and a pair that does not exist is refused when read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[cfg_attr(
     feature = "serde",
@@ -190,7 +201,9 @@ pub struct Waveshape {
 }
 
 impl Waveshape {
-    /// The curve with no antialiasing ([`Antialiasing::Off`]): the memoryless curve.
+    /// Creates a shape of `curve` with no antialiasing.
+    ///
+    /// See [`Waveshape`] for an example.
     #[must_use]
     pub const fn new(curve: Curve) -> Self {
         Self {
@@ -198,8 +211,9 @@ impl Waveshape {
         }
     }
 
-    /// This shape's curve with [`Antialiasing::FirstOrder`], which every curve has, whatever order
-    /// it had.
+    /// Returns this shape's curve with first-order antialiasing, whatever order it had.
+    ///
+    /// See [`Waveshape`] for an example.
     #[must_use]
     pub const fn with_first_order_antialiasing(self) -> Self {
         Self {
@@ -207,7 +221,9 @@ impl Waveshape {
         }
     }
 
-    /// A shape of `curve` with [`Antialiasing::SecondOrder`].
+    /// Creates a shape of `curve` with second-order antialiasing.
+    ///
+    /// See [`Waveshape`] for an example.
     #[must_use]
     pub const fn second_order(curve: SecondOrderCurve) -> Self {
         Self {
@@ -215,7 +231,9 @@ impl Waveshape {
         }
     }
 
-    /// The curve this shape applies.
+    /// Returns the curve.
+    ///
+    /// See [`Waveshape`] for an example.
     #[must_use]
     pub const fn curve(self) -> Curve {
         match self.form {
@@ -225,7 +243,9 @@ impl Waveshape {
         }
     }
 
-    /// The [`Antialiasing`] order this shape applies.
+    /// Returns the order of antialiasing.
+    ///
+    /// See [`Waveshape`] for an example.
     #[must_use]
     pub const fn antialiasing(self) -> Antialiasing {
         match self.form {
