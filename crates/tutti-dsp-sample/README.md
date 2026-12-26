@@ -35,6 +35,10 @@ Linear and cubic interpolation do not band-limit: above a rate of 1, content pas
 
 The crate is `no_std` (with `alloc`), has no `unsafe`, builds for `wasm32-unknown-unknown`, and depends on [`tutti-units`](https://github.com/tutti-audio/tutti-units), [`tutti-buffers`](https://github.com/tutti-audio/tutti-buffers) and `tutti-dsp-interpolation`. The tutti crates outside this repository are git dependencies pinned by revision until they are on crates.io.
 
+## Features
+
+- `serde` (off by default): `Serialize` and `Deserialize` of the `SampleLayout` with its `Loop`, `LoopMode`, `LoopType`, `Crossfade` and `Direction`, and of `ReadRate`. It enables no `std`.
+
 ## Minimum Rust version
 
 Requires Rust 1.100 or later. The minimum is raised only in a minor release.

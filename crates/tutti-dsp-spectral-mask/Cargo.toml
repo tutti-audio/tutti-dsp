@@ -25,7 +25,8 @@ rustdoc-args = ["--cfg", "docsrs"]
 stft = ["dep:tutti-dsp-stft", "tutti-dsp-stft/fft", "dep:tutti-buffers", "dep:realfft", "tutti-dsp-analysis/fft"]
 
 # `Serialize` and `Deserialize` of the mask and gain-rule settings, the noise profile, the search
-# window and the range-checked values. Off by default, and it enables no `std` and no `stft`.
+# window, the range-checked values and, with `stft`, the `Part` an `Hpss` writes. Off by default, and it
+# enables no `std` and no `stft`.
 serde = ["dep:serde", "tutti-units/serde", "tutti-spectrum/serde"]
 # The mask and gain-rule settings, and with `stft` the `Lifter`, as the values of a
 # `tutti_param::Param`, so each can be a control another thread writes. Off by default, and it

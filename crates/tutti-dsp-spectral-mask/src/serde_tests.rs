@@ -222,3 +222,19 @@ fn a_lifter_round_trips_and_refuses_zero() {
         assert!(refused::<Lifter>(json), "{json}");
     }
 }
+
+#[cfg(feature = "stft")]
+#[test]
+fn the_part_an_hpss_writes_saves_under_its_name() {
+    use crate::Part;
+    for (value, json) in [
+        (Part::Harmonic, r#""Harmonic""#),
+        (Part::Percussive, r#""Percussive""#),
+        (Part::Residual, r#""Residual""#),
+        (Part::HarmonicAndPercussive, r#""HarmonicAndPercussive""#),
+    ] {
+        assert_eq!(serde_json::to_string(&value).unwrap(), json);
+        assert_eq!(serde_json::from_str::<Part>(json).unwrap(), value);
+    }
+    assert!(serde_json::from_str::<Part>(r#""Both""#).is_err());
+}

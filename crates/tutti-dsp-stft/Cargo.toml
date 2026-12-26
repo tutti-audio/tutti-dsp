@@ -30,8 +30,8 @@ fft = [
     "tutti-spectrum/fft",
 ]
 
-# `Serialize` and `Deserialize` of the geometry, its window and the pitch shift. Off by default, and it
-# enables no `std`.
+# `Serialize` and `Deserialize` of the geometry, its window, the pitch shift and, with `fft`, the
+# vocoder's `Transients`. Off by default, and it enables no `std`.
 serde = ["dep:serde", "tutti-units/serde", "tutti-dsp-window/serde"]
 
 [dependencies]

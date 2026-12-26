@@ -15,6 +15,7 @@ use super::{
 /// Which part of the signal the processor writes: one part, on the channels of the input, or the
 /// harmonic and the percussive side by side.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Part {
     /// The harmonic part: what is steady along time.
     Harmonic,

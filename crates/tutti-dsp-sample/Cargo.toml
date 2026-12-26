@@ -14,6 +14,16 @@ exclude.workspace = true
 [lints]
 workspace = true
 
+# docs.rs builds every feature, so the gated items are documented.
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
+
+[features]
+# `Serialize` and `Deserialize` of the sample layout, its loop and direction, and the read rate.
+# Off by default, and it enables no `std`.
+serde = ["dep:serde", "tutti-units/serde", "tutti-dsp-interpolation/serde"]
+
 [dependencies]
 # `ReadPosition`, `Samples`, `Real` and the `Unit` derive of the range-checked `ReadRate`.
 tutti-units.workspace = true
@@ -24,8 +34,12 @@ tutti-buffers.workspace = true
 tutti-dsp-interpolation.workspace = true
 # The `Error` derive of the crate's errors, with core's `Error`.
 thiserror.workspace = true
+# `Serialize` and `Deserialize`, behind the `serde` feature.
+serde = { workspace = true, optional = true }
 
 [dev-dependencies]
+# The `serde` feature's round trip.
+serde_json.workspace = true
 # The flush-to-zero the benches run under, as a graph does.
 flush-denormals.workspace = true
 # `CosineWindow`, the taper of a `WindowedSinc` the tests and examples build.

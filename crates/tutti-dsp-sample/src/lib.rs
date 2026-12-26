@@ -29,6 +29,10 @@
 //! of each frame has a bound fixed when its interpolation is built. The crate is `no_std` (with
 //! `alloc`), has no `unsafe`, and depends on `tutti-units`, `tutti-buffers` and
 //! `tutti-dsp-interpolation`.
+//!
+//! - `serde` (off by default): `Serialize` and `Deserialize` of the [`SampleLayout`] with its
+//!   [`Loop`], [`LoopMode`], [`LoopType`], [`Crossfade`] and [`Direction`], and of [`ReadRate`]. It
+//!   enables no `std`.
 #![forbid(unsafe_code)]
 #![cfg_attr(not(test), no_std)]
 #![deny(missing_docs)]
@@ -51,6 +55,9 @@ pub use reader::{
     Interpolation, PlaybackPosition, Read, ReadAlong, ReadError, SamplePoint, SampleReader,
     TouchedSpans,
 };
+
+#[cfg(all(test, feature = "serde"))]
+mod serde_tests;
 
 // The README's examples are compiled as tests.
 #[cfg(doctest)]

@@ -17,6 +17,7 @@ use tutti_units::Unit;
 /// assert_eq!(ReadRate::new(f64::NAN), None);
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq, Unit)]
+#[unit(Serde(feature = "serde"))]
 #[unit(range(min = 0.0000152587890625, max = 65536.0, neutral = 1.0))]
 pub struct ReadRate(f64);
 

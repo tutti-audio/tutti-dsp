@@ -58,7 +58,7 @@
 //! # Features
 //!
 //! - `fft` (off by default): `Wavetable::new`, which builds a table from whole waveforms by a real FFT of each. The FFT needs `std`, so the feature makes the crate `std`. Playing a table needs neither.
-//! - `serde` (off by default): `Serialize` and `Deserialize` of the designs and controls of the synthesizers (the partials, the operator algorithm and patch, the modes, the envelope stages, the formants, the click's tones and envelope and the grain, Vosim and FOF settings) with their range-checked values. It enables no `std`.
+//! - `serde` (off by default): `Serialize` and `Deserialize` of the designs and controls of the synthesizers (the partials, the operator algorithm and patch, the modes, the envelope stages, the points and repeat of a point envelope, the formants, the click's tones and envelope and the grain, Vosim and FOF settings) with their range-checked values. It enables no `std`.
 //!
 //! # Examples
 //!

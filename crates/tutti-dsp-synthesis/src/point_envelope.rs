@@ -29,6 +29,7 @@ impl SegmentShape for Law {
 
 /// One point of a [`PointEnvelope`]: the level it reaches and how.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct EnvelopePoint<S = Law> {
     /// The time of the segment from the point before (from silence, or from the level a note
     /// starts at, for the first). Zero takes no frame.
@@ -44,6 +45,7 @@ pub struct EnvelopePoint<S = Law> {
 /// The envelope that reaches the sustain point goes on again from the point after `from`, up to
 /// the sustain point, starting from the level it is at: no step.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct PointRepeat {
     /// The index of the point the repeated segments start at. It is before the sustain point.
     pub from: usize,

@@ -13,6 +13,7 @@ use tutti_units::Samples;
 /// across the wrap is the sample's own step. A [`LoopType::Alternating`] loop has no wrap and takes
 /// no crossfade.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Crossfade {
     /// How long the blend lasts, in frames of the sample.
     pub frames: NonZeroUsize,
@@ -28,6 +29,7 @@ pub struct Crossfade {
 /// order at the loop's last frame. Every order is measured in the direction of play
 /// ([`Direction`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum LoopType {
     /// Each pass plays the loop from its start to its end.
     #[default]
@@ -48,6 +50,11 @@ pub enum LoopType {
 /// `end` is the first frame after the loop: it is equivalent to `start` and is not played while
 /// the loop goes round (the loop points of SoundFont 2.04, section 6.3).
 ///
+/// With the `serde` feature a loop saves as `start`, `end`, `crossfade`, `loop_type` and
+/// `repeats`, and is read back through [`new`](Self::new), [`with_type`](Self::with_type),
+/// [`with_crossfade`](Self::with_crossfade) and [`with_repeats`](Self::with_repeats), so a loop
+/// with no frame or a crossfade that does not fit is refused with their [`LoopError`].
+///
 /// # Examples
 ///
 /// ```
@@ -60,6 +67,11 @@ pub enum LoopType {
 /// # Ok::<(), tutti_dsp_sample::LoopError>(())
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(into = "LoopForm", try_from = "LoopForm")
+)]
 pub struct Loop {
     start: Samples,
     end: Samples,
@@ -195,6 +207,7 @@ impl Loop {
 
 /// How a sample loops: the sample modes of SoundFont 2.04 (generator 54).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum LoopMode {
     /// The region plays once.
     #[default]
@@ -209,6 +222,7 @@ pub enum LoopMode {
 
 /// Which way a sample is read.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Direction {
     /// From the first frame of the region to the last.
     #[default]
@@ -230,6 +244,10 @@ pub enum Direction {
 /// direction of play: before it for a forward loop, after it for a backward one. So set
 /// [`Direction::Reverse`] before a forward loop whose lead-in lies only after its stored end.
 ///
+/// With the `serde` feature a layout saves as `frames`, `start`, `end`, `loop_mode` and
+/// `direction`, and is read back through [`new`](Self::new) and the three `with_` methods, so a
+/// layout that does not fit its sample is refused with their [`LayoutError`].
+///
 /// # Examples
 ///
 /// ```
@@ -244,6 +262,11 @@ pub enum Direction {
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(into = "SampleLayoutForm", try_from = "SampleLayoutForm")
+)]
 pub struct SampleLayout {
     frames: Samples,
     start: Samples,
@@ -488,6 +511,84 @@ impl SampleLayout {
             looped,
             reverse,
         }
+    }
+}
+
+/// The saved form of [`Loop`].
+#[cfg(feature = "serde")]
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename = "Loop")]
+struct LoopForm {
+    start: Samples,
+    end: Samples,
+    crossfade: Option<Crossfade>,
+    loop_type: LoopType,
+    repeats: Option<NonZeroU32>,
+}
+
+#[cfg(feature = "serde")]
+impl From<Loop> for LoopForm {
+    fn from(looped: Loop) -> Self {
+        Self {
+            start: looped.start,
+            end: looped.end,
+            crossfade: looped.crossfade,
+            loop_type: looped.loop_type,
+            repeats: looped.repeats,
+        }
+    }
+}
+
+#[cfg(feature = "serde")]
+impl TryFrom<LoopForm> for Loop {
+    type Error = LoopError;
+
+    fn try_from(form: LoopForm) -> Result<Self, LoopError> {
+        let mut looped = Self::new(form.start..form.end)?.with_type(form.loop_type)?;
+        if let Some(crossfade) = form.crossfade {
+            looped = looped.with_crossfade(crossfade)?;
+        }
+        if let Some(repeats) = form.repeats {
+            looped = looped.with_repeats(repeats);
+        }
+        Ok(looped)
+    }
+}
+
+/// The saved form of [`SampleLayout`].
+#[cfg(feature = "serde")]
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename = "SampleLayout")]
+struct SampleLayoutForm {
+    frames: Samples,
+    start: Samples,
+    end: Samples,
+    loop_mode: LoopMode,
+    direction: Direction,
+}
+
+#[cfg(feature = "serde")]
+impl From<SampleLayout> for SampleLayoutForm {
+    fn from(layout: SampleLayout) -> Self {
+        Self {
+            frames: layout.frames,
+            start: layout.start,
+            end: layout.end,
+            loop_mode: layout.loop_mode,
+            direction: layout.direction,
+        }
+    }
+}
+
+#[cfg(feature = "serde")]
+impl TryFrom<SampleLayoutForm> for SampleLayout {
+    type Error = LayoutError;
+
+    fn try_from(form: SampleLayoutForm) -> Result<Self, LayoutError> {
+        Self::new(form.frames)?
+            .with_direction(form.direction)?
+            .with_region(form.start..form.end)?
+            .with_loop(form.loop_mode)
     }
 }
 

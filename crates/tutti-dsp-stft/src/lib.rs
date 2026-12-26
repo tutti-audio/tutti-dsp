@@ -84,7 +84,7 @@
 //! # Features
 //!
 //! - `fft` (off by default): `Stft`, `analyze`, `PhaseVocoder`, `PlacedVocoder`, `TransientDetector` and `PitchShifter`. The real FFT needs `std`, so the feature makes the crate `std`; without it the crate is the `no_std` geometry (`StftGeometry`, `ColaGeometry`) and its error.
-//! - `serde` (off by default): `Serialize` and `Deserialize` of the geometry, its window and the pitch shift. It enables no `std`.
+//! - `serde` (off by default): `Serialize` and `Deserialize` of the geometry, its window, the pitch shift and, with `fft`, `Transients`. It enables no `std`.
 //!
 //! # Examples
 //!

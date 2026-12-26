@@ -159,3 +159,17 @@ fn a_cola_geometry_refuses_what_within_refuses() {
     assert!(form(&geometry(1_024, 256), 1.5).is_err());
     assert!(form(&geometry(1_024, 256), -0.1).is_err());
 }
+
+#[cfg(feature = "fft")]
+#[test]
+fn the_transients_setting_saves_under_its_name() {
+    use crate::Transients;
+    for (value, json) in [
+        (Transients::Preserve, r#""Preserve""#),
+        (Transients::Off, r#""Off""#),
+    ] {
+        assert_eq!(serde_json::to_string(&value).unwrap(), json);
+        assert_eq!(serde_json::from_str::<Transients>(json).unwrap(), value);
+    }
+    assert!(serde_json::from_str::<Transients>(r#""On""#).is_err());
+}

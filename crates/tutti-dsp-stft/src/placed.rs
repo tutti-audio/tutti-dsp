@@ -11,6 +11,7 @@ const AHEAD: usize = 8;
 
 /// Whether a [`PlacedVocoder`] keeps a transient whole.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Transients {
     /// The frames over a [`transient`](PlacedVocoder::transient) are read at unit step, so their
     /// copies of it coincide, and its bins keep their analysis phases.

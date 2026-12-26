@@ -427,3 +427,35 @@ fn the_formants_round_trip() {
     six.as_array_mut().unwrap().push(extra);
     assert!(serde_json::from_value::<Formants>(six).is_err());
 }
+
+/// A point envelope's points and repeat save under their field names; the app keeps the list.
+#[test]
+fn the_points_of_a_point_envelope_save_under_their_names() {
+    let point = crate::EnvelopePoint {
+        time: Seconds::new(0.5),
+        level: tutti_units::Bipolar::new(-0.25).unwrap(),
+        shape: Law::Linear,
+    };
+    let json = r#"{"time":0.5,"level":-0.25,"shape":"Linear"}"#;
+    assert_eq!(serde_json::to_string(&point).unwrap(), json);
+    assert_eq!(round_trip(&point), point);
+    let repeat = crate::PointRepeat {
+        from: 1,
+        times: core::num::NonZeroU32::new(3),
+    };
+    assert_eq!(
+        serde_json::to_string(&repeat).unwrap(),
+        r#"{"from":1,"times":3}"#
+    );
+    assert_eq!(round_trip(&repeat), repeat);
+    for json in [
+        r#"{"time":0.5,"level":1.5,"shape":"Linear"}"#,
+        r#"{"time":0.5,"level":0.0}"#,
+    ] {
+        assert!(
+            serde_json::from_str::<crate::EnvelopePoint>(json).is_err(),
+            "{json}"
+        );
+    }
+    assert!(serde_json::from_str::<crate::PointRepeat>(r#"{"from":1,"times":0}"#).is_err());
+}
