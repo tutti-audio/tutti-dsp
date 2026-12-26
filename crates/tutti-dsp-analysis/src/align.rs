@@ -19,28 +19,28 @@ const PHAT_FLOOR: f64 = 1e-4;
 /// The share of the peak below which the peak's lobe is taken to have ended.
 const LOBE_FRACTION: f64 = 0.5;
 
-/// Which of the two signals of [`align`] an error names.
+/// Which signal of [`align`] an error is about.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum AlignInput {
-    /// The signal the take is compared with.
+    /// The signal the other is compared with.
     Reference,
     /// The signal whose delay is measured.
     Take,
 }
 
-/// A refusal from [`align`].
+/// The reason [`align`] failed.
 #[derive(Clone, Copy, Debug, PartialEq, thiserror::Error)]
 #[non_exhaustive]
 pub enum AlignError {
     /// A signal has no samples.
     #[error("the {0:?} signal is empty")]
     Empty(AlignInput),
-    /// A signal holds a NaN or an infinity at this sample.
+    /// A signal holds a NaN or an infinity.
     #[error("the {input:?} signal is not finite at sample {index}")]
     NonFinite {
         /// The signal.
         input: AlignInput,
-        /// The first sample that is NaN or infinite.
+        /// The first such sample.
         index: usize,
     },
     /// The band reaches past half the sample rate.
@@ -51,7 +51,7 @@ pub enum AlignError {
         /// Half the sample rate.
         nyquist: Hz,
     },
-    /// The band's start is above its end.
+    /// The band starts above its end.
     #[error("the band's start {start} is above its end {end}")]
     InvertedBand {
         /// The band's lower edge.
@@ -59,7 +59,7 @@ pub enum AlignError {
         /// The band's upper edge.
         end: Hz,
     },
-    /// There is nothing to correlate: a silent signal, or a band that holds no spectrum bin.
+    /// There is nothing to compare: a silent signal, or a band with no bin in it.
     #[error("no in-band bin carries energy")]
     NoSignal,
     /// The correlator refused its sizes.
@@ -70,20 +70,33 @@ pub enum AlignError {
     Lags(#[from] LagViewError),
 }
 
-/// What [`align`] searches and weights.
+/// Where [`align`] looks for the delay.
 #[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct AlignConfig {
-    /// Lags `-max_lag..=max_lag` are searched, clamped to the overlap of the two signals.
+    /// The longest delay searched for, either way, up to the overlap of the two signals.
     pub max_lag: Samples,
-    /// Only bins inside the band are weighted; the rest are left out of the correlation: a band
-    /// where both signals carry the same source, away from the rumble or hiss that does not. A
-    /// band that starts above 0 Hz leaves the DC bin out. [`align`] refuses a band whose start is above its end or whose top exceeds half the sample rate.
+    /// The frequencies to compare, or `None` for all of them.
+    ///
+    /// Choose a band where both recordings carry the same sound, away from rumble or hiss. A band
+    /// that starts above 0 Hz leaves out the 0 Hz bin.
     pub band: Option<RangeInclusive<NonNegativeHz>>,
 }
 
 impl AlignConfig {
-    /// Search lags `-max_lag..=max_lag` over the whole spectrum.
+    /// Creates a config that searches up to `max_lag` either way, over all frequencies.
+    ///
+    /// # Examples
+    ///
+    /// Listening only between 100 Hz and 8 kHz:
+    ///
+    /// ```
+    /// use tutti_dsp_analysis::AlignConfig;
+    /// use tutti_units::{NonNegativeHz, Samples};
+    ///
+    /// let mut config = AlignConfig::new(Samples::new(4_800));
+    /// config.band = Some(NonNegativeHz::new(100.0).unwrap()..=NonNegativeHz::new(8_000.0).unwrap());
+    /// ```
     #[must_use]
     pub const fn new(max_lag: Samples) -> Self {
         Self {
@@ -93,89 +106,107 @@ impl AlignConfig {
     }
 }
 
-/// Where a take sits against its reference.
+/// How late a take is against its reference.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Alignment {
-    /// The whole-sample lag: positive means the take is a **delayed** copy of the reference, so
-    /// shifting it earlier by this much aligns it. Signed, where [`Samples`] is a count.
+    /// The delay in whole samples. Positive means the take is late, so move it that much earlier.
     pub lag: isize,
-    /// The sub-sample correction to [`lag`](Self::lag), in samples, within `-0.5..=0.5`: the
-    /// vertex of a parabola through the peak and its two neighbours; zero when a neighbour is
-    /// outside the overlap or the three do not bend down.
+    /// The fraction of a sample to add to [`lag`](Self::lag), from -0.5 to 0.5.
+    ///
+    /// It is a parabolic fit, and 0 where a neighbour is outside the overlap or the three do not
+    /// bend downwards.
     pub offset: f64,
-    /// How distinct the peak is: `1 - second / peak`, where `second` is the strongest value in the
-    /// search window outside the peak's own lobe (the run around it that stays above half its
-    /// height, down to the next local minimum). A reading of how clearly one lag wins, not a
-    /// probability: near one for a sharp peak over a quiet floor, near zero for unrelated
-    /// signals, and zero when the window holds no competitor (a bound of zero, or a lobe that
-    /// fills it).
+    /// How clearly one delay wins over the others, from 0 to 1.
+    ///
+    /// It is `1 - second / peak`, with `second` the strongest value outside the peak's own lobe.
+    /// The lobe is the part around the peak that stays above half its height, down to the next
+    /// local minimum. It is near 1 for a sharp peak and near 0 for unrelated signals. It is 0 if
+    /// there is no competitor, as for a search of 0 lags or a lobe that fills it. It is not a
+    /// probability.
     pub confidence: Normalized,
 }
 
 impl Alignment {
-    /// The delay in samples, `lag + offset`, summed in `f64` so a long lag keeps its sub-sample
-    /// offset.
+    /// Returns the delay in samples, `lag + offset`.
+    ///
+    /// See [`align`] for an example.
     #[must_use]
     pub fn delay_samples(&self) -> f64 {
         self.lag as f64 + self.offset
     }
 
-    /// The delay in seconds at `rate`.
+    /// Returns the delay in seconds at `rate`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_analysis::{AlignConfig, align};
+    /// use tutti_units::{SampleRate, Samples};
+    ///
+    /// let click = [1.0f64, 0.0, 0.0, 0.0];
+    /// let late = [0.0f64, 0.0, 1.0, 0.0];
+    /// let found = align(&click, &late, SampleRate::HZ_48000, &AlignConfig::new(Samples::new(3)))?;
+    /// assert!((found.delay(SampleRate::HZ_48000).get() - 2.0 / 48_000.0).abs() < 1e-9);
+    /// # Ok::<(), tutti_dsp_analysis::AlignError>(())
+    /// ```
     #[must_use]
     pub fn delay(&self, rate: SampleRate) -> Seconds {
         Seconds::new(self.delay_samples() / rate.get())
     }
 }
 
-/// Finds how late `take` is against `reference`, by GCC-PHAT (Knapp and Carter, 1976), with signals
-/// sampled at `rate`.
+/// Finds how late `take` is against `reference`, to lay two recordings of one sound on top of each
+/// other.
 ///
-/// The method is the generalized cross-correlation with the phase transform (C. H. Knapp and
-/// G. C. Carter, "The generalized correlation method for estimation of time delay", *IEEE Trans.
-/// Acoust. Speech Signal Process.* 24(4), 320-327, 1976): the cross-spectrum `A * conj(B)` of the
-/// two signals is divided by its own magnitude before the inverse transform, so every frequency
-/// counts equally and only the phase, which carries the delay, is left. The phase of a pure delay
-/// `d` is `e^{-j w d}`, so the result is a unit impulse at `d`. Plain cross-correlation weights
-/// bins by their energy, so a loud hum or a strongly coloured source smears or displaces the
-/// peak; the phase transform leaves a sharp one.
+/// Both are one channel, sampled at `rate`. It looks at the timing of every frequency alike, so a
+/// loud hum or a strong colour does not pull the answer off.
 ///
-/// The weighting whitens across about 40 dB of per-input dynamic range below the strongest
-/// in-band bin; bins under that are damped, not boosted. A hum stronger than that over the rest of
-/// the spectrum belongs outside a band.
+/// This works best on signals that fill the spectrum, such as noise, drums or dense music, where
+/// the fraction of a sample is good to about a tenth. For a few steady tones, use plain
+/// [`Correlator::correlate`].
 ///
-/// Both signals are zero-padded to a power of two that holds the whole linear correlation, and
-/// the lags `-max_lag..=max_lag` of `config` are searched, clamped to the overlap. The sub-sample
-/// [`Alignment::offset`] is a parabolic fit: on a signal that fills the band (about one partial
-/// for every few bins of the spectrum, as noise or dense music does) it is good to about a tenth
-/// of a sample, and it degrades as the signal narrows or noise rises. A few exact tones do not
-/// fill it: the phase transform whitens their truncation leakage to the same weight as the tones,
-/// and the leakage does not move with the delay; plain [`Correlator::correlate`] is the tool for
-/// tonal material.
+/// It allocates on every call, so keep it off the audio thread.
 ///
-/// It allocates the padded signals, the spectra and the correlation on every call, so it is for
-/// the control or offline side, not the audio thread.
+/// # Errors
+///
+/// - [`AlignError::InvertedBand`] or [`AlignError::AboveNyquist`] for a band that is backwards or
+///   too high.
+/// - [`AlignError::Empty`] for a signal with no samples.
+/// - [`AlignError::NonFinite`] for the first NaN or infinity, the reference being read first.
+/// - [`AlignError::NoSignal`] for a silent input, or a band with no bin in it.
+///
+/// # Examples
+///
+/// A take 3 samples late:
 ///
 /// ```
 /// use tutti_dsp_analysis::{AlignConfig, align};
 /// use tutti_units::{SampleRate, Samples};
 ///
-/// // A reference of a few samples and a take 3 samples late.
 /// let reference = [0.0f64, 1.0, -2.0, 0.5, 1.5, -1.0, 0.25, 0.0];
 /// let mut take = [0.0f64; 11];
 /// take[3..].copy_from_slice(&reference);
 /// let config = AlignConfig::new(Samples::new(6));
 /// let found = align(&reference, &take, SampleRate::HZ_48000, &config)?;
 /// assert_eq!(found.lag, 3);
+/// assert!((found.delay_samples() - 3.0).abs() < 0.1);
 /// # Ok::<(), tutti_dsp_analysis::AlignError>(())
 /// ```
 ///
-/// # Errors
+/// # Algorithm
 ///
-/// [`AlignError::InvertedBand`] when the band's start is above its end;
-/// [`AlignError::AboveNyquist`] when the band's top exceeds half `rate`; [`AlignError::Empty`]
-/// when a signal has no samples; [`AlignError::NonFinite`] naming the first NaN or infinite sample
-/// (the reference is read first); [`AlignError::NoSignal`] when there is nothing to correlate: a
-/// silent input, or a band that holds no spectrum bin.
+/// The generalized cross-correlation with the phase transform, GCC-PHAT (C. H. Knapp and G. C.
+/// Carter, *IEEE Trans. Acoust. Speech Signal Process.* 24(4), 1976). The cross-spectrum
+/// `A * conj(B)` is divided by its own magnitude, which leaves the phase, so a pure delay becomes a
+/// single spike.
+///
+/// Bins more than about 40 dB per input below the strongest in the band are damped rather than
+/// boosted. A hum stronger than that over everything else belongs outside the band.
+///
+/// Both signals are padded to a power of two that holds the whole correlation. The fraction of a
+/// sample is a parabolic fit. It degrades as the signal narrows or noise rises: on exact tones, the
+/// leakage from cutting them off is whitened as strongly as the tones, and it does not move with
+/// the delay.
 pub fn align<F: FftFloat>(
     reference: &[F],
     take: &[F],

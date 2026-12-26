@@ -2,17 +2,20 @@ use alloc::vec::Vec;
 
 use tutti_units::{Hz, Real};
 
-/// The most bands either edge function builds: `2^16`.
+/// The most bands the band-edge functions make: 65,536.
 pub const MAX_BANDS: usize = 1 << 16;
 
-/// Why a range of band edges is not built.
+/// The reason band edges could not be made.
 #[derive(Clone, Copy, Debug, PartialEq, thiserror::Error)]
 #[non_exhaustive]
 pub enum BandEdgesError {
-    /// An edge of the range that is not positive and finite: a logarithmic axis has no zero.
+    /// An end of the range is not positive and finite, as a logarithmic axis has no zero.
+    ///
+    /// [`bark_band_edges`](crate::bark_band_edges) also gives it for a top above
+    /// [`BARK_MAX_HZ`](crate::BARK_MAX_HZ).
     #[error("the edge {0:?} is not positive and finite")]
     Edge(Hz),
-    /// A range whose top is not above its bottom.
+    /// The top of the range is not above the bottom.
     #[error("the range {low:?} to {high:?} is empty: the top is not above the bottom")]
     Unordered {
         /// The bottom of the range.
@@ -20,15 +23,15 @@ pub enum BandEdgesError {
         /// The top of the range.
         high: Hz,
     },
-    /// No bands, or no bands to the octave.
+    /// Zero bands, or zero bands an octave, were asked for.
     #[error("no bands asked for")]
     NoBands,
-    /// More bands than [`MAX_BANDS`].
+    /// More bands than [`MAX_BANDS`] were asked for.
     #[error("{bands} bands asked for; the most is {max}")]
     TooManyBands {
-        /// The bands the range holds.
+        /// The bands asked for.
         bands: usize,
-        /// The most built, [`MAX_BANDS`].
+        /// [`MAX_BANDS`].
         max: usize,
     },
 }
@@ -46,17 +49,21 @@ pub(crate) fn check_range(low: Hz, high: Hz) -> Result<(), BandEdgesError> {
     Ok(())
 }
 
-/// The `count + 1` edges of `count` bands of equal width on a log axis from
-/// `low` to `high`, with equal ratios between neighbours: edge `j` is `low * (high / low)^(j / count)`,
-/// so the first is `low` and the last `high`, up to the rounding of the power.
+/// Returns the edges of `count` bands from `low` to `high`, each the same number of notes wide.
+///
+/// Each edge is the same ratio above the one before, `low * (high / low)^(j / count)`, which is how
+/// we hear pitch. There are `count + 1` edges.
 ///
 /// # Errors
 ///
-/// [`BandEdgesError::Edge`] for an edge that is not positive and finite,
-/// [`BandEdgesError::Unordered`] when `high` is not above `low`, [`BandEdgesError::NoBands`] for a
-/// `count` of zero and [`BandEdgesError::TooManyBands`] past [`MAX_BANDS`].
+/// - [`BandEdgesError::Edge`] for an end that is not positive and finite.
+/// - [`BandEdgesError::Unordered`] if `high` is not above `low`.
+/// - [`BandEdgesError::NoBands`] for a `count` of 0.
+/// - [`BandEdgesError::TooManyBands`] past [`MAX_BANDS`].
 ///
 /// # Examples
+///
+/// Two bands from 100 Hz to 10 kHz meet at 1 kHz:
 ///
 /// ```
 /// use tutti_dsp_analysis::log_band_edges;
@@ -83,27 +90,27 @@ pub fn log_band_edges(low: Hz, high: Hz, count: usize) -> Result<Vec<Hz>, BandEd
         .collect())
 }
 
-/// The edges of the whole fractional-octave bands that fit from `low` up to `high`,
-/// `per_octave` to the octave: edge `j` is `low * 2^(j / per_octave)`, for `j` up
-/// to the number of whole bands, `floor(per_octave * log2(high / low))`. A band
-/// that would end past `high` is left off, so the last edge is at or below it.
+/// Returns the edges of bands that are each a fraction of an octave wide, from `low` upwards.
 ///
-/// No edges at all (an empty vector) when not even one band fits.
+/// An *octave* is a doubling of frequency, and `per_octave` of 3 gives third-octave bands. Edge `j`
+/// is `low * 2^(j / per_octave)`. A band that would end above `high` is left out. If not even one
+/// fits, the result is empty.
 ///
 /// # Errors
 ///
-/// [`BandEdgesError::Edge`] for an edge that is not positive and finite,
-/// [`BandEdgesError::Unordered`] when `high` is not above `low`, [`BandEdgesError::NoBands`] for a
-/// `per_octave` of zero and [`BandEdgesError::TooManyBands`] when the range holds more than
-/// [`MAX_BANDS`] bands.
+/// - [`BandEdgesError::Edge`] for an end that is not positive and finite.
+/// - [`BandEdgesError::Unordered`] if `high` is not above `low`.
+/// - [`BandEdgesError::NoBands`] for a `per_octave` of 0.
+/// - [`BandEdgesError::TooManyBands`] past [`MAX_BANDS`].
 ///
 /// # Examples
+///
+/// Two whole octaves fit in 100 to 500 Hz, and a third would end at 800:
 ///
 /// ```
 /// use tutti_dsp_analysis::octave_band_edges;
 /// use tutti_units::Hz;
 ///
-/// // Two whole octaves fit in 100..=500 (a third would end at 800).
 /// let edges = octave_band_edges(Hz::new(100.0), Hz::new(500.0), 1).unwrap();
 /// assert_eq!(edges, [Hz::new(100.0), Hz::new(200.0), Hz::new(400.0)]);
 /// ```

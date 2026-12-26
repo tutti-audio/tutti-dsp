@@ -3,91 +3,85 @@ use alloc::vec::Vec;
 
 use tutti_units::Real;
 
-/// How a frame's scores turn into the best way into each state of the next.
+/// The rules for moving from one state to the next in a [`viterbi()`] search.
 ///
-/// A model has one boundary: for each state, the best predecessor and its
-/// score after the move.
+/// [`StickyTransition`] and [`BandedTransition`] are the two ready ones. Implement this for other
+/// rules.
+///
+/// # Examples
+///
+/// See [`viterbi()`](viterbi#examples) for a search with one.
 pub trait Transition<F: Real> {
-    /// The number of states.
+    /// Returns the number of states.
     fn states(&self) -> u16;
 
-    /// For every state `s`, writes into `via[s]` the best `score[p] +
-    /// log P(p -> s)` over predecessors `p` and into `from[s]` that `p`.
-    /// `score`, `via` and `from` are `states()` long. A tie takes the
-    /// predecessor the model names first in its own order.
+    /// Finds the best way into each state from the scores of the frame before.
+    ///
+    /// For each state `s`, write into `via[s]` the largest `score[p] + log P(p -> s)` over all
+    /// states `p`, and that `p` into `from[s]`. The three slices are [`states`](Self::states) long.
+    /// On a tie, take the `p` your rules name first.
     fn advance(&mut self, score: &[F], via: &mut [F], from: &mut [u16]);
 }
 
-/// The most back pointers (`frames * states`, two bytes each) a [`viterbi()`] decode keeps:
-/// 2^27, which is 256 MiB. A decode over more is refused before it allocates.
+/// The most frames times states a [`viterbi()`] search takes: 2^27, using 256 MiB.
 pub const MAX_BACK_POINTERS: usize = 1 << 27;
 
-/// What a [`viterbi()`] decode stops with.
+/// The reason a [`viterbi()`] search stopped.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum ViterbiError<E> {
     /// The decode needs more back pointers than [`MAX_BACK_POINTERS`].
     #[error(
         "{frames} frames of {states} states need more than the {MAX_BACK_POINTERS} back pointers a decode keeps"
     )]
+    /// Frames times states is more than [`MAX_BACK_POINTERS`].
     TooLarge {
         /// The frames asked for.
         frames: usize,
-        /// The states of the model.
+        /// The number of states.
         states: usize,
     },
-    /// The emission failed at `frame`; no later frame was asked for.
+    /// Your `emission` function failed. No later frame was asked for.
     #[error("the emission failed at frame {frame}: {error}")]
     Emission {
-        /// The frame whose emission failed.
+        /// The frame it failed at.
         frame: usize,
-        /// Why.
+        /// Its error.
         error: E,
     },
 }
 
-/// The best state path over `frames` frames (Viterbi, 1967), as one state per
-/// frame, under `transition`.
+/// Returns the most likely sequence of states, one for each frame (Viterbi, 1967).
 ///
-/// The best state path through a sequence of frames, where each frame scores
-/// every state by an emission and a [`Transition`] scores each move between
-/// frames. [`viterbi()`] owns the search (the back pointers, the per-frame
-/// shift of scores, the trace back); a model owns only how a frame's scores
-/// turn into the best way into each state. Two models ship:
+/// Use it when each frame alone is uncertain, but changes between frames are rare or small. Each
+/// frame gives every state a score, and a [`Transition`] gives each move a score. The result is the
+/// path with the largest total.
 ///
-/// - [`StickyTransition`]: the path pays one cost to stay and another to switch
-///   to any other state. Every switch costs the same, so the best predecessor
-///   of a state is its own previous score or the best of the others, and a
-///   frame takes time linear in the number of states.
-/// - [`BandedTransition`]: states are pitches in layers, a move changes the
-///   pitch by at most a half width with a triangular weight and may change the
-///   layer. A frame takes time `states * layers * (2 * half_width + 1)`.
+/// `emission(frame, row)` fills `row` with the score of each state at that frame. Scores are
+/// logarithms, so larger is likelier. `row` is [`states`](Transition::states) long. Each frame's
+/// scores are shifted so that the best is 0, which keeps them exact over any number of frames.
 ///
-/// `emission(frame, row)` fills `row` (`transition.states()` long) with the
-/// score of each state at `frame`, or fails; the decode stops at the first
-/// failure, asks for no later frame and returns [`ViterbiError::Emission`]. Scores are log scores in the float `F` the search runs in, so a larger sum is a likelier path. Each frame's scores
-/// are shifted so the best is zero, which keeps them exact over any number of
-/// frames.
+/// With fewer than two states the path is all 0, and no frames give an empty path. It allocates two
+/// bytes for each frame and state, so keep it off the audio thread.
 ///
-/// Fewer than two states have nothing to choose between and decode to state 0
-/// throughout. No frames decode to an empty path. It allocates the table of
-/// back pointers (`frames * states` of them, two bytes each) and the path, so
-/// it is for the control or offline side, not the audio thread. The table is
-/// at most [`MAX_BACK_POINTERS`] long; a decode over that is refused with
-/// [`ViterbiError::TooLarge`] before anything is allocated or asked for.
+/// # Choosing the rules
+///
+/// - [`StickyTransition`]: one score for staying and one for any change. A frame takes time
+///   proportional to the states.
+/// - [`BandedTransition`]: states are pitches, which move a few steps at a time. A frame takes time
+///   `states * layers * (2 * half_width + 1)`.
 ///
 /// # Errors
 ///
-/// [`ViterbiError::TooLarge`] when `frames * states` (at least `frames`) passes
-/// [`MAX_BACK_POINTERS`], and [`ViterbiError::Emission`] with the first
-/// emission that fails.
+/// - [`ViterbiError::TooLarge`] past [`MAX_BACK_POINTERS`], before anything is allocated.
+/// - [`ViterbiError::Emission`] for the first `emission` that fails.
 ///
 /// # Examples
+///
+/// The middle frame slightly prefers state 1, but not by enough to pay for two changes:
 ///
 /// ```
 /// use tutti_dsp_analysis::{StickyTransition, viterbi};
 ///
-/// // Two states; the middle frame prefers state 1, but a switch costs more than that frame is
-/// // worth.
 /// let rows = [[0.0, -1.0], [-0.5, 0.0], [0.0, -1.0]];
 /// let path = viterbi(StickyTransition::new(2, 0.0, -2.0), 3, |t, row| {
 ///     row.copy_from_slice(&rows[t]);
@@ -145,11 +139,9 @@ fn fits<E>(frames: usize, states: usize) -> Result<(), ViterbiError<E>> {
     }
 }
 
-/// Staying costs one log score and moving to any other state another.
+/// Rules with one score for staying in a state and another for moving to any other.
 ///
-/// A state never counts as one of the "other" states of itself, so a `switch`
-/// above `stay` does not let a state switch into itself. A tie takes the state
-/// that stays, then the lower state.
+/// A tie keeps the state, then takes the lower one.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct StickyTransition<F> {
     states: u16,
@@ -158,8 +150,27 @@ pub struct StickyTransition<F> {
 }
 
 impl<F: Real> StickyTransition<F> {
-    /// `states` states; `stay` is added to a state's score when the path
-    /// remains in it and `switch` when it moves to any other state.
+    /// Creates rules for `states` states, adding `stay` to a path that stays and `switch` to one
+    /// that changes.
+    ///
+    /// A state never counts as a change to itself, even if `switch` is above `stay`.
+    ///
+    /// # Examples
+    ///
+    /// With free changes, each frame takes its own best state:
+    ///
+    /// ```
+    /// use tutti_dsp_analysis::{StickyTransition, viterbi};
+    ///
+    /// let free = StickyTransition::new(2, 0.0, 0.0);
+    /// let path = viterbi(free, 3, |t, row: &mut [f64]| {
+    ///     row.fill(0.0);
+    ///     row[t % 2] = 1.0;
+    ///     Ok::<(), std::convert::Infallible>(())
+    /// })?;
+    /// assert_eq!(path, [0, 1, 0]);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
     #[must_use]
     pub fn new(states: u16, stay: F, switch: F) -> Self {
         Self {
@@ -199,17 +210,17 @@ impl<F: Real> Transition<F> for StickyTransition<F> {
     }
 }
 
-/// What a [`BandedTransition`] refuses to be built as.
+/// The reason a [`BandedTransition`] cannot be built.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, thiserror::Error)]
 #[non_exhaustive]
 pub enum BandedTransitionError {
-    /// No pitch positions.
+    /// There are no pitches.
     #[error("a model of no pitches")]
     NoPitches,
-    /// No layers.
+    /// There are no layers.
     #[error("a model of no layers")]
     NoLayers,
-    /// More states than the `u16` a state is counted in.
+    /// Pitches times layers does not fit a `u16`.
     #[error("{pitches} pitches in {layers} layers are more states than a u16 counts")]
     TooManyStates {
         /// The pitches asked for.
@@ -219,17 +230,16 @@ pub enum BandedTransitionError {
     },
 }
 
-/// States that are `pitches` positions in each of `layers` layers (state
-/// `layer * pitches + pitch`), where a move changes the pitch by at most
-/// `half_width` positions and may change the layer.
+/// Rules for states that are pitches, which move only a few steps at a time.
 ///
-/// The probability of `(layer, pitch)` to `(layer', pitch')` is the layer
-/// term (`stay` when the layer is kept, `switch` for each other layer, log
-/// scores) times the pitch term: a triangular weight `half_width + 1 -
-/// |pitch' - pitch|` over the targets that are on the grid, normalised so the
-/// pitch terms of a row sum to 1. A row of the matrix therefore sums to 1
-/// when `exp(stay) + (layers - 1) * exp(switch) = 1`. A tie takes the lower
-/// layer, then the lower pitch.
+/// The states are `pitches` steps in each of `layers` layers, state `layer * pitches + pitch`.
+/// Layers can stand for voiced and unvoiced, say. A move changes the pitch by at most `half_width`
+/// steps and may change the layer.
+///
+/// The score of a move is `stay` or `switch` for the layer, plus the logarithm of a triangular
+/// weight `half_width + 1 - |pitch' - pitch|`, scaled so the weights from one pitch add to 1. All
+/// probabilities from a state add to 1 when `exp(stay) + (layers - 1) * exp(switch) = 1`. A tie
+/// takes the lower layer, then the lower pitch.
 #[derive(Debug, Clone, PartialEq)]
 pub struct BandedTransition<F> {
     pitches: u16,
@@ -244,13 +254,23 @@ pub struct BandedTransition<F> {
 }
 
 impl<F: Real> BandedTransition<F> {
-    /// The model over `pitches` positions in `layers` layers.
+    /// Creates the rules for `pitches` pitches in `layers` layers.
     ///
     /// # Errors
     ///
     /// [`BandedTransitionError::NoPitches`] or [`BandedTransitionError::NoLayers`] for a count of
-    /// zero, and [`BandedTransitionError::TooManyStates`] when `pitches * layers` does not fit a
-    /// `u16`.
+    /// 0, and [`BandedTransitionError::TooManyStates`] if the states do not fit a `u16`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_analysis::{BandedTransition, BandedTransitionError};
+    ///
+    /// let rules = BandedTransition::<f64>::triangular(100, 2, 5, 0.0, -4.0);
+    /// assert!(rules.is_ok());
+    /// let refused = BandedTransition::<f64>::triangular(0, 2, 5, 0.0, -4.0);
+    /// assert_eq!(refused, Err(BandedTransitionError::NoPitches));
+    /// ```
     pub fn triangular(
         pitches: u16,
         layers: u16,
@@ -294,8 +314,20 @@ impl<F: Real> BandedTransition<F> {
         })
     }
 
-    /// The log probability of the move `from -> to`, or `None` when `to` is
-    /// farther than the half width in pitch (probability zero).
+    /// Returns the score of moving from one state to another, or `None` if the pitches are too far
+    /// apart.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_analysis::BandedTransition;
+    ///
+    /// let rules = BandedTransition::<f64>::triangular(100, 1, 1, 0.0, 0.0)?;
+    /// // Weights 1, 2, 1 around pitch 50.
+    /// assert!((rules.log_probability(50, 50).unwrap() - 0.5f64.ln()).abs() < 1e-12);
+    /// assert_eq!(rules.log_probability(50, 52), None);
+    /// # Ok::<(), tutti_dsp_analysis::BandedTransitionError>(())
+    /// ```
     #[must_use]
     pub fn log_probability(&self, from: u16, to: u16) -> Option<F> {
         let (from_layer, from_pitch) = (from / self.pitches, from % self.pitches);

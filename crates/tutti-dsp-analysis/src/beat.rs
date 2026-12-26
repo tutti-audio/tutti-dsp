@@ -16,8 +16,9 @@ const TRIM_FRACTION: f64 = 0.5;
 /// A frame starts the chain once its score reaches this share of the maximum.
 const START_FRACTION: f64 = 0.01;
 
-/// A refusal from [`track_beat_frames`]: the argument that is not a usable beat period or tightness.
-/// A curve with no beats is not an error; it returns no beats.
+/// The reason [`track_beat_frames`] refused its arguments.
+///
+/// A curve with no beats is not an error.
 #[derive(Clone, Copy, Debug, PartialEq, thiserror::Error)]
 #[non_exhaustive]
 pub enum BeatError {
@@ -29,33 +30,39 @@ pub enum BeatError {
     Tightness(f64),
 }
 
-/// Finds the frames at which beats fall in an onset-strength curve `novelty` (a [`Series`]: one value per frame, so a block of audio
-/// samples is not taken for it), by the
-/// dynamic-programming method of Ellis, "Beat Tracking by Dynamic Programming" (2007), with beats
-/// `period` frames apart.
+/// Returns the frames at which the beats fall in a novelty curve, in order.
 ///
-/// A beat sequence scores the novelty at each beat, minus a penalty on how far
-/// each gap strays from the target period. The best sequence ending at frame
-/// `i` is `local[i]` plus the best predecessor `j` in `[i - 2P, i - P/2]`, whose
-/// score is cut by `tightness * ln(gap / P)^2`. Backtracking from the frame of
-/// the largest cumulative score (the paper's "largest value of C*", its code's
-/// `max(cumscore)`) gives the beats. The penalty is on the log ratio, so a gap of
-/// half the period costs the same as one of double.
+/// `period` is the length of a beat in frames, for instance from
+/// [`estimate_tempo`](crate::estimate_tempo): `60 * frame_rate / bpm`. It may be fractional. The
+/// curve is read as a strength that is not negative.
 ///
-/// `novelty` is read as non-negative strength per frame. It is divided by its
-/// own standard deviation first, so `tightness` means the same at any level.
-/// `period` is in frames and may be fractional; `tightness` is the weight of
-/// the gap penalty against the novelty score: the larger it is, the closer the beats are kept to
-/// `period`, and 0 turns the period off (the example uses 100).
-/// The curve is read at `f64` whatever its float. Returns ascending [`FrameIndex`]es;
-/// empty for a flat or too short curve. It allocates its tables, so it is for
-/// the control or offline side, not the audio thread.
+/// `tightness` says how strictly beats keep to it. A large value holds them evenly spaced, and 0
+/// ignores the period. 100 is a good start.
+///
+/// A flat or too short curve gives no beats. It allocates, so keep it off the audio thread.
+///
+/// # Errors
+///
+/// [`BeatError::Period`] if `period` is not finite or under 2, and [`BeatError::Tightness`] if
+/// `tightness` is not finite or negative.
+///
+/// # Algorithm
+///
+/// This is the dynamic programming of Ellis, "Beat Tracking by Dynamic Programming" (2007). A
+/// sequence of beats scores the novelty at each beat, less `tightness * ln(gap / P)^2` for each
+/// gap, so half and double the period cost the same. Gaps of `P/2` to `2P` are tried.
+///
+/// The curve is first divided by its standard deviation, so `tightness` means the same at any
+/// level. The beats are traced back from the frame with the largest total score.
+///
+/// # Examples
+///
+/// Clicks every 10 frames, starting at frame 3:
 ///
 /// ```
 /// use tutti_dsp_analysis::track_beat_frames;
 /// use tutti_spectrum::Series;
 ///
-/// // A click every 10 frames from frame 3, ending on a click.
 /// let mut novelty = [0.0f32; 94];
 /// for at in (3..94).step_by(10) {
 ///     novelty[at] = 1.0;
@@ -65,12 +72,6 @@ pub enum BeatError {
 /// assert!(beats.windows(2).all(|w| w[1].get() - w[0].get() == 10));
 /// # Ok::<(), tutti_dsp_analysis::BeatError>(())
 /// ```
-///
-/// # Errors
-///
-/// [`BeatError::Period`] when `period` is NaN, infinite or under 2 frames, and
-/// [`BeatError::Tightness`] when `tightness` is NaN, infinite or negative. Nothing is computed then;
-/// a curve with no beats is `Ok` and empty.
 pub fn track_beat_frames<F: Real>(
     novelty: Series<'_, F>,
     period: f64,

@@ -1,17 +1,20 @@
 use core::ops::Range;
 
-/// The median of `values`, reordering them: the middle value for an odd count and the mean of the
-/// middle two for an even count; `None` for no values. It is selection, `O(n)` and in place, so it
-/// does not allocate.
+/// Returns the middle value of `values`, or `None` if there are none.
 ///
-/// A NaN sorts above every number under [`f64::total_cmp`], so a median that lands on one is NaN;
-/// a caller that cannot tolerate a NaN refuses it first.
+/// For an even count it is the mean of the middle two. It reorders `values` and does not allocate.
+/// A single wild value does not move a median, which is why it is used to smooth curves.
+///
+/// A NaN sorts above every number, so a median that lands on one is NaN.
+///
+/// # Examples
 ///
 /// ```
 /// use tutti_dsp_analysis::median;
 ///
 /// assert_eq!(median(&mut [9.0f32, 1.0, 5.0, 3.0, 7.0]), Some(5.0));
 /// assert_eq!(median(&mut [4.0f32, 1.0, 3.0, 2.0]), Some(2.5));
+/// assert_eq!(median::<f32>(&mut []), None);
 /// ```
 pub fn median<T: Copy + Into<f64>>(values: &mut [T]) -> Option<f64> {
     let len = values.len();
@@ -34,13 +37,23 @@ pub fn median<T: Copy + Into<f64>>(values: &mut [T]) -> Option<f64> {
     Some((below + upper) / 2.0)
 }
 
-/// The indices in `within` that are local maxima of `values`: strictly above
-/// the value before and not below the value after, so a plateau reports its
-/// first index. The first value has no value before it, so it needs only
-/// not to be below the next; the last has none after, so it needs only to be
-/// above the one before. A value that compares false with a neighbour (a NaN) is
-/// never a maximum. Indices at or past the end of `values` are skipped, and
-/// neighbours outside `within` are still read.
+/// Returns the positions in `within` where `values` has a peak.
+///
+/// A peak is above the value before it and not below the value after. So a flat top is reported
+/// once, at its first position. A NaN is never a peak.
+///
+/// The first and last values need only their one neighbour. Neighbours outside `within` are still
+/// compared, and positions past the end are skipped.
+///
+/// # Examples
+///
+/// ```
+/// use tutti_dsp_analysis::local_maxima;
+///
+/// let curve = [0, 3, 1, 1, 4, 4, 2];
+/// let peaks: Vec<usize> = local_maxima(&curve, 0..curve.len()).collect();
+/// assert_eq!(peaks, [1, 4]);
+/// ```
 pub fn local_maxima<T: PartialOrd + Copy>(
     values: &[T],
     within: Range<usize>,

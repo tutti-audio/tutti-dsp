@@ -7,31 +7,17 @@ use tutti_units::Real;
 use crate::spectral::RELATIVE_POWER_FLOOR;
 use crate::{Dct2, Dct2Error, MelFilterbank};
 
-/// Computes mel-frequency cepstral coefficients (MFCCs), a compact description of the shape of a
-/// spectrum.
+/// Sums up the colour of a sound in a few numbers: *mel-frequency cepstral coefficients* (MFCCs).
 ///
-/// For each magnitude spectrum it applies a [`MelFilterbank`], takes the natural logarithm of each
-/// band's energy and applies the orthonormal [`Dct2`], keeping the first coefficients (after Davis
-/// and Mermelstein, 1980). Coefficient 0 follows the overall level and the others do not, as
-/// below; a silent spectrum gives all zeros.
+/// They are much used to compare sounds, to recognise instruments or speech. For each spectrum this
+/// applies a [`MelFilterbank`], takes the logarithm of each band's energy and applies a [`Dct2`]
+/// (after Davis and Mermelstein, 1980).
 ///
-/// # The log floor
-///
-/// An energy under `1e-12` of the mean band energy counts as that much (-120 dB, the relative
-/// floor of [`spectral_flatness`](crate::spectral_flatness)), so an empty band does not send the
-/// logarithm to minus infinity, and the floor follows the level: a quiet frame reads the same as a
-/// loud one. A silent spectrum, or one with a NaN or infinite magnitude, has no shape and reads
-/// all zero.
-///
-/// # Properties
-///
-/// Scaling the magnitudes by `g` adds `ln(g^2)` to every log energy, which the DCT puts in
-/// coefficient 0 alone (`sqrt(N) ln(g^2)` for `N` bands) and leaves the others unchanged, so
-/// coefficients 1.. do not depend on level. A bank whose weights are
-/// [`Sum`](crate::MelNorm::Sum)-normalised turns a flat spectrum of magnitude `a` into `N` equal
-/// energies `a^2`, so its coefficients 1.. are exactly zero.
+/// Coefficient 0 follows the loudness. The others describe the shape and do not change with level.
 ///
 /// # Examples
+///
+/// A flat spectrum has no shape, so only coefficient 0 is not zero:
 ///
 /// ```
 /// use tutti_dsp_analysis::{MelConfig, MelFilterbank, MelNorm, Mfcc};
@@ -44,19 +30,27 @@ use crate::{Dct2, Dct2Error, MelFilterbank};
 ///     Hz::new(15.625),
 /// );
 /// config.norm = MelNorm::Sum;
-/// let mut mfcc = Mfcc::new(
-///     MelFilterbank::try_from(config).unwrap(),
-///     ColumnCount::<Coefficient>::new(13),
-/// )
-/// .unwrap();
+/// let bank = MelFilterbank::try_from(config).unwrap();
+/// let mut mfcc = Mfcc::new(bank, ColumnCount::<Coefficient>::new(13)).unwrap();
 ///
-/// // A flat spectrum puts the same energy in every band, so only coefficient 0 is not zero.
 /// let magnitudes = [0.5f64; 513];
 /// let mut out = [0.0f64; 13];
 /// mfcc.process(Spectrum::new(&magnitudes), SpectrumMut::new(&mut out)).unwrap();
 /// assert!(out[0] != 0.0);
 /// assert!(out[1..].iter().all(|c| c.abs() < 1e-9));
 /// ```
+///
+/// # Silence and very quiet bands
+///
+/// A band below `1e-12` of the mean band energy counts as that much (-120 dB), so its logarithm
+/// stays finite. The floor moves with the level, so a quiet frame reads like a loud one.
+///
+/// A silent spectrum, or one with a NaN or an infinity, gives all zeros.
+///
+/// # Level
+///
+/// Multiplying the magnitudes by `g` adds `ln(g^2)` to every log energy. That changes coefficient 0
+/// alone, by `sqrt(N) ln(g^2)` for `N` bands.
 #[derive(Debug, Clone)]
 pub struct Mfcc {
     bank: MelFilterbank,
@@ -72,12 +66,14 @@ impl PartialEq for Mfcc {
 }
 
 impl Mfcc {
-    /// The coefficients of `bank`'s bands, keeping the first `coefficients`.
+    /// Creates an MFCC of the bands of `bank`, keeping the first `coefficients`.
+    ///
+    /// See [`Mfcc`](Self#examples) for an example.
     ///
     /// # Errors
     ///
-    /// [`Dct2Error::NoOutputs`] for no coefficients, and [`Dct2Error::TooManyOutputs`] when
-    /// `coefficients` is more than the bank has bands.
+    /// [`Dct2Error::NoOutputs`] for no coefficients, and [`Dct2Error::TooManyOutputs`] for more
+    /// than the bank has bands.
     pub fn new(
         bank: MelFilterbank,
         coefficients: ColumnCount<Coefficient>,
@@ -90,25 +86,26 @@ impl Mfcc {
         })
     }
 
-    /// The filterbank.
+    /// Returns the filterbank.
     #[must_use]
     pub fn bank(&self) -> &MelFilterbank {
         &self.bank
     }
 
-    /// The coefficients written per spectrum.
+    /// Returns how many coefficients are written for each spectrum.
     #[must_use]
     pub fn coefficients(&self) -> ColumnCount<Coefficient> {
         self.dct.outputs()
     }
 
-    /// Writes the coefficients of `magnitudes` into `output`, all zero for a spectrum with no
-    /// shape. The sums run in `f64` and are narrowed once. Allocates nothing.
+    /// Writes the coefficients of `magnitudes` to `output`.
+    ///
+    /// This does not allocate. See [`Mfcc`](Self#examples) for an example.
     ///
     /// # Errors
     ///
-    /// [`GridError::Width`] when `magnitudes` is not as wide as the bank's [`bins`] or `output`
-    /// is not [`coefficients`](Self::coefficients) wide.
+    /// Returns [`GridError::Width`] if `magnitudes` is not as wide as the bank's [`bins`] or
+    /// `output` is not [`coefficients`](Self::coefficients) wide.
     ///
     /// [`bins`]: MelFilterbank::bins
     pub fn process<F: Real>(

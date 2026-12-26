@@ -1,6 +1,6 @@
 use tutti_units::{Amplitude, Bipolar, Real};
 
-/// A refusal from [`stereo_reading`] and [`StereoSums::new`]: the two channels have different lengths.
+/// The two channels have different lengths.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, thiserror::Error)]
 #[error("the left channel has {left} samples and the right {right}")]
 #[non_exhaustive]
@@ -11,23 +11,27 @@ pub struct StereoError {
     pub right: usize,
 }
 
-/// One stereo reading of a block.
+/// How the left and right channels of a block relate.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct StereoReading {
-    /// The inter-channel correlation: `+1` identical channels, `0` uncorrelated, `-1` inverted.
+    /// How alike the channels are: 1 for identical, 0 for unrelated, -1 for one the inverse of the
+    /// other.
+    ///
+    /// A value near -1 means that they cancel when mixed to mono.
     pub correlation: Bipolar,
-    /// Where the energy sits on the left-right axis, `(right - left) / (right + left)` of the RMS
-    /// levels: `-1` for a silent right channel, `+1` for a silent left one, `0` for equal levels.
+    /// Which side is louder, from -1 (all left) to 1 (all right), with 0 for equal levels.
+    ///
+    /// It is `(right - left) / (right + left)` of the two RMS levels.
     pub balance: Bipolar,
-    /// The RMS level of the mid component `(l + r) / 2`.
+    /// The RMS level of the *mid* signal `(l + r) / 2`, what both channels share.
     pub mid: Amplitude,
-    /// The RMS level of the side component `(l - r) / 2`.
+    /// The RMS level of the *side* signal `(l - r) / 2`, how they differ.
     pub side: Amplitude,
 }
 
 impl StereoReading {
-    /// The reading of silence, of nothing, and of a block with a NaN or an infinity:
-    /// uncorrelated, centred, with no mid and no side.
+    /// The reading of silence, of an empty block and of a block with a NaN or an infinity: all
+    /// zeros.
     pub const NEUTRAL: Self = Self {
         correlation: Bipolar::NEUTRAL,
         balance: Bipolar::NEUTRAL,
@@ -42,20 +46,21 @@ impl Default for StereoReading {
     }
 }
 
-/// The mean products of a stretch of stereo audio, what a [`StereoReading`] is read from: the mean
-/// of `l l`, of `r r` and of `l r`, and of the squares of the mid `(l + r) / 2` and the side
-/// `(l - r) / 2`.
+/// The averages a [`StereoReading`] is worked out from, to build a meter that moves smoothly.
 ///
-/// They are what to smooth for a meter that moves. A reading is a ratio of them, so smoothing each
-/// mean (a one-pole follower for each) and reading the result gives the correlation of the whole
-/// recent signal, weighted by its level. Smoothing the readings instead gives the mean of the
-/// stretches' correlations, which lets a stretch of near silence count as much as a loud one.
-/// Sums over stretches of one length add: their average is the sums of the stretches joined.
+/// To smooth a meter, smooth each of these five numbers over time and then call
+/// [`reading`](Self::reading). Smoothing the readings instead would give a nearly silent moment as
+/// much weight as a loud one.
+///
+/// Sums of blocks of equal length can be averaged, which gives the sums of the blocks joined.
+///
+/// # Examples
+///
+/// A loud block in phase followed by a quiet one inverted. The loud one decides the reading:
 ///
 /// ```
 /// use tutti_dsp_analysis::StereoSums;
 ///
-/// // A loud stretch in phase, then a quiet one inverted.
 /// let loud = StereoSums::new(&[1.0f64, -1.0], &[1.0, -1.0])?;
 /// let quiet = StereoSums::new(&[0.1f64, -0.1], &[-0.1, 0.1])?;
 /// let both = StereoSums {
@@ -65,7 +70,7 @@ impl Default for StereoReading {
 ///     mid: (loud.mid + quiet.mid) / 2.0,
 ///     side: (loud.side + quiet.side) / 2.0,
 /// };
-/// // The loud stretch carries the reading: the readings' mean would be 0.
+/// // The mean of the two readings would be 0.
 /// assert!(both.reading().correlation.get() > 0.9);
 /// # Ok::<(), tutti_dsp_analysis::StereoError>(())
 /// ```
@@ -84,18 +89,30 @@ pub struct StereoSums {
 }
 
 impl StereoSums {
-    /// The sums of one stretch, `left` and `right` of the same length, in one pass. It keeps no
-    /// state and allocates nothing. The sums run in `f64` whatever the float, so a long stretch does
-    /// not lose its low bits to the running total.
+    /// Returns the averages of one block of stereo audio.
     ///
-    /// An empty stretch is all zeros. A stretch with a NaN or an infinity, or whose squares overflow
-    /// `f64`, is all NaN, every field alike, so that a follower that ignores a target that is not
-    /// finite leaves the stretch out of all five.
+    /// An empty block gives all zeros. A block with a NaN or an infinity, or whose squares overflow
+    /// `f64`, gives NaN in all five, so that a smoother which skips values that are not finite
+    /// skips the whole block.
+    ///
+    /// It keeps no state and does not allocate. The sums run in `f64`.
     ///
     /// # Errors
     ///
-    /// [`StereoError`] when the channels differ in length: nothing is measured, so the shorter is
-    /// never read as the whole.
+    /// Returns [`StereoError`] if the channels differ in length. Nothing is measured then.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_analysis::StereoSums;
+    ///
+    /// // Only the left channel sounds.
+    /// let sums = StereoSums::new(&[0.5f32, -0.5], &[0.0, 0.0])?;
+    /// assert_eq!((sums.left, sums.right), (0.25, 0.0));
+    /// assert_eq!(sums.reading().balance.get(), -1.0);
+    /// assert!(StereoSums::new(&[0.0f32; 2], &[0.0; 3]).is_err());
+    /// # Ok::<(), tutti_dsp_analysis::StereoError>(())
+    /// ```
     pub fn new<F: Real>(left: &[F], right: &[F]) -> Result<Self, StereoError> {
         if left.len() != right.len() {
             return Err(StereoError {
@@ -145,8 +162,11 @@ impl StereoSums {
             .all(|v| v.is_finite())
     }
 
-    /// The reading of these sums. Silence, and sums that are not all finite, read
-    /// [`StereoReading::NEUTRAL`].
+    /// Returns the reading of these averages.
+    ///
+    /// Silence, and averages that are not finite, read [`StereoReading::NEUTRAL`].
+    ///
+    /// See [`StereoSums`](Self#examples) for an example.
     #[must_use]
     pub fn reading(&self) -> StereoReading {
         if !self.is_finite() {
@@ -175,34 +195,37 @@ impl StereoSums {
     }
 }
 
-/// Reads one block of stereo audio, `left` and `right` of the same length, in one pass: the
-/// correlation, the balance and the mid and side levels of a [`StereoReading`], which is
-/// [`StereoSums::new`] read by [`StereoSums::reading`]. It keeps no state
-/// and allocates nothing, so it is safe on the audio thread.
+/// Measures one block of stereo audio: how alike, how balanced and how wide the channels are.
 ///
-/// The correlation is the un-centred coefficient `sum(l r) / sqrt(sum(l l) * sum(r r))`: `+1` for
-/// identical channels, `0` for uncorrelated ones and `-1` for inverted ones, which cancel in a mono
-/// fold. It is the measurement a mastering engineer reads for mono compatibility. The reading is
-/// instantaneous; a meter that smooths it smooths the [`StereoSums`] and reads those.
+/// It is [`StereoSums::new`] followed by [`StereoSums::reading`]. It does not allocate, so it may
+/// run on the audio thread. For a smooth meter, see [`StereoSums`].
 ///
-/// An empty block, a silent one and one that holds a NaN or an infinity read
-/// [`StereoReading::NEUTRAL`]; a block that overflows `f64` in its squares is such a block. A
-/// caller that must tell a silent block from a poisoned one checks for a non-finite sample first.
+/// The correlation is `sum(l r) / sqrt(sum(l l) * sum(r r))`, with no mean removed. It is what a
+/// mastering engineer reads to check that a mix survives in mono.
+///
+/// An empty or silent block, or one with a NaN or an infinity, reads [`StereoReading::NEUTRAL`]. To
+/// tell these apart, check for finite samples first.
+///
+/// # Errors
+///
+/// Returns [`StereoError`] if the channels differ in length. Nothing is measured then.
+///
+/// # Examples
+///
+/// The same signal on both sides, and then inverted on one:
 ///
 /// ```
 /// use tutti_dsp_analysis::stereo_reading;
 ///
 /// let left = [1.0f32, -1.0, 1.0, -1.0];
-/// let reading = stereo_reading(&left, &left)?;
-/// assert_eq!(reading.correlation.get(), 1.0);
-/// assert_eq!(reading.side.get(), 0.0);
+/// let same = stereo_reading(&left, &left)?;
+/// assert_eq!((same.correlation.get(), same.side.get()), (1.0, 0.0));
+///
+/// let right = [-1.0f32, 1.0, -1.0, 1.0];
+/// let inverted = stereo_reading(&left, &right)?;
+/// assert_eq!((inverted.correlation.get(), inverted.mid.get()), (-1.0, 0.0));
 /// # Ok::<(), tutti_dsp_analysis::StereoError>(())
 /// ```
-///
-/// # Errors
-///
-/// [`StereoError`] when the channels differ in length: nothing is measured, so the shorter is
-/// never read as the whole.
 pub fn stereo_reading<F: Real>(left: &[F], right: &[F]) -> Result<StereoReading, StereoError> {
     StereoSums::new(left, right).map(|sums| sums.reading())
 }

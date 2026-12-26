@@ -1,90 +1,107 @@
-//! Audio analysis: features of a spectrum, an onset curve, a block and a peak.
+//! Measures things about a sound: how loud it is, how bright, where the notes start, where the
+//! beats are.
 //!
-//! - **Spectral shape** of one magnitude frame ([`Spectrum`](tutti_spectrum::Spectrum)):
-//!   [`spectral_centroid`], [`spectral_bandwidth`], [`spectral_flatness`], [`spectral_crest`],
-//!   [`spectral_slope`] and [`spectral_rolloff`] (Peeters, 2004, "A large set of audio features for
-//!   sound description"). Each is a pure function of one magnitude spectrum (`DC..=Nyquist`, one
-//!   value per bin), so it runs over a row of a magnitude STFT or any magnitudes a caller already
-//!   holds. A silent spectrum has no shape: every feature reads zero, rather than a division by
-//!   nothing.
-//! - **Onset novelty**: [`spectral_flux`], [`spectral_distance`] and [`high_frequency_content`]
-//!   compare a frame with the one before (Bello et al., 2005; the high-frequency content after P. Masri's 1996 Bristol thesis, as Bello et al. give it); [`spectral_energy`] is
-//!   a time-domain frame's L2 norm.
-//! - **Onsets and tempo** from a novelty curve: [`pick_onsets`] keeps the peaks above
-//!   `mean + k * sigma`, [`suppress_close_onsets`] keeps the stronger of a close pair,
-//!   [`onset_lag`] is where a flux peak's instant lies in its frame, and [`estimate_tempo`] reads
-//!   the tempo from the autocorrelation of the curve under a log-Gaussian prior.
-//! - **Block readings**: [`stereo_reading`] is the correlation, balance and mid and side levels of
-//!   a stereo block, [`StereoSums`] the mean products it is read from, which a meter smooths, and [`silence_regions`] the stretches of a signal above a threshold.
-//! - **Waveforms for drawing**: a [`Waveform`] is the lowest and highest sample and the level of
-//!   each block of a channel, made at once or in pieces ([`WaveformBuilder`]), and made coarser to zoom out.
-//! - **Peaks and order statistics**: [`parabolic_peak`] refines a spectral peak by parabolic
-//!   interpolation (after Julius O. Smith, *Spectral Audio Signal Processing*, "Sinusoidal Peak
-//!   Interpolation"); [`median`] and
-//!   [`local_maxima`] work on a curve.
-//! - **Mel features**: [`MelFilterbank`] (a [`MelConfig`] of a [`MelScale`] and a [`MelNorm`]) turns
-//!   a magnitude spectrum into band energies, [`Dct2`] is the orthonormal DCT-II and [`Mfcc`] is
-//!   the filterbank, a logarithm and the DCT (Davis and Mermelstein, 1980).
-//! - **Sequences over frames**: [`viterbi()`] decodes the best state path
-//!   under a [`Transition`] ([`StickyTransition`], [`BandedTransition`]); [`track_beat_frames`]
-//!   places beats on a novelty curve, a [`Series`](tutti_spectrum::Series) with one value per
-//!   frame, by dynamic programming (Ellis, 2007).
-//! - **Correlation** (the `fft` feature):
+//! You give these functions audio samples, or the *spectrum* of a short frame of audio (how strong
+//! each frequency is). They give back numbers you can show or act on. To follow a sound over time,
+//! cut it into frames and call them on each.
+//!
+//! # Quick start
+//!
+//! How loud is it? The *peak* is the largest sample, and the *RMS* level (root mean square) is a
+//! kind of average that follows how strong a sound is over time. A sine that swings to 0.5:
+//!
+//! ```
+//! use tutti_dsp_analysis::rms;
+//!
+//! // 480 Hz at 48,000 samples a second: one wave every 100 samples.
+//! let tone: Vec<f32> = (0..4_800)
+//!     .map(|n| 0.5 * (std::f64::consts::TAU * n as f64 / 100.0).sin() as f32)
+//!     .collect();
+//! let peak = tone.iter().fold(0.0f32, |p, s| p.max(s.abs()));
+//! assert!((peak - 0.5).abs() < 1e-6);
+//! // The RMS level of a sine is its peak over the square root of 2.
+//! assert!((rms(&tone).get() - 0.5 / 2f64.sqrt()).abs() < 1e-6);
+//! ```
+//!
+//! How fast is it? First make a *novelty curve*, one number per frame that jumps where a note or a
+//! hit starts (an *onset*). Here the curve is written by hand, with a hit every half second:
+//!
+//! ```
+//! use tutti_dsp_analysis::{TempoConfig, estimate_tempo};
+//! use tutti_spectrum::Series;
+//! use tutti_units::SampleRate;
+//!
+//! // 50 frames a second, and a hit every 25 frames.
+//! let mut novelty = [0.0f64; 400];
+//! for at in (0..400).step_by(25) {
+//!     novelty[at] = 1.0;
+//! }
+//! let frame_rate = SampleRate::new(50.0).unwrap();
+//! let estimate = estimate_tempo(Series::new(&novelty), frame_rate, &TempoConfig::new())?;
+//! assert!((estimate.tempo.get() - 120.0).abs() < 0.5);
+//! # Ok::<(), tutti_dsp_analysis::TempoError>(())
+//! ```
+//!
+//! # What do you want to know?
+//!
+//! **How loud.** [`rms`] gives the level of a block. Loudness as people hear it is measured in
+//! *LUFS*, defined by ITU-R BS.1770 and used by EBU R 128; for that use `LoudnessMeter` of
+//! `tutti-dsp-dynamics`.
+//!
+//! **Where the sound is.** [`stereo_reading`] compares left and right. [`silence_regions`] finds
+//! the stretches that are not silent. [`Waveform`] makes the outline you draw on screen.
+//!
+//! **How it sounds.** [`spectral_centroid`] says how bright it is, and [`spectral_flatness`] how
+//! much like noise. [`Mfcc`] sums up its colour in a few numbers, through a [`MelFilterbank`].
+//! [`Lpc`] finds its resonances.
+//!
+//! **Where notes start.** [`spectral_flux`] makes a novelty curve, and [`pick_onsets`] picks its
+//! peaks.
+//!
+//! **Tempo and beats.** [`estimate_tempo`] reads the tempo from the curve, and
+//! [`track_beat_frames`] places the beats.
+//!
+//! **Which notes.** [`Cqt`] is a spectrum with the same number of bins in every octave, as a piano
+//! has keys.
+//!
+//! **Building blocks.** [`parabolic_peak`] places a peak between samples. [`median`] and
+//! [`local_maxima`] work on curves. [`log_band_edges`] and its neighbours split the frequency axis
+//! into bands. [`Dct2`] and [`viterbi()`] are the transform and the path search behind other things
+//! here.
+//!
+//! With the `fft` feature, three more:
 #![cfg_attr(
     feature = "fft",
-    doc = "  [`Correlator`] is the circular cross-correlation of two signals through the FFT, and [`align()`] finds a take's delay against a reference by GCC-PHAT (Knapp and Carter, 1976)."
+    doc = "`align` ([`align()`]) finds how late one recording is against another, [`Correlator`] is the correlation behind it, and [`Cepstrum`] finds echoes."
 )]
 #![cfg_attr(
     not(feature = "fft"),
-    doc = "  `Correlator` is the circular cross-correlation of two signals through the FFT, and `align` finds a take's delay against a reference by GCC-PHAT (Knapp and Carter, 1976)."
+    doc = "`align` finds how late one recording is against another, `Correlator` is the correlation behind it, and `Cepstrum` finds echoes."
 )]
-//!   A [`LagView`] reads a circular result as signed lags.
-//! - **Cepstrum** (the `fft` feature):
-#![cfg_attr(
-    feature = "fft",
-    doc = "  [`Cepstrum`] is the real and the complex cepstrum of a signal, the inverse transform of"
-)]
-#![cfg_attr(
-    not(feature = "fft"),
-    doc = "  `Cepstrum` is the real and the complex cepstrum of a signal, the inverse transform of"
-)]
-//!   its log spectrum (Oppenheim and Schafer).
-//! - **Linear prediction**: [`Lpc`] fits the all-pole model of a frame by the autocorrelation method
-//!   and the Levinson-Durbin recursion, with its reflection coefficients and prediction error, and
-//!   writes the spectral envelope (Makhoul, 1975).
-//! - **Constant-Q**: [`Cqt`] (a [`CqtConfig`] and a window) turns the spectrum of a frame into
-//!   coefficients on a logarithmic frequency axis, by the sparse kernel of Brown and Puckette
-//!   (1992).
-//! - **Levels and bands**: [`rms`] is a block's root-mean-square level; [`log_band_edges`] and
-//!   [`octave_band_edges`] are the edges of bands on a logarithmic frequency axis, and
-//!   [`bark_band_edges`] and [`erb_band_edges`] on the Bark and ERB-rate axes (with [`bark`],
-//!   [`erb`] and [`erb_rate`], the conversions of Zwicker and Terhardt and of Glasberg and Moore).
 //!
-//! A shape mismatch between two spectra is a [`GridError`](tutti_spectrum::GridError), never a
-//! comparison of the shorter part.
+//! # Spectra
 //!
-//! The crate is `no_std` and needs only `alloc`, for the band edges, the filterbank's tables and the
-//! decoders' paths. The `fft` feature adds the correlator and makes the crate `std`, because the FFT
-//! is.
+//! A spectrum is a [`Spectrum`](tutti_spectrum::Spectrum) of `tutti-spectrum`. Its *bins* run from
+//! 0 Hz to half the sample rate (the *Nyquist* frequency), each `sample_rate / frame_length` wide.
+//! This crate does not compute it; an FFT does, for instance `tutti-dsp-stft`.
 //!
-//! # Features
+//! Where two spectra must have the same width and do not, you get a
+//! [`GridError`](tutti_spectrum::GridError).
 //!
-//! - `fft` (off by default): the cross-correlator (`Correlator`) and the cepstrum (`Cepstrum`). The real FFT needs `std`, so the feature makes the crate `std`.
-//! - `serde` (off by default): `Serialize` and `Deserialize` of the settings: the configs of the tempo, silence, mel, constant-Q and alignment analyses, the mel scale and norm, and the range-checked orders and sizes; and of a `Waveform`, which an app keeps beside its file. It enables no `std`.
+//! # Real-time use
 //!
-//! # Examples
+//! Measuring one frame or block does not allocate. Functions that return a list, and types that
+//! build a table, do.
 //!
-//! The centroid of a spectrum with all its energy in bin 10, at 100 Hz a bin:
+//! # Crate features
 //!
-//! ```
-//! use tutti_dsp_analysis::spectral_centroid;
-//! use tutti_spectrum::Spectrum;
-//! use tutti_units::Hz;
+//! - `fft` (off by default): `align`, `Correlator` and `Cepstrum`. The FFT needs `std`, so this
+//!   feature makes the crate use it.
+//! - `serde` (off by default): `Serialize` and `Deserialize` for the configs of tempo, silence,
+//!   mel, constant-Q and alignment, the mel scale and norm, the range-checked orders and sizes, and
+//!   [`Waveform`]. It does not turn on `std`.
 //!
-//! let mut magnitudes = [0.0f32; 64];
-//! magnitudes[10] = 2.0;
-//! assert_eq!(spectral_centroid(Spectrum::new(&magnitudes), Hz::new(100.0)), Hz::new(1000.0));
-//! ```
+//! Without `fft` the crate is `no_std` and needs `alloc`. It builds for `wasm32-unknown-unknown`.
 #![forbid(unsafe_code)]
 #![cfg_attr(not(any(test, feature = "fft")), no_std)]
 #![deny(missing_docs)]

@@ -3,36 +3,41 @@ use alloc::vec::Vec;
 use tutti_spectrum::{Band, Coefficient, ColumnCount, GridError, Spectrum, SpectrumMut};
 use tutti_units::Real;
 
-/// What a [`Dct2`] refuses to be built as.
+/// The reason a [`Dct2`] cannot be built.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, thiserror::Error)]
 #[non_exhaustive]
 pub enum Dct2Error {
-    /// A transform of no points.
+    /// The transform has no points.
     #[error("a transform of no points")]
     NoInputs,
-    /// No coefficients kept.
+    /// No coefficients are asked for.
     #[error("no coefficients asked of the transform")]
     NoOutputs,
-    /// More coefficients asked of a DCT-II than it has points.
+    /// More coefficients are asked for than the transform has points.
     #[error("{} coefficients asked of a transform of {} points", outputs.get(), inputs.get())]
     TooManyOutputs {
         /// The coefficients asked for.
         outputs: ColumnCount<Coefficient>,
-        /// The points of the transform, the most it can give.
+        /// The points of the transform.
         inputs: ColumnCount<Band>,
     },
 }
 
-/// The type-II discrete cosine transform, orthonormal, of `inputs` band values, keeping the first
-/// `outputs` coefficients: `c_k = s_k * sum_n x_n cos(pi k (2n + 1) / 2N)` for `n` in `0..N`,
-/// with `s_0 = sqrt(1 / N)` and `s_k = sqrt(2 / N)` (Ahmed, Natarajan and Rao, 1974).
+/// The discrete cosine transform of type II, which turns band energies into a few numbers that
+/// describe their shape.
 ///
-/// It is the transform that turns log mel energies into cepstral coefficients. The scaling makes
-/// the `N x N` matrix orthogonal, so the transform preserves the vector's norm and its inverse is
-/// its transpose. It is applied directly in `O(N * K)` from a cosine table built once, which
-/// suits the 20 to 128 bands of a mel filterbank.
+/// The first output is the overall level, the next the tilt, and further ones finer detail. It is
+/// the last step of an [`Mfcc`](crate::Mfcc). It keeps the first `outputs` coefficients.
+///
+/// It is orthonormal (Ahmed, Natarajan and Rao, 1974):
+/// `c_k = s_k * sum_n x_n cos(pi k (2n + 1) / 2N)`, with `s_0 = sqrt(1 / N)` and
+/// `s_k = sqrt(2 / N)`. So it keeps the length of the vector, and its inverse is its transpose.
+///
+/// It is computed directly from a table made once, which suits 20 to 128 bands.
 ///
 /// # Examples
+///
+/// Four equal values have a level and no shape:
 ///
 /// ```
 /// use tutti_dsp_analysis::Dct2;
@@ -42,7 +47,6 @@ pub enum Dct2Error {
 /// let mut out = [0.0f64; 4];
 /// dct.process(Spectrum::<f64, Band>::new(&[1.0; 4]), SpectrumMut::<f64, Coefficient>::new(&mut out))
 ///     .unwrap();
-/// // A constant is the DC basis scaled by sqrt(N).
 /// assert!((out[0] - 2.0).abs() < 1e-12 && out[1..].iter().all(|c| c.abs() < 1e-12));
 /// ```
 #[derive(Debug, Clone, PartialEq)]
@@ -53,12 +57,14 @@ pub struct Dct2 {
 }
 
 impl Dct2 {
-    /// The transform of `inputs` points keeping `outputs` coefficients.
+    /// Creates a transform of `inputs` points that keeps `outputs` coefficients.
+    ///
+    /// See [`Dct2`](Self#examples) for an example.
     ///
     /// # Errors
     ///
-    /// [`Dct2Error::NoInputs`] or [`Dct2Error::NoOutputs`] for a count of zero, and
-    /// [`Dct2Error::TooManyOutputs`] when `outputs` is more than `inputs`.
+    /// [`Dct2Error::NoInputs`] or [`Dct2Error::NoOutputs`] for a count of 0, and
+    /// [`Dct2Error::TooManyOutputs`] if `outputs` is more than `inputs`.
     pub fn new(
         inputs: ColumnCount<Band>,
         outputs: ColumnCount<Coefficient>,
@@ -93,24 +99,25 @@ impl Dct2 {
         })
     }
 
-    /// The points transformed.
+    /// Returns the number of points transformed.
     #[must_use]
     pub fn inputs(&self) -> ColumnCount<Band> {
         ColumnCount::new(self.inputs)
     }
 
-    /// The coefficients kept.
+    /// Returns the number of coefficients kept.
     #[must_use]
     pub fn outputs(&self) -> ColumnCount<Coefficient> {
         ColumnCount::new(self.outputs)
     }
 
-    /// Writes the kept coefficients of `input` into `output`, each summed in `f64` and narrowed
-    /// once. Allocates nothing.
+    /// Writes the coefficients of `input` to `output`.
+    ///
+    /// This does not allocate. See [`Dct2`](Self#examples) for an example.
     ///
     /// # Errors
     ///
-    /// [`GridError::Width`] when `input` is not [`inputs`](Self::inputs) wide or `output` is not
+    /// Returns [`GridError::Width`] if `input` is not [`inputs`](Self::inputs) wide or `output` not
     /// [`outputs`](Self::outputs) wide.
     pub fn process<F: Real>(
         &self,

@@ -4,21 +4,20 @@ use tutti_units::{Hz, Real};
 
 use crate::bands::{BandEdgesError, MAX_BANDS, check_range};
 
-/// The highest frequency the Bark conversions accept, 10 MHz: the function tends to
-/// `16.5 * pi / 2` Bark and has no resolution beyond it.
+/// The highest frequency the Bark functions take, 10 MHz.
 pub const BARK_MAX_HZ: f64 = 1.0e7;
 
-/// The critical-band rate of `frequency` in Bark (Zwicker and Terhardt, 1980); `0.0` at 0 Hz and
-/// strictly increasing.
+/// Returns the position of a frequency on the Bark scale, which follows how the ear groups
+/// frequencies.
 ///
-/// It is the critical-band rate of Zwicker and Terhardt (1980), *J. Acoust. Soc. Am.* 68(5),
-/// pp. 1523-1525, in the analytic form
-/// `z = 13 arctan(0.76 f) + 3.5 arctan((f / 7.5)^2)` with `f` in kHz. It fits the tabulated
-/// critical bands to 0.2 Bark. It is not invertible in closed form: [`bark_to_hz`] bisects it,
-/// which is exact to the float because the function is strictly increasing.
+/// One *Bark* is one *critical band*, the range within which the ear blurs tones together. It is 0
+/// at 0 Hz and always rises.
 ///
-/// The Bark and ERB-rate scales also give band edges equally spaced on them:
-/// [`bark_band_edges`] and [`erb_band_edges`].
+/// The formula is that of Zwicker and Terhardt, *J. Acoust. Soc. Am.* 68(5), 1980:
+/// `13 arctan(0.76 f) + 3.5 arctan((f / 7.5)^2)` with `f` in kHz. It fits the measured bands to 0.2
+/// Bark.
+///
+/// # Examples
 ///
 /// ```
 /// use tutti_dsp_analysis::bark;
@@ -33,10 +32,12 @@ pub fn bark(frequency: Hz) -> f64 {
     13.0 * Real::atan(0.76 * khz) + 3.5 * Real::atan(x * x)
 }
 
-/// The frequency of `z` Bark, the inverse of [`bark`], or `None` for a `z` that is not finite,
-/// negative or above the rate of [`BARK_MAX_HZ`].
+/// Returns the frequency at `z` Bark, the inverse of [`bark`].
 ///
-/// It bisects [`bark`], which is exact to the float because that function is strictly increasing.
+/// Returns `None` if `z` is not finite, is negative or is above the value of [`BARK_MAX_HZ`]. It
+/// searches by halving, as the formula has no closed inverse.
+///
+/// # Examples
 ///
 /// ```
 /// use tutti_dsp_analysis::{bark, bark_to_hz};
@@ -44,6 +45,7 @@ pub fn bark(frequency: Hz) -> f64 {
 ///
 /// let f = bark_to_hz(bark(Hz::new(440.0))).unwrap();
 /// assert!((f.get() - 440.0).abs() < 1e-6);
+/// assert_eq!(bark_to_hz(-1.0), None);
 /// ```
 #[must_use]
 pub fn bark_to_hz(z: f64) -> Option<Hz> {
@@ -63,13 +65,14 @@ pub fn bark_to_hz(z: f64) -> Option<Hz> {
     Some(Hz::new(0.5 * (low + high)))
 }
 
-/// The equivalent rectangular bandwidth at `frequency` (Glasberg and Moore, 1990),
-/// `24.7 (4.37 f / 1000 + 1)`.
+/// Returns the *equivalent rectangular bandwidth* at a frequency: how wide the ear's filter is
+/// there.
 ///
-/// It is the equivalent rectangular bandwidth of Glasberg and Moore (1990), *Hearing
-/// Research* 47, pp. 103-138, `ERB = 24.7 (4.37 f + 1)` with `f` in kHz. [`erb_rate`] is the
-/// number of ERBs below `f`, `21.4 log10(4.37 f + 1)`, which has a closed-form inverse,
-/// [`erb_rate_to_hz`].
+/// It is `24.7 (4.37 f / 1000 + 1)` hertz, after Glasberg and Moore, *Hearing Research* 47, 1990.
+///
+/// # Examples
+///
+/// About 133 Hz at 1 kHz:
 ///
 /// ```
 /// use tutti_dsp_analysis::erb;
@@ -82,13 +85,28 @@ pub fn erb(frequency: Hz) -> Hz {
     Hz::new(24.7 * (4.37 * frequency.get() / 1000.0 + 1.0))
 }
 
-/// The ERB-rate of `frequency`, the number of ERBs below it: `21.4 log10(4.37 f / 1000 + 1)`.
+/// Returns the position of a frequency on the ERB scale: how many [`erb`] widths lie below it.
+///
+/// It is `21.4 log10(4.37 f / 1000 + 1)`.
+///
+/// # Examples
+///
+/// ```
+/// use tutti_dsp_analysis::{erb_rate, erb_rate_to_hz};
+/// use tutti_units::Hz;
+///
+/// assert_eq!(erb_rate(Hz::new(0.0)), 0.0);
+/// let back = erb_rate_to_hz(erb_rate(Hz::new(440.0)));
+/// assert!((back.get() - 440.0).abs() < 1e-9);
+/// ```
 #[must_use]
 pub fn erb_rate(frequency: Hz) -> f64 {
     21.4 * Real::log10(4.37 * frequency.get() / 1000.0 + 1.0)
 }
 
-/// The frequency of an ERB-rate, the inverse of [`erb_rate`].
+/// Returns the frequency of a position on the ERB scale, the inverse of [`erb_rate`].
+///
+/// See [`erb_rate`] for an example.
 #[must_use]
 pub fn erb_rate_to_hz(rate: f64) -> Hz {
     Hz::new(1000.0 / 4.37 * (Real::powf(10.0, rate / 21.4) - 1.0))
@@ -109,8 +127,10 @@ fn check(low: Hz, high: Hz, count: usize) -> Result<(), BandEdgesError> {
     Ok(())
 }
 
-/// The `count + 1` edges of `count` bands of equal width on the Bark scale from `low` to `high`;
-/// the first edge is `low` and the last `high`, exactly.
+/// Returns the edges of `count` bands of equal width on the Bark scale, from `low` to `high`.
+///
+/// There are `count + 1` edges, and the first and last are exactly `low` and `high`. See [`bark`]
+/// for the scale.
 ///
 /// # Errors
 ///
@@ -147,8 +167,10 @@ pub fn bark_band_edges(low: Hz, high: Hz, count: usize) -> Result<Vec<Hz>, BandE
         .collect())
 }
 
-/// The `count + 1` edges of `count` bands of equal width on the ERB-rate scale from `low` to `high`;
-/// the first edge is `low` and the last `high`, exactly.
+/// Returns the edges of `count` bands of equal width on the ERB scale, from `low` to `high`.
+///
+/// There are `count + 1` edges, and the first and last are exactly `low` and `high`. See
+/// [`erb_rate`] for the scale.
 ///
 /// # Errors
 ///
@@ -157,7 +179,7 @@ pub fn bark_band_edges(low: Hz, high: Hz, count: usize) -> Result<Vec<Hz>, BandE
 /// # Examples
 ///
 /// ```
-/// use tutti_dsp_analysis::{erb_band_edges, erb_rate};
+/// use tutti_dsp_analysis::erb_band_edges;
 /// use tutti_units::Hz;
 ///
 /// let edges = erb_band_edges(Hz::new(50.0), Hz::new(8000.0), 32).unwrap();

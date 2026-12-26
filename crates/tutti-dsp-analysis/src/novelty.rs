@@ -18,38 +18,37 @@ fn same_bins<A, B>(
     }
 }
 
-/// Measures how much the spectrum has grown since the previous frame: the sum, over bins, of the
-/// increase in magnitude, where a decrease counts as zero (the spectral flux of Bello et al.).
+/// Returns how much a spectrum has grown since the frame before, which jumps where a note starts.
 ///
-/// Only *growth* counts: a bin that quietens contributes nothing, which is what makes this an
-/// onset detector rather than a change detector. A large value marks an onset. `previous` holds
-/// the previous frame's magnitudes.
+/// It sums the increase of each bin, and ignores bins that got quieter. Call it on each frame to
+/// make a *novelty curve* for [`pick_onsets`](crate::pick_onsets) or
+/// [`estimate_tempo`](crate::estimate_tempo). `previous` holds the last frame's magnitudes, and
+/// `current` this frame's complex bins.
 ///
-/// # The onset novelty functions
+/// # The novelty functions
 ///
-/// This and [`spectral_distance`], [`high_frequency_content`] and [`spectral_energy`] are onset
-/// novelty functions: how much one spectrum (or time-domain frame) differs from the one before
-/// (Bello et al., "A Tutorial on Onset Detection in Music Signals", 2005). Each is a pure function
-/// of the current frame and, where it compares, the previous frame's magnitudes; the caller owns
-/// the framing and the transform. A previous frame that does not have the current frame's bins is
-/// a [`GridError`], never a comparison of the shorter part.
+/// This, [`spectral_distance`], [`high_frequency_content`] and [`spectral_energy`] each say how
+/// much is new in a frame (Bello et al., "A Tutorial on Onset Detection in Music Signals", 2005).
+/// You cut the frames and take their spectra.
+///
+/// # Errors
+///
+/// Returns [`GridError::Width`] if the two spectra have different numbers of bins.
 ///
 /// # Examples
+///
+/// The first bin doubles, the second falls to zero and the third stays. Only the growth counts:
 ///
 /// ```
 /// use tutti_dsp_analysis::spectral_flux;
 /// use tutti_spectrum::{Bin, Complex, Spectrum};
 ///
 /// let previous = [1.0f64, 1.0, 1.0];
-/// // The first bin doubles, the second falls to zero, the third stays: only the growth counts.
 /// let current = [Complex::new(2.0, 0.0), Complex::new(0.0, 0.0), Complex::new(0.0, 1.0)];
-/// let flux = spectral_flux(Spectrum::<f64, Bin>::new(&previous), Spectrum::new(&current)).unwrap();
+/// let flux = spectral_flux(Spectrum::<f64, Bin>::new(&previous), Spectrum::new(&current))?;
 /// assert!((flux - 1.0).abs() < 1e-12);
+/// # Ok::<(), tutti_spectrum::GridError>(())
 /// ```
-///
-/// # Errors
-///
-/// [`GridError::Width`] if `previous` and `current` have different numbers of bins.
 pub fn spectral_flux<F: Real>(
     previous: Spectrum<'_, F, Bin>,
     current: Spectrum<'_, Complex<F>, Bin>,
@@ -68,27 +67,26 @@ fn power<F: Real>(bin: Complex<F>) -> f64 {
     re * re + im * im
 }
 
-/// The square root of the sum over bins of `(k + 1) |X_k|^2`: each bin's squared magnitude
-/// weighted by one more than its index, so DC has weight 1. One of the novelty functions
-/// described at [`spectral_flux`].
+/// Returns the energy of a frame with high frequencies counted more, which favours sharp hits.
 ///
-/// It follows the high-frequency content of Masri (P. Masri, *Computer Modeling of Sound for
-/// Transformation and Synthesis of Musical Signals*, PhD thesis, University of Bristol, 1996), as
-/// Bello et al. give it, which they describe as weighting each bin's contribution linearly in
-/// proportion to its frequency, in weighting the energy by the bin index; the offset of one and the
-/// square root are this function's. Bright transients concentrate energy at high frequencies, so
-/// the weight favours them over low-frequency rumble.
+/// It is `sqrt(sum((k + 1) |X_k|^2))`, where `k` is the bin's number. It is one of the
+/// [novelty functions](spectral_flux#the-novelty-functions).
+///
+/// It follows the high-frequency content of P. Masri (PhD thesis, University of Bristol, 1996) as
+/// Bello et al. give it, in weighting energy by the bin number. The added one and the square root
+/// are this function's own.
 ///
 /// # Examples
+///
+/// Bins 0 and 2 with magnitudes 3 and 2:
 ///
 /// ```
 /// use tutti_dsp_analysis::high_frequency_content;
 /// use tutti_spectrum::{Bin, Complex, Spectrum};
 ///
-/// // Bins 0 and 2 of magnitude 3 and 2: sqrt(1 * 9 + 3 * 4).
 /// let bins = [Complex::new(3.0f64, 0.0), Complex::new(0.0, 0.0), Complex::new(0.0, 2.0)];
 /// let hfc = high_frequency_content(Spectrum::<_, Bin>::new(&bins));
-/// assert!((hfc - 21.0f64.sqrt()).abs() < 1e-12);
+/// assert!((hfc - 21.0f64.sqrt()).abs() < 1e-12); // 1 * 9 + 3 * 4
 /// ```
 #[must_use]
 pub fn high_frequency_content<F: Real>(current: Spectrum<'_, Complex<F>, Bin>) -> f64 {
@@ -100,12 +98,21 @@ pub fn high_frequency_content<F: Real>(current: Spectrum<'_, Complex<F>, Bin>) -
         .sqrt()
 }
 
-/// Broadband level of a time-domain frame: its L2 norm, the square root of the summed squares.
-/// One of the novelty functions described at [`spectral_flux`].
+/// Returns the square root of the sum of the squared samples of a frame.
 ///
-/// Not an RMS: the sum is not divided by the frame's length, so the value grows with the window
-/// (by `sqrt(len)` for a steady signal). Onset detection compares frames of one length, where the
-/// scale cancels.
+/// It is not an RMS level: the sum is not divided by the length, so longer frames read higher. That
+/// cancels when comparing frames of one length, as onset detection does. For a level, use
+/// [`rms`](crate::rms).
+///
+/// It is one of the [novelty functions](spectral_flux#the-novelty-functions).
+///
+/// # Examples
+///
+/// ```
+/// use tutti_dsp_analysis::spectral_energy;
+///
+/// assert_eq!(spectral_energy(&[3.0f32, 4.0]), 5.0);
+/// ```
 #[must_use]
 pub fn spectral_energy<F: Real>(frame: &[F]) -> f64 {
     frame
@@ -118,16 +125,31 @@ pub fn spectral_energy<F: Real>(frame: &[F]) -> f64 {
         .sqrt()
 }
 
-/// Euclidean distance between successive magnitude spectra: `sqrt(sum((|X_k| - previous_k)^2))`.
-/// One of the novelty functions described at [`spectral_flux`].
+/// Returns how different a spectrum is from the frame before, counting both growth and loss.
 ///
-/// Unlike [`spectral_flux`] this counts decreases too, which is what makes it sensitive to tonal
-/// onsets where energy moves between bins rather than simply arriving. It compares magnitudes only
-/// (`previous` holds the last frame's magnitudes); no phase enters it.
+/// It is `sqrt(sum((|X_k| - previous_k)^2))`. Unlike [`spectral_flux`] it also reacts when energy
+/// moves from one bin to another, as at a change of note. Phase is ignored.
+///
+/// It is one of the [novelty functions](spectral_flux#the-novelty-functions).
 ///
 /// # Errors
 ///
-/// [`GridError::Width`] if `previous` and `current` have different numbers of bins.
+/// Returns [`GridError::Width`] if the two spectra have different numbers of bins.
+///
+/// # Examples
+///
+/// Energy moving from one bin to the other:
+///
+/// ```
+/// use tutti_dsp_analysis::spectral_distance;
+/// use tutti_spectrum::{Bin, Complex, Spectrum};
+///
+/// let previous = [1.0f64, 0.0];
+/// let current = [Complex::new(0.0, 0.0), Complex::new(1.0, 0.0)];
+/// let distance = spectral_distance(Spectrum::<f64, Bin>::new(&previous), Spectrum::new(&current))?;
+/// assert!((distance - 2f64.sqrt()).abs() < 1e-12);
+/// # Ok::<(), tutti_spectrum::GridError>(())
+/// ```
 pub fn spectral_distance<F: Real>(
     previous: Spectrum<'_, F, Bin>,
     current: Spectrum<'_, Complex<F>, Bin>,

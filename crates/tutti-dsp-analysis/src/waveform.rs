@@ -7,9 +7,9 @@ use tutti_units::{Real, Samples};
 /// The sums kept side by side, so that the compiler runs them together.
 const LANES: usize = 8;
 
-/// The extent and level of one block of a [`Waveform`].
+/// The lowest sample, highest sample and level of one block of a [`Waveform`].
 ///
-/// Every value of a block in a [`Waveform`] is finite.
+/// All three are finite.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct WaveformBlock {
@@ -17,16 +17,27 @@ pub struct WaveformBlock {
     pub min: f32,
     /// The highest sample.
     pub max: f32,
-    /// The root-mean-square level, `sqrt(sum(x^2) / n)`.
+    /// The RMS (root mean square) level: how strong the block is on average, `sqrt(sum(x^2) / n)`.
     pub rms: f32,
 }
 
 impl WaveformBlock {
-    /// Returns the block of several channels seen as one, from the block of each.
+    /// Combines the blocks of several channels, to draw them in one row.
     ///
-    /// It draws them in one row. It is not the block of the channels added together: a signal and
-    /// its inverse add up to silence, and this still shows both. Every block counts alike, so all
-    /// must have the same length. Without blocks it is silent.
+    /// It is not the block of the channels mixed: a signal and its inverse would mix to silence,
+    /// and this shows both. Each block counts alike, so all must cover the same number of samples.
+    /// With no blocks the result is silent.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_analysis::WaveformBlock;
+    ///
+    /// let left = WaveformBlock { min: -0.5, max: 0.5, rms: 0.5 };
+    /// let right = WaveformBlock { min: -1.0, max: 0.25, rms: 0.5 };
+    /// let both = WaveformBlock::union(&[left, right]);
+    /// assert_eq!((both.min, both.max, both.rms), (-1.0, 0.5, 0.5));
+    /// ```
     #[must_use]
     pub fn union(blocks: &[Self]) -> Self {
         if blocks.is_empty() {
@@ -40,21 +51,24 @@ impl WaveformBlock {
     }
 }
 
-/// The outline of one channel, for drawing it: the lowest and highest sample and the level of each
-/// block of equal length.
+/// The outline of a recording, for drawing it on screen.
 ///
-/// Drawing a clip from its samples reads all of them for every frame of the screen. This holds one
-/// [`WaveformBlock`] per block instead. [`zoomed_out`](Self::zoomed_out) makes a coarser one
-/// without the samples, so an app keeps a few and draws from the one nearest to its zoom.
+/// Drawing a long recording from its samples would read all of them each time. A `Waveform` keeps
+/// the lowest sample, the highest and the level of each block of equal length, which is enough to
+/// draw it.
 ///
-/// Make one with [`Waveform::new`] from samples in memory, or with a [`WaveformBuilder`] from
-/// samples that arrive in pieces. A signal of several channels has one each. It allocates, so it is
-/// for the control or offline side, not the audio thread.
+/// Make one with [`Waveform::new`], or with a [`WaveformBuilder`] as audio arrives.
+/// [`zoomed_out`](Self::zoomed_out) makes a coarser one without the samples, so an app keeps a few
+/// and draws from the nearest to its zoom.
+///
+/// A `Waveform` is of one channel. It allocates, so make it off the audio thread.
 ///
 /// A sample that is NaN or infinite counts as zero, and one beyond the range of `f32` as the
 /// largest `f32`.
 ///
 /// # Examples
+///
+/// Six samples in blocks of four:
 ///
 /// ```
 /// use core::num::NonZeroUsize;
@@ -81,8 +95,9 @@ pub struct Waveform {
 }
 
 impl Waveform {
-    /// Measures `samples`, one channel, in blocks of `samples_per_block`. The last block has the
-    /// samples that are left.
+    /// Measures the samples of one channel in blocks of `samples_per_block`.
+    ///
+    /// The last block holds the samples left over. See [`Waveform`](Self#examples) for an example.
     #[must_use]
     pub fn new<F: Real>(samples: &[F], samples_per_block: NonZeroUsize) -> Self {
         let mut builder = WaveformBuilder::new(samples_per_block);
@@ -108,16 +123,16 @@ impl Waveform {
         self.len
     }
 
-    /// Returns whether no samples were measured.
+    /// Returns `true` if no samples were measured.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.blocks.is_empty()
     }
 
-    /// Returns the waveform with every `factor` blocks made into one.
+    /// Returns a waveform with every `factor` blocks made into one.
     ///
-    /// The lowest and highest samples are exactly those of the samples measured in the longer
-    /// blocks, and the levels match to within the rounding of `f32`.
+    /// Its lowest and highest samples are exact, and its levels match to within the rounding of
+    /// `f32`.
     ///
     /// # Examples
     ///
@@ -153,11 +168,13 @@ impl Waveform {
     }
 }
 
-/// Makes a [`Waveform`] from samples that arrive in pieces, as from a file or a recording.
+/// Makes a [`Waveform`] from audio that arrives in pieces, as from a file or a recording.
 ///
 /// The pieces may have any length: the result is the same, to the bit, as from all samples at once.
 ///
 /// # Examples
+///
+/// Drawing while recording, from the blocks that are already full:
 ///
 /// ```
 /// use core::num::NonZeroUsize;
@@ -169,7 +186,6 @@ impl Waveform {
 /// builder.push(&samples[..3]);
 /// assert!(builder.blocks().is_empty());
 /// builder.push(&samples[3..]);
-/// // While recording, the blocks that are full can be drawn already.
 /// assert_eq!(builder.blocks().len(), 1);
 /// assert_eq!(builder.finish(), Waveform::new(&samples, four));
 /// ```
@@ -183,6 +199,8 @@ pub struct WaveformBuilder {
 
 impl WaveformBuilder {
     /// Creates a builder that has measured nothing.
+    ///
+    /// See [`WaveformBuilder`](Self#examples) for an example.
     #[must_use]
     pub fn new(samples_per_block: NonZeroUsize) -> Self {
         Self {
@@ -193,6 +211,8 @@ impl WaveformBuilder {
     }
 
     /// Measures the next samples of the channel.
+    ///
+    /// See [`WaveformBuilder`](Self#examples) for an example.
     pub fn push<F: Real>(&mut self, mut samples: &[F]) {
         let full = self.samples_per_block.get();
         while !samples.is_empty() {
@@ -206,13 +226,15 @@ impl WaveformBuilder {
         }
     }
 
-    /// Returns the blocks that are full. Those already returned do not change.
+    /// Returns the blocks that are full. A block once returned does not change.
     #[must_use]
     pub fn blocks(&self) -> &[WaveformBlock] {
         &self.blocks
     }
 
-    /// Returns the waveform of all samples, the last block with those that are left.
+    /// Returns the waveform of all samples, the last block holding those left over.
+    ///
+    /// See [`WaveformBuilder`](Self#examples) for an example.
     #[must_use]
     pub fn finish(mut self) -> Waveform {
         let len = self

@@ -6,12 +6,11 @@ use core::fmt;
 use realfft::{ComplexToReal, RealFftPlanner, RealToComplex};
 use tutti_spectrum::{Bin, Complex, FftFloat, SpectrumMut};
 
-/// What a [`Correlator`] refuses.
+/// The reason a [`Correlator`] failed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, thiserror::Error)]
 #[non_exhaustive]
 pub enum CorrelatorError {
-    /// A transform of fewer than two points (none, or one: a one-point real transform has no
-    /// Nyquist bin).
+    /// The transform has fewer than two points.
     #[error("a correlation needs at least two points, not {0}")]
     TooShort(usize),
     /// An input is longer than the transform.
@@ -32,24 +31,22 @@ pub enum CorrelatorError {
     },
 }
 
-/// The circular cross-correlation of two real signals through the FFT, at a transform size fixed
-/// when it is built.
+/// Compares two signals at every time shift at once: their *cross-correlation*.
 ///
-/// Both inputs are zero-padded to the size, one spectrum is multiplied by the conjugate of the
-/// other and the product is transformed back: `O(n log n)` where the direct sum is
-/// `O(n * lags)` (the autocorrelation is the correlation of a signal with itself). The
-/// plans, the padded signals and both spectra are made in [`new`](Self::new), so a correlation
-/// allocates nothing.
+/// Where the result is largest, the two line up best. It uses an FFT, so it takes `O(n log n)` time
+/// where the direct sum takes `O(n * lags)`. The size is fixed when it is built, and correlating
+/// does not allocate.
+///
+/// # Examples
+///
+/// `a` is `b` delayed by one sample, so the peak is at lag 1:
 ///
 /// ```
 /// use tutti_dsp_analysis::Correlator;
 ///
 /// let mut correlator = Correlator::<f64>::new(8).unwrap();
 /// let mut out = [0.0; 8];
-/// // b delayed by one frame is a: the peak is at lag 1.
-/// correlator
-///     .correlate(&[0.0, 1.0, 2.0, 1.0], &[1.0, 2.0, 1.0], &mut out)
-///     .unwrap();
+/// correlator.correlate(&[0.0, 1.0, 2.0, 1.0], &[1.0, 2.0, 1.0], &mut out).unwrap();
 /// let peak = (0..8).max_by(|&i, &j| out[i].total_cmp(&out[j])).unwrap();
 /// assert_eq!(peak, 1);
 /// ```
@@ -74,11 +71,13 @@ impl<F: FftFloat> fmt::Debug for Correlator<F> {
 }
 
 impl<F: FftFloat> Correlator<F> {
-    /// A correlator of transforms of `size` points.
+    /// Creates a correlator with a transform of `size` points.
+    ///
+    /// This allocates. See [`Correlator`](Self#examples) for an example.
     ///
     /// # Errors
     ///
-    /// [`CorrelatorError::TooShort`] when `size` is 0 or 1.
+    /// Returns [`CorrelatorError::TooShort`] if `size` is 0 or 1.
     pub fn new(size: usize) -> Result<Self, CorrelatorError> {
         if size < 2 {
             return Err(CorrelatorError::TooShort(size));
@@ -100,36 +99,59 @@ impl<F: FftFloat> Correlator<F> {
         })
     }
 
-    /// The transform size, which is the length of an output.
+    /// Returns the transform size, which is the length of an output.
     #[must_use]
     pub fn size(&self) -> usize {
         self.size
     }
 
-    /// The circular cross-correlation of `a` against `b` into `out`:
-    /// `out[k mod size] = sum_n a[n + k] * b[n]`, so a **positive lag `k` means `a` is a delayed
-    /// copy of `b`**. Negative lags wrap to the end of `out`.
+    /// Writes the circular cross-correlation of `a` with `b`:
+    /// `out[k mod size] = sum_n a[n + k] * b[n]`.
     ///
-    /// The result is linear, with no lag aliased onto another, when
-    /// `size >= a.len() + b.len() - 1`; a smaller size aliases the lags past `size - b.len()` onto
-    /// the negative ones, which a caller that reads only the short lags can accept. It is not
-    /// normalised: the zero lag of a signal with itself is its energy.
+    /// A positive lag `k` means `a` is a delayed copy of `b`. Negative lags wrap to the end of
+    /// `out`; [`LagView`](crate::LagView) reads them.
+    ///
+    /// With `size >= a.len() + b.len() - 1` no two lags share a place. A smaller size folds the
+    /// lags past `size - b.len()` onto the negative ones, which is fine if you read only short
+    /// lags.
+    ///
+    /// The result is not normalised: at lag 0 a signal with itself gives its energy. See
+    /// [`Correlator`](Self#examples) for an example.
     ///
     /// # Errors
     ///
-    /// [`CorrelatorError::InputTooLong`] when an input is longer than [`size`](Self::size) and
-    /// [`CorrelatorError::OutputLength`] when `out` is not that long.
+    /// [`CorrelatorError::InputTooLong`] if an input is longer than [`size`](Self::size), and
+    /// [`CorrelatorError::OutputLength`] if `out` is not that long.
     pub fn correlate(&mut self, a: &[F], b: &[F], out: &mut [F]) -> Result<(), CorrelatorError> {
         self.correlate_weighted(a, b, out, |_| {})
     }
 
-    /// As [`correlate`](Self::correlate), with `weight` run on the cross-spectrum `A * conj(B)`
-    /// (`size / 2 + 1` bins) before the inverse transform: a weighting of it makes a generalized
-    /// cross-correlation, as the phase transform does.
+    /// As [`correlate`](Self::correlate), but lets `weight` change the cross-spectrum before the
+    /// last step.
+    ///
+    /// The *cross-spectrum* is `A * conj(B)`, of `size / 2 + 1` bins. Weighting it gives a
+    /// *generalized* cross-correlation, such as the phase transform of [`align`](crate::align()).
     ///
     /// # Errors
     ///
     /// As [`correlate`](Self::correlate).
+    ///
+    /// # Examples
+    ///
+    /// A weight of zero everywhere leaves nothing:
+    ///
+    /// ```
+    /// use tutti_dsp_analysis::Correlator;
+    /// use tutti_spectrum::Complex;
+    ///
+    /// let mut correlator = Correlator::<f64>::new(8)?;
+    /// let mut out = [1.0; 8];
+    /// correlator.correlate_weighted(&[1.0, 2.0], &[1.0, 2.0], &mut out, |mut bins| {
+    ///     bins.fill(Complex::new(0.0, 0.0));
+    /// })?;
+    /// assert_eq!(out, [0.0; 8]);
+    /// # Ok::<(), tutti_dsp_analysis::CorrelatorError>(())
+    /// ```
     pub fn correlate_weighted(
         &mut self,
         a: &[F],

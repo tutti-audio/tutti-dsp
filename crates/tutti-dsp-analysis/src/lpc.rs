@@ -1,8 +1,11 @@
 use tutti_spectrum::{Bin, SpectrumMut};
 use tutti_units::{Real, Unit};
 
-/// The prediction order `p` of a fit: a count of `1..=`[`MAX`](Self::MAX). The order bounds every
-/// loop of a fit.
+/// How many past samples a linear prediction looks at, from 1 to 64.
+///
+/// About two are needed for each resonance to follow.
+///
+/// # Examples
 ///
 /// ```
 /// use tutti_dsp_analysis::LpcOrder;
@@ -30,11 +33,11 @@ const REFLECTION_TOLERANCE: f64 = 1e-6;
 /// The floor of `|A(e^{jw})|^2` in the envelope, under which the model has a pole on the circle.
 const ENVELOPE_FLOOR: f64 = 1e-24;
 
-/// What an LPC fit or its envelope refuses.
+/// The reason a fit or its envelope failed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, thiserror::Error)]
 #[non_exhaustive]
 pub enum LpcError {
-    /// An autocorrelation with no lag `order`.
+    /// The autocorrelation is too short for the order.
     #[error("an autocorrelation of {lags} lags has none for order {order}")]
     TooFewLags {
         /// The lags given, `r[0]` included.
@@ -42,7 +45,7 @@ pub enum LpcError {
         /// The order asked for.
         order: usize,
     },
-    /// A frame no longer than the order, which has no lag `order` to correlate.
+    /// The frame is not longer than the order.
     #[error("a frame of {len} samples is no longer than order {order}")]
     FrameTooShort {
         /// The frame's length.
@@ -50,73 +53,27 @@ pub enum LpcError {
         /// The order asked for.
         order: usize,
     },
-    /// An autocorrelation that no signal has: a negative `r[0]`, or a reflection coefficient of
-    /// magnitude above 1 at this order.
+    /// The numbers given are not the autocorrelation of any signal.
     #[error("the autocorrelation is not positive definite at order {order}")]
     NotPositiveDefinite {
-        /// The order at which the recursion found it.
+        /// The order at which that showed.
         order: usize,
     },
-    /// An envelope of fewer than two bins, which has no DC to Nyquist span.
+    /// An envelope needs at least two bins.
     #[error("an envelope needs at least two bins, not {0}")]
     TooFewBins(usize),
 }
 
-/// A linear-prediction fit of one frame: the prediction-error filter, the reflection
-/// coefficients and the prediction error, from the autocorrelation by the Levinson-Durbin
-/// recursion (Makhoul, 1975), and the all-pole spectral envelope it gives.
+/// Finds the resonances of a sound, such as those of a voice, by *linear prediction* (LPC).
 ///
-/// A frame is modelled as the output of the all-pole filter `1 / A(z)`, with
-/// `A(z) = 1 + a_1 z^-1 + ... + a_p z^-p`, driven by white noise: the predictor of the next
-/// sample is `-(a_1 x[n-1] + ... + a_p x[n-p])` and `A(z)` is the prediction-error filter, which
-/// whitens a signal the model fits (Makhoul, "Linear prediction: a tutorial review", *Proc. IEEE*
-/// 63(4), 1975). The coefficients minimise the energy of the error over the frame and solve the
-/// normal equations, a Toeplitz system of the frame's autocorrelation `r[0..=p]`, which the
-/// Levinson-Durbin recursion solves in `O(p^2)` and which, as a by-product, gives the
-/// **reflection coefficients** `k_1..k_p` and the **prediction error** `E_p` (Rabiner and Schafer,
-/// *Digital Processing of Speech Signals*, chapter 8).
-///
-/// # Conventions
-///
-/// - `coefficients()` is `[1, a_1, .., a_p]`. An AR(1) process `x[n] = a x[n-1] + e[n]` has
-///   coefficients `[1, -a]`.
-/// - `k_i` is the last coefficient of the order-`i` solution, `k_i = a_i^(i)`, as Makhoul writes
-///   it. The filter `1 / A(z)` is stable exactly when every `|k_i| < 1`, which an autocorrelation
-///   of a real signal gives.
-/// - The prediction error is the energy of the error, in the units of `r[0]`: for an AR process
-///   whose autocorrelation is the sequence given, the variance of its driving noise, and
-///   `E_p = r[0] * prod (1 - k_i^2)`.
-///
-/// # The autocorrelation method
-///
-/// [`from_frame`](Self::from_frame) uses the biased autocorrelation of the frame as it is, so a
-/// window is applied to the frame first (a Hann window, say) to keep its edges from counting as a
-/// discontinuity. An autocorrelation that a caller builds some other way goes through
-/// [`from_autocorrelation`](Self::from_autocorrelation).
-///
-/// # The envelope
-///
-/// The model's spectrum is `E_p / |A(e^{jw})|^2` (the power spectral density of the AR process
-/// when `r` is its own autocorrelation); [`envelope`](Self::envelope) writes its square root, a
-/// magnitude per bin, comparable with a magnitude spectrum. It fits the peaks of a spectrum more
-/// closely than its valleys, so its order sets how many resonances it follows (about two per
-/// formant or partial).
-///
-/// # Real-time
-///
-/// The order is at most [`LpcOrder::MAX`] (64) and every loop is bounded by it (and by the
-/// frame's length, for the autocorrelation); a fit holds its arrays inline and allocates nothing.
-///
-/// # Non-finite input
-///
-/// A silent frame, or one with a NaN or an infinity, has no model: it reads the neutral fit,
-/// `A(z) = 1` with zero reflection coefficients and zero error, whose envelope is zero. The fit
-/// has no state, so nothing carries into the next frame.
+/// It asks how well each sample can be predicted from the few before it. The answer is a filter,
+/// and the shape of that filter is the smooth outline of the spectrum, the *envelope*. In speech
+/// its peaks are the vowel's *formants*.
 ///
 /// # Examples
 ///
-/// An AR(1) process `x[n] = 0.9 x[n-1] + e[n]` of unit noise has autocorrelation
-/// `r[k] = 0.9^k / (1 - 0.81)`; its fit is `A(z) = 1 - 0.9 z^-1` with the noise's variance as error:
+/// A signal that keeps 0.9 of its last sample and adds noise. Its autocorrelation at lag `k` is
+/// `0.9^k / (1 - 0.81)`, and the fit finds the 0.9:
 ///
 /// ```
 /// use tutti_dsp_analysis::{Lpc, LpcOrder};
@@ -125,8 +82,35 @@ pub enum LpcError {
 /// let fit = Lpc::from_autocorrelation(&r, LpcOrder::new(2).unwrap()).unwrap();
 /// assert!((fit.coefficients()[1] + 0.9).abs() < 1e-12);
 /// assert!(fit.coefficients()[2].abs() < 1e-12);
-/// assert!((fit.error() - 1.0).abs() < 1e-12);
+/// assert!((fit.error() - 1.0).abs() < 1e-12); // the noise's variance
 /// ```
+///
+/// # Conventions
+///
+/// - The model is the all-pole filter `1 / A(z)` driven by white noise, with
+///   `A(z) = 1 + a_1 z^-1 + ... + a_p z^-p`.
+/// - [`coefficients`](Self::coefficients) is `[1, a_1, .., a_p]`, and the prediction of the next
+///   sample is `-(a_1 x[n-1] + ... + a_p x[n-p])`. So the signal `x[n] = a x[n-1] + e[n]` has
+///   `[1, -a]`.
+/// - The *reflection coefficient* `k_i` is the last coefficient of the fit of order `i`, `a_i^(i)`,
+///   as Makhoul writes it. The filter is stable exactly when every `|k_i| < 1`.
+/// - The *prediction error* is the energy left over, in the units of `r[0]`:
+///   `E_p = r[0] * prod (1 - k_i^2)`.
+///
+/// # Silence and bad input
+///
+/// A silent frame, or one with a NaN or an infinity, reads `A(z) = 1` with zero reflections and
+/// error, whose envelope is zero.
+///
+/// # Real-time use
+///
+/// A fit does not allocate. Its loops are bounded by the order and the length of the frame.
+///
+/// # Algorithm
+///
+/// The autocorrelation method: the normal equations are solved by the Levinson-Durbin recursion in
+/// `O(p^2)` (Makhoul, "Linear prediction: a tutorial review", *Proc. IEEE* 63(4), 1975; Rabiner and
+/// Schafer, *Digital Processing of Speech Signals*, chapter 8).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Lpc<F: Real> {
     order: usize,
@@ -172,18 +156,22 @@ impl<F: Real> Lpc<F> {
         }
     }
 
-    /// The fit of order `order` to the autocorrelation `r` (`r[k]` the correlation at lag `k`,
-    /// `r[0]` the energy), by the Levinson-Durbin recursion. Only `r[..=order]` is read.
+    /// Fits a filter of order `order` to an autocorrelation, where `r[k]` is the correlation at lag
+    /// `k`.
     ///
-    /// A silent autocorrelation (`r[0] == 0`) or a non-finite one reads the neutral fit. When the
-    /// error falls to `1e-12` of `r[0]` the frame is predicted perfectly, and the coefficients of
-    /// the higher orders are zero.
+    /// Use it if you have computed the autocorrelation yourself. Only `r[..=order]` is read. A
+    /// silent or non-finite one gives the neutral fit.
+    ///
+    /// Once the error falls to `1e-12` of `r[0]` the signal is predicted perfectly, and higher
+    /// coefficients are 0.
     ///
     /// # Errors
     ///
-    /// [`LpcError::TooFewLags`] when `r` has no lag `order`, and
-    /// [`LpcError::NotPositiveDefinite`] when `r[0]` is negative or a reflection coefficient is
-    /// above 1 in magnitude (a sequence that is not the autocorrelation of any signal).
+    /// - [`LpcError::TooFewLags`] if `r` has no lag `order`.
+    /// - [`LpcError::NotPositiveDefinite`] if `r[0]` is negative or a reflection coefficient is
+    ///   above 1 in size.
+    ///
+    /// See [`Lpc`](Self#examples) for an example.
     pub fn from_autocorrelation(r: &[F], order: LpcOrder) -> Result<Self, LpcError> {
         let order = order.get();
         if r.len() <= order {
@@ -199,15 +187,29 @@ impl<F: Real> Lpc<F> {
         Self::levinson(&lags[..=order], order)
     }
 
-    /// The fit of order `order` to `frame`, by its biased autocorrelation
-    /// `r[k] = sum_n frame[n] frame[n + k]`, summed in `f64`. Window the frame first (a Hann
-    /// window, say) so its edges do not count as a discontinuity.
+    /// Fits a filter of order `order` to a frame of audio.
     ///
-    /// A silent frame, or one with a non-finite sample, reads the neutral fit.
+    /// Weight the frame by a window first (a Hann window, say), so that its cut edges do not count
+    /// as sharp steps. A silent frame, or one with a non-finite sample, gives the neutral fit.
+    ///
+    /// It uses the autocorrelation `r[k] = sum_n frame[n] frame[n + k]`, summed in `f64`.
     ///
     /// # Errors
     ///
-    /// [`LpcError::FrameTooShort`] when `frame` is no longer than `order`.
+    /// Returns [`LpcError::FrameTooShort`] if the frame is not longer than `order`.
+    ///
+    /// # Examples
+    ///
+    /// A decaying signal, each sample half the one before:
+    ///
+    /// ```
+    /// use tutti_dsp_analysis::{Lpc, LpcOrder};
+    ///
+    /// let frame: Vec<f64> = (0..64).map(|n| 0.5f64.powi(n)).collect();
+    /// let fit = Lpc::from_frame(&frame, LpcOrder::new(1).unwrap())?;
+    /// assert!((fit.coefficients()[1] + 0.5).abs() < 1e-12);
+    /// # Ok::<(), tutti_dsp_analysis::LpcError>(())
+    /// ```
     pub fn from_frame(frame: &[F], order: LpcOrder) -> Result<Self, LpcError> {
         let order = order.get();
         if frame.len() <= order {
@@ -282,38 +284,59 @@ impl<F: Real> Lpc<F> {
         Ok(fit)
     }
 
-    /// The prediction order `p`.
+    /// Returns the order of the fit.
     #[must_use]
     pub fn order(&self) -> LpcOrder {
         LpcOrder(self.order)
     }
 
-    /// The prediction-error filter `[1, a_1, .., a_p]`, `order() + 1` values.
+    /// Returns the filter `[1, a_1, .., a_p]`: the order plus one values.
     #[must_use]
     pub fn coefficients(&self) -> &[F] {
         &self.coefficients[..=self.order]
     }
 
-    /// The reflection coefficients `k_1..k_p`, `order()` values, each the last coefficient of the
-    /// fit of its order. Those past the order at which the recursion stopped are zero.
+    /// Returns the reflection coefficients, one for each order up to that of the fit.
+    ///
+    /// Those past the order at which the fit became perfect are 0.
     #[must_use]
     pub fn reflection(&self) -> &[F] {
         &self.reflection[..self.order]
     }
 
-    /// The prediction error `E_p`: the energy of the error of the fit, in the units of `r[0]`.
+    /// Returns the energy the prediction misses, in the units of `r[0]`.
     #[must_use]
     pub fn error(&self) -> F {
         self.error
     }
 
-    /// Writes the spectral envelope `sqrt(E_p) / |A(e^{jw})|` into `out`, one magnitude per bin,
-    /// bin `k` at `w = pi k / (bins - 1)` from DC to Nyquist. Evaluated in `f64`; allocates
-    /// nothing.
+    /// Writes the smooth outline of the spectrum to `out`, one magnitude per bin from 0 Hz to
+    /// Nyquist.
+    ///
+    /// It is `sqrt(E_p) / |A(e^{jw})|`, comparable with a magnitude spectrum. It follows peaks more
+    /// closely than dips. This does not allocate.
     ///
     /// # Errors
     ///
-    /// [`LpcError::TooFewBins`] when `out` has fewer than two bins.
+    /// Returns [`LpcError::TooFewBins`] for fewer than two bins.
+    ///
+    /// # Examples
+    ///
+    /// A signal that keeps 0.9 of its last sample is strongest at 0 Hz:
+    ///
+    /// ```
+    /// use tutti_dsp_analysis::{Lpc, LpcOrder};
+    /// use tutti_spectrum::{Bin, SpectrumMut};
+    ///
+    /// let r: Vec<f64> = (0..2).map(|k| 0.9f64.powi(k) / (1.0 - 0.81)).collect();
+    /// let fit = Lpc::from_autocorrelation(&r, LpcOrder::new(1).unwrap())?;
+    /// let mut envelope = [0.0f64; 5];
+    /// fit.envelope(SpectrumMut::<f64, Bin>::new(&mut envelope))?;
+    /// // 1 / (1 - 0.9) at 0 Hz, 1 / (1 + 0.9) at Nyquist.
+    /// assert!((envelope[0] - 10.0).abs() < 1e-9);
+    /// assert!((envelope[4] - 1.0 / 1.9).abs() < 1e-9);
+    /// # Ok::<(), tutti_dsp_analysis::LpcError>(())
+    /// ```
     pub fn envelope(&self, mut out: SpectrumMut<'_, F, Bin>) -> Result<(), LpcError> {
         let bins = out.len().get();
         if bins < 2 {

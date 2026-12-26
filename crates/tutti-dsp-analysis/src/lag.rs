@@ -8,38 +8,44 @@ use tutti_units::{Real, Samples};
     "{negative} negative lags, lag 0 and {positive} positive lags need {} points, not {len}",
     .negative + .positive + 1
 )]
+/// The lags asked for do not fit in the correlation.
 pub struct LagViewError {
     /// The negative lags asked for.
     pub negative: usize,
     /// The positive lags asked for.
     pub positive: usize,
-    /// The length of the circular correlation.
+    /// The length of the correlation.
     pub len: usize,
 }
 
 /// The strongest lag of a [`LagView`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LagPeak<F> {
-    /// Where the maximum sits, in whole samples. Signed, where [`Samples`] is a count.
+    /// The lag, in samples.
     pub lag: isize,
     /// The correlation there.
     pub value: F,
 }
 
-/// The circular result of a `Correlator` (`out[k mod size]`, the negative
-/// lags wrapped to the end) read as lags: positive lags from the start, negative lags from the
-/// end.
+/// The result of a correlation, read by lag.
 ///
-/// The view holds the lags `-negative..=positive`. For a correlation of `a` against `b` that is
-/// linear (a transform of `a.len() + b.len() - 1` points or more), `positive` is `a.len() - 1` and
-/// `negative` is `b.len() - 1`; a smaller `positive` or `negative` reads only the short lags and leaves out the
-/// ones a short transform aliased. A **positive lag `k` means `a` is a delayed copy of `b`**.
+/// A *lag* is a shift in time: a positive lag `k` means that signal `a` is `b` delayed by `k`
+/// samples. A `Correlator` writes lag `k` at index `k`, with negative lags wrapped to the end. This
+/// view does the wrapping for you.
+///
+/// It holds the lags `-negative..=positive`. All lags of `a` against `b` are
+/// `positive = a.len() - 1` and `negative = b.len() - 1`, if the transform had at least
+/// `a.len() + b.len() - 1` points. A smaller range reads only the short lags, leaving out those a
+/// short transform folded over.
+///
+/// # Examples
+///
+/// The correlation of `a = [1, 2, 3]` against `b = [0, 1, 0.5]` on 8 points:
 ///
 /// ```
 /// use tutti_dsp_analysis::LagView;
 /// use tutti_units::Samples;
 ///
-/// // `a = [1, 2, 3]` against `b = [0, 1, 0.5]` on 8 points: lags -2..=2 are 0.5, 2, 3.5, 3 and 0.
 /// let circular = [3.5f64, 3.0, 0.0, 0.0, 0.0, 0.0, 0.5, 2.0];
 /// let lags = LagView::new(&circular, Samples::new(2), Samples::new(2))?;
 /// assert_eq!(lags.get(-2), Some(0.5));
@@ -56,12 +62,13 @@ pub struct LagView<'a, F> {
 }
 
 impl<'a, F: Real> LagView<'a, F> {
-    /// The lags `-negative..=positive` of `circular`.
+    /// Creates a view of the lags `-negative..=positive` of `circular`.
+    ///
+    /// See [`LagView`](Self#examples) for an example.
     ///
     /// # Errors
     ///
-    /// [`LagViewError`] when `negative + positive + 1` is more than the length of `circular`: two
-    /// of the lags would be one point.
+    /// Returns [`LagViewError`] if `negative + positive + 1` is more than the length of `circular`.
     pub fn new(
         circular: &'a [F],
         negative: Samples,
@@ -85,19 +92,21 @@ impl<'a, F: Real> LagView<'a, F> {
         }
     }
 
-    /// The most negative lag in the view.
+    /// Returns the most negative lag in the view.
     #[must_use]
     pub fn min_lag(&self) -> isize {
         -(self.negative as isize)
     }
 
-    /// The most positive lag in the view.
+    /// Returns the most positive lag in the view.
     #[must_use]
     pub fn max_lag(&self) -> isize {
         self.positive as isize
     }
 
-    /// The correlation at `lag`, or `None` outside `min_lag..=max_lag`.
+    /// Returns the correlation at `lag`, or `None` outside the view.
+    ///
+    /// See [`LagView`](Self#examples) for an example.
     #[must_use]
     pub fn get(&self, lag: isize) -> Option<F> {
         if !(self.min_lag()..=self.max_lag()).contains(&lag) {
@@ -107,9 +116,12 @@ impl<'a, F: Real> LagView<'a, F> {
         self.circular.get(index).copied()
     }
 
-    /// The largest value over lags `-max_lag..=max_lag`, the lowest lag on a tie. A bound beyond the
-    /// view is clamped to it. `None` when the window holds no lag, or only NaNs: a NaN is never the
-    /// largest.
+    /// Returns the largest value among the lags `-max_lag..=max_lag`, the lowest lag on a tie.
+    ///
+    /// A bound beyond the view is clamped to it. NaNs are skipped, and if only they are there the
+    /// result is `None`.
+    ///
+    /// See [`LagView`](Self#examples) for an example.
     #[must_use]
     pub fn peak_within(&self, max_lag: Samples) -> Option<LagPeak<F>> {
         let (lo, hi) = self.window(max_lag);

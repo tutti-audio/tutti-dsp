@@ -15,9 +15,13 @@ const DEFAULT_MIN: Bpm = Bpm::new(60.0).unwrap();
 const DEFAULT_MAX: Bpm = Bpm::new(200.0).unwrap();
 const DEFAULT_CENTRE: Bpm = Bpm::new(120.0).unwrap();
 
-/// The width of the tempo prior in octaves (a factor of two in tempo each): the prior's weight is
-/// `exp(-1/2)` one spread from its centre. Finite and above zero; a narrower one commits to the
-/// centre's octave, a wider one lets the autocorrelation decide.
+/// How firmly [`estimate_tempo`] prefers tempos near the centre of its [`TempoConfig`], in octaves.
+///
+/// An *octave* of tempo is a factor of two. The preference falls to `exp(-1/2)` one spread from the
+/// centre. A small spread keeps to the centre's octave, and a large one lets the curve decide. The
+/// default is 1.
+///
+/// # Examples
 ///
 /// ```
 /// use tutti_dsp_analysis::PriorSpread;
@@ -31,24 +35,37 @@ const DEFAULT_CENTRE: Bpm = Bpm::new(120.0).unwrap();
 #[cfg_attr(feature = "serde", unit(Serde))]
 pub struct PriorSpread(f64);
 
-/// What [`estimate_tempo`] searches and prefers.
+/// Which tempos [`estimate_tempo`] searches and prefers.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct TempoConfig {
-    /// The slowest tempo searched. The estimate never leaves `min..=max`.
+    /// The slowest tempo searched, in beats per minute. The estimate stays within `min..=max`.
     pub min: Bpm,
-    /// The fastest tempo searched; above `min`.
+    /// The fastest tempo searched, above `min`.
     pub max: Bpm,
-    /// The tempo the prior weights most: its weight is 1 there.
+    /// The tempo preferred most.
     pub centre: Bpm,
-    /// The prior's width: the weight is `exp(-1/2)` one `spread` from the centre.
+    /// How far from the centre the preference reaches.
     pub spread: PriorSpread,
-    /// How many runner-up tempi [`TempoEstimate::alternatives`] holds, at most.
+    /// The most runner-up tempos to report in [`TempoEstimate::alternatives`].
     pub alternatives: usize,
 }
 
 impl TempoConfig {
-    /// 60 to 200 BPM, a prior centred on 120 BPM one octave wide, and two alternatives.
+    /// Returns the default: 60 to 200 BPM, preferring 120 BPM with a spread of one octave, and two
+    /// alternatives.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_analysis::TempoConfig;
+    /// use tutti_units::Bpm;
+    ///
+    /// let mut config = TempoConfig::new();
+    /// assert_eq!((config.min.get(), config.max.get()), (60.0, 200.0));
+    /// // Drum and bass: expect about 170.
+    /// config.centre = Bpm::new(170.0).unwrap();
+    /// ```
     #[must_use]
     pub const fn new() -> Self {
         Self {
@@ -67,21 +84,21 @@ impl Default for TempoConfig {
     }
 }
 
-/// A refusal from [`estimate_tempo`].
+/// The reason [`estimate_tempo`] gave no tempo.
 #[derive(Clone, Copy, Debug, PartialEq, thiserror::Error)]
 #[non_exhaustive]
 pub enum TempoError {
-    /// No whole-frame lag falls in `min..=max` at this frame rate: the range is empty, or `min` is
-    /// not below `max`.
+    /// No whole number of frames lies between the beat periods of `max` and `min`.
+    ///
+    /// This also happens when `min` is not below `max`.
     #[error("no whole-frame lag falls between {min} and {max} at this frame rate")]
     EmptyRange {
-        /// The slowest tempo asked.
+        /// The slowest tempo asked for.
         min: Bpm,
-        /// The fastest tempo asked.
+        /// The fastest tempo asked for.
         max: Bpm,
     },
-    /// The curve is shorter than two periods of the slowest tempo, which the longest lag needs to
-    /// overlap half the curve.
+    /// The curve is shorter than two beats of the slowest tempo.
     #[error("the curve of {got:?} frames is shorter than the {needed:?} the range needs")]
     TooShort {
         /// The frames needed.
@@ -89,42 +106,42 @@ pub enum TempoError {
         /// The frames given.
         got: FrameCount,
     },
-    /// The curve holds a NaN or an infinity at this frame.
+    /// The curve holds a NaN or an infinity.
     #[error("the novelty at frame {frame:?} is not finite")]
     NonFinite {
         /// The first frame whose value is not finite.
         frame: FrameIndex,
     },
-    /// The curve is flat: it has no periodicity to read.
+    /// The curve is flat, so there is no pulse to read.
     #[error("the novelty curve is flat")]
     NoSignal,
 }
 
-/// A tempo other than the winner.
+/// A runner-up tempo.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TempoCandidate {
     /// The tempo.
     pub tempo: Bpm,
-    /// How periodic the novelty is at this tempo, as for [`TempoEstimate::confidence`].
+    /// How regular the pulse is at this tempo, as for [`TempoEstimate::confidence`].
     pub strength: Normalized,
 }
 
-/// A tempo estimate.
+/// The tempo [`estimate_tempo`] found.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TempoEstimate {
-    /// The estimated tempo, inside the configured range.
+    /// The tempo, within the range searched.
     pub tempo: Bpm,
-    /// How periodic the novelty is at that tempo: the autocorrelation coefficient of the
-    /// mean-removed curve at the tempo's lag, in `0..=1` (a negative one reads zero). One is a
-    /// curve that repeats exactly over the whole clip, and noise reads near zero. It is not a
-    /// probability and it does not measure octave ambiguity: a train that repeats at 60 and at 120
-    /// BPM reads high for both, so check [`alternatives`](Self::alternatives) when the octave
-    /// matters. It is normalised by the whole curve's power, not the overlap at the lag, so a clip
-    /// short against the period reads lower, not higher.
+    /// How regularly the curve repeats at that tempo, from 0 to 1.
+    ///
+    /// 1 is an exact repeat over the whole recording, and noise reads near 0. It is the
+    /// autocorrelation coefficient of the curve, less its mean, at that lag, and a negative one
+    /// reads 0. It is not a probability.
+    ///
+    /// It does not say whether the tempo might be half or double: a pulse at 120 BPM also repeats
+    /// at 60. Look at [`alternatives`](Self::alternatives) when that matters. A recording with few
+    /// beats reads lower.
     pub confidence: Normalized,
-    /// The next strongest tempi after the prior's weighting, best first. Each is a separate peak
-    /// of the autocorrelation, so a half or a double of [`tempo`](Self::tempo) shows up here when
-    /// the signal supports it.
+    /// The next strongest tempos, best first, among which half or double the tempo often shows.
     pub alternatives: Vec<TempoCandidate>,
 }
 
@@ -286,41 +303,49 @@ impl Periodicity {
     }
 }
 
-/// Estimates the tempo of a novelty curve `novelty`, one value per frame, `frame_rate` frames per
-/// second (the sample rate over the hop of the frames the curve was made from).
+/// Returns the tempo of a novelty curve, in beats per minute.
 ///
-/// The tempo is the strongest peak of the curve's autocorrelation, weighted by a log-Gaussian
-/// prior over tempo and refined to a fraction of a frame by a parabola through the peak. The
-/// autocorrelation of an onset-strength curve as a tempo cue is the method of Ellis, "Beat
-/// Tracking by Dynamic Programming", *J. New Music Res.* 36(1), 2007, and of M. Mueller,
-/// *Fundamentals of Music Processing*, Springer 2015, chapter 6 (tempo and beat tracking). The
-/// log-Gaussian weighting of the lags is the prior of librosa's `beat_track`, not of Ellis's
-/// paper.
+/// The curve has one value per frame, and `frame_rate` is frames per second: the sample rate over
+/// the hop between frames. See [`spectral_flux`](crate::spectral_flux) for making one.
 ///
-/// # Octaves
+/// Only the shape of the curve matters, not its size. So near-silent audio still gets a tempo;
+/// check its level yourself.
 ///
-/// A pulse at `T` also repeats at `2T`, so the autocorrelation peaks at every multiple of the beat
-/// period. The prior picks among them: it is centred on a tempo and one `spread` octaves wide, so
-/// a train that repeats only at 60 BPM reads 60, while one with a half-strength pulse between its
-/// beats reads 120 and lists 60 among the [`TempoEstimate::alternatives`]. Move the centre or
-/// narrow the spread to decide it for a known genre.
+/// A finer hop gives a more exact answer, most of all for fast tempos.
 ///
-/// The curve is read as strength per frame, and only its shape matters: any positive gain gives
-/// the same result. Its level is not judged: only a flat curve (flat to rounding) is
-/// [`TempoError::NoSignal`], so a curve from near-silent audio is the caller's to gate. A tempo is
-/// a period of whole frames refined by a parabola, so its error grows with tempo: a finer hop buys
-/// resolution at the cost of more frames.
+/// It allocates and runs over the whole curve, so keep it off the audio thread.
 ///
-/// The result allocates the coefficients of the searched lags and the alternatives, and the sums
-/// run over the whole curve for each lag, so it is for the control or offline side, not the audio
-/// thread.
+/// # Half and double tempo
+///
+/// A pulse at one beat length also repeats at twice that length. The preference for tempos near
+/// [`centre`](TempoConfig::centre) picks among them. Clicks at 60 BPM read 60. With a half-strength
+/// click between them they read 120, with 60 among the alternatives. Move the centre or narrow the
+/// spread for a known genre.
+///
+/// # Errors
+///
+/// - [`TempoError::EmptyRange`] if no whole-frame beat length lies in the range.
+/// - [`TempoError::TooShort`] if the curve is shorter than two beats of the slowest tempo.
+/// - [`TempoError::NonFinite`] for a NaN or an infinity.
+/// - [`TempoError::NoSignal`] for a flat curve.
+///
+/// # Algorithm
+///
+/// The strongest peak of the curve's autocorrelation, weighted by a log-Gaussian preference over
+/// tempo, and refined by a parabola. Autocorrelation of an onset curve as a tempo cue is the method
+/// of Ellis, "Beat Tracking by Dynamic Programming", *J. New Music Res.* 36(1), 2007, and of M.
+/// Müller, *Fundamentals of Music Processing*, 2015, chapter 6. The log-Gaussian weighting is that
+/// of librosa's `beat_track`, not of Ellis's paper.
+///
+/// # Examples
+///
+/// A click every 25 frames at 50 frames a second:
 ///
 /// ```
 /// use tutti_dsp_analysis::{TempoConfig, estimate_tempo};
 /// use tutti_spectrum::Series;
 /// use tutti_units::SampleRate;
 ///
-/// // A click every 25 frames at 50 frames a second: 120 BPM.
 /// let mut novelty = [0.0f64; 400];
 /// for at in (0..400).step_by(25) {
 ///     novelty[at] = 1.0;
@@ -330,13 +355,6 @@ impl Periodicity {
 /// assert!((estimate.tempo.get() - 120.0).abs() < 0.5);
 /// # Ok::<(), tutti_dsp_analysis::TempoError>(())
 /// ```
-///
-/// # Errors
-///
-/// [`TempoError::EmptyRange`] when no whole-frame lag falls in the range at this frame rate;
-/// [`TempoError::TooShort`] when the curve holds fewer than two periods of the slowest tempo;
-/// [`TempoError::NonFinite`] naming the first NaN or infinite frame; and [`TempoError::NoSignal`]
-/// for a flat curve.
 pub fn estimate_tempo<F: Real>(
     novelty: Series<'_, F>,
     frame_rate: SampleRate,

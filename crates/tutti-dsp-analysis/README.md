@@ -3,28 +3,48 @@
 [![license](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
 [![rust 1.100+](https://img.shields.io/badge/rust-1.100%2B-orange.svg)](https://github.com/tutti-audio/tutti-dsp/blob/main/Cargo.toml)
 
-Features of audio: the shape of a magnitude spectrum (centroid, bandwidth, flatness, crest, slope, rolloff), onset novelty between two spectra (flux, distance, high-frequency content), the vertex of a spectral peak (parabolic interpolation), the median and local maxima of a curve, a block's RMS level, log-frequency, Bark and ERB-rate band edges, the mel filterbank, the DCT-II and MFCC, linear prediction (Levinson-Durbin, reflection coefficients and the spectral envelope), the constant-Q transform (the sparse kernel of Brown and Puckette), Viterbi decoding of a state path, beat tracking over a novelty curve (a `Series` from `tutti-spectrum`, one value per frame, so a block of audio samples is not taken for it), onset peak picking and tempo estimation over the same curve, the stereo reading of a block and the mean products behind it (which a smoothing meter sums), silence regions, the outline of a waveform for drawing it, and (with the `fft` feature) the circular cross-correlation, GCC-PHAT alignment of a take against a reference, and the real and complex cepstrum. Spectra are typed `Spectrum` frames from `tutti-spectrum`, so a pitch-class frame cannot be passed where bins are expected, and two spectra of different widths are an error, not a comparison of the shorter part.
+Measure things about a sound: how loud it is, how bright, where the notes start and where the beats are.
 
-```rust
-use tutti_dsp_analysis::spectral_centroid;
-use tutti_spectrum::Spectrum;
-use tutti_units::Hz;
+- Level, stereo balance and the silent parts of a recording.
+- Note onsets, tempo and beats.
+- Brightness, noisiness and other measures of tone colour.
+- The waveform outline that an editor draws.
+- The delay between two recordings of the same sound.
 
-let mut magnitudes = [0.0f32; 64];
-magnitudes[10] = 2.0;
-assert_eq!(spectral_centroid(Spectrum::new(&magnitudes), Hz::new(100.0)), Hz::new(1000.0));
+## Example
+
+```toml
+[dependencies]
+tutti-dsp-analysis = { git = "https://github.com/tutti-audio/tutti-dsp" }
+tutti-spectrum = { git = "https://github.com/tutti-audio/tutti-buffers", rev = "c7a169b9d93cc75959d4bd389025eefb3ce7f18a" }
+tutti-units = { git = "https://github.com/tutti-audio/tutti-units", rev = "3c1b1b05e59207b4966eac702d26c956ed9b8d39" }
 ```
 
-The crate is `no_std` (with `alloc`; the `fft` feature adds the correlator and makes it `std`), has no `unsafe`, builds for `wasm32-unknown-unknown`, and depends on [`tutti-units`](https://github.com/tutti-audio/tutti-units), [`tutti-spectrum`](https://github.com/tutti-audio/tutti-buffers), `tutti-dsp-window`, `thiserror` and, behind `fft`, `realfft`. The tutti crates are git dependencies pinned by revision until they are on crates.io.
+Each `rev` must be the one in tutti-dsp's [`Cargo.toml`](https://github.com/tutti-audio/tutti-dsp/blob/main/Cargo.toml), or Cargo builds two copies of a crate whose types do not match.
 
-## Features
+The tempo of a sound with a hit every half second. The input is a *novelty curve*, one number per short frame that jumps where a note starts:
 
-- `fft` (off by default): the cross-correlator (`Correlator`) and the cepstrum (`Cepstrum`). The real FFT needs `std`, so the feature makes the crate `std`.
-- `serde` (off by default): `Serialize` and `Deserialize` of the settings: the configs of the tempo, silence, mel, constant-Q and alignment analyses, the mel scale and norm, and the range-checked orders and sizes; and of a `Waveform`, which an app keeps beside its file. It enables no `std`.
+```rust
+use tutti_dsp_analysis::{TempoConfig, estimate_tempo};
+use tutti_spectrum::Series;
+use tutti_units::SampleRate;
 
-## Minimum Rust version
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // 50 frames a second, and a hit every 25 frames.
+    let mut novelty = [0.0f64; 400];
+    for at in (0..400).step_by(25) {
+        novelty[at] = 1.0;
+    }
+    let frame_rate = SampleRate::new(50.0).ok_or("not a rate")?;
+    let estimate = estimate_tempo(Series::new(&novelty), frame_rate, &TempoConfig::new())?;
+    assert!((estimate.tempo.get() - 120.0).abs() < 0.5);
+    Ok(())
+}
+```
 
-Requires Rust 1.100 or later. The minimum is raised only in a minor release.
+Read more with `cargo doc --open -p tutti-dsp-analysis --all-features`. For loudness in LUFS, see `tutti-dsp-dynamics`.
+
+The crate is `no_std` (with `alloc`). The optional `fft` feature adds alignment, correlation and the cepstrum, and needs `std`. The optional `serde` feature saves and loads settings. It needs Rust 1.100 or later; that minimum is raised only in a minor release.
 
 ## License
 

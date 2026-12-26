@@ -3,25 +3,17 @@ use alloc::vec::Vec;
 use tutti_spectrum::{Band, Bin, ColumnCount, ColumnIndex, GridError, Spectrum, SpectrumMut};
 use tutti_units::{Hz, Real};
 
-/// A formula that converts a frequency to a position on the mel scale, which a filterbank spaces
-/// its edges by.
-///
-/// A mel scale is a perceptual pitch coordinate, in which equal steps sound equally far apart; a
-/// mel value is a plain `f64`.
-///
-/// [`MelScale::Htk`] is the convention of the HTK toolkit, `m = 2595 log10(1 + f / 700)`.
-/// [`MelScale::Slaney`] is the scale of Slaney's *Auditory Toolbox*: linear, `f / (200/3)`, below
-/// 1 kHz (15 mel) and logarithmic above, with a factor of `6.4` every 27 mel. Both pass through
-/// zero and both are strictly increasing, so each has an inverse.
+/// Which formula turns a frequency into *mels*, a scale on which equal steps sound equally far
+/// apart.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub enum MelScale {
-    /// `2595 log10(1 + f / 700)`, the HTK toolkit's.
+    /// `2595 log10(1 + f / 700)`, as the HTK toolkit has it.
     #[default]
     Htk,
-    /// Slaney's *Auditory Toolbox*: `f / (200/3)` below 1 kHz, then
-    /// `15 + ln(f / 1000) / (ln(6.4) / 27)`.
+    /// The scale of Slaney's *Auditory Toolbox*: `f / (200/3)` below 1 kHz, which is 15 mel there,
+    /// and above it `15 + ln(f / 1000) / (ln(6.4) / 27)`.
     Slaney,
 }
 
@@ -33,7 +25,9 @@ const SLANEY_KNEE: f64 = 1000.0;
 const SLANEY_LOG_STEP: f64 = 0.068_751_777_420_949_12;
 
 impl MelScale {
-    /// The mel value of `frequency`; `0.0` at 0 Hz.
+    /// Returns the mel value of a frequency, which is 0 at 0 Hz.
+    ///
+    /// # Examples
     ///
     /// ```
     /// use tutti_dsp_analysis::MelScale;
@@ -53,7 +47,17 @@ impl MelScale {
         }
     }
 
-    /// The frequency of `mel`, the inverse of [`mel`](Self::mel).
+    /// Returns the frequency of a mel value, the inverse of [`mel`](Self::mel).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_analysis::MelScale;
+    /// use tutti_units::Hz;
+    ///
+    /// let f = MelScale::Htk.frequency(MelScale::Htk.mel(Hz::new(440.0)));
+    /// assert!((f.get() - 440.0).abs() < 1e-9);
+    /// ```
     #[must_use]
     pub fn frequency(self, mel: f64) -> Hz {
         Hz::new(match self {
@@ -66,71 +70,72 @@ impl MelScale {
     }
 }
 
-/// How a mel filter's triangle is scaled.
+/// How tall each filter of a [`MelFilterbank`] is made.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub enum MelNorm {
-    /// Unit height at the centre frequency: HTK's triangles.
+    /// Each filter has height 1 at its centre, as in HTK.
     #[default]
     Peak,
-    /// Unit area over frequency (`2 / (upper - lower)` high), Slaney's: the weights times the bin
-    /// width sum to one, to the sampling of the triangle.
+    /// Each filter has an area of 1 over frequency, as Slaney's: it is `2 / (upper - lower)` high.
     Area,
-    /// Weights that sum to one over the bins: a flat spectrum reads its own level in every band,
-    /// exactly.
+    /// Each filter's weights add to 1, so a flat spectrum reads its own level in every band.
     Sum,
 }
 
-/// What a filterbank refuses at construction.
+/// The reason a [`MelFilterbank`] cannot be built.
 #[derive(Debug, Clone, Copy, PartialEq, thiserror::Error)]
 #[non_exhaustive]
 pub enum MelError {
     /// The bank has no bands.
     #[error("a mel filterbank needs at least one band")]
     NoBands,
-    /// The bin width is not a positive finite frequency.
+    /// The bin width is not positive and finite.
     #[error("bin width {0} is not positive and finite")]
     NonPositiveBinWidth(Hz),
-    /// `low` is negative or `high` is not above it.
+    /// `low` is negative, or `high` is not above it.
     #[error("empty mel range: {low} to {high}")]
     EmptyRange {
-        /// The lower bound, in [`Hz`].
+        /// The lower bound.
         low: Hz,
-        /// The upper bound, in [`Hz`].
+        /// The upper bound.
         high: Hz,
     },
     /// `high` is above the spectrum's last bin.
     #[error("mel range top {high} is above Nyquist {nyquist}")]
     AboveNyquist {
-        /// The upper bound, in [`Hz`].
+        /// The upper bound.
         high: Hz,
-        /// The frequency of the last bin, in [`Hz`].
+        /// The frequency of the last bin.
         nyquist: Hz,
     },
-    /// A band whose triangle holds no bin: its weights would all be zero.
+    /// A filter is so narrow that no bin falls in it.
+    ///
+    /// Use longer frames, fewer bands or a wider range.
     #[error("mel band {band} ({lower} to {upper}) holds no bin")]
     EmptyBand {
         /// The lowest such band.
         band: usize,
-        /// Its lower edge, in [`Hz`].
+        /// Its lower edge.
         lower: Hz,
-        /// Its upper edge, in [`Hz`].
+        /// Its upper edge.
         upper: Hz,
     },
 }
 
-/// What a [`MelFilterbank`] is made from: the bank's size, the spectrum it reads, and the options.
+/// What a [`MelFilterbank`] is made from.
 ///
-/// [`MelConfig::new`] takes the [`Htk`](MelScale::Htk) scale, [`Peak`](MelNorm::Peak) triangles and
-/// the whole spectrum, `0 Hz` to the last bin; the fields are public and assigned to change them.
-/// `MelFilterbank::try_from(config)` designs the bank.
+/// # Examples
+///
+/// [`MelConfig::new`] fills in the usual choices, and you change the fields you want:
 ///
 /// ```
 /// use tutti_dsp_analysis::{MelConfig, MelFilterbank, MelScale};
 /// use tutti_spectrum::{Band, Bin, ColumnCount};
 /// use tutti_units::Hz;
 ///
+/// // 26 bands from a spectrum of 513 bins: 1024 samples at 16 kHz.
 /// let mut config = MelConfig::new(ColumnCount::<Band>::new(26), ColumnCount::<Bin>::new(513), Hz::new(15.625));
 /// config.scale = MelScale::Slaney;
 /// let bank = MelFilterbank::try_from(config).unwrap();
@@ -141,23 +146,25 @@ pub enum MelError {
 pub struct MelConfig {
     /// How many filters.
     pub bands: ColumnCount<Band>,
-    /// The width of the spectrum the bank reads, in bins.
+    /// How many bins the spectrum has.
     pub bins: ColumnCount<Bin>,
-    /// The spacing of the bins (`sample_rate / window`).
+    /// The spacing of the bins, `sample_rate / frame_length`.
     pub bin_width: Hz,
     /// The lower edge of the first filter.
     pub low: Hz,
     /// The upper edge of the last filter.
     pub high: Hz,
-    /// The scale the edges are equally spaced in.
+    /// The scale on which the filters are equally spaced.
     pub scale: MelScale,
-    /// How each triangle is scaled.
+    /// How tall each filter is.
     pub norm: MelNorm,
 }
 
 impl MelConfig {
-    /// A bank of `bands` filters over a spectrum of `bins` bins `bin_width` apart
-    /// (`sample_rate / window`), over the whole spectrum.
+    /// Creates a config of `bands` filters over the whole spectrum, with the [`Htk`](MelScale::Htk)
+    /// scale and [`Peak`](MelNorm::Peak) filters.
+    ///
+    /// See [`MelConfig`](Self#examples) for an example.
     #[must_use]
     pub fn new(bands: ColumnCount<Band>, bins: ColumnCount<Bin>, bin_width: Hz) -> Self {
         Self {
@@ -180,18 +187,36 @@ struct Span {
     len: usize,
 }
 
-/// A bank of triangular filters, equally spaced on the mel scale, that sums a magnitude spectrum
-/// into a few perceptual bands. Build it from a [`MelConfig`] with `MelFilterbank::try_from` and
-/// apply it with [`process`](Self::process).
+/// A set of filters that sums a spectrum into a few bands, spaced as we hear pitch.
 ///
-/// The bank has `bands` filters over the bins of one magnitude spectrum (`DC..=Nyquist`, bin `k`
-/// at `k * bin_width`). The `bands + 2` edge frequencies are the inverse mel of equally spaced mels
-/// from `low` to `high`; filter `i` rises from edge `i` to edge `i + 1` (its centre) and falls to
-/// edge `i + 2`, so adjacent filters cross at half height over the span they share and a
-/// [`Peak`](MelNorm::Peak) bank sums to one across it. A band's weights are [`MelNorm`] scaled.
+/// A spectrum has hundreds of bins, narrower than the ear cares about at high pitches. This gives a
+/// few dozen band energies instead. Build one from a [`MelConfig`] with `try_from`, and call
+/// [`process`](Self::process) on each frame.
 ///
-/// A band that holds no bin's weight is refused: its log energy would be the floor whatever the
-/// signal. A longer window (narrower bins), fewer bands or a narrower range cure it.
+/// The filters are triangles. Filter `i` rises from edge `i` to edge `i + 1` and falls to edge
+/// `i + 2`. The `bands + 2` edges are equally spaced in mels from `low` to `high`, so neighbours
+/// overlap by half. With [`Peak`](MelNorm::Peak) filters the weights of two neighbours add to 1
+/// where they overlap.
+///
+/// # Examples
+///
+/// A flat spectrum, with [`Sum`](MelNorm::Sum) filters, gives the same energy in every band:
+///
+/// ```
+/// use tutti_dsp_analysis::{MelConfig, MelFilterbank, MelNorm};
+/// use tutti_spectrum::{Band, Bin, ColumnCount, Spectrum, SpectrumMut};
+/// use tutti_units::Hz;
+///
+/// let mut config = MelConfig::new(ColumnCount::<Band>::new(26), ColumnCount::<Bin>::new(513), Hz::new(15.625));
+/// config.norm = MelNorm::Sum;
+/// let bank = MelFilterbank::try_from(config)?;
+///
+/// let mut energies = [0.0f64; 26];
+/// bank.process(Spectrum::new(&[0.5f64; 513]), SpectrumMut::new(&mut energies))?;
+/// // A magnitude of 0.5 is an energy of 0.25.
+/// assert!(energies.iter().all(|e| (e - 0.25).abs() < 1e-12));
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
 #[derive(Debug, Clone, PartialEq)]
 pub struct MelFilterbank {
     bands: ColumnCount<Band>,
@@ -290,27 +315,46 @@ impl TryFrom<MelConfig> for MelFilterbank {
 }
 
 impl MelFilterbank {
-    /// The number of filters.
+    /// Returns the number of filters.
     #[must_use]
     pub fn bands(&self) -> ColumnCount<Band> {
         self.bands
     }
 
-    /// The spectrum width the bank reads, in bins.
+    /// Returns the number of bins of the spectrum the bank reads.
     #[must_use]
     pub fn bins(&self) -> ColumnCount<Bin> {
         self.bins
     }
 
-    /// The `bands + 2` edge frequencies, ascending: filter `i` has lower edge `edges[i]`, centre
-    /// `edges[i + 1]` and upper edge `edges[i + 2]`.
+    /// Returns the `bands + 2` edge frequencies, rising.
+    ///
+    /// Filter `i` has its lower edge at `edges[i]`, its centre at `edges[i + 1]` and its upper edge
+    /// at `edges[i + 2]`.
     #[must_use]
     pub fn edges(&self) -> &[Hz] {
         &self.edges
     }
 
-    /// The first bin with weight in `band` and its weights, one per bin from there; `None` past
-    /// the last band. Bins outside the run have weight zero.
+    /// Returns the weights of one filter: the first bin it covers and a weight for each bin from
+    /// there.
+    ///
+    /// Returns `None` for a band past the last. All other bins have weight 0.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_analysis::{MelConfig, MelFilterbank};
+    /// use tutti_spectrum::{Band, Bin, ColumnCount};
+    /// use tutti_units::Hz;
+    ///
+    /// let config = MelConfig::new(ColumnCount::<Band>::new(26), ColumnCount::<Bin>::new(513), Hz::new(15.625));
+    /// let bank = MelFilterbank::try_from(config)?;
+    /// let (_first_bin, weights) = bank.weights::<f64>(0).unwrap();
+    /// assert!(weights.into_iter().all(|w| (0.0..=1.0).contains(&w)));
+    /// assert!(bank.weights::<f64>(26).is_none());
+    /// # Ok::<(), tutti_dsp_analysis::MelError>(())
+    /// ```
     #[must_use]
     pub fn weights<F: Real>(
         &self,
@@ -324,12 +368,13 @@ impl MelFilterbank {
         ))
     }
 
-    /// Writes each band's energy, the weighted sum of the squared magnitudes, into `energies`,
-    /// one per band, accumulated in `f64` and narrowed once. Allocates nothing.
+    /// Writes each band's energy to `energies`: the weighted sum of the squared magnitudes.
+    ///
+    /// This does not allocate. See [`MelFilterbank`](Self#examples) for an example.
     ///
     /// # Errors
     ///
-    /// [`GridError::Width`] when `magnitudes` is not [`bins`](Self::bins) wide or `energies` is
+    /// Returns [`GridError::Width`] if `magnitudes` is not [`bins`](Self::bins) wide or `energies`
     /// not [`bands`](Self::bands) wide.
     pub fn process<F: Real>(
         &self,

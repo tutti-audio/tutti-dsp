@@ -9,80 +9,82 @@ use tutti_units::{Hz, Normalized, PositiveHz, Real};
 /// is not made one sample too long by rounding.
 const LENGTH_SLACK: f64 = 1e-9;
 
-/// What a [`Cqt`] refuses at construction.
+/// The reason a [`Cqt`] cannot be built.
 #[derive(Clone, Copy, Debug, PartialEq, thiserror::Error)]
 #[non_exhaustive]
 pub enum CqtError {
-    /// No bins.
+    /// The transform has no bins.
     #[error("a constant-Q transform needs at least one bin")]
     NoBands,
-    /// A spectrum of fewer than two bins, which is no frame.
+    /// A spectrum of fewer than two bins is no frame.
     #[error("a spectrum of {0} bins has no frame behind it")]
     TooFewSpectrumBins(usize),
-    /// The lowest bin's atom is longer than the frame.
+    /// The frame is too short for the lowest frequency.
     #[error("lowest frequency {lowest} is under {usable}, the lowest the frame is long enough for")]
     LowestBinTooLow {
         /// The lowest frequency asked for.
         lowest: Hz,
-        /// The lowest usable frequency, [`CqtConfig::lowest_usable`].
+        /// The lowest the frame allows, [`CqtConfig::lowest_usable`].
         usable: Hz,
     },
-    /// The top of a bin's band is above Nyquist.
+    /// A bin reaches above Nyquist, half the sample rate.
     #[error("bin {band} reaches {upper}, above Nyquist {nyquist}")]
     AboveNyquist {
-        /// The first bin whose upper edge is above Nyquist.
+        /// The first such bin.
         band: usize,
-        /// That edge, `f_k 2^(1/B)`.
+        /// Its top edge, `f_k 2^(1/B)`.
         upper: Hz,
         /// The frequency of the spectrum's last bin.
         nyquist: Hz,
     },
 }
 
-/// What a [`Cqt`] is made from: its bins on the frequency axis and the spectrum it reads.
+/// What a [`Cqt`] is made from: its own bins and the spectrum it reads.
 ///
-/// [`CqtConfig::new`] takes a [`threshold`](Self::threshold) of `1e-4` (-80 dB); the field is
-/// public and assigned to change it. `Cqt::new(config, &window)` designs the kernel.
+/// # Examples
+///
+/// Seven octaves from 55 Hz, a bin for every semitone:
 ///
 /// ```
 /// use std::num::NonZeroUsize;
 /// use tutti_dsp_analysis::CqtConfig;
-/// use tutti_units::PositiveHz;
 /// use tutti_spectrum::{Band, Bin, ColumnCount};
+/// use tutti_units::PositiveHz;
 ///
-/// // Seven octaves from 55 Hz at 12 to the octave, over 8192-point frames at 44.1 kHz.
 /// let config = CqtConfig::new(
 ///     ColumnCount::<Band>::new(84),
 ///     NonZeroUsize::new(12).unwrap(),
 ///     PositiveHz::new(55.0).unwrap(),
+///     // Frames of 8192 samples at 44.1 kHz.
 ///     ColumnCount::<Bin>::new(4097),
 ///     PositiveHz::new(44_100.0 / 8192.0).unwrap(),
 /// );
-/// // The frame is too short for anything under about 91 Hz.
+/// // These frames are too short for anything under about 91 Hz.
 /// assert!((config.lowest_usable().get() - 90.6).abs() < 0.1);
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct CqtConfig {
-    /// How many bins.
+    /// How many bins the transform has.
     pub bands: ColumnCount<Band>,
-    /// The bins to the octave, `B`.
+    /// The bins in each octave. 12 gives one for each semitone.
     pub bins_per_octave: NonZeroUsize,
     /// The centre frequency of the first bin.
     pub lowest: PositiveHz,
-    /// The width of the spectrum the transform reads, in bins: `frame / 2 + 1` for a real FFT of
-    /// a frame of `frame` samples.
+    /// The bins of the spectrum read: `frame / 2 + 1` for a real FFT of `frame` samples.
     pub bins: ColumnCount<Bin>,
-    /// The spacing of the spectrum's bins (`sample_rate / frame`).
+    /// The spacing of the spectrum's bins, `sample_rate / frame`.
     pub bin_width: PositiveHz,
-    /// The magnitude, as a fraction of an atom's peak, under which a bin of its spectrum is left
-    /// out of the kernel: smaller is more exact and has more terms.
+    /// How small a part of an atom's spectrum, against its peak, is left out.
+    ///
+    /// A smaller value is more exact and slower. The default is `1e-4` (-80 dB).
     pub threshold: Normalized,
 }
 
 impl CqtConfig {
-    /// `bands` bins at `bins_per_octave` to the octave from `lowest`, over a spectrum of `bins`
-    /// bins `bin_width` apart (`sample_rate / frame`).
+    /// Creates a config with the default [`threshold`](Self::threshold).
+    ///
+    /// See [`CqtConfig`](Self#examples) for an example.
     #[must_use]
     pub fn new(
         bands: ColumnCount<Band>,
@@ -101,15 +103,37 @@ impl CqtConfig {
         }
     }
 
-    /// The quality `Q = 1 / (2^(1/B) - 1)`, the centre frequency of a bin over its spacing, the
-    /// same for every bin.
+    /// Returns `Q = 1 / (2^(1/B) - 1)`: each bin's frequency over its width, the same for every
+    /// bin.
+    ///
+    /// # Examples
+    ///
+    /// About 17 at 12 bins an octave. The lowest usable frequency is `Q` spectrum bins:
+    ///
+    /// ```
+    /// use std::num::NonZeroUsize;
+    /// use tutti_dsp_analysis::CqtConfig;
+    /// use tutti_spectrum::{Band, Bin, ColumnCount};
+    /// use tutti_units::PositiveHz;
+    ///
+    /// let config = CqtConfig::new(
+    ///     ColumnCount::<Band>::new(12),
+    ///     NonZeroUsize::new(12).unwrap(),
+    ///     PositiveHz::new(200.0).unwrap(),
+    ///     ColumnCount::<Bin>::new(513),
+    ///     PositiveHz::new(10.0).unwrap(),
+    /// );
+    /// assert!((config.quality() - 16.8).abs() < 0.1);
+    /// assert!((config.lowest_usable().get() - 168.2).abs() < 0.1);
+    /// ```
     #[must_use]
     pub fn quality(&self) -> f64 {
         quality(self.bins_per_octave)
     }
 
-    /// The lowest frequency a bin can have for the frame to hold its atom: `Q` bins of the
-    /// spectrum, `quality() * bin_width`.
+    /// Returns the lowest frequency these frames are long enough for: `quality() * bin_width`.
+    ///
+    /// See [`quality`](Self::quality) for an example.
     #[must_use]
     pub fn lowest_usable(&self) -> Hz {
         Hz::new(self.quality() * self.bin_width.get())
@@ -120,75 +144,26 @@ fn quality(bins_per_octave: NonZeroUsize) -> f64 {
     1.0 / Real::exp_m1(core::f64::consts::LN_2 / bins_per_octave.get() as f64)
 }
 
-/// The constant-Q transform of the spectrum of a frame, by the sparse spectral kernel of Brown and
-/// Puckette (1992).
+/// A spectrum whose bins are spaced like notes: the *constant-Q transform*.
 ///
-/// The kernel is built in [`new`](Self::new), which allocates; [`process`](Self::process) is a
-/// sparse product that allocates nothing.
+/// An ordinary spectrum has bins the same number of hertz apart, so low notes are crowded and high
+/// ones spread out. This has the same number of bins in every octave, and each is as narrow, for
+/// its pitch, as the others.
 ///
-/// # The transform
-///
-/// A constant-Q transform has bins on a logarithmic frequency axis, `B` to the octave, centred at
-/// `f_k = f_min 2^(k / B)`, each as narrow, in proportion to its frequency, as its neighbours are
-/// far: its quality `Q = f_k / (f_{k+1} - f_k) = 1 / (2^(1/B) - 1)` is the same for every bin
-/// (Brown, "Calculation of a constant Q spectral transform", *J. Acoust. Soc. Am.* 89(1), 1991).
-/// Bin `k` is the inner product of the signal with an atom: a window of
-/// `N_k = ceil(Q rate / f_k)` samples times the exponential at `f_k`,
-/// `a_k[n] = w[n] e^{j 2 pi f_k n / rate} / N_k`, so a low bin averages over a long span and a
-/// high one over a short span, and every atom holds the same number of cycles.
-///
-/// # The sparse kernel
-///
-/// Brown and Puckette ("An efficient algorithm for the calculation of a constant Q transform",
-/// *J. Acoust. Soc. Am.* 92(5), 1992) read the inner product in the frequency domain. By
-/// Parseval's relation `sum_n x[n] conj(a_k[n]) = (1/N) sum_m X[m] conj(A_k[m])`, where `X` is the
-/// transform of the frame and `A_k` that of the atom; an atom is a short window times a
-/// sinusoid, so `A_k` is concentrated on the few bins around `f_k` and the sum over `m` has only
-/// those terms. [`new`](Self::new) computes each atom's spectrum once, keeps the bins whose
-/// magnitude is above [`threshold`](CqtConfig::threshold) of the peak, and a frame is then the
-/// sparse product of its spectrum with that kernel: `O(nonzeros)` per frame, with no further FFT.
-///
-/// The atoms are centred in the frame, with their phase referred to the frame's centre sample,
-/// so a bin's argument is the phase of the signal's component at that sample. The kernel reads
-/// the half spectrum of a real signal, `DC..=Nyquist`, as a real FFT gives it: a frame of
-/// `N = 2 (bins - 1)` samples, transformed **without a window** (the atoms carry theirs).
-///
-/// # The lowest usable bin
-///
-/// An atom cannot be longer than the frame, `N_k <= N`, which holds when
-/// `f_k >= Q rate / N = Q * bin_width`: **the lowest usable frequency is `Q` bins of the
-/// spectrum**, and [`CqtConfig::lowest_usable`] is that frequency. At 12 bins to the octave
-/// `Q` is 16.8, so a frame of 16384 samples at 44.1 kHz (`bin_width` 2.69 Hz) reads from 45 Hz up;
-/// at 24 bins to the octave `Q` is 34.1 and the figure is 92 Hz. [`new`](Self::new) refuses a
-/// lowest bin below it. The top of the highest bin's band, `f_k 2^(1/B)`, must be at most
-/// Nyquist.
-///
-/// # Scale
-///
-/// A sinusoid of amplitude `A` at a bin's centre reads `A * mean(w) / 2` in magnitude, where
-/// `mean(w) = sum(w) / N_k` is the window's coherent gain (a half for Hann): the factor of two is
-/// the real signal's other half, at the negative frequency. The same tone an octave up reads the
-/// same magnitude `B` bins higher.
-///
-/// A bin more than a few atom bandwidths above the others of a loud one is affected by the
-/// window's sidelobes, whose figure is the window's (see `tutti-dsp-window`).
-///
-/// # Non-finite input
-///
-/// A spectrum with a NaN or an infinity reads zero in every bin. The transform has no state, so
-/// nothing carries into the next frame.
+/// Building it allocates; [`process`](Self::process) does not. It reads the spectrum of a frame of
+/// `2 (bins - 1)` samples, from 0 Hz to Nyquist, taken **without a window**.
 ///
 /// # Examples
 ///
-/// A tone at a bin's centre lands in that bin, at `A * mean(w) / 2`, a quarter of the amplitude
-/// under a Hann window:
+/// A tone at a bin's centre lands in that bin. Under a Hann window it reads a quarter of its
+/// amplitude:
 ///
 /// ```
 /// use std::num::NonZeroUsize;
 /// use tutti_dsp_analysis::{Cqt, CqtConfig};
-/// use tutti_units::PositiveHz;
 /// use tutti_dsp_window::CosineWindow;
 /// use tutti_spectrum::{Band, Bin, ColumnCount, Complex, Spectrum, SpectrumMut};
+/// use tutti_units::PositiveHz;
 ///
 /// let (rate, frame) = (8000.0f64, 1024usize);
 /// let config = CqtConfig::new(
@@ -200,7 +175,7 @@ fn quality(bins_per_octave: NonZeroUsize) -> f64 {
 /// );
 /// let cqt = Cqt::new(config, &CosineWindow::HANN).unwrap();
 ///
-/// // The spectrum of a unit sine at the centre of bin 12 (400 Hz), by the direct sum.
+/// // The spectrum of a sine at the centre of bin 12 (400 Hz), by the direct sum.
 /// let f = cqt.centre(12).unwrap().get();
 /// let spectrum: Vec<Complex<f64>> = (0..=frame / 2)
 ///     .map(|m| {
@@ -218,6 +193,38 @@ fn quality(bins_per_octave: NonZeroUsize) -> f64 {
 /// assert_eq!(peak, 12);
 /// assert!((out[12].norm() - 0.25).abs() < 1e-3);
 /// ```
+///
+/// # The lowest frequency
+///
+/// Each bin looks at a stretch of audio long enough to hold the same number of waves, so low bins
+/// need long stretches. That stretch cannot be longer than the frame.
+///
+/// So the lowest usable frequency is `Q` spectrum bins (see [`CqtConfig::lowest_usable`]). With
+/// frames of 16,384 samples at 44.1 kHz it is 45 Hz at 12 bins an octave, and 92 Hz at 24.
+///
+/// # What the numbers mean
+///
+/// A sine of amplitude `A` at a bin's centre reads `A * mean(w) / 2`, where `mean(w)` is the
+/// average of the window (a half for Hann). An octave higher it reads the same, `B` bins up.
+///
+/// Far from a loud tone, a bin still sees some of it through the window's side lobes (see
+/// `tutti-dsp-window`).
+///
+/// A spectrum with a NaN or an infinity gives zero in every bin.
+///
+/// # Algorithm
+///
+/// Bin `k` is centred at `f_k = f_min 2^(k / B)` (Brown, "Calculation of a constant Q spectral
+/// transform", *J. Acoust. Soc. Am.* 89(1), 1991). It is the inner product of the signal with an
+/// *atom*, `a_k[n] = w[n] e^{j 2 pi f_k n / rate} / N_k`, a window of `N_k = ceil(Q rate / f_k)`
+/// samples.
+///
+/// Brown and Puckette (*J. Acoust. Soc. Am.* 92(5), 1992) compute that product from the spectrum:
+/// by Parseval's relation `sum_n x[n] conj(a_k[n]) = (1/N) sum_m X[m] conj(A_k[m])`. `A_k` is large
+/// only near `f_k`, so [`new`](Self::new) keeps those terms, and a frame costs one multiplication
+/// for each.
+///
+/// The atoms are centred in the frame, so a bin's phase is that of the signal at the centre sample.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Cqt {
     config: CqtConfig,
@@ -232,13 +239,15 @@ pub struct Cqt {
 }
 
 impl Cqt {
-    /// Builds the kernel of `config` from atoms shaped by `window`.
+    /// Builds the transform of `config`, with atoms shaped by `window`.
+    ///
+    /// See [`Cqt`](Self#examples) for an example.
     ///
     /// # Errors
     ///
-    /// [`CqtError::NoBands`] and [`CqtError::TooFewSpectrumBins`] for a config that
-    /// names nothing; [`CqtError::LowestBinTooLow`] when the first atom is longer than the frame
-    /// and [`CqtError::AboveNyquist`] when a bin's band reaches past Nyquist.
+    /// - [`CqtError::NoBands`] or [`CqtError::TooFewSpectrumBins`] for a config with nothing in it.
+    /// - [`CqtError::LowestBinTooLow`] if the lowest frequency is too low for the frame.
+    /// - [`CqtError::AboveNyquist`] if a bin reaches past Nyquist.
     pub fn new(config: CqtConfig, window: &impl Window) -> Result<Self, CqtError> {
         let bands = config.bands.get();
         let octave = config.bins_per_octave.get();
@@ -290,25 +299,27 @@ impl Cqt {
         Ok(cqt)
     }
 
-    /// The config the kernel was built from.
+    /// Returns the config the transform was built from.
     #[must_use]
     pub fn config(&self) -> &CqtConfig {
         &self.config
     }
 
-    /// The number of bins written.
+    /// Returns the number of bins written.
     #[must_use]
     pub fn bands(&self) -> ColumnCount<Band> {
         self.config.bands
     }
 
-    /// The width of the spectrum read.
+    /// Returns the number of bins of the spectrum read.
     #[must_use]
     pub fn bins(&self) -> ColumnCount<Bin> {
         self.config.bins
     }
 
-    /// The centre frequency of `band`, `lowest * 2^(band / B)`; `None` past the last bin.
+    /// Returns the centre frequency of a bin, or `None` past the last.
+    ///
+    /// See [`Cqt`](Self#examples) for an example.
     #[must_use]
     pub fn centre(&self, band: usize) -> Option<Hz> {
         (band < self.lengths.len()).then(|| {
@@ -319,27 +330,50 @@ impl Cqt {
         })
     }
 
-    /// The length in samples of the atom of `band`, `ceil(Q rate / f_k)`; `None` past the last
-    /// bin. The first is at most the frame.
+    /// Returns how many samples a bin looks at, `ceil(Q rate / f_k)`, or `None` past the last.
+    ///
+    /// # Examples
+    ///
+    /// A bin an octave up looks at half as long a stretch:
+    ///
+    /// ```
+    /// use std::num::NonZeroUsize;
+    /// use tutti_dsp_analysis::{Cqt, CqtConfig};
+    /// use tutti_dsp_window::CosineWindow;
+    /// use tutti_spectrum::{Band, Bin, ColumnCount};
+    /// use tutti_units::PositiveHz;
+    ///
+    /// let config = CqtConfig::new(
+    ///     ColumnCount::<Band>::new(24),
+    ///     NonZeroUsize::new(12).unwrap(),
+    ///     PositiveHz::new(200.0).unwrap(),
+    ///     ColumnCount::<Bin>::new(513),
+    ///     PositiveHz::new(7.8125).unwrap(),
+    /// );
+    /// let cqt = Cqt::new(config, &CosineWindow::HANN)?;
+    /// let (low, high) = (cqt.atom_length(0).unwrap(), cqt.atom_length(12).unwrap());
+    /// assert!(low.abs_diff(2 * high) <= 1);
+    /// # Ok::<(), tutti_dsp_analysis::CqtError>(())
+    /// ```
     #[must_use]
     pub fn atom_length(&self, band: usize) -> Option<usize> {
         self.lengths.get(band).copied()
     }
 
-    /// The terms of the kernel, the sum over bins of the spectrum bins each reads.
+    /// Returns the number of terms [`process`](Self::process) sums, a measure of its cost.
     #[must_use]
     pub fn nonzeros(&self) -> usize {
         self.weights.len()
     }
 
-    /// Writes the constant-Q coefficients of `spectrum`, the half spectrum of an unwindowed frame,
-    /// into `out`, one complex value per bin. Allocates nothing; the sums are in `f64`.
+    /// Writes one complex value for each bin, from the spectrum of a frame taken without a window.
     ///
-    /// A spectrum with a non-finite value reads zero in every bin.
+    /// A spectrum with a value that is not finite gives zero in every bin. This does not allocate.
+    /// See [`Cqt`](Self#examples) for an example.
     ///
     /// # Errors
     ///
-    /// [`GridError::Width`] when `spectrum` is not [`bins`](Self::bins) wide or `out` is not
+    /// Returns [`GridError::Width`] if `spectrum` is not [`bins`](Self::bins) wide or `out` not
     /// [`bands`](Self::bands) wide.
     pub fn process<F: Real>(
         &self,

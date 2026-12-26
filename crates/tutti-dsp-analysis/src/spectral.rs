@@ -7,12 +7,26 @@ use tutti_units::{Hz, Normalized, Real};
 /// frame reads the same as a loud one.
 pub(crate) const RELATIVE_POWER_FLOOR: f64 = 1e-12;
 
-/// The magnitude-weighted mean frequency: where the spectrum's centre of mass
-/// sits, and the usual proxy for brightness.
+/// Returns the "centre of mass" of a spectrum, a measure of how bright a sound is.
 ///
-/// `bin_width` is the spacing of the bins in [`Hz`]
-/// (`sample_rate / window`). `Hz::new(0.0)` for a silent spectrum, and for one with
-/// a NaN or infinite magnitude.
+/// It is the average frequency, weighted by magnitude. A bass note has a low centroid and a cymbal
+/// a high one. `bin_width` is the spacing of the bins, `sample_rate / frame_length`.
+///
+/// A silent spectrum, or one with a NaN or an infinity, reads 0 Hz.
+///
+/// # Examples
+///
+/// All the energy in bin 10, at 100 Hz a bin:
+///
+/// ```
+/// use tutti_dsp_analysis::spectral_centroid;
+/// use tutti_spectrum::Spectrum;
+/// use tutti_units::Hz;
+///
+/// let mut magnitudes = [0.0f32; 64];
+/// magnitudes[10] = 2.0;
+/// assert_eq!(spectral_centroid(Spectrum::new(&magnitudes), Hz::new(100.0)), Hz::new(1000.0));
+/// ```
 pub fn spectral_centroid<F: Real>(magnitudes: Spectrum<'_, F, Bin>, bin_width: Hz) -> Hz {
     let (weighted, total) =
         magnitudes
@@ -29,14 +43,25 @@ pub fn spectral_centroid<F: Real>(magnitudes: Spectrum<'_, F, Bin>, bin_width: H
     }
 }
 
-/// Wiener entropy (the flatness of the spectrum): the geometric over the arithmetic mean of the power
-/// spectrum, `1` for a flat (noise-like) spectrum and toward `0` for a
-/// tonal one. Bins under `1e-12` of the mean power count as that much, so the
-/// result depends on the spectrum's shape and not on its level.
+/// Returns how much a spectrum is like noise (1) rather than a few tones (near 0).
 ///
-/// The ratio is dimensionless and lies in `0..=1`, so it is a [`Normalized`].
+/// It is the geometric mean of the power spectrum over its arithmetic mean, also called Wiener
+/// entropy. It does not depend on the level.
 ///
-/// `0.0` for a silent spectrum, and for one with a NaN or infinite magnitude.
+/// Bins below `1e-12` of the mean power count as that much. A silent spectrum, or one with a NaN or
+/// an infinity, reads 0.
+///
+/// # Examples
+///
+/// ```
+/// use tutti_dsp_analysis::spectral_flatness;
+/// use tutti_spectrum::Spectrum;
+///
+/// assert!((spectral_flatness(Spectrum::new(&[1.0f32; 64])).get() - 1.0).abs() < 1e-12);
+/// let mut tone = [0.0f32; 64];
+/// tone[10] = 1.0;
+/// assert!(spectral_flatness(Spectrum::new(&tone)).get() < 1e-6);
+/// ```
 pub fn spectral_flatness<F: Real>(magnitudes: Spectrum<'_, F, Bin>) -> Normalized {
     if magnitudes.is_empty() {
         return Normalized::clamped(0.0);
@@ -60,16 +85,31 @@ pub fn spectral_flatness<F: Real>(magnitudes: Spectrum<'_, F, Bin>) -> Normalize
     Normalized::clamped(Real::exp(mean_log - Real::ln(mean)))
 }
 
-/// The frequency below which `fraction` of the spectrum's energy lies: the
-/// centre of the first bin at which the running sum of squared magnitudes
-/// reaches `fraction` of the total.
+/// Returns the frequency below which a given share of the energy lies.
 ///
-/// `fraction` is a [`Normalized`] share of a whole (85 % is the usual choice,
-/// `Normalized::new(0.85)`): a value outside `0..=1` or a NaN is refused when the
-/// `Normalized` is built, so no share is read as another.
+/// A common share is 0.85, which tells you where most of the sound ends. The result is the
+/// frequency of the first bin at which the running sum of squared magnitudes reaches the share. At
+/// 1.0 it is the highest bin that holds any energy.
 ///
-/// `Hz::new(0.0)` for a silent spectrum, and for one with a NaN or infinite
-/// magnitude. At `1.0` this is the highest bin that holds any energy.
+/// A silent spectrum, or one with a NaN or an infinity, reads 0 Hz.
+///
+/// # Examples
+///
+/// Two equal peaks, at 200 Hz and 600 Hz:
+///
+/// ```
+/// use tutti_dsp_analysis::spectral_rolloff;
+/// use tutti_spectrum::Spectrum;
+/// use tutti_units::{Hz, Normalized};
+///
+/// let mut magnitudes = [0.0f32; 16];
+/// (magnitudes[2], magnitudes[6]) = (1.0, 1.0);
+/// let half = |share| {
+///     spectral_rolloff(Spectrum::new(&magnitudes), Hz::new(100.0), Normalized::new(share).unwrap())
+/// };
+/// assert_eq!(half(0.5), Hz::new(200.0));
+/// assert_eq!(half(0.85), Hz::new(600.0));
+/// ```
 pub fn spectral_rolloff<F: Real>(
     magnitudes: Spectrum<'_, F, Bin>,
     bin_width: Hz,
@@ -106,15 +146,28 @@ fn magnitude_total<F: Real>(magnitudes: Spectrum<'_, F, Bin>) -> Option<f64> {
     (total.is_finite() && total > 0.0).then_some(total)
 }
 
-/// The magnitude-weighted spread of the spectrum about its centroid: the order-2 spectral
-/// bandwidth, `sqrt(sum(m_k (f_k - c)^2) / sum(m_k))` with `c` the
-/// [`spectral_centroid`] (Klapuri and Davy, 2006, the spectral spread; librosa's
-/// `spectral_bandwidth` at `p = 2`). It is `0` for one bin and grows as the energy spreads
-/// away from its centre of mass.
+/// Returns how widely a spectrum spreads around its centroid.
 ///
-/// `bin_width` is the spacing of the bins in [`Hz`]. The bandwidth does not depend on the
-/// spectrum's level. `Hz::new(0.0)` for a silent spectrum, and for one with a NaN or infinite
-/// magnitude.
+/// It is 0 for a single bin and grows as the energy spreads out:
+/// `sqrt(sum(m_k (f_k - c)^2) / sum(m_k))`, with `c` the [`spectral_centroid`] (the spectral spread
+/// of Klapuri and Davy, 2006, and librosa's `spectral_bandwidth` at `p = 2`).
+///
+/// It does not depend on the level. A silent spectrum, or one with a NaN or an infinity, reads 0
+/// Hz.
+///
+/// # Examples
+///
+/// Two equal peaks 200 Hz either side of 400 Hz:
+///
+/// ```
+/// use tutti_dsp_analysis::spectral_bandwidth;
+/// use tutti_spectrum::Spectrum;
+/// use tutti_units::Hz;
+///
+/// let mut magnitudes = [0.0f32; 16];
+/// (magnitudes[2], magnitudes[6]) = (1.0, 1.0);
+/// assert_eq!(spectral_bandwidth(Spectrum::new(&magnitudes), Hz::new(100.0)), Hz::new(200.0));
+/// ```
 pub fn spectral_bandwidth<F: Real>(magnitudes: Spectrum<'_, F, Bin>, bin_width: Hz) -> Hz {
     let Some(total) = magnitude_total(magnitudes) else {
         return Hz::ZERO;
@@ -131,15 +184,24 @@ pub fn spectral_bandwidth<F: Real>(magnitudes: Spectrum<'_, F, Bin>, bin_width: 
     Hz::new(Real::sqrt(spread / total) * bin_width.get())
 }
 
-/// The peak of the spectrum over its mean: `max(m_k) / mean(m_k)` (Peeters, 2004, the spectral
-/// crest, taken over the whole band). `1` for a flat spectrum and the number of bins for a
-/// single bin, so it is a ratio in `1..=len`.
+/// Returns the peak of a spectrum over its mean: how much one bin stands out.
 ///
-/// A plain `f64`: no unit covers a ratio of magnitudes above one (`CompressionRatio` is a
-/// compressor's setting, and its range is not a measurement's).
-/// It does not depend on the spectrum's level.
+/// It is 1 for a flat spectrum and the number of bins for a single bin (the spectral crest of
+/// Peeters, 2004, over the whole band). It does not depend on the level.
 ///
-/// `0.0` for a silent or empty spectrum, and for one with a NaN or infinite magnitude.
+/// A silent or empty spectrum, or one with a NaN or an infinity, reads 0.
+///
+/// # Examples
+///
+/// ```
+/// use tutti_dsp_analysis::spectral_crest;
+/// use tutti_spectrum::Spectrum;
+///
+/// assert_eq!(spectral_crest(Spectrum::new(&[1.0f32; 8])), 1.0);
+/// let mut tone = [0.0f32; 8];
+/// tone[3] = 1.0;
+/// assert_eq!(spectral_crest(Spectrum::new(&tone)), 8.0);
+/// ```
 pub fn spectral_crest<F: Real>(magnitudes: Spectrum<'_, F, Bin>) -> f64 {
     let Some(total) = magnitude_total(magnitudes) else {
         return 0.0;
@@ -148,16 +210,28 @@ pub fn spectral_crest<F: Real>(magnitudes: Spectrum<'_, F, Bin>) -> f64 {
     peak * magnitudes.len().get() as f64 / total
 }
 
-/// The slope of the least-squares line through magnitude against frequency, in magnitude
-/// per [`Hz`] (the regression of Peeters, 2004, the spectral slope, without his division by the
-/// magnitude sum): `sum((f_k - mean f)(m_k - mean m)) / sum((f_k - mean f)^2)`. Negative for a
-/// spectrum that falls with frequency, as most audio does.
+/// Returns how a spectrum tilts: negative if it falls towards high frequencies, as most sound does.
 ///
-/// A plain `f64`: the unit is the magnitudes' own per hertz, which no unit type covers. It
-/// scales with the spectrum's level (dividing by the magnitude sum gives Peeters's level-free
-/// form).
+/// It is the slope of the straight line that best fits magnitude against frequency, in magnitude
+/// per hertz: `sum((f_k - mean f)(m_k - mean m)) / sum((f_k - mean f)^2)`.
 ///
-/// `0.0` for fewer than two bins, a silent spectrum, and one with a NaN or infinite magnitude.
+/// It grows with the level of the spectrum. Peeters (2004) divides it by the sum of magnitudes to
+/// remove that, which this does not do.
+///
+/// Fewer than two bins, a silent spectrum, or one with a NaN or an infinity, read 0.
+///
+/// # Examples
+///
+/// Magnitudes that fall by 1 for each bin of 100 Hz:
+///
+/// ```
+/// use tutti_dsp_analysis::spectral_slope;
+/// use tutti_spectrum::Spectrum;
+/// use tutti_units::Hz;
+///
+/// let falling = [3.0f32, 2.0, 1.0, 0.0];
+/// assert!((spectral_slope(Spectrum::new(&falling), Hz::new(100.0)) + 0.01).abs() < 1e-12);
+/// ```
 pub fn spectral_slope<F: Real>(magnitudes: Spectrum<'_, F, Bin>, bin_width: Hz) -> f64 {
     let n = magnitudes.len().get();
     if n < 2 || magnitude_total(magnitudes).is_none() {

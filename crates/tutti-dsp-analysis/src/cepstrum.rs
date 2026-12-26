@@ -10,8 +10,9 @@ use tutti_units::Unit;
 /// The smallest magnitude, relative to the largest, that a logarithm reads.
 const RELATIVE_MAGNITUDE_FLOOR: f64 = 1e-12;
 
-/// The transform size of a [`Cepstrum`]: an even count of at least 2, so the spectrum has a Nyquist
-/// bin to read the signal's delay from.
+/// The transform size of a [`Cepstrum`]: an even number, at least 2.
+///
+/// # Examples
 ///
 /// ```
 /// use tutti_dsp_analysis::CepstrumSize;
@@ -25,7 +26,7 @@ const RELATIVE_MAGNITUDE_FLOOR: f64 = 1e-12;
 #[cfg_attr(feature = "serde", unit(Serde))]
 pub struct CepstrumSize(usize);
 
-/// What a [`Cepstrum`] refuses.
+/// The reason a [`Cepstrum`] failed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, thiserror::Error)]
 #[non_exhaustive]
 pub enum CepstrumError {
@@ -47,44 +48,25 @@ pub enum CepstrumError {
     },
 }
 
-/// The real and the complex cepstrum of a real signal, at a transform size fixed when it is
-/// built (Oppenheim and Schafer, *Discrete-Time Signal Processing*).
+/// Finds repeating patterns in a spectrum, such as echoes and pitch: the *cepstrum*.
 ///
-/// The plans and the scratch are made in [`new`](Self::new), so a cepstrum allocates nothing.
+/// It is the inverse transform of the logarithm of a signal's spectrum. An echo of `d` samples
+/// shows as a peak at position `d`. These positions are called *quefrencies*, in samples.
 ///
-/// The **complex cepstrum** of `x` is the inverse transform of the complex logarithm of its
-/// spectrum, `x^[n] = IDFT(ln X(w))`, with the phase of `X` unwrapped, and the **real cepstrum**
-/// is the inverse transform of the log magnitude alone, `c[n] = IDFT(ln |X(w)|)` (Oppenheim and
-/// Schafer, *Discrete-Time Signal Processing*, "Homomorphic Signal Processing"). The real cepstrum
-/// is the even part of the complex one, `c[n] = (x^[n] + x^[-n]) / 2`. The independent variable is
-/// the quefrency, in samples; the negative quefrencies of a result wrap to the end of the output.
+/// The *real* cepstrum uses the size of the spectrum only. The *complex* cepstrum also uses its
+/// phase. The real one is the even part of the complex one, `c[n] = (x^[n] + x^[-n]) / 2`. Negative
+/// quefrencies wrap to the end of the output.
 ///
-/// # Echoes
+/// The size is fixed when it is built, and after that it does not allocate.
 ///
-/// A signal with one echo, `x[n] + a x[n - d]` for `|a| < 1`, has
-/// `ln X = ln X0 + ln(1 + a e^{-jwd})` and the series of `ln(1 + z)` puts a line at every
-/// multiple of `d` in the complex cepstrum, `x^[kd] = (-1)^(k+1) a^k / k`, and half of it in the
-/// real one. The lines are exact when the transform size is a multiple of `d` and the echo's later
-/// lines have died away (the transform's circular wrap aliases the rest). A pulse train of period
-/// `P` whose pulses decay by `a` has `x^[kP] = a^k / k`, so the period shows as the first peak.
+/// # Examples
 ///
-/// # The floor and the delay
-///
-/// A magnitude under `1e-12` of the spectrum's largest counts as that much, so a zero of the
-/// spectrum does not send the logarithm to minus infinity. A silent signal, or one with a NaN or an
-/// infinite sample, has no cepstrum and reads all zero (and a delay of zero), so a bad frame
-/// leaves nothing behind in the next.
-///
-/// The complex cepstrum removes the linear phase of the signal's delay before the transform, as
-/// the unwrapped phase at Nyquist gives it, and reports that delay in samples: a signal delayed
-/// by `m` has the cepstrum of the undelayed signal and delay `m`. A signal whose DC gain is
-/// negative loses that sign, because a real cepstrum cannot carry it.
+/// An echo of half the level, 8 samples late, puts a line of `0.5 / 2` at quefrency 8:
 ///
 /// ```
 /// use tutti_dsp_analysis::{Cepstrum, CepstrumSize};
 /// use tutti_spectrum::{Coefficient, SpectrumMut};
 ///
-/// // One echo of gain 0.5 at 8 samples: the real cepstrum has a line of `a / 2` at quefrency 8.
 /// let mut cepstrum = Cepstrum::<f64>::new(CepstrumSize::new(64).unwrap());
 /// let mut signal = [0.0; 64];
 /// signal[0] = 1.0;
@@ -93,6 +75,26 @@ pub enum CepstrumError {
 /// cepstrum.real(&signal, SpectrumMut::<f64, Coefficient>::new(&mut out)).unwrap();
 /// assert!((out[8] - 0.25).abs() < 1e-3);
 /// ```
+///
+/// # Echoes
+///
+/// A signal with one echo, `x[n] + a x[n - d]` with `|a| < 1`, has lines at every multiple of `d`:
+/// `x^[kd] = (-1)^(k+1) a^k / k` in the complex cepstrum, and half of that in the real one. They
+/// are exact if the size is a multiple of `d` and the later lines have died away.
+///
+/// A train of pulses of period `P`, each `a` times the last, has `x^[kP] = a^k / k`, so the period
+/// is the first peak.
+///
+/// # The floor, delay and sign
+///
+/// A magnitude below `1e-12` of the largest counts as that much, so the logarithm stays finite. A
+/// silent signal, or one with a NaN or an infinity, gives all zeros.
+///
+/// The complex cepstrum removes the signal's delay first and returns it. A signal whose level at 0
+/// Hz is negative loses that sign, as a real cepstrum cannot carry it.
+///
+/// It follows Oppenheim and Schafer, *Discrete-Time Signal Processing*, "Homomorphic Signal
+/// Processing".
 #[derive(Clone)]
 pub struct Cepstrum<F: FftFloat> {
     size: usize,
@@ -112,7 +114,9 @@ impl<F: FftFloat> fmt::Debug for Cepstrum<F> {
 }
 
 impl<F: FftFloat> Cepstrum<F> {
-    /// A cepstrum of transforms of `size` points.
+    /// Creates a cepstrum with a transform of `size` points.
+    ///
+    /// This allocates. See [`Cepstrum`](Self#examples) for an example.
     #[must_use]
     pub fn new(size: CepstrumSize) -> Self {
         let size = size.get();
@@ -131,21 +135,21 @@ impl<F: FftFloat> Cepstrum<F> {
         }
     }
 
-    /// The transform size, which is the length of an output.
+    /// Returns the transform size, which is the length of an output.
     #[must_use]
     pub fn size(&self) -> CepstrumSize {
         CepstrumSize(self.size)
     }
 
-    /// Writes the real cepstrum of `signal`, zero-padded to the size, into `out`:
-    /// `out[n] = IDFT(ln |X|)[n]`. It is even in `n`, so `out[size - n] = out[n]`.
+    /// Writes the real cepstrum of `signal`, padded with zeros to the size, to `out`.
     ///
-    /// A silent signal, or one with a non-finite sample, gives all zeros.
+    /// The result is symmetric: `out[size - n] = out[n]`. See [`Cepstrum`](Self#examples) for an
+    /// example.
     ///
     /// # Errors
     ///
-    /// [`CepstrumError::InputTooLong`] when `signal` is longer than [`size`](Self::size) and
-    /// [`CepstrumError::OutputLength`] when `out` is not that long.
+    /// [`CepstrumError::InputTooLong`] if `signal` is longer than [`size`](Self::size), and
+    /// [`CepstrumError::OutputLength`] if `out` is not that long.
     pub fn real(
         &mut self,
         signal: &[F],
@@ -162,18 +166,32 @@ impl<F: FftFloat> Cepstrum<F> {
         Ok(())
     }
 
-    /// Writes the complex cepstrum of `signal`, zero-padded to the size, into `out`, and returns
-    /// the signal's delay in samples. Negative quefrencies wrap to the end of `out`.
+    /// Writes the complex cepstrum of `signal` to `out` and returns the signal's delay in samples.
     ///
-    /// The phase of the spectrum is unwrapped along the bins, which needs a transform fine
-    /// enough that the phase moves by under half a turn from one bin to the next: a size well
-    /// above the signal's length and its delay.
+    /// The phase is followed from bin to bin, which works only if it moves by less than half a turn
+    /// between them. So choose a size well above the signal's length and delay.
     ///
-    /// A silent signal, or one with a non-finite sample, gives all zeros and a delay of zero.
+    /// A silent signal, or one with a non-finite sample, gives all zeros and a delay of 0.
     ///
     /// # Errors
     ///
     /// As [`real`](Self::real).
+    ///
+    /// # Examples
+    ///
+    /// A click 3 samples late has the cepstrum of a click, and a delay of 3:
+    ///
+    /// ```
+    /// use tutti_dsp_analysis::{Cepstrum, CepstrumSize};
+    /// use tutti_spectrum::{Coefficient, SpectrumMut};
+    ///
+    /// let mut cepstrum = Cepstrum::<f64>::new(CepstrumSize::new(64).unwrap());
+    /// let mut out = [1.0; 64];
+    /// let delay = cepstrum.complex(&[0.0, 0.0, 0.0, 1.0], SpectrumMut::<f64, Coefficient>::new(&mut out))?;
+    /// assert_eq!(delay, 3);
+    /// assert!(out.iter().all(|c| c.abs() < 1e-9));
+    /// # Ok::<(), tutti_dsp_analysis::CepstrumError>(())
+    /// ```
     pub fn complex(
         &mut self,
         signal: &[F],

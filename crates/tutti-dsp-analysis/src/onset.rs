@@ -6,8 +6,12 @@ use tutti_units::{Normalized, Real, Samples, Unit};
 use crate::finite::first_non_finite;
 use crate::local_maxima;
 
-/// How many standard deviations above the mean of a novelty curve a peak must rise to be an
-/// onset: finite and at least 0, where 0 keeps every peak above the mean.
+/// How far a peak must stand above the average to be an onset, in standard deviations.
+///
+/// 0 keeps every peak above the mean, and a larger value keeps fewer. It must be finite and at
+/// least 0.
+///
+/// # Examples
 ///
 /// ```
 /// use tutti_dsp_analysis::Sigmas;
@@ -21,11 +25,11 @@ use crate::local_maxima;
 #[cfg_attr(feature = "serde", unit(Serde))]
 pub struct Sigmas(f64);
 
-/// A refusal from [`pick_onsets`].
+/// The reason [`pick_onsets`] failed.
 #[derive(Clone, Copy, Debug, PartialEq, thiserror::Error)]
 #[non_exhaustive]
 pub enum OnsetError {
-    /// The curve holds a NaN or an infinity at this frame.
+    /// The curve holds a NaN or an infinity.
     #[error("the novelty at frame {frame:?} is not finite")]
     NonFinite {
         /// The first frame whose value is not finite.
@@ -33,35 +37,38 @@ pub enum OnsetError {
     },
 }
 
-/// A detected onset: the frame of a novelty peak and how strong the peak is.
+/// The start of a note or a hit, as found in a novelty curve.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Onset {
-    /// The frame of the peak in the novelty curve.
+    /// The frame of the peak.
     pub frame: FrameIndex,
-    /// The peak's value as a share of the curve's largest value, `1` for the strongest peak.
+    /// The peak's height as a share of the curve's largest value, so the strongest is 1.
     pub strength: Normalized,
 }
 
-/// The onsets of a novelty curve: its local maxima above `mean + multiplier * sigma`, in
-/// ascending frame order.
+/// Returns the onsets of a novelty curve, in order: the peaks that stand out.
 ///
-/// A novelty curve ([`spectral_flux`](crate::spectral_flux) and its relatives) rises where a note
-/// begins. This keeps the local maxima that stand out from the curve's own level: above
-/// `mean + k * sigma` of the whole curve, the adaptive threshold of Bello et al., "A Tutorial on
-/// Onset Detection in Music Signals", *IEEE Trans. Speech Audio Process.* 13(5), 2005.
-/// [`suppress_close_onsets`] then keeps the stronger of two onsets closer than a gap, and
-/// [`onset_lag`] is how far after a frame's start the instant a flux peak marks lies.
+/// An *onset* is where a note or a hit starts. A novelty curve, made with
+/// [`spectral_flux`](crate::spectral_flux) or one of its relatives, has a peak there.
 ///
-/// `mean` and `sigma` are the mean and the (population) standard deviation of the whole curve, so
-/// the threshold follows the curve's own level and spread: a larger `multiplier` rejects more
-/// peaks, and `0` keeps every peak above the mean. A peak is a value strictly above the one before
-/// and not below the one after, as [`local_maxima`] reads it; the first and the last frame are
-/// never peaks, since a peak needs both neighbours. A flat curve, and one of fewer than three
-/// frames, has no onsets. The strength is the peak's value over the curve's largest value.
+/// A peak counts if it is above `mean + multiplier * sigma`, the mean and (population) standard
+/// deviation of the whole curve (Bello et al., "A Tutorial on Onset Detection in Music Signals",
+/// *IEEE Trans. Speech Audio Process.* 13(5), 2005). A peak is above the value before and not below
+/// the value after, so the first and last frames are never peaks.
 ///
-/// A causal picker would need the next frame, so an onset is known one frame after it happens;
-/// this function reads a finished curve. The curve is read at `f64` whatever its float, and the
-/// result is allocated, so it is for the control or offline side, not the audio thread.
+/// A flat curve, or one shorter than three frames, has none. The whole curve must be there, so this
+/// is not for live use. It allocates the result.
+///
+/// Use [`suppress_close_onsets`] to drop double hits, and [`onset_lag`] to turn a frame into a
+/// time.
+///
+/// # Errors
+///
+/// Returns [`OnsetError::NonFinite`] for the first NaN or infinite value.
+///
+/// # Examples
+///
+/// A tall peak and a small one. Only the tall one stands two standard deviations above the mean:
 ///
 /// ```
 /// use tutti_dsp_analysis::{Sigmas, pick_onsets};
@@ -70,16 +77,12 @@ pub struct Onset {
 /// let mut novelty = [0.0f64; 40];
 /// novelty[5] = 4.0;
 /// novelty[25] = 1.0;
-/// // mean 0.125, sigma 0.6; the peak of 4 clears mean + 2 sigma, the peak of 1 does not.
+/// // The mean is 0.125 and the standard deviation 0.64.
 /// let onsets = pick_onsets(Series::new(&novelty), Sigmas::new(2.0).unwrap())?;
 /// assert_eq!(onsets.len(), 1);
 /// assert_eq!(onsets[0].frame.get(), 5);
 /// # Ok::<(), tutti_dsp_analysis::OnsetError>(())
 /// ```
-///
-/// # Errors
-///
-/// [`OnsetError::NonFinite`] naming the first frame of the curve that is NaN or infinite.
 pub fn pick_onsets<F: Real>(
     novelty: Series<'_, F>,
     multiplier: Sigmas,
@@ -116,12 +119,12 @@ pub fn pick_onsets<F: Real>(
         .collect())
 }
 
-/// Drops onsets closer together than `min_gap`, keeping the stronger of a close pair (the earlier
-/// on equal strengths).
+/// Removes onsets that are closer than `min_gap` frames, keeping the stronger of each pair.
 ///
-/// One pass: each onset is compared with the last one kept and either replaces it (when stronger),
-/// is dropped, or is kept after it. The gap is a distance, so an unsorted list is compared
-/// correctly; [`pick_onsets`] returns ascending frames. A gap of 0 or 1 frame drops nothing.
+/// Of two equally strong ones the earlier stays. Each onset is compared with the last one kept. A
+/// gap of 0 or 1 removes nothing.
+///
+/// # Examples
 ///
 /// ```
 /// use tutti_dsp_analysis::{Onset, suppress_close_onsets};
@@ -156,16 +159,16 @@ pub fn suppress_close_onsets(min_gap: FrameCount, onsets: &mut Vec<Onset>) {
     onsets.truncate(kept);
 }
 
-/// How far after the start of its frame the instant a spectral-flux peak marks lies:
-/// `3 * window / 4 - hop / 2`, for frames of `window` samples taken every `hop`.
+/// Returns how many samples into its frame an onset found by
+/// [`spectral_flux`](crate::spectral_flux) lies.
 ///
-/// Flux is the rise in the Hann-weighted magnitude from one frame to the next. An onset at `p`
-/// into a frame was at `p + hop` into the one before, so the rise is `w(p) - w(p + hop)`, about
-/// `-hop * w'(p + hop / 2)`; the Hann slope `w'(p) = sin(2 pi p / window) * pi / window` falls
-/// fastest at `3 * window / 4`, which puts the onset at `3 * window / 4 - hop / 2` into the frame
-/// of the peak, to within half a hop on the frame grid. For `hop = window / 2` that is
-/// `window / 2`. A frame starting at `frame * hop` therefore marks an onset near
-/// `frame * hop + onset_lag(window, hop)`.
+/// `window` is the length of each frame and `hop` the distance from one frame to the next, in
+/// samples. An onset in frame `frame` is near sample `frame * hop + onset_lag(window, hop)`.
+///
+/// The result is `3 * window / 4 - hop / 2`, right to within half a hop for frames weighted by a
+/// Hann window.
+///
+/// # Examples
 ///
 /// ```
 /// use tutti_dsp_analysis::onset_lag;
@@ -175,6 +178,11 @@ pub fn suppress_close_onsets(min_gap: FrameCount, onsets: &mut Vec<Onset>) {
 /// ```
 #[must_use]
 pub fn onset_lag(window: Samples, hop: Samples) -> Samples {
+    // Flux is the rise of the Hann-weighted magnitude from one frame to the next. An onset at `p`
+    // into a frame was at `p + hop` into the one before, so the rise is `w(p) - w(p + hop)`,
+    // about `-hop * w'(p + hop / 2)`. The Hann slope `w'(p) = sin(2 pi p / window) * pi / window`
+    // falls fastest at `3 * window / 4`, so the peak's frame holds the onset at
+    // `p = 3 * window / 4 - hop / 2`.
     (window * 3 / 4).saturating_sub(hop / 2)
 }
 
