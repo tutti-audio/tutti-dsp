@@ -11,15 +11,16 @@ use tutti_units::{
 /// The frames a delay's two-tap linear read spreads an echo over, taken beyond the delay itself.
 const SPREAD: usize = 2;
 
-/// The distance, at least 1 mm, at which a [`Distance`] passes the input at full level.
+/// The distance at which a [`Distance`] plays a source at its own level, at least 1 mm.
 ///
 /// # Examples
 ///
 /// ```
 /// use tutti_dsp_spatial::ReferenceDistance;
 ///
-/// assert_eq!(ReferenceDistance::new(0.0005), None);
 /// assert_eq!(ReferenceDistance::DEFAULT.get(), 1.0);
+/// assert_eq!(ReferenceDistance::DEFAULT.metres().get(), 1.0);
+/// assert_eq!(ReferenceDistance::new(0.0005), None); // under 1 mm
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq, PartialOrd, Unit)]
 #[unit(range(
@@ -33,7 +34,9 @@ impl ReferenceDistance {
     /// 1 m.
     pub const DEFAULT: Self = Self(1.0);
 
-    /// The reference as a distance.
+    /// Returns the reference as a distance.
+    ///
+    /// See [`ReferenceDistance`] for an example.
     #[must_use]
     pub fn metres(self) -> Metres {
         Metres::clamped(self.0)
@@ -46,30 +49,32 @@ impl Default for ReferenceDistance {
     }
 }
 
-/// A [`Distance`] built to a value that cannot run.
+/// The error for building a [`Distance`].
 #[derive(Clone, Copy, Debug, PartialEq, thiserror::Error)]
 #[non_exhaustive]
 pub enum DistanceError {
-    /// A slew that is not above zero, or not finite: a delay that may not move cannot follow a
-    /// distance.
+    /// The slew is not finite and above zero. A delay that may not move cannot follow a distance.
     #[error("the slew must be finite and above zero, not {0}")]
     Slew(f64),
-    /// A farthest distance whose delay does not fit the longest line: the line holds `capacity`
-    /// frames and `max_distance` is `frames` frames of delay at the speed and rate given.
+    /// The farthest distance needs more delay than the longest delay line holds.
     #[error(
         "a farthest distance of {frames} frames of delay is more than the {capacity} a line holds"
     )]
     TooLong {
-        /// The frames a line would need: the delay at the farthest distance, and one more.
+        /// The frames a line would need: the delay at the farthest distance, plus one.
         frames: usize,
         /// The longest line, [`MAX_CAPACITY`].
         capacity: Samples,
     },
 }
 
-/// What a [`Distance`] is built for.
+/// The settings a [`Distance`] is built with.
+///
+/// Start from [`new`](Self::new) and change the fields you need.
 ///
 /// # Examples
+///
+/// Sound up to 100 m away, dulled by the air:
 ///
 /// ```
 /// use tutti_dsp_spatial::DistanceDesign;
@@ -84,29 +89,37 @@ pub enum DistanceError {
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct DistanceDesign {
-    /// The farthest distance; it sizes the delay line, and a farther source is heard at this one.
+    /// The farthest distance. It sizes the delay line, and a farther source is heard from here.
     pub max_distance: Metres,
-    /// The distance at which the level is 1. A nearer source is not louder than the reference.
+    /// The distance at which the level is 1. A nearer source is not made louder.
     pub reference: ReferenceDistance,
-    /// The speed of the wave: its delay is the distance over this.
+    /// The speed of the sound: the delay is the distance divided by it.
     pub speed: Speed,
-    /// The cutoff of the air's low-pass at the reference distance, which falls in proportion as the
-    /// level does, or `None` for no air absorption.
+    /// The *cutoff* of the air's low-pass filter (the frequency above which it dulls) at the
+    /// reference distance, or `None` for no air absorption.
+    ///
+    /// The cutoff falls in proportion as the level does.
     pub air_cutoff: Option<Hz>,
-    /// The fewest frames a new distance takes to be reached. A distance sent once a block moves in
-    /// a straight line when this is the block's length or more.
+    /// The fewest frames a new distance takes to be reached.
+    ///
+    /// Set it to your block length or more, and a distance sent once a block moves in a straight
+    /// line.
     pub glide: Samples,
-    /// The fastest the delay may move, in frames of delay per frame: it bends the pitch by at most
-    /// this factor of the rate (Doppler: a delay that grows by `s` frames a frame plays at
-    /// `1 - s`). [`DELAY_SLEW`] by default, which allows 43 m/s of Doppler. A source whose path
-    /// length changes at `u` metres a second needs `u / c` or more (a source at 150 m/s approaching
-    /// needs about 0.78).
+    /// The fastest the delay may change, in frames of delay per frame.
+    ///
+    /// This limits how much the pitch can bend: a delay that grows by `s` frames a frame plays at
+    /// `1 - s` of the speed. The default, [`DELAY_SLEW`], allows a source moving at about 43 m/s. A
+    /// source whose path changes at `u` metres a second needs `u / c` or more, where `c` is the
+    /// speed of sound: at 150 m/s approaching, about 0.78.
     pub slew: f64,
 }
 
 impl DistanceDesign {
-    /// A distance of up to `max_distance`, a reference of 1 m, the speed of sound in air at 20
-    /// degrees Celsius, no air cutoff, a glide of 64 frames and the slew [`DELAY_SLEW`].
+    /// Creates settings for a source up to `max_distance` away.
+    ///
+    /// The reference is 1 m, the speed that of sound in air at 20 °C, there is no air absorption,
+    /// the glide is 64 frames and the slew is [`DELAY_SLEW`]. See [`DistanceDesign`] for an
+    /// example.
     #[must_use]
     pub fn new(max_distance: Metres) -> Self {
         Self {
@@ -129,70 +142,80 @@ fn air_cutoff_at(air_cutoff: Option<Hz>, reference: f64, rate: SampleRate, r: f6
     })
 }
 
-/// Simulates a sound source at a changing distance from the listener, per channel: the input
-/// delayed by `r / c` (the distance over the speed of the wave), scaled by `r_ref / max(r, r_ref)`
-/// (the inverse-distance law, 6 dB a doubling, limited to 1 inside the reference so a near source
-/// is not boosted), and optionally low-passed by the air. Moving the distance produces the Doppler
-/// effect.
+/// Makes a sound come from a distance: later, quieter, duller and, when it moves, at another pitch.
 ///
-/// **Absorption** is a one-pole low-pass (DC gain 1) whose cutoff at distance `r` is
-/// `fc_ref r_ref / max(r, r_ref)`: the cutoff `fc_ref` at the reference, and falling with the
-/// level. That law is this crate's design; it is not taken from a standard.
+/// The delay is the distance divided by the speed of sound. The level falls by 6 dB each time the
+/// distance doubles past the reference. The air can dull the high frequencies. A source that moves
+/// changes pitch, which is the *Doppler effect* you hear as a siren passes.
 ///
-/// **Doppler is the delay's own motion** (Julius O. Smith, *Physical Audio Signal Processing*,
-/// "Doppler Effect"). The distance is the length of the path of the sound that arrives now, and the
-/// delay follows it, so a path that grows at `u` metres a second reads the input at `1 - u / c` of
-/// its rate and a sine of `f` comes out at `f (1 - u / c)`. A source receding at `v` along the line
-/// of sight has, at the listener, `u = v c / (c + v)` and plays at `f c / (c + v)`; one approaching
-/// has `u = -v c / (c - v)` and plays at `f c / (c - v)`.
-///
-/// **Moving.** [`retarget`](Self::retarget) takes the distance a block ends at and reaches it in
-/// [`glide`](DistanceDesign::glide) frames or, if the delay would move faster than the
-/// [`slew`](DistanceDesign::slew), in as many as keep it at the slew. With a glide of the block's
-/// length a distance sent every block is the straight lines between them, which is the constant
-/// speed's Doppler, and any cut of the stream into blocks renders the same bits.
-///
-/// The delay is part of the effect and is not reported as latency: the latency is none.
-///
-/// If a NaN or an infinity enters a channel's delay line, the line and the air are cleared at the
-/// end of that block, so the damage is limited to that block. Everything is allocated in
-/// [`new`](Self::new); [`process`](Self::process) allocates nothing.
-///
-/// # Denormals
-///
-/// In `f32` the air's one-pole can stay in the subnormal range long after the input stops, which is
-/// slow on many CPUs. Wrap the render in `flush_denormals::with_no_denormals`, as the filters of
-/// `tutti-dsp-section` ask.
+/// This is per channel: each channel of the source is delayed and scaled alike.
 ///
 /// # Examples
 ///
-/// A source 3.43 m away, which is 480 frames at 48 kHz, at `1 / 3.43` of the reference's level:
+/// A click from 3.43 m away arrives 10 ms later (480 frames at 48 kHz), 3.43 times quieter:
 ///
 /// ```
 /// use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
 /// use tutti_dsp_spatial::{Distance, DistanceDesign};
-/// use tutti_units::{Metres, SampleRate};
+/// use tutti_units::{Db, Metres, SampleRate, Tail};
 ///
+/// let far = Metres::new(3.43).unwrap();
 /// let mut distance = Distance::<f64>::new(
 ///     ChannelCount::MONO,
 ///     SampleRate::HZ_48000,
 ///     &DistanceDesign::new(Metres::new(50.0).unwrap()),
-/// )
-/// .unwrap();
-/// distance.retarget(Metres::new(3.43).unwrap());
-/// distance.jump_to_target();
+/// )?;
+/// distance.retarget(far);
+/// distance.jump_to_target(); // start there, instead of gliding
 ///
 /// let mut input = [0.0f64; 600];
 /// input[0] = 1.0;
 /// let mut output = [0.0f64; 600];
-/// let mut block = Block::new(
-///     Planes::mono(&input),
-///     PlanesMut::mono(&mut output),
-/// )
-/// .unwrap();
+/// let mut block = Block::new(Planes::mono(&input), PlanesMut::mono(&mut output)).unwrap();
 /// distance.process(&mut block).unwrap();
 /// assert!((output[480] - 1.0 / 3.43).abs() < 1e-9);
+///
+/// // The tail is how long it still sounds after the input stops: the delay and 2 frames of reading.
+/// let floor = Db::new(-60.0);
+/// assert_eq!(distance.tail(floor), Tail::Finite(tutti_units::Samples::new(482)));
+/// assert_eq!(distance.tail_at(far, floor), distance.tail(floor));
+/// # Ok::<(), tutti_dsp_spatial::DistanceError>(())
 /// ```
+///
+/// # Moving the source
+///
+/// [`retarget`](Self::retarget) sets the distance a block ends at. It is reached over the design's
+/// [`glide`](DistanceDesign::glide), or longer if the delay would move faster than the
+/// [`slew`](DistanceDesign::slew). With a glide of one block and a distance sent every block, the
+/// source moves in straight lines, and cutting the stream differently gives the same output.
+///
+/// The delay is the effect itself, so the reported latency is none.
+///
+/// # Doppler
+///
+/// The delay follows the length of the path the sound takes. A path that grows at `u` metres a
+/// second reads the input at `1 - u / c` of its speed, so a tone of `f` Hz comes out at
+/// `f (1 - u / c)`.
+///
+/// A source moving away at `v` metres a second plays at `f c / (c + v)`, and one approaching at
+/// `f c / (c - v)`.
+///
+/// # Bad input
+///
+/// If a NaN or an infinity enters a delay line, that line and its air filter are cleared at the end
+/// of the block.
+///
+/// # Memory and tiny numbers
+///
+/// All memory is allocated in [`new`](Self::new); [`process`](Self::process) allocates nothing. In
+/// `f32` the air filter can stay at *subnormal* values (very close to zero, and slow on many CPUs)
+/// long after the input stops. Run it under `flush_denormals::with_no_denormals`.
+///
+/// # Background
+///
+/// Julius O. Smith, *Physical Audio Signal Processing*, "Doppler Effect". The air absorption is a
+/// one-pole low-pass whose cutoff at distance `r` is `fc_ref r_ref / max(r, r_ref)`. That law is
+/// this crate's design, not a standard's.
 #[derive(Clone, Debug)]
 pub struct Distance<F> {
     rate: SampleRate,
@@ -209,13 +232,29 @@ pub struct Distance<F> {
 }
 
 impl<F: Float> Distance<F> {
-    /// A silent source of `width` channels at the reference distance, at `sample_rate`. Allocates.
+    /// Creates a silent source of `width` channels, at the reference distance. This allocates.
+    ///
+    /// See [`Distance`] for an example.
     ///
     /// # Errors
     ///
-    /// [`DistanceError::Slew`] for a slew that is not finite and above zero, and
-    /// [`DistanceError::TooLong`] for a farthest distance whose delay is longer than the longest
-    /// delay line ([`MAX_CAPACITY`]: about 120 km of sound in air at 48 kHz).
+    /// Returns [`DistanceError::Slew`] if the slew is not finite and above zero, and
+    /// [`DistanceError::TooLong`] if the farthest distance needs more delay than the longest line,
+    /// [`MAX_CAPACITY`] (about 120 km of sound in air at 48 kHz).
+    ///
+    /// # Examples
+    ///
+    /// A delay that may not move cannot follow a distance:
+    ///
+    /// ```
+    /// use tutti_buffers::ChannelCount;
+    /// use tutti_dsp_spatial::{Distance, DistanceDesign, DistanceError};
+    /// use tutti_units::{Metres, SampleRate};
+    ///
+    /// let design = DistanceDesign { slew: 0.0, ..DistanceDesign::new(Metres::new(10.0).unwrap()) };
+    /// let error = Distance::<f32>::new(ChannelCount::MONO, SampleRate::HZ_48000, &design).unwrap_err();
+    /// assert_eq!(error, DistanceError::Slew(0.0));
+    /// ```
     pub fn new(
         width: ChannelCount,
         sample_rate: SampleRate,
@@ -250,15 +289,17 @@ impl<F: Float> Distance<F> {
         })
     }
 
-    /// The number of channels.
+    /// Returns the number of channels.
     #[must_use]
     pub fn width(&self) -> ChannelCount {
         ChannelCount::clamped(self.lines.len())
     }
 
-    /// Sets the target to `distance`, limited to the design's farthest. The distance moves there in
-    /// the design's glide or in the frames that keep the delay at its slew, whichever is longer; a
-    /// target equal to the one already set leaves the ramp as it is. Allocates nothing.
+    /// Sets the distance to move to, no farther than the design's farthest.
+    ///
+    /// It moves there over the design's glide or, if longer, as many frames as keep the delay
+    /// within its slew. Setting the target already set changes nothing. This does not allocate. See
+    /// [`Distance`] for an example.
     pub fn retarget(&mut self, distance: Metres) {
         let to = distance.get().min(self.max_distance);
         let frames = (to - self.distance.now()).abs() / self.speed * self.rate.get();
@@ -268,16 +309,16 @@ impl<F: Float> Distance<F> {
             .retarget_in(to, Samples::new(by_slew.max(self.glide.get())));
     }
 
-    /// Moves the distance to its target at once, skipping the ramp.
+    /// Moves to the target distance at once.
     pub fn jump_to_target(&mut self) {
         self.distance.jump_to_target();
     }
 
-    /// Moves the distance's ramp on by `frames` frames, as processing that many does, without
-    /// touching the lines and the air, in constant time. For a source whose lines and air are
-    /// silent, as after [`reset`](Self::reset), this is a run of `frames` frames of silent input,
-    /// bit for bit: a caller that skips such a stretch calls it with the frames it skipped. A
-    /// source that still rings is not moved on by this.
+    /// Moves the glide on by `frames` frames without processing audio, in constant time.
+    ///
+    /// Use it to skip silence: for a source whose lines are silent, as after
+    /// [`reset`](Self::reset), it is the same as processing that much silence. It does not move on
+    /// a source that is still sounding.
     ///
     /// # Examples
     ///
@@ -293,15 +334,16 @@ impl<F: Float> Distance<F> {
     /// )?;
     /// distance.retarget(Metres::new(10.0).unwrap());
     /// assert!(!distance.is_arrived());
-    /// distance.advance(Samples::new(48_000));
+    /// distance.advance(Samples::new(48_000)); // a second
     /// assert!(distance.is_arrived());
+    /// distance.reset();
     /// # Ok::<(), tutti_dsp_spatial::DistanceError>(())
     /// ```
     pub fn advance(&mut self, frames: Samples) {
         self.distance.advance(frames);
     }
 
-    /// Silences every line and the air. The distance keeps its target.
+    /// Silences the delay lines and air filters. The distance keeps its target.
     pub fn reset(&mut self) {
         for (line, air) in self.lines.iter_mut().zip(&mut self.air) {
             line.reset();
@@ -309,35 +351,38 @@ impl<F: Float> Distance<F> {
         }
     }
 
-    /// The processing latency: none, the delay is the effect.
+    /// Returns the processing delay, which is none: the delay is the effect.
     #[must_use]
     pub fn latency(&self) -> Latency {
         Latency::ZERO
     }
 
-    /// Whether the distance has reached its target: no frame of the glide or of the slew's longer
-    /// move is left. It is true for a source at rest, after
-    /// [`jump_to_target`](Self::jump_to_target) and after a [`retarget`](Self::retarget) to the
-    /// target already set; it turns false at a retarget that moves the distance and true once as
-    /// many frames as that move takes have been processed. The output still rings after it by the
-    /// [`tail`](Self::tail).
+    /// Returns `true` if the distance has reached its target.
+    ///
+    /// It becomes `false` when a [`retarget`](Self::retarget) moves the distance, and `true` once
+    /// the frames that move takes have been processed. The sound still rings after that, for the
+    /// [`tail`](Self::tail). See [`advance`](Self::advance) for an example.
     #[must_use]
     pub fn is_arrived(&self) -> bool {
         !self.distance.is_moving()
     }
 
-    /// How long the output rings after the input stops, until it is `floor` below the input's peak,
-    /// for the distance it moves to or from, whichever is farther: the delay, the frames of a read
-    /// and the air's ring-out at that distance. Without air the figure is the delay and the read,
-    /// exact in frames whatever the floor.
+    /// Returns how long the output keeps sounding after the input stops, until it is `floor` below
+    /// the input's peak.
+    ///
+    /// It takes the farther of the distance now and the target. It counts the delay, the 2 frames
+    /// of reading between samples and the air filter's ring-out. Without air absorption the figure
+    /// is exact, whatever the floor. See [`Distance`] for an example.
     #[must_use]
     pub fn tail(&self, floor: Db) -> Tail {
         let farther = self.distance.now().max(self.distance.target());
         self.tail_at(Metres::clamped(farther), floor)
     }
 
-    /// The tail to `floor` of a source at `distance` (limited to the design's farthest), as
-    /// [`tail`](Self::tail) answers for it.
+    /// Returns the [`tail`](Self::tail) of a source at `distance`, no farther than the design's
+    /// farthest.
+    ///
+    /// See [`Distance`] for an example.
     #[must_use]
     pub fn tail_at(&self, distance: Metres, floor: Db) -> Tail {
         let r = distance.get().min(self.max_distance);
@@ -357,14 +402,15 @@ impl<F: Float> Distance<F> {
         air_cutoff_at(self.air_cutoff, self.reference, self.rate, r)
     }
 
-    /// Runs channel `c` of the block's input through its line into channel `c` of its output: frame
-    /// `i` is read at the delay of the distance `r` the ramp has at that frame, times
-    /// `r_ref / max(r, r_ref)`, through the air. Allocates nothing.
+    /// Delays, scales and dulls each channel of the input of `block` into its output.
+    ///
+    /// Each frame uses the distance the glide has at that frame. This does not allocate. See
+    /// [`Distance`] for an example.
     ///
     /// # Errors
     ///
-    /// [`BlockMismatch`] when the block's input or output is not the source's width. Nothing is
-    /// processed then, and the distance does not move.
+    /// Returns [`BlockMismatch`] if the input or output of the block is not the source's width.
+    /// Nothing is processed then, and the distance does not move.
     pub fn process(&mut self, block: &mut Block<'_, F>) -> Result<(), BlockMismatch> {
         let width = self.width();
         block.check_channels(width, width)?;

@@ -9,7 +9,7 @@ use crate::direction_set::{
     DirectionSet, DirectionSetError, Solution, direction_of, dot, finite_direction, unit_vector,
 };
 
-/// A layout that cannot be panned to.
+/// The error for a set of speakers that cannot be panned over.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, thiserror::Error)]
 #[non_exhaustive]
 pub enum LayoutError {
@@ -19,19 +19,18 @@ pub enum LayoutError {
     /// More speakers than [`MAX_CHANNELS`] (64).
     #[error("{count} speakers is more than the {MAX_CHANNELS} a layout holds")]
     TooMany {
-        /// The speakers given.
+        /// The number of speakers given.
         count: usize,
     },
-    /// Two speakers in one direction, which no pair or triplet can separate.
+    /// Two speakers are in one direction, so no pair or triplet can tell them apart.
     #[error("speakers {first} and {second} are in the same direction")]
     Coincident {
-        /// The index of the first.
+        /// The position of the first in the list.
         first: usize,
-        /// The index of the second.
+        /// The position of the second.
         second: usize,
     },
-    /// Speakers all on one line through the listener (two opposite each other, say): no base has
-    /// a direction to pan between.
+    /// The speakers all lie on one line through the listener, such as two opposite each other.
     #[error("the speakers lie on one line through the listener")]
     Degenerate,
 }
@@ -47,51 +46,67 @@ impl From<DirectionSetError> for LayoutError {
     }
 }
 
-/// The speakers of a layout, at most [`MAX_CHANNELS`] (64), and the pairs or triplets (*bases*) a
-/// source is panned between. Built before audio processing starts, which also closes a layout that
-/// does not surround the listener with imaginary speakers for [`mdap_gains`](Self::mdap_gains);
-/// [`gains`](Self::gains) and `mdap_gains` allocate nothing.
+/// The directions of your speakers, for placing a source anywhere around the listener.
 ///
-/// A layout whose speakers all lie in one plane through the listener (a horizontal ring) is cut
-/// into *pairs* of neighbours and a source is panned by its direction in that plane (a source above
-/// a horizontal ring is heard at its bearing). Any other layout is cut into *triplets*.
-///
-/// # Vector base amplitude panning
-///
-/// The panning is that of Pulkki, "Virtual Sound Source Positioning Using Vector Base Amplitude
-/// Panning", JAES 45(6), 1997. A source in direction `p` is the sum of the unit vectors of the
-/// speakers of a *base* (a pair on a plane, a triplet on a sphere) weighted by gains,
-/// `p = g_1 l_1 + g_2 l_2 + g_3 l_3`, which is `g = L⁻¹ p` with the speakers' vectors as the
-/// columns of `L`. The base the source lies inside is the one whose gains are all non-negative, and
-/// the gains are scaled to unit power (`Σ g² = 1`) so a source keeps its loudness wherever it sits.
-/// Which bases a layout is cut into is this crate's choice: a layout with height is cut into
-/// non-overlapping triplets, the facets of the convex hull of the speakers' vectors, seen from the
-/// listener at the origin.
-///
-/// [`mdap_gains`](Self::mdap_gains) spreads a source over several directions around its own
-/// (Pulkki, "Uniform spreading of amplitude panned virtual sources", 1999); a virtual source
-/// outside the speakers' bases is panned over imaginary speakers whose gains are dropped, as in
-/// all-round ambisonic decoding.
+/// Give it where each speaker is, then ask for the gain of each speaker to make a source sound from
+/// a direction. A source between speakers plays on the two or three around it.
 ///
 /// # Examples
+///
+/// A stereo pair at 30 degrees left and right. An *azimuth* is the angle from straight ahead,
+/// positive to the left:
 ///
 /// ```
 /// use tutti_dsp_spatial::SpeakerLayout;
 /// use tutti_units::{Azimuth, Direction, Elevation};
 ///
-/// let direction = |azimuth| Direction::new(Azimuth::new(azimuth), Elevation::default());
-/// let stereo = SpeakerLayout::new(&[direction(30.0), direction(-30.0)]).unwrap();
+/// let at = |azimuth| Direction::new(Azimuth::new(azimuth), Elevation::default());
+/// let stereo = SpeakerLayout::new(&[at(30.0), at(-30.0)]).unwrap();
 ///
-/// // Straight ahead is between the two, equally.
-/// let gains = stereo.gains(direction(0.0));
+/// // Straight ahead: both speakers equally.
+/// let gains = stereo.gains(at(0.0));
 /// assert!((gains.as_slice()[0] - gains.as_slice()[1]).abs() < 1e-12);
-/// // Behind the pair is no base: the nearest speaker takes it.
-/// assert_eq!(stereo.gains(direction(180.0)).as_slice(), &[1.0, 0.0]);
+///
+/// // Towards the left: the left speaker (the first) is louder.
+/// assert!(stereo.gains(at(10.0)).get(0) > stereo.gains(at(10.0)).get(1));
+///
+/// // Behind the pair, no two speakers surround it: the nearest one takes it all.
+/// assert_eq!(stereo.gains(at(180.0)).as_slice(), &[1.0, 0.0]);
 /// ```
 ///
-/// With the `serde` feature a layout saves as its list of directions and is read back through
-/// [`new`](Self::new): the triangulation is made again, and a list of no direction, of more than
-/// the most channels, with two that are one or all on one line is refused with the [`LayoutError`].
+/// A standard surround system works too. The LFE has no direction, so 5.1 gives five speakers:
+///
+/// ```
+/// use tutti_buffers::SoundSystem;
+/// use tutti_dsp_spatial::SpeakerLayout;
+///
+/// let five = SpeakerLayout::try_from(SoundSystem::Surround51).unwrap();
+/// assert_eq!(five.len(), 5);
+/// assert!(five.is_planar()); // all at ear height
+/// ```
+///
+/// # Flat and full layouts
+///
+/// Speakers all in one plane through the listener, such as a ring at ear height, are cut into
+/// *pairs* of neighbours. A source above such a ring is heard at its bearing. Any other layout is
+/// cut into *triplets*. A pair or triplet is called a *base*.
+///
+/// # Saving
+///
+/// With the `serde` feature a layout saves as its list of directions, and is read back through
+/// [`new`](Self::new), which can refuse it with a [`LayoutError`].
+///
+/// # Algorithm
+///
+/// This is *vector base amplitude panning* (VBAP), from Pulkki, "Virtual Sound Source Positioning
+/// Using Vector Base Amplitude Panning", JAES 45(6), 1997. A source in direction `p` is written as
+/// a weighted sum of the unit vectors of a base, `p = g_1 l_1 + g_2 l_2 + g_3 l_3`, so `g = L⁻¹ p`
+/// with the speakers' vectors as the columns of `L`.
+///
+/// The base the source lies in is the one whose gains are all non-negative. The gains are then
+/// scaled to unit power (`Σ g² = 1`), so a source keeps its loudness wherever it sits. Which
+/// triplets a layout is cut into is this crate's choice: the faces of the convex hull of the
+/// speakers, seen from the listener.
 #[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(
     feature = "serde",
@@ -128,11 +143,31 @@ impl TryFrom<SoundSystem> for SpeakerLayout {
 }
 
 impl SpeakerLayout {
-    /// A layout of speakers at `directions`.
+    /// Creates a layout of speakers at `directions`.
+    ///
+    /// This works out the pairs or triplets, and allocates, so call it while setting up. See
+    /// [`SpeakerLayout`] for an example.
     ///
     /// # Errors
     ///
-    /// [`LayoutError`] for no speaker, more than 16, two in one direction, or all on one line.
+    /// Returns [`LayoutError`] for no speaker, more than [`MAX_CHANNELS`] (64), two in one
+    /// direction, or all on one line.
+    ///
+    /// # Examples
+    ///
+    /// A list with no speaker, or with two in one direction, is refused:
+    ///
+    /// ```
+    /// use tutti_dsp_spatial::{LayoutError, SpeakerLayout};
+    /// use tutti_units::{Azimuth, Direction, Elevation};
+    ///
+    /// let ahead = Direction::new(Azimuth::new(0.0), Elevation::default());
+    /// assert_eq!(SpeakerLayout::new(&[]).unwrap_err(), LayoutError::Empty);
+    /// assert_eq!(
+    ///     SpeakerLayout::new(&[ahead, ahead]).unwrap_err(),
+    ///     LayoutError::Coincident { first: 0, second: 1 }
+    /// );
+    /// ```
     pub fn new(directions: &[Direction]) -> Result<Self, LayoutError> {
         let mut layout = Self::without_imaginary(directions)?;
         let added = imaginary(&layout, &coverage());
@@ -158,38 +193,39 @@ impl SpeakerLayout {
         self.set.plane()
     }
 
-    /// The number of speakers.
+    /// Returns the number of speakers.
     #[must_use]
     pub fn len(&self) -> usize {
         self.set.len()
     }
 
-    /// Whether there is no speaker: never, a layout has at least one.
+    /// Returns `false`: a layout has at least one speaker.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.set.is_empty()
     }
 
-    /// The speakers' directions, in the order the layout was built with.
+    /// Returns the speakers' directions, in the order given to [`new`](Self::new).
     #[must_use]
     pub fn directions(&self) -> &[Direction] {
         self.set.directions()
     }
 
-    /// Whether the speakers lie in one plane through the listener, so a source is panned between
-    /// pairs.
+    /// Returns `true` if the speakers lie in one plane through the listener, so sources are panned
+    /// between pairs.
     #[must_use]
     pub fn is_planar(&self) -> bool {
         self.set.is_planar()
     }
 
-    /// The gains that pan a source to `direction`, scaled to unit power. Every direction has an
-    /// answer.
+    /// Returns the gain of each speaker that places a source at `direction`.
     ///
-    /// A direction a pair or triplet contains is panned between its speakers. One no pair or
-    /// triplet contains (behind a stereo pair, below a layout with nothing under the listener, on
-    /// the axis of a ring) is panned to the speaker nearest it by angle, at gain 1, the lowest
-    /// index of two that are as near. A direction whose azimuth is NaN or infinite is the front.
+    /// The squares of the gains sum to 1. A direction that no pair or triplet contains (behind a
+    /// stereo pair, below a dome, straight above a ring) goes to the nearest speaker by angle, at
+    /// gain 1. Of two equally near, the first in the list wins. A NaN or infinite azimuth is the
+    /// front.
+    ///
+    /// This does not allocate. See [`SpeakerLayout`] for an example.
     #[must_use]
     pub fn gains(&self, direction: Direction) -> VbapGains {
         VbapGains {
@@ -233,58 +269,61 @@ impl SpeakerLayout {
         gains
     }
 
-    /// The gains that pan a source to `direction` spread over the virtual sources that lie
-    /// `spread` from it (multiple-direction amplitude panning, Pulkki 1999), scaled to unit power.
+    /// Returns the gain of each speaker for a source at `direction` that is `spread` wide.
     ///
-    /// Each virtual source is panned by [`gains`](Self::gains), and the results are summed in power
-    /// and divided by their number: the gain of a speaker is `sqrt(mean of g²)` over the virtual
-    /// sources, so the squares of the gains sum to 1 and the loudness does not change with the
-    /// spread. Because every source is panned over the same number of virtual directions, the width
-    /// is the same wherever the source sits, which a spread by diffusion over the speakers of one
-    /// base is not. A `spread` of 0 puts all of them at `direction`, and the gains are those of
-    /// [`gains`](Self::gains).
-    ///
-    /// The virtual sources are on the circle of angular radius `spread` around `direction`: two, at
-    /// the bearings to either side at the same height, when the layout is planar (a horizontal ring
-    /// pans by bearing), and [`RING`] equally spaced round it, starting at the bearing to the left,
-    /// otherwise. A layout and a direction that mirror each other about the vertical plane through
-    /// the front give gains that mirror each other.
-    ///
-    /// **Imaginary speakers.** A virtual source that no pair or triplet of the layout contains (a
-    /// source near the edge of a stereo pair, a source on the horizon of a bed with height and
-    /// nothing below) is panned as [`AmbisonicDecoder::allrad`](crate::AmbisonicDecoder::allrad)
-    /// pans its virtual speakers: the layout is closed by imaginary speakers when it is built, the
-    /// virtual source is panned over the real and imaginary speakers together, and the imaginary
-    /// speakers' gains are dropped. The energy of a virtual source where no speaker exists goes
-    /// nowhere; it is not moved to the nearest speaker. So the summed power is exactly 1 only where
-    /// every virtual source lies in the speakers' own bases, and below 1 near the edge of the
-    /// layout. A virtual source the speakers' own bases contain is panned by them alone, as
-    /// [`gains`](Self::gains) pans it, so a spread of 0 is always `gains`. A layout of the most
-    /// speakers has no room for an imaginary one, and a virtual source outside it is dropped
-    /// likewise.
-    ///
-    /// A source no pair or triplet of the layout contains is panned by [`gains`](Self::gains) when
-    /// the spread is 0 and, at any other spread, when none of its virtual sources is in the layout
-    /// or the layout closed by imaginary speakers.
+    /// Use it for a source that should sound big rather than a point, such as rain or a crowd. A
+    /// spread of 0 gives the same as [`gains`](Self::gains). This does not allocate.
     ///
     /// # Examples
     ///
+    /// On four speakers in a square, a point source ahead uses only the front two. Spread, it
+    /// reaches the back ones too:
+    ///
     /// ```
-    /// use tutti_dsp_spatial::{SpeakerLayout, SpreadAngle};
+    /// use tutti_dsp_spatial::{SpeakerLayout, SpreadAngle, VbapGains};
     /// use tutti_units::{Azimuth, Direction, Elevation};
     ///
-    /// let direction = |azimuth| Direction::new(Azimuth::new(azimuth), Elevation::default());
-    /// let quad = SpeakerLayout::new(&[direction(45.0), direction(135.0), direction(-135.0), direction(-45.0)]).unwrap();
+    /// let at = |azimuth| Direction::new(Azimuth::new(azimuth), Elevation::default());
+    /// let quad = SpeakerLayout::new(&[at(45.0), at(135.0), at(-135.0), at(-45.0)]).unwrap();
     ///
-    /// // A point source ahead is shared by the two front speakers; spread, it reaches the back too.
-    /// let point = quad.mdap_gains(direction(0.0), SpreadAngle::POINT);
-    /// let wide = quad.mdap_gains(direction(0.0), SpreadAngle::new(60.0).unwrap());
-    /// assert_eq!(point.as_slice()[1], 0.0);
+    /// let point = quad.mdap_gains(at(0.0), SpreadAngle::POINT);
+    /// let wide = quad.mdap_gains(at(0.0), SpreadAngle::new(60.0).unwrap());
+    /// assert_eq!(point.as_slice()[1], 0.0); // the back left speaker
     /// assert!(wide.as_slice()[1] > 0.0);
+    ///
     /// // Both are at unit power.
-    /// let power = |g: &tutti_dsp_spatial::VbapGains| g.as_slice().iter().map(|g| g * g).sum::<f64>();
-    /// assert!((power(&point) - 1.0).abs() < 1e-12 && (power(&wide) - 1.0).abs() < 1e-12);
+    /// let power = |g: &VbapGains| g.as_slice().iter().map(|g| g * g).sum::<f64>();
+    /// assert!((power(&point) - 1.0).abs() < 1e-12);
+    /// assert!((power(&wide) - 1.0).abs() < 1e-12);
     /// ```
+    ///
+    /// # Where the sound goes
+    ///
+    /// The source is copied to *virtual sources* on a circle `spread` degrees around `direction`. A
+    /// flat layout has two, one to each side at the same height. Other layouts have [`RING`] of
+    /// them, starting to the left. Each is panned as by `gains`, and their powers are averaged.
+    ///
+    /// So the width is the same wherever the source sits. A layout and a direction mirrored left to
+    /// right give mirrored gains.
+    ///
+    /// # Near the edge of the layout
+    ///
+    /// A virtual source that falls outside every pair or triplet is lost, not moved to the nearest
+    /// speaker. So the total power is exactly 1 only when they all fall inside the speakers, and
+    /// below 1 near the edge.
+    ///
+    /// To do this the layout adds *imaginary speakers* when it is built, where the real ones do not
+    /// surround the listener. A virtual source is panned over both, and the imaginary speakers'
+    /// gains are dropped, as [`AmbisonicDecoder::allrad`](crate::AmbisonicDecoder::allrad) does. A
+    /// layout of the most speakers has no room for imaginary ones, and drops such a virtual source
+    /// likewise.
+    ///
+    /// If the spread is 0, or no virtual source lands anywhere, the source is panned by `gains`.
+    ///
+    /// # Background
+    ///
+    /// Pulkki, "Uniform spreading of amplitude panned virtual sources", 1999 (*multiple-direction
+    /// amplitude panning*).
     pub fn mdap_gains(&self, direction: Direction, spread: SpreadAngle) -> VbapGains {
         let direction = finite_direction(direction);
         if spread == SpreadAngle::POINT {
@@ -453,13 +492,14 @@ pub(crate) fn imaginary(layout: &SpeakerLayout, probes: &[Direction]) -> Vec<Dir
     added
 }
 
-/// The virtual sources of a spread source on a layout with height: the circle round the source is
-/// cut into this many.
+/// The number of virtual sources that spread a source over a layout with height.
+///
+/// See [`SpeakerLayout::mdap_gains`].
 pub const RING: usize = 8;
 
-/// The angle of the virtual sources of a spread source from its direction, in degrees, `0..=180`.
+/// How wide a source is, as an angle in degrees from 0 to 180.
 ///
-/// 0 is a point source; a larger angle pans the source over directions further from it. See
+/// 0 is a point. A larger angle spreads the source over speakers further from its direction. See
 /// [`SpeakerLayout::mdap_gains`].
 ///
 /// # Examples
@@ -529,14 +569,14 @@ fn virtual_source(
     direction_of(v)
 }
 
-/// The gain of each speaker of a layout for one source, at unit power: `Σ g² = 1`. VBAP has at most
-/// three non-zero (the speakers of the base the source lies in);
-/// [`DbapLayout::gains`](crate::DbapLayout::gains) returns the same type with every speaker
-/// sounding.
+/// The gain of each speaker for one source.
 ///
-/// It interpolates ([`Lerp`]), so a [`Ramp`](tutti_dsp_interpolation::Ramp) of it glides from one
-/// direction's gains to another's. The blend of two power-normalised gains is not itself of unit
-/// power in between.
+/// Multiply the source by each gain to get that speaker's signal. The squares of the gains sum to 1.
+/// [`SpeakerLayout::gains`] sounds at most three speakers;
+/// [`DbapLayout::gains`](crate::DbapLayout::gains) returns the same type with all of them sounding.
+///
+/// It implements [`Lerp`], so a [`Ramp`](tutti_dsp_interpolation::Ramp) of it glides from one
+/// direction's gains to another's. A blend of two is not at unit power in between.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct VbapGains {
     gains: [f64; MAX_CHANNELS],
@@ -554,13 +594,15 @@ impl VbapGains {
         }
     }
 
-    /// The gain of each speaker, in the layout's order.
+    /// Returns the gains, in the layout's speaker order.
     #[must_use]
     pub fn as_slice(&self) -> &[f64] {
         &self.gains[..self.len]
     }
 
-    /// The gain of `speaker`, or `None` past the layout's speakers.
+    /// Returns the gain of `speaker`, or `None` past the last speaker.
+    ///
+    /// See [`SpeakerLayout`] for an example.
     #[must_use]
     pub fn get(&self, speaker: usize) -> Option<f64> {
         self.as_slice().get(speaker).copied()

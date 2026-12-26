@@ -2,28 +2,38 @@ use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
 use tutti_dsp_interpolation::Ramp;
 use tutti_units::{Latency, Samples, StereoWidth, Tail};
 
-/// Converts a stereo pair between left/right and mid/side coding.
+/// Converts a stereo pair between left/right and mid/side.
 ///
-/// The mid is the half sum and the side the half difference, `M = (L + R) / 2` and
-/// `S = (L - R) / 2`, so `L = M + S` and `R = M - S`: mono is the mid alone, and the pair's width
-/// is the side. Both directions are memoryless, so a block renders the same wherever the stream is
-/// cut.
+/// The *mid* is what the two channels share and the *side* is how they differ: `M = (L + R) / 2`
+/// and `S = (L - R) / 2`. Going back, `L = M + S` and `R = M - S`. Process the mid and side
+/// separately to treat the centre of a mix apart from its edges.
 ///
 /// # Examples
+///
+/// Encode two frames, then decode them back:
 ///
 /// ```
 /// use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
 /// use tutti_dsp_spatial::MidSide;
 ///
-/// let input = [0.75f32, 0.5, 0.25, 0.5]; // planar: left = [0.75, 0.5], right = [0.25, 0.5]
+/// let stereo = [0.75f32, 0.5, 0.25, 0.5]; // left = [0.75, 0.5], right = [0.25, 0.5]
 /// let mut mid_side = [0.0f32; 4];
 /// let mut block = Block::new(
-///     Planes::new(&input, ChannelCount::STEREO).unwrap(),
+///     Planes::new(&stereo, ChannelCount::STEREO).unwrap(),
 ///     PlanesMut::new(&mut mid_side, ChannelCount::STEREO).unwrap(),
 /// )
 /// .unwrap();
 /// MidSide::Encode.process(&mut block).unwrap();
-/// assert_eq!(mid_side, [0.5, 0.5, 0.25, 0.0]);
+/// assert_eq!(mid_side, [0.5, 0.5, 0.25, 0.0]); // mid = [0.5, 0.5], side = [0.25, 0.0]
+///
+/// let mut back = [0.0f32; 4];
+/// let mut block = Block::new(
+///     Planes::new(&mid_side, ChannelCount::STEREO).unwrap(),
+///     PlanesMut::new(&mut back, ChannelCount::STEREO).unwrap(),
+/// )
+/// .unwrap();
+/// MidSide::Decode.process(&mut block).unwrap();
+/// assert_eq!(back, stereo);
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -35,29 +45,30 @@ pub enum MidSide {
 }
 
 impl MidSide {
-    /// The processing latency: none.
+    /// Returns the processing delay, which is none.
     #[must_use]
     pub const fn latency(self) -> Latency {
         Latency::ZERO
     }
 
-    /// How long the output rings after the input stops: not at all.
+    /// Returns how long the output keeps sounding after the input stops: not at all.
     #[must_use]
     pub const fn tail(self) -> Tail {
         Tail::None
     }
 
-    /// Converts the two channels of the block's input into the two of its output. Allocates
-    /// nothing.
+    /// Converts the two input channels of `block` into its two output channels.
     ///
-    /// Decoding what encoding wrote returns each channel exactly where the sum, the difference and
-    /// their halves are exact (the halving is always exact), and otherwise within one rounding of
-    /// the larger of `|L|` and `|R|` times the width's epsilon.
+    /// Encoding and then decoding returns each channel exactly where the sum, the difference and
+    /// their halves are exact. Otherwise it is within one rounding of the larger of `|L|` and
+    /// `|R|`, times the float's epsilon.
+    ///
+    /// This does not allocate. See [`MidSide`] for an example.
     ///
     /// # Errors
     ///
-    /// [`BlockMismatch`] when the block's input or output is not two channels. Nothing is processed
-    /// then.
+    /// Returns [`BlockMismatch`] if the input or output of the block is not two channels. Nothing
+    /// is processed then.
     pub fn process<F: Float>(self, block: &mut Block<'_, F>) -> Result<(), BlockMismatch> {
         block.check_channels(ChannelCount::STEREO, ChannelCount::STEREO)?;
         let (input, mut output) = block.split();
@@ -81,28 +92,27 @@ impl MidSide {
     }
 }
 
-/// The width of a stereo image: the side of a left/right pair scaled by a [`StereoWidth`] with the
-/// mid kept, `L' = M + w S` and `R' = M - w S`.
+/// Makes a stereo image narrower or wider.
 ///
-/// A width of 0 is the mono sum (the mid on both sides), 1 is the pair as it is, and a larger one
-/// widens the image without making the mid louder. The width moves on a ramp the widening owns
-/// ([`retarget`](Self::retarget)): each frame reads the ramp at its own step, so any cut of the
-/// stream into blocks renders the same bits.
+/// It keeps the *mid* (what left and right share) and scales the *side* (how they differ) by a
+/// [`StereoWidth`] `w`: `L' = M + w S` and `R' = M - w S`. A width of 0 is mono, 1 leaves the pair
+/// as it is, and more than 1 widens it without making the middle louder.
 ///
-/// A frame read at a width of exactly 1 is the input bit for bit: it is passed on and not rebuilt
-/// from a mid and a side, whose sum and difference round. So a widening at the natural width, or
-/// one whose ramp has arrived there, changes nothing.
+/// A new width is reached over a number of frames, so that a turn of the knob does not click.
 ///
 /// # Examples
+///
+/// Fold a hard-left frame to mono:
 ///
 /// ```
 /// use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
 /// use tutti_dsp_spatial::StereoWidening;
 /// use tutti_units::{Samples, StereoWidth};
 ///
+/// // A new width is reached in 64 frames.
 /// let mut widening = StereoWidening::<f32>::new(Samples::new(64));
 /// widening.retarget(StereoWidth::MONO);
-/// widening.jump_to_target();
+/// widening.jump_to_target(); // or at once, as here
 ///
 /// let input = [1.0f32, 0.0]; // one frame: left 1, right 0
 /// let mut output = [0.0f32; 2];
@@ -114,14 +124,20 @@ impl MidSide {
 /// widening.process(&mut block).unwrap();
 /// assert_eq!(output, [0.5, 0.5]); // both sides are the mid
 /// ```
+///
+/// # At the natural width
+///
+/// A frame read at a width of exactly 1 is the input, bit for bit. It is copied, not rebuilt from a
+/// mid and a side, whose sum and difference would round.
 #[derive(Clone, Debug)]
 pub struct StereoWidening<F> {
     width: Ramp<F>,
 }
 
 impl<F: Float> StereoWidening<F> {
-    /// A widening at the natural width (the pair as it is), whose width reaches a new one in
-    /// `steps` frames.
+    /// Creates a widening at width 1, which reaches a new width in `steps` frames.
+    ///
+    /// See [`StereoWidening`] for an example.
     #[must_use]
     pub fn new(steps: Samples) -> Self {
         Self {
@@ -129,15 +145,18 @@ impl<F: Float> StereoWidening<F> {
         }
     }
 
-    /// Sets the target to `width`, reached from the current width over the widening's `steps`. A
-    /// target equal to the one already set leaves the ramp as it is. Allocates nothing.
+    /// Sets the width to move to, over the widening's `steps` frames.
+    ///
+    /// Setting the target that is already set leaves the glide as it is. This does not allocate.
+    /// See [`StereoWidening`] for an example.
     pub fn retarget(&mut self, width: StereoWidth) {
         self.width.retarget(F::from_unit(width));
     }
 
-    /// Moves the width's ramp on as `frames` frames of silence would, bit for bit, without running
-    /// them, in constant time. Nothing but the ramp is left from frame to frame, so a caller that
-    /// skips silence calls it with the frames it skipped.
+    /// Moves the glide on by `frames` frames without processing audio.
+    ///
+    /// The width ends where processing that many silent frames would put it, in constant time. Call
+    /// it with the frames you skipped during silence.
     ///
     /// # Examples
     ///
@@ -147,37 +166,38 @@ impl<F: Float> StereoWidening<F> {
     ///
     /// let mut widening = StereoWidening::<f32>::new(Samples::new(64));
     /// widening.retarget(StereoWidth::new(2.0).unwrap());
-    /// widening.advance(Samples::new(64));
+    /// widening.advance(Samples::new(64)); // the glide is over
     /// ```
     pub fn advance(&mut self, frames: Samples) {
         self.width.advance(frames);
     }
 
-    /// Moves the width to its target at once, skipping the ramp.
+    /// Moves to the target width at once.
     pub fn jump_to_target(&mut self) {
         self.width.jump_to_target();
     }
 
-    /// The processing latency: none.
+    /// Returns the processing delay, which is none.
     #[must_use]
     pub const fn latency(&self) -> Latency {
         Latency::ZERO
     }
 
-    /// How long the output rings after the input stops: not at all.
+    /// Returns how long the output keeps sounding after the input stops: not at all.
     #[must_use]
     pub const fn tail(&self) -> Tail {
         Tail::None
     }
 
-    /// Runs the two channels of the block's input into the two of its output at the width in force:
-    /// frame `i` of the block is at the ramp's step `taken + 1 + i`, so the first frame after a
-    /// retarget is one step along it. Allocates nothing.
+    /// Widens or narrows the stereo input of `block` into its stereo output.
+    ///
+    /// The first frame after a [`retarget`](Self::retarget) is already one step along the glide.
+    /// This does not allocate. See [`StereoWidening`] for an example.
     ///
     /// # Errors
     ///
-    /// [`BlockMismatch`] when the block's input or output is not two channels. Nothing is processed
-    /// then, and the ramp does not move.
+    /// Returns [`BlockMismatch`] if the input or output of the block is not two channels. Nothing
+    /// is processed then, and the glide does not move.
     pub fn process(&mut self, block: &mut Block<'_, F>) -> Result<(), BlockMismatch> {
         block.check_channels(ChannelCount::STEREO, ChannelCount::STEREO)?;
         let width = self.width.block(block.frames());

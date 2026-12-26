@@ -5,23 +5,25 @@ use tutti_units::{Amplitude, Metres, Real, Unit};
 
 use crate::VbapGains;
 
-/// A point in space, in metres: where a speaker is and where a source is.
+/// A point in a room, in metres: where a speaker or a source is.
 ///
-/// The axes are the listener's: the unit is the metre and the origin is wherever the caller puts
-/// it, as the gains depend on distances alone. `new` refuses a coordinate that is not finite and
-/// never clamps.
+/// The origin is wherever you like, since only distances count.
 ///
 /// # Examples
 ///
 /// ```
 /// use tutti_dsp_spatial::Position;
 ///
-/// assert!(Position::new(1.0, -2.0, 0.5).is_some());
+/// let corner = Position::new(1.0, -2.0, 0.5).unwrap();
+/// assert_eq!(corner.get(), [1.0, -2.0, 0.5]);
+/// // A coordinate that is not finite is refused.
 /// assert_eq!(Position::new(f64::NAN, 0.0, 0.0), None);
 /// ```
 ///
+/// # Saving
+///
 /// With the `serde` feature a position saves as its three coordinates and is read back through
-/// [`new`](Self::new), which refuses a coordinate that is not finite.
+/// [`new`](Self::new).
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(
     feature = "serde",
@@ -35,13 +37,15 @@ pub struct Position {
 }
 
 impl Position {
-    /// The point `(x, y, z)` metres, or `None` when a coordinate is NaN or infinite.
+    /// Creates the point `(x, y, z)`, or returns `None` if a coordinate is NaN or infinite.
+    ///
+    /// See [`Position`] for an example.
     #[must_use]
     pub fn new(x: f64, y: f64, z: f64) -> Option<Self> {
         (x.is_finite() && y.is_finite() && z.is_finite()).then_some(Self { x, y, z })
     }
 
-    /// The coordinates in metres.
+    /// Returns the coordinates in metres.
     #[must_use]
     pub fn get(&self) -> [f64; 3] {
         [self.x, self.y, self.z]
@@ -54,11 +58,11 @@ impl Position {
     }
 }
 
-/// The rolloff `R` of DBAP in decibels per doubling of distance, `0` to `24`: how fast a speaker
-/// falls as the source leaves it. `6` is the inverse-distance law of a free field; the paper gives
-/// 3 to 5 for closed rooms.
+/// How fast a speaker gets quieter as the source moves away from it, in dB per doubling of
+/// distance.
 ///
-/// `new` refuses a value outside the range and never clamps.
+/// The range is 0 to 24. 6 dB is how sound behaves in open air; the DBAP paper suggests 3 to 5 for
+/// closed rooms. See [`DbapLayout`] for an example.
 ///
 /// # Examples
 ///
@@ -74,7 +78,7 @@ impl Position {
 pub struct Rolloff(f64);
 
 impl Rolloff {
-    /// 6 dB per doubling: the inverse distance law.
+    /// 6 dB per doubling of distance, as in open air.
     pub const FREE_FIELD: Self = Self::NEUTRAL;
 
     /// The exponent `a = R / (20 log10 2)` of the distance.
@@ -83,19 +87,19 @@ impl Rolloff {
     }
 }
 
-/// Why a [`DbapLayout`] cannot be built.
+/// The error for building a [`DbapLayout`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, thiserror::Error)]
 #[non_exhaustive]
 pub enum DbapError {
-    /// No speaker, or more than [`MAX_CHANNELS`] (64).
+    /// No speaker, or more than [`MAX_CHANNELS`] (64). Holds the number given.
     #[error("a layout has 1 to {MAX_CHANNELS} speakers, not {0}")]
     Speakers(usize),
-    /// The weights are not one per speaker.
+    /// There is not exactly one weight per speaker.
     #[error("{weights} weights for {speakers} speakers")]
     Weights {
-        /// The speakers of the layout.
+        /// The number of speakers in the layout.
         speakers: usize,
-        /// The weights given.
+        /// The number of weights given.
         weights: usize,
     },
     /// Every weight is zero, so no speaker can sound.
@@ -103,45 +107,54 @@ pub enum DbapError {
     Silent,
 }
 
-/// The speakers of a DBAP layout: positions, each with a weight, from which a source position is
-/// panned to a gain per speaker: distance-based amplitude panning (Trond Lossius, Pascal Baltazar
-/// and Théo de la Hogue, "DBAP - Distance-Based Amplitude Panning", ICMC 2009, the revised version
-/// of 2011-04-14).
+/// Speakers at any positions, for placing a source at a point among them.
 ///
-/// A source at a position is panned to every speaker of a layout by how far each is: the gain of
-/// speaker `i` is `v_i = k w_i / d_i^a`, with `d_i` the distance from the source to the speaker,
-/// `w_i` the speaker's weight, `a = R / (20 log10 2)` the exponent of a rolloff of `R` decibels per
-/// doubling of distance, and `k = 1 / sqrt(sum w_i^2 / d_i^(2a))` the coefficient that keeps the
-/// power constant (`sum v_i^2 = 1`). There is no hull and no triangulation: any set of positions
-/// pans, and every speaker is active at once. A spatial blur `r_s` is added to each distance as
-/// `d_i = sqrt(|x_i - x_s|^2 + r_s^2)`, which keeps a source on a speaker from using that speaker
-/// alone. The paper's treatment of a source outside the hull of the speakers (the source projected
-/// onto the hull) is not part of this type; the gains are those of equations 1 to 10 for the
-/// position given.
-///
-/// A weight `w_i` (the paper's extension, equations 9 and 10) scales one speaker's share: `0` takes
-/// a speaker out of the panning, `1` is the plain method. The weights are in [`Amplitude`], so they
-/// are never negative.
+/// Use it when the speakers are not all around one listener, as in an installation. Every speaker
+/// plays, louder the closer it is to the source. This is *distance-based amplitude panning* (DBAP).
+/// For speakers around a listener, use [`SpeakerLayout`](crate::SpeakerLayout).
 ///
 /// # Examples
 ///
+/// Four speakers at the corners of a square, and a source near one of them:
+///
 /// ```
 /// use tutti_dsp_spatial::{DbapLayout, Position, Rolloff};
-/// use tutti_units::Metres;
+/// use tutti_units::{Amplitude, Metres};
 ///
-/// let position = |x, y| Position::new(x, y, 0.0).unwrap();
-/// let layout = DbapLayout::new(&[position(-1.0, 1.0), position(1.0, 1.0), position(1.0, -1.0), position(-1.0, -1.0)]).unwrap();
-/// let gains = layout.gains(position(0.5, 0.9), Rolloff::FREE_FIELD, Metres::new(0.0).unwrap());
-/// // The speaker nearest the source is the loudest, and the power is one.
+/// let at = |x, y| Position::new(x, y, 0.0).unwrap();
+/// let layout = DbapLayout::new(&[at(-1.0, 1.0), at(1.0, 1.0), at(1.0, -1.0), at(-1.0, -1.0)]).unwrap();
+///
+/// let blur = Metres::new(0.0).unwrap();
+/// let gains = layout.gains(at(0.5, 0.9), Rolloff::FREE_FIELD, blur);
+/// // The speaker nearest the source is the loudest, and the total power is 1.
 /// assert!(gains.as_slice()[1] > gains.as_slice()[0]);
 /// let power: f64 = gains.as_slice().iter().map(|g| g * g).sum();
 /// assert!((power - 1.0).abs() < 1e-12);
+///
+/// // A weight of 0 takes a speaker out.
+/// let [on, off] = [1.0, 0.0].map(|w| Amplitude::new(w).unwrap());
+/// let layout = layout.with_weights(&[on, off, on, on]).unwrap();
+/// assert_eq!(layout.gains(at(0.5, 0.9), Rolloff::FREE_FIELD, blur).get(1), Some(0.0));
 /// ```
 ///
-/// With the `serde` feature a layout saves as its positions and weights and is read back through
-/// [`new`](Self::new) and [`with_weights`](Self::with_weights), so a count of speakers outside `1`
-/// to the most channels, a weight for each speaker missing or extra, a weight that is not an
-/// amplitude and weights that are all zero are refused.
+/// # Saving
+///
+/// With the `serde` feature a layout saves as its positions and weights. Reading goes through
+/// [`new`](Self::new) and [`with_weights`](Self::with_weights), so their errors apply.
+///
+/// # Algorithm
+///
+/// The gain of speaker `i` is `v_i = k w_i / d_i^a`. Here `d_i` is its distance to the source,
+/// `w_i` its weight, and `a = R / (20 log10 2)` for a [`Rolloff`] of `R` dB per doubling. The
+/// factor `k = 1 / sqrt(Σ w_i² / d_i^(2a))` keeps the power constant (`Σ v_i² = 1`).
+///
+/// A *spatial blur* `r_s` is added to each distance, `d_i = sqrt(|x_i - x_s|² + r_s²)`, which keeps
+/// a source on a speaker from using that speaker alone. There is no hull and no triangulation.
+///
+/// This follows Lossius, Baltazar and de la Hogue, "DBAP - Distance-Based Amplitude Panning", ICMC
+/// 2009 (the revision of 2011-04-14), equations 1 to 10; the weights are equations 9 and 10. The
+/// paper's handling of a source outside the hull of the speakers (projecting it onto the hull) is
+/// not done.
 #[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(
     feature = "serde",
@@ -154,11 +167,13 @@ pub struct DbapLayout {
 }
 
 impl DbapLayout {
-    /// A layout of speakers at `positions`, all of weight one.
+    /// Creates a layout of speakers at `positions`, all of weight 1.
+    ///
+    /// See [`DbapLayout`] for an example.
     ///
     /// # Errors
     ///
-    /// [`DbapError::Speakers`] for none or more than 16.
+    /// Returns [`DbapError::Speakers`] for no speaker or more than [`MAX_CHANNELS`] (64).
     pub fn new(positions: &[Position]) -> Result<Self, DbapError> {
         if positions.is_empty() || positions.len() > MAX_CHANNELS {
             return Err(DbapError::Speakers(positions.len()));
@@ -169,12 +184,14 @@ impl DbapLayout {
         })
     }
 
-    /// The layout with the speaker weights `weights`, one per speaker.
+    /// Returns the layout with one weight per speaker: how much each takes part.
+    ///
+    /// See [`DbapLayout`] for an example.
     ///
     /// # Errors
     ///
-    /// [`DbapError::Weights`] when the count is not the speakers', [`DbapError::Silent`] when all
-    /// are zero.
+    /// Returns [`DbapError::Weights`] if the number of weights is not the number of speakers, and
+    /// [`DbapError::Silent`] if all are zero.
     pub fn with_weights(mut self, weights: &[Amplitude]) -> Result<Self, DbapError> {
         if weights.len() != self.positions.len() {
             return Err(DbapError::Weights {
@@ -189,32 +206,51 @@ impl DbapLayout {
         Ok(self)
     }
 
-    /// The number of speakers.
+    /// Returns the number of speakers.
     #[must_use]
     pub fn len(&self) -> usize {
         self.positions.len()
     }
 
-    /// Whether there is no speaker: never, a layout has at least one.
+    /// Returns `false`: a layout has at least one speaker.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.positions.is_empty()
     }
 
-    /// The speakers' positions.
+    /// Returns the speakers' positions.
     #[must_use]
     pub fn positions(&self) -> &[Position] {
         &self.positions
     }
 
-    /// The gain of each speaker for a source at `source`: `v_i = k w_i / d_i^a` of unit power
-    /// (`sum v_i^2 = 1`), with the `rolloff` and a spatial `blur` `r_s` (metres) added to each
-    /// distance as `d_i^2 = |x_i - x_s|^2 + r_s^2`. Allocates nothing.
+    /// Returns the gain of each speaker for a source at `source`.
     ///
-    /// With no blur, a source exactly on a speaker gives that speaker the whole gain (the paper's
-    /// limit, equation 7; speakers at one position share it by their weights). The gains are
-    /// computed relative to the nearest speaker's distance so a far source does not underflow. A
-    /// squared distance past `f64::MAX` counts as `f64::MAX`.
+    /// `rolloff` sets how fast speakers fade with distance, and `blur` is a distance in metres
+    /// added to every speaker's. The squares of the gains sum to 1. This does not allocate. See
+    /// [`DbapLayout`] for an example.
+    ///
+    /// # Source on a speaker
+    ///
+    /// With no blur, a source exactly on a speaker gives it the whole gain (the paper's limit,
+    /// equation 7). Speakers at one position share it by their weights. If every speaker there has
+    /// a weight of 0, all the gains are 0.
+    ///
+    /// Far sources do not underflow, and a squared distance past `f64::MAX` counts as `f64::MAX`.
+    ///
+    /// # Examples
+    ///
+    /// A source on a speaker gives it everything:
+    ///
+    /// ```
+    /// use tutti_dsp_spatial::{DbapLayout, Position, Rolloff};
+    /// use tutti_units::Metres;
+    ///
+    /// let at = |x| Position::new(x, 0.0, 0.0).unwrap();
+    /// let layout = DbapLayout::new(&[at(-1.0), at(1.0)]).unwrap();
+    /// let gains = layout.gains(at(1.0), Rolloff::FREE_FIELD, Metres::new(0.0).unwrap());
+    /// assert_eq!(gains.as_slice(), &[0.0, 1.0]);
+    /// ```
     #[must_use]
     pub fn gains(&self, source: Position, rolloff: Rolloff, blur: Metres) -> VbapGains {
         let a = rolloff.exponent();

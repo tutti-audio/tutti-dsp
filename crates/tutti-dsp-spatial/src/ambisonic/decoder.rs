@@ -17,47 +17,55 @@ const LATITUDES: usize = 4;
 /// polynomials to degree 15 and a multiple of the 8-fold symmetry of a speaker ring.
 const BEARINGS: usize = 16;
 
-/// Decodes an ambisonic signal to the speakers of a [`SpeakerLayout`]. There are two constructors,
-/// [`sampling`](Self::sampling) and [`allrad`](Self::allrad); each builds a fixed matrix before
-/// audio processing starts, so decoding is memoryless: speaker `s` is the sum over ambisonic
-/// channels `c` of `matrix[s][c] a_c`. Any cut of the stream renders the same bits and a NaN or an
-/// infinity stays in the frame that carried it.
+/// Turns an ambisonic field into speaker signals.
+///
+/// Build it from the field's format and your [`SpeakerLayout`]. There are two ways:
+///
+/// - [`allrad`](Self::allrad) suits any layout, including an uneven one.
+/// - [`sampling`](Self::sampling) is simpler, and good when the speakers are evenly spaced.
+///
+/// The decoder is a fixed table of gains, so it keeps nothing between frames.
 ///
 /// # Examples
 ///
-/// A first-order sampling decoder on the vertices of a cube: a source at the front of the cube's
-/// vertices nearest it gets the largest gain.
+/// Eight speakers at the corners of a cube. A sound from the direction of the first speaker is
+/// loudest there:
 ///
 /// ```
 /// use tutti_buffers::{AmbisonicFormat, AmbisonicOrder, Block, ChannelCount, Planes, PlanesMut};
 /// use tutti_dsp_spatial::{AmbisonicDecoder, Harmonics, SpeakerLayout};
 /// use tutti_units::{Azimuth, Direction, Elevation};
 ///
-/// let direction = |azimuth: f64, elevation: f64| {
+/// let at = |azimuth: f64, elevation: f64| {
 ///     Direction::new(Azimuth::new(azimuth), Elevation::new(elevation).unwrap())
 /// };
 /// let up = (1.0f64 / 3.0f64.sqrt()).asin().to_degrees();
 /// let cube: Vec<Direction> = [45.0, 135.0, -135.0, -45.0]
 ///     .iter()
-///     .flat_map(|&a| [direction(a, up), direction(a, -up)])
+///     .flat_map(|&a| [at(a, up), at(a, -up)])
 ///     .collect();
 /// let layout = SpeakerLayout::new(&cube).unwrap();
 /// let format = AmbisonicFormat::ambix(AmbisonicOrder::new(1).unwrap());
 /// let decoder = AmbisonicDecoder::sampling(format, &layout).unwrap();
 ///
-/// // One frame of a plane wave from the first speaker's direction.
-/// let wave = Harmonics::new(format, cube[0]).unwrap();
-/// let field: Vec<f64> = wave.as_slice().to_vec();
-/// let mut feeds = [0.0f64; 8];
+/// // The gain of speaker 0 on channel `w` is 1/8: the field is shared among eight.
+/// assert!((decoder.gain(0, 0) - 0.125).abs() < 1e-12);
+///
+/// // One frame of a sound from the first speaker's direction.
+/// let field: Vec<f64> = Harmonics::new(format, cube[0]).unwrap().as_slice().to_vec();
+/// let mut speakers = [0.0f64; 8];
 /// let mut block = Block::new(
 ///     Planes::new(&field, format.channels()).unwrap(),
-///     PlanesMut::new(&mut feeds, ChannelCount::clamped(8)).unwrap(),
+///     PlanesMut::new(&mut speakers, ChannelCount::clamped(8)).unwrap(),
 /// )
 /// .unwrap();
 /// decoder.process(&mut block).unwrap();
-/// let loudest = (0..8).max_by(|&a, &b| feeds[a].total_cmp(&feeds[b])).unwrap();
+/// let loudest = (0..8).max_by(|&a, &b| speakers[a].total_cmp(&speakers[b])).unwrap();
 /// assert_eq!(loudest, 0);
 /// ```
+///
+/// Speaker `s` is the sum over ambisonic channels `c` of `matrix[s][c] a_c`. A NaN or an infinity
+/// stays in its own frame.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AmbisonicDecoder {
     format: AmbisonicFormat,
@@ -66,21 +74,26 @@ pub struct AmbisonicDecoder {
 }
 
 impl AmbisonicDecoder {
-    /// The sampling decoder: speaker `s` takes `(2n + 1) Y(n, m)(direction s) / (speakers scale)`
-    /// of channel `(n, m)`, with `Y` SN3D and `scale` the format's factor over SN3D in degree `n`:
-    /// the harmonics sampled at the speaker, weighted by the degree.
+    /// Creates the *sampling* decoder: each speaker listens in its own direction.
     ///
-    /// A plane wave decodes to `g_s = (1 / speakers) sum_n (2n + 1) P_n(cos γ_s)` with `γ_s` the
-    /// angle between the source and speaker `s` and `P_n` the Legendre polynomial. For a layout
-    /// whose speakers form a spherical `2 order + 1`-design (the vertices of a cube are a 3-design,
-    /// of an icosahedron a 5-design) the gains sum to 1 and the *energy vector* of the speaker
-    /// feeds, `Σ g² u / Σ g²` with `u` a speaker's unit vector, points at the source with length
-    /// `order / (order + 1)` (Gerzon). A layout that is not regular decodes with a level and a
-    /// width that depend on the direction: [`allrad`](Self::allrad) is the decoder for those.
+    /// It works well when the speakers are evenly spaced, such as the corners of a cube. An uneven
+    /// layout decodes with a level and width that change with direction; use
+    /// [`allrad`](Self::allrad) for those. This allocates. See [`AmbisonicDecoder`] for an example.
     ///
     /// # Errors
     ///
-    /// [`AmbisonicFormatError`] for a format other than ACN order with SN3D or N3D scaling.
+    /// Returns [`AmbisonicFormatError`] for a format other than ACN with SN3D or N3D.
+    ///
+    /// # Algorithm
+    ///
+    /// Speaker `s` takes `(2n + 1) Y(n, m)(direction s) / (speakers · scale)` of channel `(n, m)`,
+    /// where `Y` is the SN3D harmonic and `scale` the format's factor over SN3D in degree `n`.
+    ///
+    /// A plane wave then decodes to `g_s = (1 / speakers) Σ_n (2n + 1) P_n(cos γ_s)`, with `γ_s`
+    /// the angle between source and speaker and `P_n` the Legendre polynomial. If the speakers form
+    /// a spherical `(2 order + 1)`-design (a cube's corners for order 1, an icosahedron's for order
+    /// 2), the gains sum to 1. The *energy vector* `Σ g² u / Σ g²` (`u` the speaker's unit vector)
+    /// then points at the source with length `order / (order + 1)` (Gerzon).
     pub fn sampling(
         format: AmbisonicFormat,
         layout: &SpeakerLayout,
@@ -97,33 +110,60 @@ impl AmbisonicDecoder {
         })
     }
 
-    /// All-round ambisonic decoding, after Zotter and Frank, "All-Round Ambisonic Panning and
-    /// Decoding", JAES 60(10), 2012: the signal is decoded to a dense set of virtual speakers by
-    /// the sampling rule, with the weights of a quadrature, and each virtual speaker is panned to
-    /// the speakers by the layout's VBAP gains.
+    /// Creates the *all-round* decoder (AllRAD), which works for any layout.
     ///
-    /// The virtual speakers are 4 Gauss-Legendre latitudes by 16 bearings, offset by half a step
-    /// from the front so none sits on a bearing of a regular ring: the quadrature is exact through
-    /// the products of two harmonics of order 3, so the virtual decode is exact and every
-    /// irregularity of the array is the panner's alone.
-    ///
-    /// **Imaginary speakers** ([`SpeakerLayout::mdap_gains`] closes its layout the same way). A
-    /// layout whose speakers do not surround the listener (a ring and a top with nothing below, a
-    /// stereo pair) has virtual speakers that no pair or triplet contains. The triangulation is
-    /// closed by imaginary speakers, which Zotter, Riedel and Frank ("All-Round Ambisonic Decoding:
-    /// Spread and Correlation", DAGA 2022) describe at the zenith and nadir of a horizontal layout
-    /// and whose signals they say to discard. Here, while some virtual speaker is uncovered, one is
-    /// added at the candidate direction farthest from the speakers so far (a zenith, a nadir or a
-    /// horizon axis, or a cube's diagonal; for a layout on one plane, a direction of that plane).
-    /// The virtual speakers are panned over the real and imaginary speakers together and the
-    /// imaginary speakers' gains are dropped: the energy a field has where no speaker is goes
-    /// nowhere, it is not moved to the nearest speaker. A layout of the most speakers a layout
-    /// holds has no room for an imaginary one, and a virtual speaker it does not contain is dropped
-    /// likewise.
+    /// It first decodes to many imagined *virtual speakers* all round, then pans each of those to
+    /// your speakers as [`SpeakerLayout`] does. This allocates. See [`AmbisonicDecoder`] for a
+    /// decoder's use.
     ///
     /// # Errors
     ///
-    /// [`AmbisonicFormatError`] for a format other than ACN order with SN3D or N3D scaling.
+    /// Returns [`AmbisonicFormatError`] for a format other than ACN with SN3D or N3D.
+    ///
+    /// # Examples
+    ///
+    /// A first-order field decoded to 5.1. A sound from the front reaches left and right alike, and
+    /// the front speakers more than the surrounds:
+    ///
+    /// ```
+    /// use tutti_buffers::{AmbisonicFormat, AmbisonicOrder, ChannelCount, SoundSystem};
+    /// use tutti_dsp_spatial::{AmbisonicDecoder, Harmonics, SpeakerLayout};
+    /// use tutti_units::{Azimuth, Direction, Elevation};
+    ///
+    /// let format = AmbisonicFormat::ambix(AmbisonicOrder::new(1).unwrap());
+    /// let five = SpeakerLayout::try_from(SoundSystem::Surround51).unwrap();
+    /// let decoder = AmbisonicDecoder::allrad(format, &five).unwrap();
+    /// assert_eq!(decoder.speakers(), ChannelCount::clamped(5)); // no signal for the LFE
+    ///
+    /// let ahead = Direction::new(Azimuth::new(0.0), Elevation::default());
+    /// let wave = Harmonics::new(format, ahead).unwrap();
+    /// let level = |speaker| {
+    ///     (0..4).map(|c| decoder.gain(speaker, c) * wave.as_slice()[c]).sum::<f64>()
+    /// };
+    /// // The speakers are L, R, C, Ls, Rs.
+    /// assert!((level(0) - level(1)).abs() < 1e-12);
+    /// assert!(level(2) > level(3) && level(0) > level(3));
+    /// ```
+    ///
+    /// # Layouts with gaps
+    ///
+    /// A layout that does not surround the listener, such as a ring and a top with nothing below,
+    /// leaves virtual speakers that no pair or triplet covers. *Imaginary speakers* close it, and
+    /// their signals are dropped: energy where no speaker is goes nowhere, and is not moved to the
+    /// nearest one. A layout of the most speakers has no room for them, and drops such a virtual
+    /// speaker likewise. [`SpeakerLayout::mdap_gains`] closes its layout the same way.
+    ///
+    /// An imaginary speaker is added at the candidate farthest from the speakers so far: straight
+    /// up or down, a horizon axis or a cube's diagonal (for a flat layout, a direction in its
+    /// plane).
+    ///
+    /// # Background
+    ///
+    /// Zotter and Frank, "All-Round Ambisonic Panning and Decoding", JAES 60(10), 2012. The virtual
+    /// speakers are 4 Gauss-Legendre latitudes by 16 bearings, offset half a step from the front,
+    /// with weights exact through products of two order-3 harmonics. Zotter, Riedel and Frank,
+    /// "All-Round Ambisonic Decoding: Spread and Correlation", DAGA 2022, describe imaginary
+    /// speakers at the top and bottom of a flat layout and discard their signals.
     pub fn allrad(
         format: AmbisonicFormat,
         layout: &SpeakerLayout,
@@ -150,19 +190,22 @@ impl AmbisonicDecoder {
         })
     }
 
-    /// The format it decodes.
+    /// Returns the format it decodes.
     #[must_use]
     pub fn format(&self) -> AmbisonicFormat {
         self.format
     }
 
-    /// The number of speakers.
+    /// Returns the number of speakers.
     #[must_use]
     pub fn speakers(&self) -> ChannelCount {
         ChannelCount::clamped(self.rows.len())
     }
 
-    /// Speaker `speaker`'s gain on ambisonic channel `channel` (ACN), or zero outside the matrix.
+    /// Returns the gain of ambisonic channel `channel` in `speaker`'s signal, or 0 outside the
+    /// table.
+    ///
+    /// See [`AmbisonicDecoder`] for an example.
     #[must_use]
     pub fn gain(&self, speaker: usize, channel: usize) -> f64 {
         if channel >= self.format.channels().count() {
@@ -171,24 +214,26 @@ impl AmbisonicDecoder {
         self.rows.get(speaker).map_or(0.0, |row| row[channel])
     }
 
-    /// The processing latency: none.
+    /// Returns the processing delay, which is none.
     #[must_use]
     pub fn latency(&self) -> Latency {
         Latency::ZERO
     }
 
-    /// How long the output rings after the input stops: not at all.
+    /// Returns how long the output keeps sounding after the input stops: not at all.
     #[must_use]
     pub fn tail(&self) -> Tail {
         Tail::None
     }
 
-    /// Decodes the block's input (the channels of the format) into its output (one channel per
-    /// speaker). Allocates nothing.
+    /// Decodes the input of `block` (the format's channels) into its output (one channel per
+    /// speaker).
+    ///
+    /// This does not allocate. See [`AmbisonicDecoder`] for an example.
     ///
     /// # Errors
     ///
-    /// [`BlockMismatch`] when the block's input is not the format's channels or its output not the
+    /// Returns [`BlockMismatch`] if the input is not the format's channels or the output not the
     /// speakers. Nothing is processed then.
     pub fn process<F: Float>(&self, block: &mut Block<'_, F>) -> Result<(), BlockMismatch> {
         let inputs = self.format.channels();

@@ -49,13 +49,13 @@ pub(crate) fn sn3d(order: u8, direction: Direction) -> [f64; MAX_CHANNELS] {
     out
 }
 
-/// Why a [`Harmonics`] or an [`AmbisonicEncoder`] was not built.
+/// The error for building [`Harmonics`] or an [`AmbisonicEncoder`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, thiserror::Error)]
 pub enum HarmonicsError {
-    /// A format other than ACN order with SN3D or N3D scaling.
+    /// The format is not ACN order with SN3D or N3D scaling.
     #[error(transparent)]
     Format(#[from] AmbisonicFormatError),
-    /// A direction with a NaN or an infinite azimuth.
+    /// The direction's azimuth is NaN or infinite.
     #[error(transparent)]
     NonFinite(#[from] NonFiniteAngle),
 }
@@ -95,29 +95,35 @@ fn scaled(order: u8, scales: &[f64; MAX_CHANNELS], direction: Direction) -> Harm
     Harmonics { values, channels }
 }
 
-/// The spherical harmonics of a direction in a format: the gains a plane wave from that direction
-/// takes into each ambisonic channel.
+/// The gain each ambisonic channel takes for a sound from one direction.
 ///
-/// The channels are in the AmbiX convention: ACN order, `acn = n² + n + m` for the degree `n` and
-/// index `m` in `-n..=n`, scaled SN3D (or N3D, SN3D times `sqrt(2n + 1)`). The first four are
-/// `1, y, z, x`, with `x` ahead, `y` to the left and `z` up: a source at azimuth `φ`
-/// (counter-clockwise from the front) and elevation `θ` has `y = sin φ cos θ`, `z = sin θ` and
-/// `x = cos φ cos θ`.
+/// To put a mono sound into a field, multiply it by each gain. [`AmbisonicEncoder`] does this and
+/// glides when the source moves.
 ///
 /// # Examples
+///
+/// A source to the left. The first-order channels are `w, y, z, x`, and only `w` and `y` hear it:
 ///
 /// ```
 /// use tutti_buffers::{AmbisonicFormat, AmbisonicOrder};
 /// use tutti_dsp_spatial::Harmonics;
 /// use tutti_units::{Azimuth, Direction, Elevation};
 ///
-/// // A source to the left: `y` is 1 and `x` and `z` are 0 (in ACN order `w y z x`).
+/// let format = AmbisonicFormat::ambix(AmbisonicOrder::new(1).unwrap());
 /// let left = Direction::new(Azimuth::new(90.0), Elevation::default());
-/// let h = Harmonics::new(AmbisonicFormat::ambix(AmbisonicOrder::new(1).unwrap()), left).unwrap();
+/// let h = Harmonics::new(format, left).unwrap();
+///
 /// let [w, y, z, x] = h.as_slice() else { unreachable!() };
 /// assert!((w - 1.0).abs() < 1e-12 && (y - 1.0).abs() < 1e-12);
 /// assert!(z.abs() < 1e-12 && x.abs() < 1e-12);
 /// ```
+///
+/// # Convention
+///
+/// AmbiX: ACN order, `acn = n² + n + m` for degree `n` and index `m` in `-n..=n`, scaled SN3D (or
+/// N3D, SN3D times `sqrt(2n + 1)`). `x` is ahead, `y` to the left and `z` up. A source at azimuth
+/// `φ` (counter-clockwise from the front) and elevation `θ` has `y = sin φ cos θ`, `z = sin θ` and
+/// `x = cos φ cos θ`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Harmonics {
     values: [f64; MAX_CHANNELS],
@@ -125,12 +131,28 @@ pub struct Harmonics {
 }
 
 impl Harmonics {
-    /// The harmonics of `direction` in `format`: `(order + 1)²` of them.
+    /// Computes the gains of `direction` in `format`: `(order + 1)²` of them.
+    ///
+    /// See [`Harmonics`] for an example.
     ///
     /// # Errors
     ///
-    /// [`HarmonicsError::Format`] for a format other than ACN order with SN3D or N3D scaling, and
-    /// [`HarmonicsError::NonFinite`] for a direction whose azimuth is NaN or infinite.
+    /// Returns [`HarmonicsError::Format`] for a format other than ACN with SN3D or N3D, and
+    /// [`HarmonicsError::NonFinite`] for a NaN or infinite azimuth.
+    ///
+    /// # Examples
+    ///
+    /// Only the AmbiX channel order and scalings are taken. Older Furse-Malham files are refused:
+    ///
+    /// ```
+    /// use tutti_buffers::{AmbisonicFormat, AmbisonicOrder};
+    /// use tutti_dsp_spatial::{Harmonics, HarmonicsError};
+    /// use tutti_units::{Azimuth, Direction, Elevation};
+    ///
+    /// let fuma = AmbisonicFormat::fuma(AmbisonicOrder::new(1).unwrap()).unwrap();
+    /// let ahead = Direction::new(Azimuth::new(0.0), Elevation::default());
+    /// assert!(matches!(Harmonics::new(fuma, ahead), Err(HarmonicsError::Format(_))));
+    /// ```
     pub fn new(format: AmbisonicFormat, direction: Direction) -> Result<Self, HarmonicsError> {
         let scales = scales(format)?;
         Ok(scaled(
@@ -140,7 +162,7 @@ impl Harmonics {
         ))
     }
 
-    /// The values in ACN order.
+    /// Returns the gains in channel (ACN) order.
     #[must_use]
     pub fn as_slice(&self) -> &[f64] {
         &self.values[..self.channels]
@@ -162,35 +184,47 @@ impl<'a> IntoIterator for &'a Harmonics {
     }
 }
 
-/// The encoder of a mono source at a direction into the channels of an ambisonic format: the source
-/// times the [`Harmonics`] of its direction, which glide to a new direction over the `steps` the
-/// encoder was built with.
+/// Puts a mono source into an ambisonic field at a direction.
 ///
-/// The glide is read in closed form from the frame it is at, so any cut of the stream into blocks
-/// renders the same bits. The encoder has no state but the glide, so a NaN or an infinity in the
-/// input is only in the frame that carried it.
+/// The output has one channel per harmonic of the format. When the source moves, the gains glide to
+/// the new ones instead of jumping.
 ///
 /// # Examples
 ///
+/// A source to the left, in first order:
+///
 /// ```
-/// use tutti_buffers::{AmbisonicFormat, AmbisonicOrder, Block, ChannelCount, Planes, PlanesMut};
+/// use tutti_buffers::{AmbisonicFormat, AmbisonicOrder, Block, Planes, PlanesMut};
 /// use tutti_dsp_spatial::AmbisonicEncoder;
 /// use tutti_units::{Azimuth, Direction, Elevation, Samples};
 ///
 /// let format = AmbisonicFormat::ambix(AmbisonicOrder::new(1).unwrap());
-/// let left = Direction::new(Azimuth::new(90.0), Elevation::default());
-/// let mut encoder = AmbisonicEncoder::new(format, left, Samples::new(64)).unwrap();
+/// let at = |azimuth| Direction::new(Azimuth::new(azimuth), Elevation::default());
+/// let mut encoder = AmbisonicEncoder::new(format, at(90.0), Samples::new(64)).unwrap();
 ///
-/// let input = [0.5f32; 8];
-/// let mut output = [0.0f32; 4 * 8]; // four channels, w y z x
+/// let input = [0.5f32; 64];
+/// let mut output = [0.0f32; 4 * 64]; // w, y, z, x
 /// let mut block = Block::new(
 ///     Planes::mono(&input),
 ///     PlanesMut::new(&mut output, format.channels()).unwrap(),
 /// )
 /// .unwrap();
 /// encoder.process(&mut block).unwrap();
-/// assert!((output[8] - 0.5).abs() < 1e-6); // y
+/// assert!((output[64] - 0.5).abs() < 1e-6); // `y`, the left channel
+///
+/// // Move the source to the front: it glides there over 64 frames.
+/// encoder.retarget(at(0.0));
+/// let mut block = Block::new(
+///     Planes::mono(&input),
+///     PlanesMut::new(&mut output, format.channels()).unwrap(),
+/// )
+/// .unwrap();
+/// encoder.process(&mut block).unwrap();
+/// assert!((output[3 * 64 + 63] - 0.5).abs() < 1e-6); // `x`, at the end of the glide
 /// ```
+///
+/// Cutting the stream into blocks differently gives the same output. A NaN or an infinity in the
+/// input stays in its own frame.
 #[derive(Clone, Debug)]
 pub struct AmbisonicEncoder {
     format: AmbisonicFormat,
@@ -199,12 +233,14 @@ pub struct AmbisonicEncoder {
 }
 
 impl AmbisonicEncoder {
-    /// An encoder of `format` placed at `direction`, which glides to another in `steps` frames.
+    /// Creates an encoder of `format` at `direction`, which glides to a new one in `steps` frames.
+    ///
+    /// See [`AmbisonicEncoder`] for an example.
     ///
     /// # Errors
     ///
-    /// [`HarmonicsError::Format`] for a format other than ACN order with SN3D or N3D scaling, and
-    /// [`HarmonicsError::NonFinite`] for a direction whose azimuth is NaN or infinite.
+    /// Returns [`HarmonicsError::Format`] for a format other than ACN with SN3D or N3D, and
+    /// [`HarmonicsError::NonFinite`] for a NaN or infinite azimuth.
     pub fn new(
         format: AmbisonicFormat,
         direction: Direction,
@@ -219,16 +255,16 @@ impl AmbisonicEncoder {
         })
     }
 
-    /// The format it encodes to.
+    /// Returns the format it encodes to.
     #[must_use]
     pub fn format(&self) -> AmbisonicFormat {
         self.format
     }
 
-    /// Sets the direction to `direction`, which the encoder glides to from where the glide is now
-    /// over its `steps`. Allocates nothing.
+    /// Sets the direction to glide to, from where the glide is now.
     ///
-    /// A direction whose azimuth is NaN or infinite is the front.
+    /// A NaN or infinite azimuth is the front. This does not allocate. See [`AmbisonicEncoder`] for
+    /// an example.
     pub fn retarget(&mut self, direction: Direction) {
         let harmonics = scaled(
             self.format.order().get(),
@@ -238,9 +274,9 @@ impl AmbisonicEncoder {
         self.glide.retarget(harmonics.values);
     }
 
-    /// Moves the glide on as `frames` frames of silent input would, bit for bit, without running
-    /// them, in constant time. Nothing but the glide is left from frame to frame, so a caller that
-    /// skips silence calls it with the frames it skipped.
+    /// Moves the glide on by `frames` frames without processing audio, in constant time.
+    ///
+    /// The result is bit for bit that of processing silence. Use it when you skip silence.
     ///
     /// # Examples
     ///
@@ -250,37 +286,40 @@ impl AmbisonicEncoder {
     /// use tutti_units::{Azimuth, Direction, Elevation, Samples};
     ///
     /// let format = AmbisonicFormat::ambix(AmbisonicOrder::new(1).unwrap());
-    /// let mut encoder = AmbisonicEncoder::new(format, Direction::new(Azimuth::new(0.0), Elevation::default()), Samples::new(64)).unwrap();
+    /// let front = Direction::new(Azimuth::new(0.0), Elevation::default());
+    /// let mut encoder = AmbisonicEncoder::new(format, front, Samples::new(64))?;
     /// encoder.advance(Samples::new(100_000));
+    /// # Ok::<(), tutti_dsp_spatial::HarmonicsError>(())
     /// ```
     pub fn advance(&mut self, frames: Samples) {
         self.glide.advance(frames);
     }
 
-    /// Moves to the direction it glides to now, skipping the rest of the glide.
+    /// Moves to the target direction at once.
     pub fn jump_to_target(&mut self) {
         self.glide.jump_to_target();
     }
 
-    /// The processing latency: none.
+    /// Returns the processing delay, which is none.
     #[must_use]
     pub fn latency(&self) -> Latency {
         Latency::ZERO
     }
 
-    /// How long the output rings after the input stops: not at all.
+    /// Returns how long the output keeps sounding after the input stops: not at all.
     #[must_use]
     pub fn tail(&self) -> Tail {
         Tail::None
     }
 
-    /// Plays the block's mono input into the channels of its output: channel `c` is the frame times
-    /// the gain of harmonic `c`, blended along the glide. Allocates nothing.
+    /// Encodes the mono input of `block` into the channels of its output.
+    ///
+    /// This does not allocate. See [`AmbisonicEncoder`] for an example.
     ///
     /// # Errors
     ///
-    /// [`BlockMismatch`] when the block's input is not mono or its output is not the format's
-    /// channels. Nothing is processed then, and the glide does not move.
+    /// Returns [`BlockMismatch`] if the input is not mono or the output not the format's channels.
+    /// Nothing is processed then, and the glide does not move.
     pub fn process<F: Float>(&mut self, block: &mut Block<'_, F>) -> Result<(), BlockMismatch> {
         let channels = self.format.channels();
         block.check_channels(ChannelCount::MONO, channels)?;

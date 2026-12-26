@@ -6,18 +6,18 @@ use tutti_dsp_lti::TAIL_FLOOR;
 use tutti_dsp_section::ring_summed;
 use tutti_units::{Latency, Samples, Tail, Unit};
 
-/// The gain of the far path of a head's shadow, `0 <= g < 1`: the level at which the sound of one
-/// speaker reaches the far ear relative to the near ear. `g < 1` is what makes the canceller
-/// stable.
+/// How loud the far ear hears a loudspeaker compared with the near ear, from 0 up to but not 1.
+///
+/// Below 1 is what keeps the canceller stable.
 ///
 /// # Examples
 ///
 /// ```
 /// use tutti_dsp_spatial::ShadowGain;
 ///
+/// assert_eq!(ShadowGain::new(0.7).unwrap().get(), 0.7);
 /// assert_eq!(ShadowGain::new(1.0), None);
 /// assert_eq!(ShadowGain::new(-0.1), None);
-/// assert_eq!(ShadowGain::new(0.7).unwrap().get(), 0.7);
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq, PartialOrd, Unit)]
 #[unit(range(
@@ -31,7 +31,7 @@ pub struct ShadowGain(f64);
 /// the 0.7 ms of a head.
 const MAX_DELAY: usize = 48_000;
 
-/// A [`ShadowCanceller`] built with a delay it cannot run.
+/// The error for building a [`ShadowCanceller`] with a delay it cannot use.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, thiserror::Error)]
 #[error("a delay of {delay} frames is not in 1..={max}", delay = delay.get(), max = ShadowCanceller::<f32>::MAX_DELAY.get())]
 pub struct ShadowDelayError {
@@ -39,94 +39,99 @@ pub struct ShadowDelayError {
     pub delay: Samples,
 }
 
-/// The two parameters of the plant a [`ShadowCanceller`] inverts.
+/// The head model a [`ShadowCanceller`] cancels: how late and how loud the far ear hears.
+///
+/// See [`ShadowCanceller`] for an example.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct ShadowSetting {
-    /// The extra path of the far ear, in frames: the path difference over the speed of sound, times
-    /// the rate, rounded.
+    /// The extra path to the far ear, in frames: the path difference over the speed of sound, times
+    /// the sample rate, rounded.
     pub delay: Samples,
-    /// The level of the far path against the near one.
+    /// The level of the far path compared with the near one.
     pub gain: ShadowGain,
 }
 
-/// The recursive canceller of a symmetric head-shadow plant: loudspeaker feeds that make a binaural
-/// pair arrive at the ears alone.
+/// Plays a two-ear recording on two loudspeakers so that each ear hears only its own channel.
 ///
-/// Two loudspeakers listened to by one listener reach each ear by two paths, the near one and the
-/// far one across the head. A binaural signal played over them is smeared by the far paths. Writing
-/// the ears' signals `w = C v` for the loudspeaker feeds `v` and the 2 by 2 plant `C` (the path of
-/// speaker `j` to ear `i` in row `i`, column `j`), a canceller is a matrix `K` placed ahead of the
-/// loudspeakers so that `C K` is a delay of the identity. This is the recursive form, the exact
-/// inverse of the symmetric plant of a head's shadow: a delay and a gain on each side. With the
-/// `fft` feature, `CrosstalkFilters` is the regularised inversion of a measured plant, as the
-/// impulse responses a `MatrixConvolver` runs.
-///
-/// The recursive crosstalk canceller of Atal and Schroeder is the exact inverse of the plant
-///
-/// ```text
-/// C = [ 1        g z^-d ]
-///     [ g z^-d   1      ]
-/// ```
-///
-/// in which each speaker reaches the far ear `d` frames later and `g` as loud. Its inverse is
-/// `C⁻¹ = [1, -g z^-d; -g z^-d, 1] / (1 - g² z^-2d)`, which is run as the loop
-///
-/// ```text
-/// v_L[n] = w_L[n] - g v_R[n - d]
-/// v_R[n] = w_R[n] - g v_L[n - d]
-/// ```
-///
-/// of one delay and one gain on each side: each speaker's feed also carries the cancelling pulse of
-/// the other's, and that pulse is cancelled in its turn, so a pulse is followed by a train of
-/// pulses `g` times smaller every `d` frames, alternating between the speakers. The patent of Atal
-/// and Schroeder (US 3,236,949, 1966; read as the text of its Google Patents page, whose equations
-/// and figure labels are partly illegible) describes a feedback network of this kind, with a loop
-/// of twice the interaural delay; the model plant and the loop above are written out here from the
-/// equations, not copied from the patent's figure. The loop is stable exactly when `g < 1`: its
-/// poles are the roots of `z^2d = g²`, of radius `g^(1/d)`.
-///
-/// `C v` of the canceller's output `v` is its input `w` exactly, so `C K` is the identity at every
-/// frequency, not at some design frequencies. The model is the symmetric shadow of a head with no
-/// frequency dependence: a measured plant is `CrosstalkFilters` (with the `fft` feature).
-///
-/// A canceller allocates when it is built and nothing after that. Input is stereo, left then
-/// right. It has no latency and rings for the loop's decay: [`tail`](Self::tail). A NaN or an
-/// infinity in the input would circle the loop for ever; the delay lines are cleared at the end of
-/// the block that produced a non-finite output, and the frames of that block are as they were
-/// computed. Any cut of the stream into blocks renders the same bits.
+/// Each ear normally hears both speakers: its own, and the far one a little later and quieter. That
+/// is *crosstalk*. The canceller adds to each speaker a small inverted copy of the other, so the
+/// unwanted sound cancels at the ear. It assumes a simple head, with one delay and one level for
+/// all frequencies.
 ///
 /// # Examples
 ///
-/// The canceller followed by the plant it inverts returns the input:
+/// An impulse for the left ear. Through the head, only the left ear hears it:
 ///
 /// ```
 /// use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
 /// use tutti_dsp_spatial::{ShadowCanceller, ShadowGain, ShadowSetting};
 /// use tutti_units::Samples;
 ///
-/// let (d, g) = (3usize, 0.6f64);
+/// let (d, g) = (3, 0.6f64); // the far ear: 3 frames late, at 0.6
 /// let mut canceller = ShadowCanceller::<f64>::new(ShadowSetting {
 ///     delay: Samples::new(d),
 ///     gain: ShadowGain::new(g).unwrap(),
 /// })
 /// .unwrap();
-/// let mut left = [0.0f64; 64];
-/// left[0] = 1.0; // an impulse in the left ear's signal
-/// let input: Vec<f64> = left.iter().copied().chain([0.0; 64]).collect();
-/// let mut feeds = vec![0.0f64; 128];
+///
+/// let mut input = [0.0f64; 128]; // 64 frames of left, then 64 of right
+/// input[0] = 1.0;
+/// let mut feeds = [0.0f64; 128];
 /// let mut block = Block::new(
 ///     Planes::new(&input, ChannelCount::STEREO).unwrap(),
 ///     PlanesMut::new(&mut feeds, ChannelCount::STEREO).unwrap(),
 /// )
 /// .unwrap();
 /// canceller.process(&mut block).unwrap();
-/// // The plant: each ear hears its own speaker plus the other's, `g` as loud, `d` frames late.
-/// let ear_left = |n: usize| feeds[n] + if n >= d { g * feeds[64 + n - d] } else { 0.0 };
-/// let ear_right = |n: usize| feeds[64 + n] + if n >= d { g * feeds[n - d] } else { 0.0 };
-/// assert!((ear_left(0) - 1.0).abs() < 1e-12);
-/// assert!((1..40).all(|n| ear_left(n).abs() < 1e-12 && ear_right(n).abs() < 1e-12));
+///
+/// // What each ear hears: its own speaker, plus the other one `d` frames late and `g` as loud.
+/// let far = |from: usize, n: usize| if n >= d { g * feeds[from + n - d] } else { 0.0 };
+/// let left_ear = |n: usize| feeds[n] + far(64, n);
+/// let right_ear = |n: usize| feeds[64 + n] + far(0, n);
+/// assert!((left_ear(0) - 1.0).abs() < 1e-12);
+/// assert!((1..40).all(|n| left_ear(n).abs() < 1e-12 && right_ear(n).abs() < 1e-12));
 /// ```
+///
+/// # How it rings
+///
+/// Each cancelling pulse reaches the other ear too, and must be cancelled in turn. So one input
+/// pulse makes a train of pulses, each `g` times smaller, `d` frames apart, switching between the
+/// speakers. The canceller has no delay of its own, and [`tail`](Self::tail) says how long it
+/// rings. Cutting the stream into blocks differently gives the same output.
+///
+/// # Bad input
+///
+/// A NaN or an infinity would circle for ever. The delay lines are cleared at the end of the block
+/// whose output was not finite; the frames of that block stay as computed.
+///
+/// # Algorithm
+///
+/// This is the recursive crosstalk canceller of Atal and Schroeder. The paths to the ears are the 2
+/// by 2 *plant*
+///
+/// ```text
+/// C = [ 1        g z^-d ]
+///     [ g z^-d   1      ]
+/// ```
+///
+/// and its exact inverse, `[1, -g z^-d; -g z^-d, 1] / (1 - g² z^-2d)`, runs as the loop
+///
+/// ```text
+/// v_L[n] = w_L[n] - g v_R[n - d]
+/// v_R[n] = w_R[n] - g v_L[n - d]
+/// ```
+///
+/// So `C v = w` exactly at every frequency. The loop is stable exactly when `g < 1`: its poles are
+/// the roots of `z^2d = g²`, of radius `g^(1/d)`. With the `fft` feature, `CrosstalkFilters`
+/// inverts a measured plant instead.
+///
+/// # Background
+///
+/// Atal and Schroeder, US patent 3,236,949, 1966, describes a feedback network of this kind, with a
+/// loop of twice the interaural delay. The model and loop above are written out from the equations,
+/// read from the patent's Google Patents page, whose equations and figure labels are partly
+/// illegible.
 #[derive(Clone, Debug)]
 pub struct ShadowCanceller<F: Float> {
     gain: ShadowGain,
@@ -139,15 +144,31 @@ pub struct ShadowCanceller<F: Float> {
 }
 
 impl<F: Float> ShadowCanceller<F> {
-    /// The longest delay a canceller takes.
+    /// The longest delay a canceller takes: 48,000 frames, a quarter second at 192 kHz.
     pub const MAX_DELAY: Samples = Samples::new(MAX_DELAY);
 
-    /// A silent canceller of the plant `setting`.
+    /// Creates a silent canceller of the head model `setting`.
+    ///
+    /// See [`ShadowCanceller`] for an example.
     ///
     /// # Errors
     ///
-    /// [`ShadowDelayError`] for a delay of no frames or more than [`MAX_DELAY`](Self::MAX_DELAY): a
-    /// plant with no delay on the far path has a loop with no delay in it.
+    /// Returns [`ShadowDelayError`] for a delay of 0 frames or more than
+    /// [`MAX_DELAY`](Self::MAX_DELAY). A far path with no delay would be a loop with no delay in
+    /// it.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_spatial::{ShadowCanceller, ShadowDelayError, ShadowGain, ShadowSetting};
+    /// use tutti_units::Samples;
+    ///
+    /// let setting = ShadowSetting { delay: Samples::new(0), gain: ShadowGain::new(0.5).unwrap() };
+    /// assert_eq!(
+    ///     ShadowCanceller::<f32>::new(setting).unwrap_err(),
+    ///     ShadowDelayError { delay: Samples::new(0) }
+    /// );
+    /// ```
     pub fn new(setting: ShadowSetting) -> Result<Self, ShadowDelayError> {
         let delay = setting.delay.get();
         if delay == 0 || delay > MAX_DELAY {
@@ -164,7 +185,7 @@ impl<F: Float> ShadowCanceller<F> {
         })
     }
 
-    /// The plant it inverts.
+    /// Returns the head model it cancels.
     #[must_use]
     pub fn setting(&self) -> ShadowSetting {
         ShadowSetting {
@@ -180,16 +201,17 @@ impl<F: Float> ShadowCanceller<F> {
         self.cursor = 0;
     }
 
-    /// The processing latency: none.
+    /// Returns the processing delay, which is none.
     #[must_use]
     pub fn latency(&self) -> Latency {
         Latency::ZERO
     }
 
-    /// How long the output rings after the input stops: the pulses fall by `g` every `delay`
-    /// frames, until all that remain sum to [`TAIL_FLOOR`] of the input's peak (a feed holds a
-    /// pulse of each delay, and the input of one sign to all of them adds them: the sum of the
-    /// pulses past the `n`th is `g^n / (1 - g)`).
+    /// Returns how long the output keeps sounding after the input stops.
+    ///
+    /// The pulses fall by `g` every `delay` frames. The tail ends when all that remain add up to
+    /// less than [`TAIL_FLOOR`] of the input's peak, even for an input of one sign, which adds them
+    /// together.
     #[must_use]
     pub fn tail(&self) -> Tail {
         let hops = ring_summed(self.gain.get(), TAIL_FLOOR)
@@ -200,11 +222,13 @@ impl<F: Float> ShadowCanceller<F> {
         ))
     }
 
-    /// Cancels the crosstalk of the stereo block's input into its output. Allocates nothing.
+    /// Cancels the crosstalk of the stereo input of `block` into its output.
+    ///
+    /// This does not allocate. See [`ShadowCanceller`] for an example.
     ///
     /// # Errors
     ///
-    /// [`BlockMismatch`] when the block's input or output is not stereo. Nothing is processed then.
+    /// Returns [`BlockMismatch`] if the input or output is not stereo. Nothing is processed then.
     pub fn process(&mut self, block: &mut Block<'_, F>) -> Result<(), BlockMismatch> {
         block.check_channels(ChannelCount::STEREO, ChannelCount::STEREO)?;
         // A gain just under 1 can round to 1 in `F`, a loop that never decays: it stays under 1.

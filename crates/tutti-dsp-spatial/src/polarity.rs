@@ -1,7 +1,7 @@
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, ChannelIndex, Float, MAX_CHANNELS};
 use tutti_units::{Latency, Tail};
 
-/// A channel an inversion names that the width lacks.
+/// The error for naming a channel that a width does not have.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, thiserror::Error)]
 #[error("channel {} is not in a width of {} channels", channel.get(), width.count())]
 pub struct ChannelOutOfRange {
@@ -11,28 +11,44 @@ pub struct ChannelOutOfRange {
     pub width: ChannelCount,
 }
 
-/// A set of channels whose sign is flipped (`y = -x`, exactly) when a block is processed, and which
-/// are copied unchanged otherwise.
+/// Flips the sign of chosen channels and copies the others.
 ///
-/// The inversion is a multiplication by -1 and nothing else: a zero stays a zero (of the other
-/// sign) and a NaN stays a NaN, and it is memoryless, so a block renders the same wherever the
-/// stream is cut. A channel the width lacks is refused when the set is built, never wrapped or
-/// dropped.
+/// Flipping the sign (`y = -x`) is also called inverting the *polarity*. It is used to fix a
+/// microphone wired backwards, or to test what two signals have in common.
 ///
 /// # Examples
 ///
+/// Invert the right channel of a stereo pair:
+///
 /// ```
-/// use tutti_buffers::{ChannelCount, ChannelIndex};
+/// use tutti_buffers::{Block, ChannelCount, ChannelIndex, Planes, PlanesMut};
 /// use tutti_dsp_spatial::Polarity;
 ///
-/// let flip_right = Polarity::new(ChannelCount::STEREO, [ChannelIndex::new(1).unwrap()]).unwrap();
-/// assert!(!flip_right.is_inverted(ChannelIndex::new(0).unwrap()));
-/// assert!(flip_right.is_inverted(ChannelIndex::new(1).unwrap()));
+/// let [left, right] = [0, 1].map(|c| ChannelIndex::new(c).unwrap());
+/// let flip_right = Polarity::new(ChannelCount::STEREO, [right]).unwrap();
+/// assert!(!flip_right.is_inverted(left));
+/// assert!(flip_right.is_inverted(right));
+///
+/// let input = [0.5f32, 0.5];
+/// let mut output = [0.0f32; 2];
+/// let mut block = Block::new(
+///     Planes::new(&input, ChannelCount::STEREO).unwrap(),
+///     PlanesMut::new(&mut output, ChannelCount::STEREO).unwrap(),
+/// )
+/// .unwrap();
+/// flip_right.process(&mut block).unwrap();
+/// assert_eq!(output, [0.5, -0.5]);
+///
+/// // Every channel at once.
+/// assert!(Polarity::all(ChannelCount::STEREO).is_inverted(left));
+/// // A channel the width does not have is refused, never wrapped or dropped.
 /// assert!(Polarity::new(ChannelCount::STEREO, [ChannelIndex::new(2).unwrap()]).is_err());
 /// ```
 ///
-/// With the `serde` feature a polarity saves as its width and the list of the channels it inverts,
-/// and is read back through [`new`](Self::new), which refuses a channel outside the width.
+/// # Saving
+///
+/// With the `serde` feature a polarity saves as its width and the list of inverted channels.
+/// Reading goes through [`new`](Self::new), which refuses a channel outside the width.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(
     feature = "serde",
@@ -48,7 +64,9 @@ pub struct Polarity {
 const _: () = assert!(MAX_CHANNELS == u64::BITS as usize);
 
 impl Polarity {
-    /// Every channel of `width` inverted.
+    /// Creates an inversion of every channel of `width`.
+    ///
+    /// See [`Polarity`] for an example.
     #[must_use]
     pub fn all(width: ChannelCount) -> Self {
         let count = width.count();
@@ -60,11 +78,13 @@ impl Polarity {
         Self { width, inverted }
     }
 
-    /// Only `channels` of `width` inverted (none, for none named).
+    /// Creates an inversion of the `channels` of `width`, or of none if the list is empty.
+    ///
+    /// See [`Polarity`] for an example.
     ///
     /// # Errors
     ///
-    /// [`ChannelOutOfRange`] for the first channel named that the width lacks.
+    /// Returns [`ChannelOutOfRange`] for the first channel named that the width does not have.
     pub fn new(
         width: ChannelCount,
         channels: impl IntoIterator<Item = ChannelIndex>,
@@ -79,37 +99,41 @@ impl Polarity {
         Ok(Self { width, inverted })
     }
 
-    /// The width it was built for.
+    /// Returns the width this was built for.
     #[must_use]
     pub fn width(&self) -> ChannelCount {
         self.width
     }
 
-    /// Whether `channel` is inverted; `false` for a channel the width lacks.
+    /// Returns `true` if `channel` is inverted.
+    ///
+    /// It is `false` for a channel the width does not have. See [`Polarity`] for an example.
     #[must_use]
     pub fn is_inverted(&self, channel: ChannelIndex) -> bool {
         channel.get() < MAX_CHANNELS && self.inverted >> channel.get() & 1 == 1
     }
 
-    /// The processing latency: none.
+    /// Returns the processing delay, which is none.
     #[must_use]
     pub const fn latency(&self) -> Latency {
         Latency::ZERO
     }
 
-    /// How long the output rings after the input stops: not at all.
+    /// Returns how long the output keeps sounding after the input stops: not at all.
     #[must_use]
     pub const fn tail(&self) -> Tail {
         Tail::None
     }
 
-    /// Runs channel `c` of the block's input into channel `c` of its output, negated where
-    /// [`is_inverted`](Self::is_inverted) and copied elsewhere. Allocates nothing.
+    /// Copies the input of `block` to its output, negating the inverted channels.
+    ///
+    /// The sign flip is exact: a zero stays a zero of the other sign, and a NaN stays a NaN. This
+    /// does not allocate. See [`Polarity`] for an example.
     ///
     /// # Errors
     ///
-    /// [`BlockMismatch`] when the block's input or output is not the width the set was built for.
-    /// Nothing is processed then.
+    /// Returns [`BlockMismatch`] if the input or output of the block is not the width this was
+    /// built for. Nothing is processed then.
     pub fn process<F: Float>(&self, block: &mut Block<'_, F>) -> Result<(), BlockMismatch> {
         block.check_channels(self.width, self.width)?;
         let (input, mut output) = block.split();

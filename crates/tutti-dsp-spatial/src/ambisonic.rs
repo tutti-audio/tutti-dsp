@@ -17,14 +17,17 @@ pub use near_field::{NearFieldCompensator, NearFieldFilter, NearFieldRadius};
 pub use rotation::{AmbisonicRotator, Rotation};
 pub use zoom::{AmbisonicZoom, Dominance, ZoomError};
 
-/// An azimuth, or an angle of a rotation, that is NaN or infinite. A source cannot be placed there,
-/// and a field cannot be turned by it: the glide would carry the NaN into every later direction.
+/// The error for an azimuth or a rotation angle that is NaN or infinite.
+///
+/// No source can be placed there, and no field turned by it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, thiserror::Error)]
 #[error("an angle that is NaN or infinite cannot place a source or turn a sound field")]
 pub struct NonFiniteAngle;
 
-/// An ambisonic format the coders do not support. Only ACN channel order with SN3D or N3D
-/// normalization is supported.
+/// The error for an ambisonic format the coders do not support.
+///
+/// Only ACN channel order with SN3D or N3D scaling is supported. Use [`Fold`](crate::Fold) to
+/// convert other formats.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, thiserror::Error)]
 #[error(
     "{ordering:?} order with {normalization:?} scaling is not supported: ACN order with SN3D or N3D is"

@@ -1,16 +1,14 @@
 use tutti_units::Amplitude;
 
-/// The gains a fold applies where a speaker the destination lacks folds into the nearest ones.
+/// How loud a speaker is when a [`Fold`](super::Fold) moves it to other speakers.
 ///
-/// An [`Amplitude`] is a finite gain that is not negative, so a level that is not a gain cannot be
-/// written. The defaults are the ITU-R BS.775-2 downmix coefficients (Annex 4, Table 2): in the
-/// stereo downmix `L' = L + 0.7071 C + 0.7071 LS`, and in the mono downmix
-/// `C' = 0.7071 L + 0.7071 R + C + 0.5 LS + 0.5 RS`, where 0.7071 is -3 dB (`1/√2`, the half
-/// power), with no LFE. The recommendation has no overhead speakers; this crate folds them at -3 dB
-/// into the layer below. A deliverable that states its own (-4.5 or -6 dB, the LFE in) builds the
-/// fold with [`Fold::with_levels`](super::Fold::with_levels).
+/// The default is ITU-R BS.775: -3 dB (a gain of `1/√2`) and no LFE. A delivery format that asks
+/// for other levels, such as -6 dB, builds its fold with
+/// [`Fold::with_levels`](super::Fold::with_levels).
 ///
 /// # Examples
+///
+/// A quieter centre in a 5.1 downmix:
 ///
 /// ```
 /// use tutti_buffers::{ChannelIndex, ChannelMap, SoundSystem};
@@ -21,29 +19,35 @@ use tutti_units::Amplitude;
 ///     centre: Amplitude::new(0.5).unwrap(),
 ///     ..FoldLevels::default()
 /// };
-/// let fold = Fold::<f64>::with_levels(
-///     &ChannelMap::from(SoundSystem::Surround51),
-///     &ChannelMap::STEREO,
-///     levels,
-/// )
-/// .unwrap();
+/// let surround = ChannelMap::from(SoundSystem::Surround51);
+/// let fold = Fold::<f64>::with_levels(&surround, &ChannelMap::STEREO, levels).unwrap();
+///
 /// // The left output takes the centre (channel 2) at 0.5.
 /// let channel = |n| ChannelIndex::new(n).unwrap();
 /// assert_eq!(fold.contributions(channel(0)).unwrap().nth(1), Some((channel(2), 0.5)));
 /// ```
+///
+/// # Background
+///
+/// The defaults are the downmix coefficients of ITU-R BS.775-2 (Annex 4, Table 2). Stereo is
+/// `L' = L + 0.7071 C + 0.7071 LS`. Mono is `C' = 0.7071 L + 0.7071 R + C + 0.5 LS + 0.5 RS`, with
+/// no LFE. The recommendation has no overhead speakers; this crate folds them at -3 dB into the
+/// layer below.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct FoldLevels {
-    /// The front centre (and the centre pair) folded into the front pair, or a missing front
-    /// speaker into its neighbour.
+    /// The level of the centre (and the centre pair) in the front pair, or of a missing front
+    /// speaker in its neighbour.
     pub centre: Amplitude,
-    /// A side or rear speaker the destination lacks, folded into the speakers it has. A pure
-    /// reposition (5.1 to quad) stays at unity.
+    /// The level of a side or rear speaker in the speakers the destination has.
+    ///
+    /// A pure move, as in 5.1 to quad, stays at 1.
     pub surround: Amplitude,
-    /// An overhead speaker the destination lacks, folded into the layer below.
+    /// The level of an overhead speaker in the layer below.
     pub height: Amplitude,
-    /// `None` omits the LFE where the destination has none. `Some(g)` feeds it to the front left
-    /// and right at `g`, or to the one channel of a mono destination at `g`.
+    /// The level of the LFE (subwoofer channel) in the front pair, or `None` to leave it out.
+    ///
+    /// A mono destination takes it in its one channel. A destination with its own LFE ignores this.
     pub lfe: Option<Amplitude>,
 }
 
@@ -51,7 +55,7 @@ pub struct FoldLevels {
 const MINUS_3_DB: Amplitude = Amplitude::new(core::f64::consts::FRAC_1_SQRT_2).unwrap();
 
 impl FoldLevels {
-    /// ITU-R BS.775: -3 dB (`1/√2`) for the centre, the surrounds and the heights, and no LFE.
+    /// The ITU-R BS.775 levels: -3 dB for the centre, surrounds and heights, and no LFE.
     pub const DEFAULT: Self = Self {
         centre: MINUS_3_DB,
         surround: MINUS_3_DB,

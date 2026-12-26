@@ -32,23 +32,22 @@ fn run<F: Float + FftFloat>(
 /// The zero crossings of the sinc each side of its centre that bring a response to another rate.
 const CROSSINGS: f64 = 16.0;
 
-/// The responses of the two ears measured at one direction, as the samples of the format they were
-/// stored in.
+/// What each ear heard from a sound at one direction: the input to an [`HrtfSet`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct HrtfMeasurement<'a, S: Sample> {
     /// Where the source was, from the listener.
     pub direction: Direction,
-    /// The response of the left ear.
+    /// The left ear's recording of a click.
     pub left: &'a [S],
-    /// The response of the right ear.
+    /// The right ear's recording of the same click.
     pub right: &'a [S],
 }
 
-/// A set of responses that cannot be rendered.
+/// The error for building an [`HrtfSet`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, thiserror::Error)]
 #[non_exhaustive]
 pub enum HrtfError {
-    /// The directions are not a set that can be panned between.
+    /// The measured directions cannot be panned between.
     #[error("the measured directions cannot be panned between: {0}")]
     Directions(#[from] DirectionSetError),
     /// A response is not as long as the first.
@@ -56,9 +55,9 @@ pub enum HrtfError {
         "measurement {measurement} has a response of {found} frames, but the first has {expected}"
     )]
     Length {
-        /// The measurement.
+        /// The position of the measurement in the list.
         measurement: usize,
-        /// The first response's length.
+        /// The length of the first response.
         expected: usize,
         /// The length found.
         found: usize,
@@ -69,22 +68,23 @@ pub enum HrtfError {
     /// A response holds a NaN or an infinity.
     #[error("measurement {measurement} holds a sample that is not finite")]
     NotFinite {
-        /// The measurement.
+        /// The position of the measurement in the list.
         measurement: usize,
     },
-    /// The convolution of a response could not be set up.
+    /// A response could not be prepared for convolution.
     #[error("the responses cannot be convolved: {0}")]
     Convolver(#[from] PartitionedResponseError),
 }
 
-/// A renderer asked to run at another rate than its set was built for. Nothing here resamples at
-/// that point: [`HrtfSet::new`] takes the rate the set is played at.
+/// The error for running a renderer at another sample rate than its set.
+///
+/// The renderer does not resample. [`HrtfSet::new`] takes the rate to play at.
 #[derive(Clone, Copy, Debug, PartialEq, thiserror::Error)]
 #[error("the set was built for {set:?} and the renderer runs at {renderer:?}")]
 pub struct HrtfRateMismatch {
     /// The set's rate.
     pub set: SampleRate,
-    /// The renderer's.
+    /// The renderer's rate.
     pub renderer: SampleRate,
 }
 
@@ -118,24 +118,28 @@ pub(crate) fn resample(impulse_response: &[f64], from: SampleRate, to: SampleRat
         .collect()
 }
 
-/// The impulse responses of both ears at each of a set of directions, transformed for convolution
-/// at the rate they are played at and shared by every [`HrtfBinaural`] built from it.
+/// Recordings of how each ear hears a sound from many directions, ready to render with.
 ///
-/// A mono source placed at a direction is rendered through the head-related impulse responses
-/// measured around a head. The response of each ear to a source at a direction is a head-related
-/// impulse response (HRIR); its Fourier transform is the head-related transfer function (HRTF). A
-/// set holds the pair measured at each of a number of directions. A source between them is rendered
-/// through a blend of the responses at the vertices of the pair or triplet it lies in, with the
-/// coordinates of the direction in that base scaled to sum to 1 (the base of [`DirectionSet`]: the
-/// facets of the convex hull of the measured directions). Convolution is linear, so the blend of
-/// the responses is the blend of the convolutions: `x * (Σ w_k h_k) = Σ w_k (x * h_k)`.
+/// A *head-related impulse response* (HRIR) is what an ear hears when a click plays at some
+/// direction: the head and ears shape it. Its Fourier transform is the *head-related transfer
+/// function* (HRTF). Filtering a sound with the pair for a direction makes headphones sound as if
+/// it came from there.
 ///
-/// A set allocates when it is built, before audio processing starts: it holds the partitioned
-/// spectra of every response (`PartitionedResponse` of `tutti-dsp-fir`, zero latency), and the
-/// [`DirectionSet`] of the measured directions that finds the base a source lies in. A set holds up
-/// to [`DirectionSet::MAX`] measurements: its size sets the memory of the spectra and the cost of
-/// finding a base (one dot product for each base), and no part of what a block costs, which is nine
-/// voices.
+/// A set holds the pair for each measured direction. It is built once and shared, through an `Arc`,
+/// by any number of [`HrtfBinaural`] renderers, which show how to build one.
+///
+/// # Between measurements
+///
+/// A source between measured directions is rendered through a blend of the responses at the corners
+/// of the pair or triplet it lies in (see [`DirectionSet`]). The weights sum to 1. *Convolution*
+/// (filtering by a response) is linear, so blending the responses is the same as blending the
+/// filtered sounds: `x * (Σ w_k h_k) = Σ w_k (x * h_k)`.
+///
+/// # Memory
+///
+/// Everything is allocated when the set is built. A set holds up to [`DirectionSet::MAX`]
+/// measurements. More measurements take more memory and more time to find a base, but no more to
+/// filter a block.
 #[derive(Clone, Debug)]
 pub struct HrtfSet<F: Float + FftFloat> {
     directions: DirectionSet,
@@ -146,17 +150,20 @@ pub struct HrtfSet<F: Float + FftFloat> {
 }
 
 impl<F: Float + FftFloat> HrtfSet<F> {
-    /// The set of `measurements`, taken at `measured` and brought to `rate` by windowed-sinc
-    /// interpolation when the two differ, each response cut into partitions of `partition` frames
-    /// (the first `partition` taps run as a direct filter, so the render has no latency).
+    /// Creates a set from `measurements` recorded at the rate `measured`, to be played at `rate`.
     ///
-    /// A smaller partition costs more transforms per frame and a larger one more direct
-    /// multiply-adds; HRIRs are a few hundred frames long, for which 64 is a fair split.
+    /// If the rates differ, the responses are resampled. Each is cut into *partitions* of
+    /// `partition` frames for convolution. The first `partition` taps (samples of the response) run
+    /// directly, so there is no delay. A smaller partition costs more transforms per frame and a
+    /// larger one more direct multiply-adds; HRIRs are a few hundred frames long, and 64 is a fair
+    /// choice.
+    ///
+    /// This allocates. See [`HrtfBinaural`] for an example.
     ///
     /// # Errors
     ///
-    /// [`HrtfError`] when the directions are not a layout, a response is empty, not as long as the
-    /// first or not finite, or the partition is not one the convolver takes.
+    /// Returns [`HrtfError`] if the directions cannot be panned between, a response is empty, not
+    /// as long as the first or not finite, or the partition is not one the convolver takes.
     pub fn new<S: Sample>(
         measurements: &[HrtfMeasurement<'_, S>],
         measured: SampleRate,
@@ -207,31 +214,31 @@ impl<F: Float + FftFloat> HrtfSet<F> {
         })
     }
 
-    /// The number of measured directions.
+    /// Returns the number of measured directions.
     #[must_use]
     pub fn len(&self) -> usize {
         self.ears.len()
     }
 
-    /// Whether the set has no measurement: never, a set has at least one.
+    /// Returns `false`: a set has at least one measurement.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.ears.is_empty()
     }
 
-    /// The sample rate the responses are played at, which a renderer of this set runs at.
+    /// Returns the sample rate the responses are played at, which a renderer of this set runs at.
     #[must_use]
     pub fn sample_rate(&self) -> SampleRate {
         self.rate
     }
 
-    /// The frames of a response at the rate they are played at.
+    /// Returns the length of a response in frames, at the rate it is played at.
     #[must_use]
     pub fn response_len(&self) -> Samples {
         Samples::new(self.len)
     }
 
-    /// The measured directions and the bases a source between them is blended over.
+    /// Returns the measured directions.
     #[must_use]
     pub fn directions(&self) -> &DirectionSet {
         &self.directions
@@ -255,35 +262,15 @@ struct Voice<F: Float + FftFloat> {
     measurement: usize,
 }
 
-/// A mono source at a direction, rendered through an [`HrtfSet`]: the input convolved with the
-/// response of each ear at the direction, the blend of the responses of the measurements around it.
+/// Places a mono sound around a listener wearing headphones.
 ///
-/// **Direction.** [`retarget`](Self::retarget) finds the base (a pair or triplet of measurements)
-/// the direction lies in and sets the weights of its vertices as the target, which glide there from
-/// the weights in force over the `steps` the renderer was built with: the output is the sum over
-/// the vertices of the vertex's convolution times its weight, so the output moves from one filter
-/// to the next with no jump. A vertex whose weight is zero is not mixed.
-///
-/// **Moving quickly.** Moving the source quickly can fade out up to nine responses at once; the
-/// renderer's memory does not grow with the set (it holds nine pairs of convolvers, fewer for a set
-/// of fewer measurements). A vertex that joins the blend is exact from the call to
-/// [`retarget`](Self::retarget) that gives it weight, with no replay of the input. Moves made
-/// faster than the glide, each inside the one before, pile up vertices that are still fading out;
-/// when all nine have weight, the fading vertex with the least loses it at once (its weight steps
-/// to zero) and its place is the new vertex's.
-///
-/// The output is the exact convolution of the input with the blended responses (see [`HrtfSet`]):
-/// `y = Σ_k w_k (x * h_k)` per ear. It has no latency, and rings for the response's length. Any cut
-/// of the stream into blocks, with the same [`retarget`](Self::retarget)s at the same frames,
-/// renders the same bits. A NaN or an infinity in the input passes through the convolvers and
-/// leaves them `ir_len + 2 * partition` frames after the last one.
-///
-/// Everything is allocated in [`new`](Self::new); nothing after that is.
+/// *Binaural* means made for two ears. The renderer filters the sound with what each ear would hear
+/// from the chosen direction, taken from an [`HrtfSet`]. Its input is mono and its output stereo.
 ///
 /// # Examples
 ///
-/// Two measurements, each ear a delta of one gain; a source at the first one's direction is heard
-/// through its responses:
+/// Two made-up measurements, each ear a single gain. A source at the first one's direction is heard
+/// through its responses, and the second takes over once the source has moved:
 ///
 /// ```
 /// use std::sync::Arc;
@@ -291,20 +278,20 @@ struct Voice<F: Float + FftFloat> {
 /// use tutti_dsp_spatial::{HrtfBinaural, HrtfMeasurement, HrtfSet};
 /// use tutti_units::{Azimuth, Direction, Elevation, SampleRate, Samples};
 ///
-/// let direction = |azimuth| Direction::new(Azimuth::new(azimuth), Elevation::default());
+/// let at = |azimuth| Direction::new(Azimuth::new(azimuth), Elevation::default());
 /// let loud = [1.0f32, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
 /// let quiet = [0.5f32, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
 /// let measurements = [
-///     HrtfMeasurement { direction: direction(30.0), left: &loud, right: &quiet },
-///     HrtfMeasurement { direction: direction(-30.0), left: &quiet, right: &loud },
+///     HrtfMeasurement { direction: at(30.0), left: &loud, right: &quiet },
+///     HrtfMeasurement { direction: at(-30.0), left: &quiet, right: &loud },
 /// ];
 /// let rate = SampleRate::HZ_48000;
 /// let set = Arc::new(HrtfSet::<f32>::new(&measurements, rate, rate, Samples::new(8)).unwrap());
-/// let mut renderer =
-///     HrtfBinaural::new(Arc::clone(&set), rate, direction(30.0), Samples::new(16)).unwrap();
+/// // Moves glide over 16 frames.
+/// let mut renderer = HrtfBinaural::new(set, rate, at(30.0), Samples::new(16)).unwrap();
 ///
 /// let mut input = [0.0f32; 16];
-/// input[0] = 1.0;
+/// input[0] = 1.0; // one click
 /// let mut output = [0.0f32; 2 * 16];
 /// let mut block = Block::new(
 ///     Planes::mono(&input),
@@ -314,7 +301,42 @@ struct Voice<F: Float + FftFloat> {
 /// renderer.process(&mut block).unwrap();
 /// assert!((output[0] - 1.0).abs() < 1e-5); // left ear
 /// assert!((output[16] - 0.5).abs() < 1e-5); // right ear
+///
+/// // Move to the other side, let the glide pass in silence, and click again.
+/// renderer.retarget(at(-30.0));
+/// renderer.advance(Samples::new(16));
+/// let mut block = Block::new(
+///     Planes::mono(&input),
+///     PlanesMut::new(&mut output, ChannelCount::STEREO).unwrap(),
+/// )
+/// .unwrap();
+/// renderer.process(&mut block).unwrap();
+/// assert!((output[0] - 0.5).abs() < 1e-5);
+/// assert!((output[16] - 1.0).abs() < 1e-5);
 /// ```
+///
+/// # Moving the source
+///
+/// [`retarget`](Self::retarget) finds the measurements around the new direction, and the output
+/// moves to them over the `steps` the renderer was built with, with no jump. A measurement that
+/// joins the blend sounds exactly from that call on, with no replay of the input.
+///
+/// The renderer mixes at most nine measurements at once, however large the set. Moves made faster
+/// than the glide pile up measurements that are still fading out. When nine are in use, the weakest
+/// fading one is dropped at once, which can be heard as a step.
+///
+/// The output is the exact convolution of the input with the blended responses, `y = Σ_k w_k (x *
+/// h_k)` for each ear. It has no delay and rings for the response's length. Cutting the stream into
+/// blocks differently gives the same output.
+///
+/// # Bad input
+///
+/// A NaN or an infinity in the input passes through, and is gone `response length + 2 * partition`
+/// frames after the last one.
+///
+/// # Memory
+///
+/// Everything is allocated in [`new`](Self::new).
 #[derive(Clone, Debug)]
 pub struct HrtfBinaural<F: Float + FftFloat> {
     set: Arc<HrtfSet<F>>,
@@ -328,20 +350,21 @@ pub struct HrtfBinaural<F: Float + FftFloat> {
 }
 
 impl<F: Float + FftFloat> HrtfBinaural<F> {
-    /// A silent renderer of `set` that runs at `rate`, placed at `direction`, whose weights glide
-    /// to another direction's in `steps` frames. Allocates.
+    /// Creates a silent renderer of `set` running at `rate`, placed at `direction`.
     ///
-    /// A `direction` no base of the set contains is placed as [`retarget`](Self::retarget) places
-    /// it.
+    /// A change of direction glides over `steps` frames. A `direction` that no measurements
+    /// surround is placed as [`retarget`](Self::retarget) places it. This allocates. See
+    /// [`HrtfBinaural`] for an example.
     ///
     /// # Errors
     ///
-    /// [`HrtfRateMismatch`] when `rate` is not [`set.sample_rate()`](HrtfSet::sample_rate): the
-    /// set's responses played at another rate would move the ears' cues in frequency and time.
+    /// Returns [`HrtfRateMismatch`] if `rate` is not [`set.sample_rate()`](HrtfSet::sample_rate).
+    /// Playing the responses at another rate would move the ears' cues in pitch and time.
     ///
     /// # Panics
     ///
-    /// Never: the responses of a set are at its rate.
+    /// It does not panic: the responses of a set are always at the set's rate, which the convolvers
+    /// check.
     pub fn new(
         set: Arc<HrtfSet<F>>,
         rate: SampleRate,
@@ -432,13 +455,14 @@ impl<F: Float + FftFloat> HrtfBinaural<F> {
         }
     }
 
-    /// Sets the target to `direction`: the weights glide there from where they are. A direction
-    /// equal to the one already set leaves the glide as it is. Allocates nothing.
+    /// Sets the direction to move to.
     ///
-    /// Every direction has a target. A direction a base of the set contains is the blend of that
-    /// base's measurements; one no base contains (above a set with nothing overhead, say) is the
-    /// measurement nearest to it by angle, the lowest index of two that are as near; one whose
-    /// azimuth is NaN or infinite is the front.
+    /// A direction that a pair or triplet of the set contains is a blend of its measurements. One
+    /// that none contains (above a set with nothing overhead) is the nearest measurement by angle,
+    /// the first in the list of two equally near. A NaN or infinite azimuth is the front.
+    ///
+    /// Setting the direction already set changes nothing. This does not allocate. See
+    /// [`HrtfBinaural`] for an example.
     pub fn retarget(&mut self, direction: Direction) {
         self.weigh(direction);
         if self.next == self.target {
@@ -454,15 +478,16 @@ impl<F: Float + FftFloat> HrtfBinaural<F> {
         self.assign_voices();
     }
 
-    /// Moves to the direction it glides to now, skipping the rest of the glide.
+    /// Moves to the target direction at once, skipping the rest of the glide.
     pub fn jump_to_target(&mut self) {
         self.from.copy_from_slice(&self.target);
         self.blend = Ramp::new(1.0).with_steps(self.steps);
     }
 
-    /// Silences every convolver. The weights keep their targets, and every convolver its position
-    /// in its partition ([`Convolver::reset`]), which [`advance`](Self::advance) moves over frames
-    /// that are not processed.
+    /// Silences the filters. The source keeps its direction and target.
+    ///
+    /// Each filter keeps its place in its partition, which [`advance`](Self::advance) moves on over
+    /// skipped frames.
     pub fn reset(&mut self) {
         for voice in &mut self.voices {
             for ear in &mut voice.ears {
@@ -471,15 +496,11 @@ impl<F: Float + FftFloat> HrtfBinaural<F> {
         }
     }
 
-    /// Moves on by `frames` frames of silence without reading a block or writing one: the glide
-    /// advances and every convolver moves as [`Convolver::advance`] does, so every output that
-    /// follows, after any [`retarget`](Self::retarget), is bit for bit that of a renderer that ran
-    /// the silence.
+    /// Moves on by `frames` frames of silence without processing them.
     ///
-    /// It asks nothing of the state. Allocates nothing, and its cost does not grow with `frames`:
-    /// for a renderer not processed since it was built or [reset](Self::reset) it moves counters,
-    /// and otherwise each of its convolvers, two for each of nine voices at most, does at most
-    /// three partitions' worth of work.
+    /// The output that follows, after any [`retarget`](Self::retarget), is bit for bit that of a
+    /// renderer that processed the silence. This does not allocate, and its cost does not grow with
+    /// `frames`. See [`HrtfBinaural`] for an example.
     pub fn advance(&mut self, frames: Samples) {
         self.blend.advance(frames);
         if !self.blend.is_moving() {
@@ -493,25 +514,27 @@ impl<F: Float + FftFloat> HrtfBinaural<F> {
         }
     }
 
-    /// The processing latency: none, the head of every response is a direct filter.
+    /// Returns the processing delay, which is none.
     #[must_use]
     pub fn latency(&self) -> Latency {
         Latency::ZERO
     }
 
-    /// How long the output rings after the input stops: the response's frames after its first.
+    /// Returns how long the output keeps sounding after the input stops: the length of a response
+    /// after its first frame.
     #[must_use]
     pub fn tail(&self) -> Tail {
         Tail::Finite(Samples::new(self.set.len.saturating_sub(1)))
     }
 
-    /// Renders the block's mono input into its two output channels (left, right) at the direction
-    /// in force. Allocates nothing.
+    /// Renders the mono input of `block` into its stereo output (left, right).
+    ///
+    /// This does not allocate. See [`HrtfBinaural`] for an example.
     ///
     /// # Errors
     ///
-    /// [`BlockMismatch`] when the block's input is not mono or its output not stereo. Nothing is
-    /// processed then, and the weights do not move.
+    /// Returns [`BlockMismatch`] if the input is not mono or the output not stereo. Nothing is
+    /// processed then, and the glide does not move.
     pub fn process(&mut self, block: &mut Block<'_, F>) -> Result<(), BlockMismatch> {
         block.check_channels(ChannelCount::MONO, ChannelCount::STEREO)?;
         let blend = self.blend.block(block.frames());

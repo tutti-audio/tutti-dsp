@@ -8,10 +8,11 @@ use super::{AmbisonicFormatError, NonFiniteAngle, scale};
 /// The channels of a first-order field.
 const CHANNELS: usize = 4;
 
-/// The dominance of a [`AmbisonicZoom`] in decibels, at most 40 dB either way: the gain it gives a
-/// source straight in the zoom direction, and the inverse of the gain it gives a source straight
-/// opposite. Positive moves the sound field toward the direction, negative away from it, and 0 dB
-/// leaves it as it is.
+/// How strongly an [`AmbisonicZoom`] pulls the field toward a direction, in dB, at most 40 either
+/// way.
+///
+/// It is the gain a source gets straight ahead in that direction, and the inverse of the gain of
+/// one straight behind. Positive pulls toward the direction, negative away, and 0 changes nothing.
 ///
 /// # Examples
 ///
@@ -45,64 +46,32 @@ impl Default for Dominance {
     }
 }
 
-/// An [`AmbisonicZoom`] that cannot be built.
+/// The error for building an [`AmbisonicZoom`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, thiserror::Error)]
 #[non_exhaustive]
 pub enum ZoomError {
-    /// A format other than ACN order with SN3D or N3D scaling.
+    /// The format is not ACN order with SN3D or N3D scaling.
     #[error(transparent)]
     Format(#[from] AmbisonicFormatError),
-    /// A format of another order than the first: the boost is the first-order channels' alone.
+    /// The format is not first order. The zoom works on the first-order channels alone.
     #[error("dominance is first order only, not order {}", found.get())]
     Order {
         /// The order of the format.
         found: AmbisonicOrder,
     },
-    /// A direction with a NaN or an infinite azimuth.
+    /// The direction's azimuth is NaN or infinite.
     #[error(transparent)]
     NonFinite(#[from] NonFiniteAngle),
 }
 
-/// The dominance control of first-order ambisonics (Gerzon): the four channels `w y z x` are
-/// boosted along a direction, so a source in the direction gets louder and moves toward it, and a
-/// source opposite gets quieter and moves toward it too.
+/// Pulls a first-order ambisonic field toward one direction.
 ///
-/// With `u` the unit vector of the direction and `v = (y, z, x)` the three directional channels in
-/// SN3D, the boost of rapidity `p` is the Lorentz transformation
-///
-/// ```text
-/// w' = cosh p · w + sinh p · (u·v)
-/// v' = v + (cosh p - 1) (u·v) u + sinh p · w u
-/// ```
-///
-/// of the metric `w² - |v|²`, with `p = ln λ` for the dominance gain `λ = 10^(dB/20)`. The patent
-/// of Gerzon and Barton (US 5,757,927, "Surround sound apparatus") calls the forward dominance
-/// transformation a Lorentz transformation that raises the front gain by `λ` and alters the rear
-/// gain by `1/λ` (its Summary of the Invention); the matrix above is that boost written out. The
-/// tests pin the formulas, not the patent.
-///
-/// A plane wave from the direction `d` has `(w, v) = (1, d)`, a null vector `w² - |v|² = 0`, and
-/// the boost keeps it null, so the result is a plane wave too: of the gain `cosh p + sinh p c` with
-/// `c = u·d`, from the direction `d'` that the aberration of light gives. With `β = tanh p` the
-/// component of `d'` along `u` is `(c + β) / (1 + β c)` and its component across `u` is that of `d`
-/// divided by `cosh p (1 + β c)`. A source at `c = 1` gets the gain `e^p` and one at `c = -1` the
-/// gain `e^-p`; every source moves toward `u`.
-///
-/// In N3D the three directional channels are `√3` times the SN3D ones. The boost is the same
-/// transformation on the SN3D values, and `w² - |v|²/3` is the invariant there.
-///
-/// **Order.** Only the first-order channels have this boost: a Lorentz boost does not extend to
-/// the higher degrees as a matrix on them, so a format of another order is refused.
-///
-/// The target glides from the matrix it was at over the `steps` the zoom was built with, as the
-/// rotator's does; the matrix is read in closed form from the frame, so any cut of the stream into
-/// blocks renders the same bits. The blend of two boosts is not a boost, so while a glide is under
-/// way `w² - |v|²` is not exactly conserved. There is no state but the glide, so a NaN or an
-/// infinity in the input reaches the four channels of its own frame and no other.
+/// A source in that direction gets louder, one opposite gets quieter, and every source moves toward
+/// it. This is Gerzon's *dominance* control. It works on first order only.
 ///
 /// # Examples
 ///
-/// A source straight ahead gets 6.02 dB louder at a dominance of 6.02 dB (`λ = 2`):
+/// A source ahead, pulled forward by 6.02 dB (a gain of 2), comes out twice as loud:
 ///
 /// ```
 /// use tutti_buffers::{AmbisonicFormat, AmbisonicOrder, Block, Planes, PlanesMut};
@@ -115,7 +84,7 @@ pub enum ZoomError {
 /// let dominance = Dominance::new(20.0 * 2.0f64.log10()).unwrap();
 /// let mut zoom = AmbisonicZoom::new(format, front, dominance, Samples::new(64)).unwrap();
 ///
-/// let input = [1.0f32, 0.0, 0.0, 1.0]; // w y z x: a source at the front
+/// let input = [1.0f32, 0.0, 0.0, 1.0]; // w, y, z, x: a source ahead
 /// let mut output = [0.0f32; 4];
 /// let mut block = Block::new(
 ///     Planes::new(&input, order.channels()).unwrap(),
@@ -125,6 +94,38 @@ pub enum ZoomError {
 /// zoom.process(&mut block).unwrap();
 /// assert!((output[0] - 2.0).abs() < 1e-5 && (output[3] - 2.0).abs() < 1e-5);
 /// ```
+///
+/// # While it glides
+///
+/// A new setting is reached over the `steps` the zoom was built with, and cutting the stream into
+/// blocks differently gives the same output. A blend of two zooms is not a zoom, so while it glides
+/// `w² - |v|²` (below) is not exactly conserved. A NaN or an infinity in the input reaches the four
+/// channels of its own frame.
+///
+/// # Algorithm
+///
+/// With `u` the unit vector of the direction and `v = (y, z, x)` the directional channels in SN3D,
+/// the boost of *rapidity* `p = ln λ`, for the gain `λ = 10^(dB/20)`, is the Lorentz transformation
+///
+/// ```text
+/// w' = cosh p · w + sinh p · (u·v)
+/// v' = v + (cosh p - 1) (u·v) u + sinh p · w u
+/// ```
+///
+/// of the metric `w² - |v|²`. A plane wave from `d` has `w² - |v|² = 0`, and stays so: it comes out
+/// as a plane wave of gain `cosh p + sinh p c`, with `c = u·d`, from the direction the aberration
+/// of light gives. With `β = tanh p`, the part of that direction along `u` is
+/// `(c + β) / (1 + β c)`, and the part across is that of `d` divided by `cosh p (1 + β c)`. A
+/// source at `c = 1` gets the gain `e^p`, one at `c = -1` the gain `e^-p`.
+///
+/// In N3D the directional channels are `√3` times larger, and `w² - |v|²/3` is the invariant. A
+/// Lorentz boost does not extend to the higher degrees, so other orders are refused.
+///
+/// # Background
+///
+/// The patent of Gerzon and Barton, US 5,757,927, "Surround sound apparatus", calls the forward
+/// dominance transformation a Lorentz transformation that raises the front gain by `λ` and alters
+/// the rear gain by `1/λ`. The matrix above is that boost written out.
 #[derive(Clone, Debug)]
 pub struct AmbisonicZoom {
     format: AmbisonicFormat,
@@ -160,14 +161,16 @@ fn boost(directional: f64, p: f64, u: [f64; 3]) -> [f64; CHANNELS * CHANNELS] {
 }
 
 impl AmbisonicZoom {
-    /// A zoom of `format` toward `direction` at `dominance`, which glides to another in `steps`
-    /// frames.
+    /// Creates a zoom of `format` toward `direction` at `dominance`, gliding to new settings in
+    /// `steps` frames.
+    ///
+    /// See [`AmbisonicZoom`] for an example.
     ///
     /// # Errors
     ///
-    /// [`ZoomError::Format`] for a format other than ACN order with SN3D or N3D scaling,
-    /// [`ZoomError::Order`] for one that is not first order and [`ZoomError::NonFinite`] for a
-    /// direction whose azimuth is NaN or infinite.
+    /// Returns [`ZoomError::Format`] for a format other than ACN with SN3D or N3D,
+    /// [`ZoomError::Order`] for one that is not first order, and [`ZoomError::NonFinite`] for a NaN
+    /// or infinite azimuth.
     pub fn new(
         format: AmbisonicFormat,
         direction: Direction,
@@ -188,19 +191,34 @@ impl AmbisonicZoom {
         })
     }
 
-    /// The format it zooms.
+    /// Returns the format it zooms.
     #[must_use]
     pub fn format(&self) -> AmbisonicFormat {
         self.format
     }
 
-    /// Glides to the zoom toward `direction` at `dominance` from where the glide is now over its
-    /// `steps`. Allocates nothing.
+    /// Sets the direction and dominance to glide to, from where the glide is now.
+    ///
+    /// This does not allocate.
     ///
     /// # Errors
     ///
-    /// [`NonFiniteAngle`] for a direction whose azimuth is NaN or infinite. The zoom is left as it
-    /// was.
+    /// Returns [`NonFiniteAngle`] for a NaN or infinite azimuth. The zoom is left as it was.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_buffers::{AmbisonicFormat, AmbisonicOrder};
+    /// use tutti_dsp_spatial::{AmbisonicZoom, Dominance};
+    /// use tutti_units::{Azimuth, Direction, Elevation, Samples};
+    ///
+    /// let format = AmbisonicFormat::ambix(AmbisonicOrder::new(1).unwrap());
+    /// let at = |azimuth| Direction::new(Azimuth::new(azimuth), Elevation::default());
+    /// let mut zoom = AmbisonicZoom::new(format, at(0.0), Dominance::NEUTRAL, Samples::new(64)).unwrap();
+    ///
+    /// assert!(zoom.retarget(at(90.0), Dominance::new(6.0).unwrap()).is_ok());
+    /// assert!(zoom.retarget(at(f64::NAN), Dominance::NEUTRAL).is_err());
+    /// ```
     pub fn retarget(
         &mut self,
         direction: Direction,
@@ -211,29 +229,30 @@ impl AmbisonicZoom {
         Ok(())
     }
 
-    /// Moves to the zoom it glides to now, skipping the rest of the glide.
+    /// Moves to the target setting at once.
     pub fn jump_to_target(&mut self) {
         self.glide.jump_to_target();
     }
 
-    /// The processing latency: none.
+    /// Returns the processing delay, which is none.
     #[must_use]
     pub fn latency(&self) -> Latency {
         Latency::ZERO
     }
 
-    /// How long the output rings after the input stops: not at all.
+    /// Returns how long the output keeps sounding after the input stops: not at all.
     #[must_use]
     pub fn tail(&self) -> Tail {
         Tail::None
     }
 
-    /// Zooms the block's input into its output, both the four channels of a first-order field. No
-    /// allocation.
+    /// Zooms the input of `block` into its output, both the four channels of a first-order field.
+    ///
+    /// This does not allocate. See [`AmbisonicZoom`] for an example.
     ///
     /// # Errors
     ///
-    /// [`BlockMismatch`] when the block's input or output is not the format's channels. Nothing is
+    /// Returns [`BlockMismatch`] if the input or output is not the format's channels. Nothing is
     /// processed then, and the glide does not move.
     pub fn process<F: Float>(&mut self, block: &mut Block<'_, F>) -> Result<(), BlockMismatch> {
         let channels = self.format.channels();

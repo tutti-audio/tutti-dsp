@@ -18,20 +18,20 @@ const MAX_SECTIONS: usize = MAX_POLES.div_ceil(2);
 /// The filters of a field: one a degree, degree 0 included.
 const DEGREES: usize = MAX_POLES + 1;
 
-/// A radius from 1 cm to 1 km, in metres: the distance of a source or of the loudspeakers from the
-/// centre of the listening area. A source at the origin has no near field to code, and a radius
-/// past a kilometre puts the poles of the digital filter within a few billionths of `z = 1`, where
-/// the `f64` coefficients no longer place them.
+/// The distance of a source or of the loudspeakers from the listener, from 1 cm to 1 km.
 ///
 /// # Examples
 ///
 /// ```
 /// use tutti_dsp_spatial::NearFieldRadius;
 ///
-/// assert_eq!(NearFieldRadius::new(0.0), None);
-/// assert_eq!(NearFieldRadius::new(2_000.0), None);
 /// assert_eq!(NearFieldRadius::new(2.0).map(NearFieldRadius::get), Some(2.0));
+/// assert_eq!(NearFieldRadius::new(0.0), None); // a source at the centre has no near field
+/// assert_eq!(NearFieldRadius::new(2_000.0), None);
 /// ```
+///
+/// Past a kilometre the filter's poles would sit within a few billionths of `z = 1`, where `f64` no
+/// longer places them.
 #[derive(Clone, Copy, Debug, PartialEq, PartialOrd, Unit)]
 #[unit(range(
     what = "a finite radius from 1 cm to 1 km, in metres",
@@ -40,46 +40,16 @@ const DEGREES: usize = MAX_POLES + 1;
 #[cfg_attr(feature = "serde", unit(Serde))]
 pub struct NearFieldRadius(f64);
 
-/// The distance coding filter of one ambisonic degree, `F_m(c / (r s)) / F_m(c / (R s))` for a
-/// source at the radius `r` and loudspeakers at the radius `R`, as digital sections.
+/// The filter that corrects one ambisonic degree for how close the source and speakers are.
 ///
-/// **The filter.** A point source at the distance `r` makes a field whose degree-`m` part is the
-/// plane-wave one times the spherical Hankel function `h_m(k r)`, with `k = omega / c`. Daniel
-/// (*Spatial sound encoding including near field effect*, AES 23rd International Conference, 2003,
-/// equation 5, as Adriaensen prints it in *Near Field filters for Higher Order Ambisonics*,
-/// equations 1 to 3) writes that function's `x e^{jx} / j^(m+1)` (`x = k r`) as the polynomial in
-/// `X = c / (s r)` (the same polynomial is the sum of DLMF 10.49.7 for `h_m^(2)`, whose
-/// coefficients are DLMF 10.49.1)
-///
-/// `F_m(s) = sum over i in 0..=m of (m + i)! / ((m - i)! i! 2^i) X^i`,
-///
-/// whose coefficients are those of the reverse Bessel polynomial: its zeros are the roots of
-/// `theta_m` times `c / r` ([`Bessel`] of [`NormalizedBy::Delay`] has them as poles), and its `m`
-/// poles are all at `s = 0`. Encoding a source at `r` multiplies degree `m` by `F_m` at `r`;
-/// decoding to loudspeakers at `R` divides it by `F_m` at `R`. This filter is the pair as one,
-///
-/// `H_m(s) = prod over the roots rho of theta_m of (s - rho c / r) / (s - rho c / R)`:
-///
-/// `m` zeros at `rho c / r` and `m` poles at `rho c / R`, all in the left half plane, with gain 1
-/// at high frequencies and `(R / r)^m` at DC. The poles are the stable ones of the decoder, so the
-/// filter is stable for every finite `R`. Alone, `F_m` has `m` poles at DC and no stable image; a
-/// source at `r` with no loudspeaker radius is the limit `R -> infinity`, where the gain at the
-/// frequencies between `c / R` and `c / r` is `(2m - 1)!! (c / (omega r))^m`, `6 m` dB an octave
-/// falling. A source at the radius of the loudspeakers needs no correction: `H_m = 1` exactly.
-/// Degree 0 has no filter.
-///
-/// **The digital image** is the bilinear transform `s = 2 fs (1 - z^-1) / (1 + z^-1)` without
-/// prewarping, so the gain at DC, `(R / r)^m`, and at Nyquist, 1, are exact and the response is the
-/// analog one at the warped frequency `2 fs tan(pi f / fs)`. The sections are in the form
-/// `1 + E(z) / A(z)`: the numerator and denominator of a section are almost equal (the
-/// roots differ by the ratio of two radii and the action sits far below the rate), so the section
-/// keeps the small difference `E` as its coefficients, computed from the analog roots, and does not
-/// rebuild it from the difference of two coefficients near 2.
+/// Sound from a close source arrives as a curved wave, which boosts the bass in the directional
+/// channels, and close speakers do the same. This filter adds the first and takes out the second.
+/// [`NearFieldCompensator`] runs one on every channel of a field.
 ///
 /// # Examples
 ///
-/// A first-order filter for a source at 1 m and loudspeakers at 2 m: `(s + c) / (s + c / 2)`, a
-/// gain of 2 at DC and 1 at high frequencies.
+/// A source at 1 m and speakers at 2 m, first degree. The gain is 2 for low frequencies and 1 for
+/// high ones:
 ///
 /// ```
 /// use tutti_buffers::AmbisonicOrder;
@@ -93,13 +63,46 @@ pub struct NearFieldRadius(f64);
 ///     Speed::SOUND_IN_AIR_20C,
 ///     SampleRate::HZ_48000,
 /// );
+/// // `response` gives the gain at one frequency: at 0 Hz and at the highest (24 kHz).
 /// assert!((filter.response(Hz::new(0.0)).re - 2.0).abs() < 1e-12);
 /// assert!((filter.response(Hz::new(24_000.0)).re - 1.0).abs() < 1e-9);
 /// ```
 ///
-/// With the `serde` feature a filter saves as the arguments of [`new`](Self::new): its degree, the
-/// two radii, the speed of sound and the sample rate. Its sections are designed again on read, so a
-/// filter read back is the one `new` makes of them.
+/// # The filter
+///
+/// A source at distance `r` makes a degree-`m` part that is the plane wave's times the spherical
+/// Hankel function `h_m(kr)`, with `k = ω/c`. This filter is the pair
+///
+/// `H_m(s) = F_m(c / (r s)) / F_m(c / (R s)) = Π (s - ρ c/r) / (s - ρ c/R)`
+///
+/// for a source radius `r` and speaker radius `R`, over the roots `ρ` of the reverse Bessel
+/// polynomial `θ_m`. Here `F_m(s) = Σ_{i=0..m} (m + i)! / ((m - i)! i! 2^i) X^i`, with
+/// `X = c / (s r)`.
+///
+/// Its gain is 1 at high frequencies and `(R/r)^m` at 0 Hz. Its poles are all in the left half
+/// plane, so it is stable for every finite `R`. A source at the speakers' radius needs no
+/// correction: `H_m = 1`. Degree 0 has no filter.
+///
+/// Without a speaker radius (`R → ∞`), the gain from `c/R` to `c/r` is `(2m - 1)!! (c / (ω r))^m`,
+/// falling `6m` dB an octave.
+///
+/// # The digital filter
+///
+/// It is the bilinear transform `s = 2 fs (1 - z^-1) / (1 + z^-1)` without prewarping. So the gains
+/// at 0 Hz and at half the sample rate are exact, and elsewhere the response is the analog one at
+/// the warped frequency `2 fs tan(π f / fs)`.
+///
+/// # Background
+///
+/// Daniel, "Spatial sound encoding including near field effect", AES 23rd International Conference,
+/// 2003, equation 5 (as Adriaensen prints it in "Near Field filters for Higher Order Ambisonics",
+/// equations 1 to 3); the same polynomial is DLMF 10.49.7 for `h_m^(2)`, with the coefficients of
+/// DLMF 10.49.1.
+///
+/// # Saving
+///
+/// With the `serde` feature a filter saves as the arguments of [`new`](Self::new) and is designed
+/// again when read.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(
     feature = "serde",
@@ -116,6 +119,10 @@ pub struct NearFieldFilter {
     len: usize,
 }
 
+// The numerator and denominator of a section are almost equal: the roots differ by the ratio of two
+// radii and the action sits far below the rate. So a section keeps the small difference `E` of
+// `1 + E(z) / A(z)` as its coefficients, computed from the analog roots, and does not rebuild it from
+// the difference of two coefficients near 2.
 /// One section, `1 + (e0 + e1 z^-1 + e2 z^-2) / (1 + a1 z^-1 + a2 z^-2)`; a first-order section has
 /// `e2 = a2 = 0`.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -193,8 +200,10 @@ impl Section {
 }
 
 impl NearFieldFilter {
-    /// The filter of ambisonic degree `degree` for a source at `source` and loudspeakers at
-    /// `speaker`, for waves of `speed`, at `rate`.
+    /// Creates the filter of ambisonic degree `degree` for a source at `source` and loudspeakers at
+    /// `speaker`, for sound of speed `speed`, at `rate`.
+    ///
+    /// See [`NearFieldFilter`] for an example.
     #[must_use]
     pub fn new(
         degree: AmbisonicOrder,
@@ -231,27 +240,28 @@ impl NearFieldFilter {
         }
     }
 
-    /// The ambisonic degree.
+    /// Returns the ambisonic degree.
     #[must_use]
     pub const fn degree(&self) -> AmbisonicOrder {
         self.degree
     }
 
-    /// The source's radius.
+    /// Returns the source's radius.
     #[must_use]
     pub const fn source(&self) -> NearFieldRadius {
         self.source
     }
 
-    /// The loudspeakers' radius.
+    /// Returns the loudspeakers' radius.
     #[must_use]
     pub const fn speaker(&self) -> NearFieldRadius {
         self.speaker
     }
 
-    /// The analog filter `H_m(s)`, in zero-pole-gain form with `s` in radians a second: the zeros
-    /// and poles are the roots of the reverse Bessel polynomial times `c / r` and `c / R`, and the
-    /// gain is 1. Degree 0 is the empty filter.
+    /// Returns the analog filter `H_m(s)`, as zeros, poles and gain, with `s` in radians a second.
+    ///
+    /// The zeros are the roots of the reverse Bessel polynomial times `c / r`, the poles the same
+    /// times `c / R`, and the gain is 1. Degree 0 is the empty filter.
     #[must_use]
     pub fn analog(&self) -> AnalogFilter {
         let (zero_scale, pole_scale) = (
@@ -271,7 +281,9 @@ impl NearFieldFilter {
             .unwrap_or_else(|_| unreachable!("scaled roots of a Bessel filter are stable"))
     }
 
-    /// The digital response `H(e^{j 2 pi f / fs})` at `frequency`.
+    /// Returns the gain and phase of the digital filter at `frequency`.
+    ///
+    /// See [`NearFieldFilter`] for an example.
     #[must_use]
     pub fn response(&self, frequency: Hz) -> Complex64 {
         let omega = 2.0 * core::f64::consts::PI * frequency.get() / self.rate.get();
@@ -283,7 +295,28 @@ impl NearFieldFilter {
             })
     }
 
-    /// The poles of the digital filter, `m` of them, all inside the unit circle.
+    /// Returns the `m` poles of the digital filter, all inside the unit circle.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_buffers::AmbisonicOrder;
+    /// use tutti_dsp_spatial::{NearFieldFilter, NearFieldRadius};
+    /// use tutti_units::{SampleRate, Speed, Tail};
+    ///
+    /// let radius = |m| NearFieldRadius::new(m).unwrap();
+    /// let filter = |order, source| {
+    ///     let order = AmbisonicOrder::new(order).unwrap();
+    ///     NearFieldFilter::new(order, source, radius(2.0), Speed::SOUND_IN_AIR_20C, SampleRate::HZ_48000)
+    /// };
+    /// // One pole for each degree, all inside the unit circle: the filter is stable.
+    /// let third = filter(3, radius(1.0));
+    /// assert_eq!(third.poles().count(), 3);
+    /// assert!(third.poles().all(|pole| pole.norm() < 1.0));
+    /// assert!(matches!(third.tail(), Tail::Finite(_)));
+    /// // Degree 0 has no filter.
+    /// assert_eq!(filter(0, radius(1.0)).poles().count(), 0);
+    /// ```
     pub fn poles(&self) -> impl Iterator<Item = Complex64> {
         let mut poles = [Complex64::new(0.0, 0.0); MAX_POLES];
         let mut count = 0;
@@ -314,17 +347,17 @@ impl NearFieldFilter {
         poles.into_iter().take(count)
     }
 
-    /// The processing latency: none.
+    /// Returns the processing delay, which is none.
     #[must_use]
     pub const fn latency(&self) -> Latency {
         Latency::ZERO
     }
 
-    /// How long the output rings after the input stops: the frame past which it stays under
-    /// [`TAIL_FLOOR`] of the input's peak for every input, one of a single sign included. The sum
-    /// of the impulse response past it is bounded in closed form from the poles and residues of the
-    /// sections ([`cascade_tail`]), with no run of the filter and no allocation: about a
-    /// microsecond a section in a release build.
+    /// Returns how long the output keeps sounding after the input stops.
+    ///
+    /// It is the frame after which the output stays under [`TAIL_FLOOR`] of the input's peak, for
+    /// any input, even one of a single sign. It is computed from the filter's poles, without
+    /// running it or allocating.
     #[must_use]
     pub fn tail(&self) -> Tail {
         let mut sections = [SecondOrder::IDENTITY; MAX_SECTIONS];
@@ -364,22 +397,11 @@ impl State {
     }
 }
 
-/// Near-field compensation of an ambisonic signal: each channel of degree `m` runs through the
-/// [`NearFieldFilter`] of its degree, and the channel of degree 0 passes unchanged.
+/// Corrects a whole ambisonic field for the distance of its source and of the loudspeakers.
 ///
-/// Built for a source radius `r` and a loudspeaker radius `R`, it turns a field encoded for a
-/// source at `r` (with the near field of that distance) into the field a decoder to loudspeakers at
-/// `R` expects, as Daniel's distance coding filters do. Channels are ACN, and the filter of a
-/// channel depends on its degree only, so SN3D and N3D agree.
-///
-/// A NaN or an infinity in a channel is passed on for the rest of that block, and the channel's
-/// state is cleared at its end, so the damage is limited to that block. Everything is allocated in
-/// [`new`](Self::new): [`process`](Self::process) allocates nothing.
-///
-/// # Denormals
-///
-/// The state, which is `f64`, can stay in the subnormal range long after the input stops: run the
-/// render under `flush_denormals::with_no_denormals`, as the filters of `tutti-dsp-section` ask.
+/// Each channel of degree `m` runs through the [`NearFieldFilter`] of its degree. The degree-0
+/// channel (`w`) passes unchanged. It turns a field encoded for a source at radius `r` into what a
+/// decoder for loudspeakers at radius `R` expects.
 ///
 /// # Examples
 ///
@@ -389,24 +411,36 @@ impl State {
 /// use tutti_units::{SampleRate, Speed};
 ///
 /// let order = AmbisonicOrder::new(1).unwrap();
-/// let mut filter = NearFieldCompensator::<f32>::new(
+/// let mut compensator = NearFieldCompensator::<f32>::new(
 ///     order,
-///     NearFieldRadius::new(1.0).unwrap(),
-///     NearFieldRadius::new(2.0).unwrap(),
+///     NearFieldRadius::new(1.0).unwrap(), // the source
+///     NearFieldRadius::new(2.0).unwrap(), // the speakers
 ///     Speed::SOUND_IN_AIR_20C,
 ///     SampleRate::HZ_48000,
 /// );
-/// let input = [1.0f32; 4 * 8]; // channels w y z x, 8 frames each
+/// assert_eq!(compensator.filter(order).unwrap().degree(), order);
+///
+/// let input = [1.0f32; 4 * 8]; // w, y, z, x, 8 frames each
 /// let mut output = [0.0f32; 4 * 8];
 /// let mut block = Block::new(
 ///     Planes::new(&input, order.channels()).unwrap(),
 ///     PlanesMut::new(&mut output, order.channels()).unwrap(),
 /// )
 /// .unwrap();
-/// filter.process(&mut block).unwrap();
-/// // The channel of degree 0 is as it was.
-/// assert_eq!(&output[..8], &input[..8]);
+/// compensator.process(&mut block).unwrap();
+/// assert_eq!(&output[..8], &input[..8]); // `w` is as it was
+/// assert!(output[8] > 1.0); // the others are boosted
 /// ```
+///
+/// # Bad input and tiny numbers
+///
+/// A NaN or an infinity passes on for the rest of its block, and the channel's state is cleared at
+/// the end. All memory is allocated in [`new`](Self::new).
+///
+/// The state is `f64` whatever the audio is, and can stay at *subnormal* values long after the
+/// input stops. Run it under `flush_denormals::with_no_denormals`.
+///
+/// SN3D and N3D filter alike, since a channel's filter depends on its degree only.
 #[derive(Clone, Debug)]
 pub struct NearFieldCompensator<F> {
     order: AmbisonicOrder,
@@ -416,8 +450,10 @@ pub struct NearFieldCompensator<F> {
 }
 
 impl<F: Float> NearFieldCompensator<F> {
-    /// The compensation of a field of `order` for a source at `source` and loudspeakers at
-    /// `speaker`, for waves of `speed`, at `rate`. The state is silent.
+    /// Creates the compensation of a field of `order` for a source at `source` and loudspeakers at
+    /// `speaker`, for sound of speed `speed`, at `rate`.
+    ///
+    /// See [`NearFieldCompensator`] for an example.
     #[must_use]
     pub fn new(
         order: AmbisonicOrder,
@@ -438,13 +474,15 @@ impl<F: Float> NearFieldCompensator<F> {
         }
     }
 
-    /// The order of the field.
+    /// Returns the order of the field.
     #[must_use]
     pub const fn order(&self) -> AmbisonicOrder {
         self.order
     }
 
-    /// The filter of the channels of degree `degree`, or `None` above the order.
+    /// Returns the filter of the channels of degree `degree`, or `None` above the order.
+    ///
+    /// See [`NearFieldCompensator`] for an example.
     #[must_use]
     pub fn filter(&self, degree: AmbisonicOrder) -> Option<&NearFieldFilter> {
         (degree.get() <= self.order.get()).then(|| &self.filters[usize::from(degree.get())])
@@ -455,15 +493,16 @@ impl<F: Float> NearFieldCompensator<F> {
         self.state = [[State::ZERO; MAX_SECTIONS]; MAX_CHANNELS];
     }
 
-    /// The processing latency: none.
+    /// Returns the processing delay, which is none.
     #[must_use]
     pub const fn latency(&self) -> Latency {
         Latency::ZERO
     }
 
-    /// How long the output rings after the input stops: the longest of the filters of the order,
-    /// each as [`NearFieldFilter::tail`] states it. Every channel has its own filter, so the figure
-    /// covers each channel's worst input.
+    /// Returns how long the output keeps sounding after the input stops: the longest tail of the
+    /// order's filters.
+    ///
+    /// Each is as [`NearFieldFilter::tail`] gives it.
     #[must_use]
     pub fn tail(&self) -> Tail {
         self.filters[..=usize::from(self.order.get())]
@@ -472,12 +511,13 @@ impl<F: Float> NearFieldCompensator<F> {
             .fold(Tail::None, Tail::max)
     }
 
-    /// Runs each channel of the block's input through the filter of its degree into the same
-    /// channel of its output. Allocates nothing.
+    /// Filters each channel of the input of `block` into the same channel of its output.
+    ///
+    /// This does not allocate. See [`NearFieldCompensator`] for an example.
     ///
     /// # Errors
     ///
-    /// [`BlockMismatch`] when the block's input or output is not the channels of the order. Nothing
+    /// Returns [`BlockMismatch`] if the input or output is not the channels of the order. Nothing
     /// is processed then.
     pub fn process(&mut self, block: &mut Block<'_, F>) -> Result<(), BlockMismatch> {
         let channels = self.order.channels();

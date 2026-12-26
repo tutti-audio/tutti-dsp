@@ -10,27 +10,16 @@ const MAX_DEGREE: usize = AmbisonicOrder::MAX.get() as usize;
 /// A square matrix over the ambisonic channels, row by column.
 type Matrix = [[f64; MAX_CHANNELS]; MAX_CHANNELS];
 
-/// A rotation of an ambisonic sound field about the listener, stored as the matrix on ambisonic
-/// channels that carries a source at `d` to a source at `R d`: for every direction `d`,
-/// `Harmonics(R d) = M Harmonics(d)`. Construct it from the direction the front moves to and a
-/// roll.
+/// A turn of an ambisonic sound field around the listener.
 ///
-/// `R = Rz(azimuth) Ry(-elevation) Rx(roll)`, each a right-handed rotation about an axis of the
-/// listener's frame (`x` ahead, `y` left, `z` up): it carries a source straight ahead to the
-/// `front` direction, and `roll` first turns the field about the front axis (positive from `y`
-/// toward `z`). A turn of the front along the horizon by `t` carries a source at bearing `φ` to
-/// `φ + t`.
-///
-/// The matrix is block diagonal by degree, built from `R` by the recursion of Ivanic and Ruedenberg
-/// ("Rotation Matrices for Real Spherical Harmonics. Direct Determination by Recursion", J. Phys.
-/// Chem. 100, 1996, with the corrections of J. Phys. Chem. A 102, 1998). It is the same in SN3D and
-/// N3D, whose channels differ by a factor per degree, and it is orthogonal: it preserves the energy
-/// of every degree.
+/// Turning the head left while a sound stays put is the same as turning the field right. A rotation
+/// says where the front goes (`front`), and how much to *roll* about the front axis. It is a table
+/// of gains over the channels, which [`AmbisonicRotator`] applies.
 ///
 /// # Examples
 ///
-/// A quarter turn to the left carries a source at the front to the left: channel `y` (ACN 1) takes
-/// what channel `x` (ACN 3) carried.
+/// A quarter turn to the left moves a source at the front to the left. So channel `y` (ACN 1) takes
+/// what channel `x` (ACN 3) had:
 ///
 /// ```
 /// use tutti_buffers::AmbisonicOrder;
@@ -38,18 +27,34 @@ type Matrix = [[f64; MAX_CHANNELS]; MAX_CHANNELS];
 /// use tutti_units::{ArcDegrees, Azimuth, Direction, Elevation};
 ///
 /// let order = AmbisonicOrder::new(1).unwrap();
-/// let left = Direction::new(Azimuth::new(90.0), Elevation::default());
-/// let quarter_turn = Rotation::new(order, left, ArcDegrees::new(0.0));
-/// assert!((quarter_turn.get(1, 3) - 1.0).abs() < 1e-12);
-/// assert!(quarter_turn.get(3, 3).abs() < 1e-12);
+/// let at = |azimuth| Direction::new(Azimuth::new(azimuth), Elevation::default());
+/// let turn = Rotation::new(order, at(90.0), ArcDegrees::new(0.0));
+/// assert!((turn.get(1, 3) - 1.0).abs() < 1e-12);
+/// assert!(turn.get(3, 3).abs() < 1e-12);
 ///
-/// // An angle that is not finite is 0: the same rotation as the front with no roll.
-/// let bad = Direction::new(Azimuth::new(f64::NAN), Elevation::default());
-/// assert_eq!(
-///     Rotation::new(order, bad, ArcDegrees::new(f64::INFINITY)),
-///     Rotation::new(order, Direction::new(Azimuth::new(0.0), Elevation::default()), ArcDegrees::new(0.0)),
-/// );
+/// // The inverse turns back.
+/// assert!((turn.inverse().get(3, 1) - 1.0).abs() < 1e-12);
+///
+/// // An angle that is not finite counts as 0.
+/// let bad = Rotation::new(order, at(f64::NAN), ArcDegrees::new(f64::INFINITY));
+/// assert_eq!(bad, Rotation::new(order, at(0.0), ArcDegrees::new(0.0)));
 /// ```
+///
+/// # Axes
+///
+/// `R = Rz(azimuth) Ry(-elevation) Rx(roll)`, each a right-handed turn about an axis of the
+/// listener's frame (`x` ahead, `y` left, `z` up). `roll` comes first (positive from `y` toward
+/// `z`), then the front moves to `front`. A turn along the horizon by `t` moves a source at bearing
+/// `φ` to `φ + t`.
+///
+/// For every direction `d`, `Harmonics(R d) = M Harmonics(d)`.
+///
+/// # Algorithm
+///
+/// The matrix is block diagonal by degree, built by the recursion of Ivanic and Ruedenberg
+/// ("Rotation Matrices for Real Spherical Harmonics. Direct Determination by Recursion", J. Phys.
+/// Chem. 100, 1996, with the corrections of J. Phys. Chem. A 102, 1998). It is the same in SN3D and
+/// N3D, and it is orthogonal: it preserves the energy of every degree.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Rotation {
     order: AmbisonicOrder,
@@ -57,8 +62,9 @@ pub struct Rotation {
 }
 
 impl Rotation {
-    /// The rotation that carries the front to `front`, after a `roll` about the front. An azimuth
-    /// or a roll that is NaN or infinite is 0.
+    /// Creates the rotation that carries the front to `front`, after a `roll` about the front.
+    ///
+    /// A NaN or infinite azimuth or roll is 0. See [`Rotation`] for an example.
     #[must_use]
     pub fn new(order: AmbisonicOrder, front: Direction, roll: ArcDegrees) -> Self {
         let front = finite_direction(front);
@@ -97,7 +103,7 @@ impl Rotation {
         Self { order, matrix }
     }
 
-    /// The inverse rotation: the transpose, as the matrix is orthogonal.
+    /// Returns the rotation that undoes this one.
     #[must_use]
     pub fn inverse(&self) -> Self {
         let mut matrix = [[0.0; MAX_CHANNELS]; MAX_CHANNELS];
@@ -112,14 +118,16 @@ impl Rotation {
         }
     }
 
-    /// The order.
+    /// Returns the order.
     #[must_use]
     pub const fn order(&self) -> AmbisonicOrder {
         self.order
     }
 
-    /// The entry at output channel `row`, input channel `column` (ACN), zero outside the channels
-    /// of the order.
+    /// Returns the gain from input channel `column` to output channel `row` (ACN), or 0 outside the
+    /// order.
+    ///
+    /// See [`Rotation`] for an example.
     #[must_use]
     pub fn get(&self, row: usize, column: usize) -> f64 {
         self.matrix
@@ -230,19 +238,13 @@ fn recurse(n: usize, below: &DegreeBlock, first: &DegreeBlock, block: &mut Degre
     }
 }
 
-/// The rotator of an ambisonic signal: a [`Rotation`] that glides to a new one over the `steps` it
-/// was built with.
+/// Turns a whole ambisonic field as it plays, for instance to follow a listener's head.
 ///
-/// Each frame is the blend of the glide's two matrices applied to it, `(M0 + t (M1 - M0)) x`; the
-/// matrix is block diagonal by degree, so each degree's block is applied to its own channels. The
-/// glide is read in closed form, so any cut of the stream into blocks renders the same bits. There
-/// is no state but the glide.
-///
-/// A [`Rotation`] is orthogonal and preserves energy, but a blend of two orthogonal matrices is not
-/// orthogonal: while the glide is under way the energy of the field can dip below that of its
-/// input, and it is the input's again once the glide has landed.
+/// It applies a [`Rotation`] and glides to each new one.
 ///
 /// # Examples
+///
+/// A source straight ahead is turned to the left:
 ///
 /// ```
 /// use tutti_buffers::{AmbisonicOrder, Block, Planes, PlanesMut};
@@ -250,11 +252,15 @@ fn recurse(n: usize, below: &DegreeBlock, first: &DegreeBlock, block: &mut Degre
 /// use tutti_units::{ArcDegrees, Azimuth, Direction, Elevation, Samples};
 ///
 /// let order = AmbisonicOrder::new(1).unwrap();
-/// let quarter_turn = Direction::new(Azimuth::new(90.0), Elevation::default());
-/// let mut rotator = AmbisonicRotator::new(Rotation::new(order, quarter_turn, ArcDegrees::new(0.0)), Samples::new(64));
+/// let at = |azimuth| Direction::new(Azimuth::new(azimuth), Elevation::default());
+/// let level = Rotation::new(order, at(0.0), ArcDegrees::new(0.0));
+/// let mut rotator = AmbisonicRotator::new(level, Samples::new(64));
 ///
-/// // A source straight ahead (channels `w y z x`) is carried to the left (`y`).
-/// let input = [1.0f32, 0.0, 0.0, 1.0];
+/// // Turn to the left at once, without the glide.
+/// rotator.retarget(at(90.0), ArcDegrees::new(0.0));
+/// rotator.jump_to_target();
+///
+/// let input = [1.0f32, 0.0, 0.0, 1.0]; // w, y, z, x: a source ahead
 /// let mut output = [0.0f32; 4];
 /// let mut block = Block::new(
 ///     Planes::new(&input, order.channels()).unwrap(),
@@ -262,8 +268,14 @@ fn recurse(n: usize, below: &DegreeBlock, first: &DegreeBlock, block: &mut Degre
 /// )
 /// .unwrap();
 /// rotator.process(&mut block).unwrap();
-/// assert!((output[1] - 1.0).abs() < 1e-6 && output[3].abs() < 1e-6);
+/// assert!((output[1] - 1.0).abs() < 1e-6 && output[3].abs() < 1e-6); // now on `y`
 /// ```
+///
+/// # While it glides
+///
+/// A rotation keeps the energy of the field, but a blend of two rotations is not a rotation. So
+/// while the glide is under way the energy can dip below the input's. It is the input's again
+/// afterwards. Cutting the stream into blocks differently gives the same output.
 #[derive(Clone, Debug)]
 pub struct AmbisonicRotator {
     order: AmbisonicOrder,
@@ -271,7 +283,9 @@ pub struct AmbisonicRotator {
 }
 
 impl AmbisonicRotator {
-    /// A rotator at rest on `rotation`, which glides to another in `steps` frames.
+    /// Creates a rotator resting at `rotation`, which glides to another in `steps` frames.
+    ///
+    /// See [`AmbisonicRotator`] for an example.
     #[must_use]
     pub fn new(rotation: Rotation, steps: Samples) -> Self {
         Self {
@@ -280,17 +294,19 @@ impl AmbisonicRotator {
         }
     }
 
-    /// Glides to the rotation that carries the front to `front`, after a `roll` about it
-    /// ([`Rotation::new`], of the rotator's order), from where the glide is now. An azimuth or a
-    /// roll that is NaN or infinite is 0. Allocates nothing.
+    /// Sets the rotation to glide to: front to `front`, after a `roll`, from where the glide is
+    /// now.
+    ///
+    /// A NaN or infinite azimuth or roll is 0. This does not allocate. See [`AmbisonicRotator`] for
+    /// an example.
     pub fn retarget(&mut self, front: Direction, roll: ArcDegrees) {
         self.glide
             .retarget(Rotation::new(self.order, front, roll).flat());
     }
 
-    /// Moves the glide on as `frames` frames of silent input would, bit for bit, without running
-    /// them, in constant time. Nothing but the glide is left from frame to frame, so a caller that
-    /// skips silence calls it with the frames it skipped.
+    /// Moves the glide on by `frames` frames without processing audio, in constant time.
+    ///
+    /// The result is bit for bit that of processing silence. Use it when you skip silence.
     ///
     /// # Examples
     ///
@@ -300,7 +316,8 @@ impl AmbisonicRotator {
     /// use tutti_units::{ArcDegrees, Azimuth, Direction, Elevation, Samples};
     ///
     /// let order = AmbisonicOrder::new(1).unwrap();
-    /// let level = Rotation::new(order, Direction::new(Azimuth::new(0.0), Elevation::default()), ArcDegrees::new(0.0));
+    /// let front = Direction::new(Azimuth::new(0.0), Elevation::default());
+    /// let level = Rotation::new(order, front, ArcDegrees::new(0.0));
     /// let mut rotator = AmbisonicRotator::new(level, Samples::new(64));
     /// rotator.advance(Samples::new(100_000));
     /// ```
@@ -308,29 +325,30 @@ impl AmbisonicRotator {
         self.glide.advance(frames);
     }
 
-    /// Moves to the rotation it glides to now, skipping the rest of the glide.
+    /// Moves to the target rotation at once.
     pub fn jump_to_target(&mut self) {
         self.glide.jump_to_target();
     }
 
-    /// The processing latency: none.
+    /// Returns the processing delay, which is none.
     #[must_use]
     pub fn latency(&self) -> Latency {
         Latency::ZERO
     }
 
-    /// How long the output rings after the input stops: not at all.
+    /// Returns how long the output keeps sounding after the input stops: not at all.
     #[must_use]
     pub fn tail(&self) -> Tail {
         Tail::None
     }
 
-    /// Rotates the block's input into its output, both the channels of the rotator's order. No
-    /// allocation.
+    /// Rotates the input of `block` into its output, both the channels of the rotator's order.
+    ///
+    /// This does not allocate. See [`AmbisonicRotator`] for an example.
     ///
     /// # Errors
     ///
-    /// [`BlockMismatch`] when the block's input or output is not the channels of the order. Nothing
+    /// Returns [`BlockMismatch`] if the input or output is not the channels of the order. Nothing
     /// is processed then, and the glide does not move.
     pub fn process<F: Float>(&mut self, block: &mut Block<'_, F>) -> Result<(), BlockMismatch> {
         let channels = self.order.channels();

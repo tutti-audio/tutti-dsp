@@ -5,48 +5,34 @@ use super::degree_of;
 
 const _: () = assert!(MAX_CHANNELS == u64::BITS as usize);
 
-/// The axis a reflection negates: the plane it mirrors in is the one the axis is normal to.
+/// Which way [`AmbisonicMirror`] flips the field.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum MirrorAxis {
-    /// `x -> -x`: front and back swap.
+    /// Front and back swap (`x -> -x`).
     X,
-    /// `y -> -y`: left and right swap.
+    /// Left and right swap (`y -> -y`).
     Y,
-    /// `z -> -z`: up and down swap.
+    /// Up and down swap (`z -> -z`).
     Z,
 }
 
-/// The reflection of an ambisonic sound field: a source at `d` is carried to the source at the
-/// reflection of `d` in the plane normal to a [`MirrorAxis`].
-///
-/// A reflection is a sign on each channel and nothing else. The real harmonic of degree `n` and
-/// index `m` is `P(n, |m|)(sin θ)` times `cos(mφ)` for `m >= 0` and `sin(|m| φ)` for `m < 0`
-/// (see [`Harmonics`](crate::Harmonics)), whose parities in the angles give the signs:
-///
-/// - `y -> -y` is `φ -> -φ`: only `sin(|m| φ)` changes sign, so the channels with `m < 0` flip.
-/// - `x -> -x` is `φ -> π - φ`: `cos(mφ)` becomes `(-1)^m cos(mφ)` and `sin(|m| φ)` becomes
-///   `(-1)^(|m|+1) sin(|m| φ)`.
-/// - `z -> -z` is `θ -> -θ`: `P(n, |m|)(-s) = (-1)^(n-|m|) P(n, |m|)(s)`, so the channels with
-///   `n - |m|` odd flip.
-///
-/// The signs are the same in SN3D and N3D, whose channels differ by a factor per degree. The mirror
-/// is memoryless and its matrix is diagonal with entries of magnitude 1, so it preserves the energy
-/// of every degree, and mirroring twice is the identity. A NaN or an infinity in the input is the
-/// frame it is in the output and nothing more.
+/// Flips an ambisonic field, such as swapping left and right.
 ///
 /// # Examples
 ///
-/// A source to the left, mirrored in `y`, is to the right: channel `y` (ACN 1) changes sign.
+/// A source to the left, flipped left to right. Channel `y` (ACN 1) changes sign:
 ///
 /// ```
-/// use tutti_buffers::{AmbisonicOrder, Block, Planes, PlanesMut};
+/// use tutti_buffers::{AmbisonicOrder, Block, ChannelIndex, Planes, PlanesMut};
 /// use tutti_dsp_spatial::{AmbisonicMirror, MirrorAxis};
 ///
 /// let order = AmbisonicOrder::new(1).unwrap();
 /// let mirror = AmbisonicMirror::new(order, MirrorAxis::Y);
-/// let input = [1.0f32, 1.0, 0.0, 0.0]; // channels w y z x, one frame
+/// assert!(mirror.is_flipped(ChannelIndex::new(1).unwrap()));
+///
+/// let input = [1.0f32, 1.0, 0.0, 0.0]; // w, y, z, x
 /// let mut output = [0.0f32; 4];
 /// let mut block = Block::new(
 ///     Planes::new(&input, order.channels()).unwrap(),
@@ -57,8 +43,21 @@ pub enum MirrorAxis {
 /// assert_eq!(output, [1.0, -1.0, 0.0, 0.0]);
 /// ```
 ///
-/// With the `serde` feature a mirror saves as its `order` and `axis`, and the channels it flips are
-/// derived again on read.
+/// # Which channels flip
+///
+/// A reflection only changes signs, so it keeps the energy of every degree, and twice is no change.
+/// For channel degree `n` and index `m`:
+///
+/// - `y -> -y` flips the channels with `m < 0`.
+/// - `x -> -x` turns `cos(mφ)` into `(-1)^m cos(mφ)` and `sin(|m| φ)` into
+///   `(-1)^(|m|+1) sin(|m| φ)`.
+/// - `z -> -z` flips the channels with `n - |m|` odd.
+///
+/// The signs are the same in SN3D and N3D.
+///
+/// # Saving
+///
+/// With the `serde` feature a mirror saves as its `order` and `axis`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(
     feature = "serde",
@@ -73,7 +72,9 @@ pub struct AmbisonicMirror {
 }
 
 impl AmbisonicMirror {
-    /// The reflection of a field of `order` along `axis`.
+    /// Creates the flip of a field of `order` along `axis`.
+    ///
+    /// See [`AmbisonicMirror`] for an example.
     #[must_use]
     pub fn new(order: AmbisonicOrder, axis: MirrorAxis) -> Self {
         let mut flipped = 0u64;
@@ -89,42 +90,46 @@ impl AmbisonicMirror {
         }
     }
 
-    /// The order.
+    /// Returns the order.
     #[must_use]
     pub const fn order(&self) -> AmbisonicOrder {
         self.order
     }
 
-    /// The axis it negates.
+    /// Returns the axis it flips.
     #[must_use]
     pub const fn axis(&self) -> MirrorAxis {
         self.axis
     }
 
-    /// Whether the reflection flips the sign of ACN channel `channel`; `false` for a channel the
-    /// order lacks.
+    /// Returns `true` if the sign of ACN channel `channel` flips; `false` for a channel the order
+    /// lacks.
+    ///
+    /// See [`AmbisonicMirror`] for an example.
     #[must_use]
     pub fn is_flipped(&self, channel: ChannelIndex) -> bool {
         channel.get() < MAX_CHANNELS && self.flipped >> channel.get() & 1 == 1
     }
 
-    /// The processing latency: none.
+    /// Returns the processing delay, which is none.
     #[must_use]
     pub const fn latency(&self) -> Latency {
         Latency::ZERO
     }
 
-    /// How long the output rings after the input stops: not at all.
+    /// Returns how long the output keeps sounding after the input stops: not at all.
     #[must_use]
     pub const fn tail(&self) -> Tail {
         Tail::None
     }
 
-    /// Copies the block's input to its output with the flipped channels negated. Allocates nothing.
+    /// Copies the input of `block` to its output, negating the flipped channels.
+    ///
+    /// This does not allocate. See [`AmbisonicMirror`] for an example.
     ///
     /// # Errors
     ///
-    /// [`BlockMismatch`] when the block's input or output is not the channels of the order. Nothing
+    /// Returns [`BlockMismatch`] if the input or output is not the channels of the order. Nothing
     /// is processed then.
     pub fn process<F: Float>(&self, block: &mut Block<'_, F>) -> Result<(), BlockMismatch> {
         let channels = self.order.channels();

@@ -14,31 +14,30 @@ const COINCIDENT: f64 = 1e-6;
 /// The length of a cross product below which two vectors are parallel.
 const PARALLEL: f64 = 1e-9;
 
-/// A set of directions that cannot be panned between.
+/// The error for a set of directions that cannot be panned between.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, thiserror::Error)]
 #[non_exhaustive]
 pub enum DirectionSetError {
     /// No direction.
     #[error("a set has at least one direction")]
     Empty,
-    /// More directions than the set may hold.
+    /// More directions than the set may have.
     #[error("{count} directions is more than the {max} a set holds")]
     TooMany {
-        /// The directions given.
+        /// The number of directions given.
         count: usize,
-        /// The most the set holds.
+        /// The most the set can have.
         max: usize,
     },
-    /// Two directions that are one, which no pair or triplet can separate.
+    /// Two directions are the same, so no pair or triplet can tell them apart.
     #[error("directions {first} and {second} are the same")]
     Coincident {
-        /// The index of the first.
+        /// The position of the first in the list.
         first: usize,
-        /// The index of the second.
+        /// The position of the second.
         second: usize,
     },
-    /// Directions all on one line through the listener (two opposite each other, say): no base has
-    /// a direction to pan between.
+    /// The directions all lie on one line through the listener, such as two opposite each other.
     #[error("the directions lie on one line through the listener")]
     Degenerate,
 }
@@ -167,55 +166,56 @@ pub(crate) struct Solution {
     pub(crate) weights: [f64; 3],
 }
 
-/// Distinct directions around a listener and the pairs or triplets of them that a source is panned
-/// between. Built before audio processing starts; finding a source's base allocates nothing.
+/// Many directions around a listener, grouped into the pairs or triplets that surround a source.
 ///
-/// A set whose directions all lie in one plane through the listener (a horizontal ring) is cut into
-/// *pairs* of neighbours and a source is placed by its direction in that plane (a source above a
-/// horizontal ring is at its bearing). A set on one plane that does not pass through the listener
-/// (a ring raised above the horizon) is one polygon, cut into triangles from its first corner. Any
-/// other set is cut into *triplets*.
-///
-/// A *base* is the pair (in a plane) or triplet (on a sphere) of directions that a source direction
-/// lies between.
-///
-/// # Bases
-///
-/// A source in direction `p` is the sum of the unit vectors of the directions of a base, weighted
-/// by coordinates, `p = g_1 l_1 + g_2 l_2 + g_3 l_3`, which is `g = L⁻¹ p` with the vectors as the
-/// columns of `L` (the vector base amplitude panning of Pulkki, "Virtual Sound Source Positioning
-/// Using Vector Base Amplitude Panning", JAES 45(6), 1997). The base the source lies inside is the
-/// one whose coordinates are all non-negative. Which bases a set is cut into is this crate's
-/// choice: a set with height is cut into non-overlapping triplets, the facets of the convex hull of
-/// the vectors seen from the listener at the origin, found by inserting the vectors one at a time
-/// (`hull`), so the cost of building is quadratic in the set and nothing is searched at a source's
-/// direction but the bases themselves.
-///
-/// A set holds up to [`MAX`](Self::MAX) directions, enough for the largest published HRTF
-/// measurement sets (440 to 2818 directions, as tabulated in "HRTF Field: Unifying Measured HRTF
-/// Magnitude Representation with Neural Fields", arXiv:2210.15196).
+/// It is what an `HrtfSet` uses to find the measurements next to a direction. It holds up to
+/// [`MAX`](Self::MAX) directions, far more than [`SpeakerLayout`](crate::SpeakerLayout). To place
+/// sound on speakers, use that instead.
 ///
 /// # Examples
+///
+/// The eight corners of a cube around the listener. An *elevation* is the angle above ear height:
 ///
 /// ```
 /// use tutti_dsp_spatial::DirectionSet;
 /// use tutti_units::{Azimuth, Direction, Elevation};
 ///
-/// let direction = |azimuth, elevation| {
+/// let at = |azimuth, elevation| {
 ///     Direction::new(Azimuth::new(azimuth), Elevation::new(elevation).unwrap())
 /// };
-/// // A cube's corners: a source on the top face is inside one of its triplets.
-/// let set = DirectionSet::new(&[
-///     direction(45.0, 35.0), direction(135.0, 35.0), direction(-135.0, 35.0), direction(-45.0, 35.0),
-///     direction(45.0, -35.0), direction(135.0, -35.0), direction(-135.0, -35.0), direction(-45.0, -35.0),
-/// ])
-/// .unwrap();
+/// let corners = [45.0, 135.0, -135.0, -45.0]
+///     .iter()
+///     .flat_map(|&a| [at(a, 35.0), at(a, -35.0)])
+///     .collect::<Vec<_>>();
+/// let set = DirectionSet::new(&corners).unwrap();
 /// assert_eq!(set.len(), 8);
+/// assert!(!set.is_planar());
 /// ```
 ///
+/// # Flat and full sets
+///
+/// Directions all in one plane through the listener are grouped into *pairs* of neighbours, and a
+/// source is placed by its bearing in that plane. A ring raised above the horizon is one polygon,
+/// cut into triangles from its first corner. Any other set is grouped into *triplets*. A pair or
+/// triplet is called a *base*.
+///
+/// # Saving
+///
 /// With the `serde` feature a set saves as its list of directions and is read back through
-/// [`new`](Self::new), which refuses what it refuses: none, more than [`MAX`](Self::MAX), two that
-/// are one, or all on one line.
+/// [`new`](Self::new).
+///
+/// # Algorithm
+///
+/// A source in direction `p` is a weighted sum of the unit vectors of a base,
+/// `p = g_1 l_1 + g_2 l_2 + g_3 l_3`, so `g = L⁻¹ p` (Pulkki, "Virtual Sound Source Positioning
+/// Using Vector Base Amplitude Panning", JAES 45(6), 1997). The source is in the base whose weights
+/// are all non-negative.
+///
+/// The triplets are this crate's choice: the faces of the convex hull of the directions, seen from
+/// the listener. Building them takes time quadratic in the number of directions.
+///
+/// [`MAX`](Self::MAX) is enough for the largest published HRTF measurement sets (440 to 2818
+/// directions, as tabulated in "HRTF Field", arXiv:2210.15196).
 #[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(
     feature = "serde",
@@ -230,15 +230,29 @@ pub struct DirectionSet {
 }
 
 impl DirectionSet {
-    /// The most directions a set holds: 4096.
+    /// The most directions a set can have: 4096.
     pub const MAX: usize = 4096;
 
-    /// A set of `directions`.
+    /// Creates a set of `directions`.
+    ///
+    /// This allocates, so call it while setting up. See [`DirectionSet`] for an example.
     ///
     /// # Errors
     ///
-    /// [`DirectionSetError`] for none, more than [`MAX`](Self::MAX), two that are one, or all on
-    /// one line.
+    /// Returns [`DirectionSetError`] for no direction, more than [`MAX`](Self::MAX), two that are
+    /// the same, or all on one line.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_spatial::{DirectionSet, DirectionSetError};
+    /// use tutti_units::{Azimuth, Direction, Elevation};
+    ///
+    /// let at = |azimuth| Direction::new(Azimuth::new(azimuth), Elevation::default());
+    /// assert_eq!(DirectionSet::new(&[]), Err(DirectionSetError::Empty));
+    /// // Two opposite directions leave nothing to pan between.
+    /// assert_eq!(DirectionSet::new(&[at(90.0), at(-90.0)]), Err(DirectionSetError::Degenerate));
+    /// ```
     pub fn new(directions: &[Direction]) -> Result<Self, DirectionSetError> {
         Self::with_limit(directions, Self::MAX)
     }
@@ -424,26 +438,26 @@ impl DirectionSet {
         self.plane
     }
 
-    /// The number of directions.
+    /// Returns the number of directions.
     #[must_use]
     pub fn len(&self) -> usize {
         self.directions.len()
     }
 
-    /// Whether there is no direction: never, a set has at least one.
+    /// Returns `false`: a set has at least one direction.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.directions.is_empty()
     }
 
-    /// The directions, in the order the set was built with.
+    /// Returns the directions, in the order given to [`new`](Self::new).
     #[must_use]
     pub fn directions(&self) -> &[Direction] {
         &self.directions
     }
 
-    /// Whether the directions lie in one plane through the listener, so a source is placed between
-    /// pairs.
+    /// Returns `true` if the directions lie in one plane through the listener, so sources are
+    /// placed between pairs.
     #[must_use]
     pub fn is_planar(&self) -> bool {
         self.plane.is_some()
