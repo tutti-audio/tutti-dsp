@@ -28,15 +28,17 @@ use core::num::NonZeroUsize;
 use tutti_dsp_delay_line::{CombFilter, CombForm};
 use tutti_units::Bipolar;
 
-let mut echo = CombFilter::<f32>::new(
-    CombForm::Feedback,
-    NonZeroUsize::new(4).unwrap(),
-    Bipolar::new(0.5).unwrap(),
-);
-let mut audio = [0.0f32; 13];
-audio[0] = 1.0;
-echo.process(&mut audio);
-assert_eq!((audio[4], audio[8], audio[12]), (1.0, 0.5, 0.25));
+fn main() {
+    let mut echo = CombFilter::<f32>::new(
+        CombForm::Feedback,
+        NonZeroUsize::new(4).unwrap(),
+        Bipolar::new(0.5).unwrap(),
+    );
+    let mut audio = [0.0f32; 13];
+    audio[0] = 1.0;
+    echo.process(&mut audio);
+    assert_eq!((audio[4], audio[8], audio[12]), (1.0, 0.5, 0.25));
+}
 ```
 
 The [documentation of the crate](https://github.com/tutti-audio/tutti-dsp/blob/main/crates/tutti-dsp-delay-line/src/lib.rs) says which type to use for what. Build it with `cargo doc --open -p tutti-dsp-delay-line`.
