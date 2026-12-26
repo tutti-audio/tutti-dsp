@@ -11,15 +11,15 @@ use tutti_units::{Db, Hz, Latency, SampleRate, Samples, Tail};
 
 use crate::per_frame::{CHUNK, LastOffset};
 
-/// The per-frame offsets a [`FrequencyShifter`] adds to its controls, in the audio's float. A
-/// control that nothing drives takes a signal of zeros, which leaves the control's value as it is,
-/// bit for bit. A signal is at least as long as the frames a call renders:
-/// [`process`](FrequencyShifter::process) refuses a shorter one and renders nothing.
+/// Changes to a [`FrequencyShifter`]'s shift, one value per frame.
+///
+/// It is required. A signal of zeros leaves the control exactly as it is. It must be at least as
+/// long as the block.
 #[derive(Clone, Copy, Debug)]
 pub struct FrequencyShifterSignals<'a, F> {
-    /// The offset of the shift, added by its law to the shift of the controls, frame by frame (a
-    /// [`Linear`](tutti_dsp_interpolation::Offset::Linear) offset is hertz). The sum is clamped into
-    /// plus or minus half the sample rate. A frame that is not finite is 0.
+    /// Added to [`FrequencyShifterControls::shift`], in hertz
+    /// ([`Linear`](tutti_dsp_interpolation::Offset::Linear)). The sum is clamped to plus or minus
+    /// half the sample rate. A value that is not finite counts as 0.
     pub shift: Modulation<'a, F>,
 }
 
@@ -31,12 +31,14 @@ fn domain(shift: Hz, sample_rate: SampleRate) -> Hz {
     Hz::new(finite.get().clamp(-most, most))
 }
 
-/// The controls of a [`FrequencyShifter`].
+/// The settings of a [`FrequencyShifter`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct FrequencyShifterControls {
-    /// How far every frequency moves: up when positive, down when negative. At most half the
-    /// sample rate in magnitude (a larger shift is that one); one that is not finite is no shift.
+    /// How far every frequency moves: up if positive, down if negative.
+    ///
+    /// A shift larger than half the sample rate either way is taken as that. One that is not finite
+    /// is no shift.
     pub shift: Hz,
 }
 
@@ -95,32 +97,10 @@ impl Carrier {
 /// One channel's states of the two chains.
 type Pair = (<InPhase as Section>::State, <Quadrature as Section>::State);
 
-/// A frequency shifter of any width: every frequency of the input moved by a shift in hertz, up or
-/// down, by single-sideband modulation of the quadrature pair of a phase splitter (as in the
-/// "Frequency shifter" of Vadim Zavalishin, *The Art of VA Filter Design*).
+/// Moves every frequency of a sound up or down by the same number of hertz.
 ///
-/// A [`PhaseSplitter`] turns each channel into the analytic signal `I - jQ`, the pair of all-pass
-/// chains whose outputs are 90 degrees apart. With the carrier phase `theta[n] = 2 pi s n / fs` for the
-/// shift `s`, which runs backwards when `s` is negative, the output is `I cos(theta) + Q sin(theta)`,
-/// the real part of `(I - jQ) e^{j theta}`: a sine at `f` comes out at `f + s`, or at `|f + s|` when
-/// that is below zero. A pair whose phases differ by `90 degrees + e` leaves a second sideband at `|f - s|`
-/// with `tan(e / 2)` of the wanted one's amplitude, so within
-/// [`quadrature_band`](tutti_dsp_recursive_design::quadrature_band), where `|e|` is at most
-/// [`QUADRATURE_ERROR`](tutti_dsp_recursive_design::QUADRATURE_ERROR), the unwanted sideband is at
-/// most 0.0061 of the wanted one (-44 dB). Outside that band the pair is not in quadrature and a
-/// sine there comes out as both sidebands.
-///
-/// The carrier is shared by the channels, an [`Lfo`]'s exact phase count read as the ideal sine and
-/// cosine, so they stay in phase and any cut of the stream into blocks renders the same bits. A
-/// change of the shift, through zero too, bends the carrier's phase slope and never jumps it, so it
-/// needs no ramp. The network is a phase network,
-/// not a delay, so it has no latency; it rings for its slowest pole's decay ([`tail`](Self::tail)).
-/// If a NaN or an infinity enters a channel's filter state, that state is cleared at the end of the
-/// block, so the damage is limited to that block.
-///
-/// The chains are the splitter's sections ([`InPhase`] and [`Quadrature`]), ticked a frame at a
-/// time. A [`FrequencyShifterSignals`] moves the shift at every frame; the carrier's phase at a
-/// frame is the sum of the steps of the frames before it. Everything is allocated in [`new`](Self::new), which is the only call that allocates.
+/// Shifted by 1 kHz, a 3 kHz tone becomes 4 kHz and a 100 Hz one 1.1 kHz. So harmonics no longer
+/// line up, unlike a pitch shifter, and speech sounds strange.
 ///
 /// # Examples
 ///
@@ -151,7 +131,7 @@ type Pair = (<InPhase as Section>::State, <Quadrature as Section>::State);
 /// let zeros = vec![0.0f64; 4_800];
 /// let shift = Modulation { law: Offset::Linear, frames: &zeros };
 /// shifter.process(FrequencyShifterSignals { shift }, &mut block).unwrap();
-/// // The last 480 frames are 40 cycles of 4 kHz: its correlation with a 4 kHz sine is about 1/2.
+/// // The last 480 frames are 40 cycles of 4 kHz. Measure how much 4 kHz is in them.
 /// let v = core::f64::consts::TAU * 4_000.0 / 48_000.0;
 /// let (mut re, mut im) = (0.0, 0.0);
 /// for (n, y) in output.iter().enumerate().skip(4_320) {
@@ -161,6 +141,36 @@ type Pair = (<InPhase as Section>::State, <Quadrature as Section>::State);
 /// let amplitude = 2.0 * (re * re + im * im).sqrt() / 480.0;
 /// assert!((amplitude - 1.0).abs() < 0.01);
 /// ```
+///
+/// # How well it works
+///
+/// A frequency below zero folds back: a tone at `f` comes out at `|f + s|` for a shift `s`.
+///
+/// A small unwanted copy also appears, at `|f - s|`. Within
+/// [`quadrature_band`](tutti_dsp_recursive_design::quadrature_band) it is at most 0.0061 of the
+/// wanted tone (-44 dB). Outside that band a sine comes out as both.
+///
+/// # Behaviour
+///
+/// There is no latency, but the filters ring on for a while after the input stops
+/// ([`tail`](Self::tail)). A new shift, through zero too, needs no ramp. If a NaN or an infinity
+/// enters a channel's filter, that channel's state is cleared at the end of the block.
+///
+/// Channels share the carrier, so they stay in phase, and the output does not depend on how the
+/// stream is cut into blocks. Only [`new`](Self::new) allocates.
+///
+/// # Algorithm
+///
+/// This is *single-sideband modulation*. A [`PhaseSplitter`] turns each channel into two copies,
+/// `I` and `Q`, 90 degrees apart (two chains of all-pass filters, [`InPhase`] and [`Quadrature`]).
+/// With `theta = 2 pi s t`, the output is `I cos(theta) + Q sin(theta)`, the real part of
+/// `(I - jQ) e^{j theta}`.
+///
+/// If the two copies differ by `90 degrees + e`, the unwanted copy is `tan(e / 2)` of the wanted
+/// one. Inside the band `|e|` is at most
+/// [`QUADRATURE_ERROR`](tutti_dsp_recursive_design::QUADRATURE_ERROR).
+///
+/// As in the "Frequency shifter" of Vadim Zavalishin, *The Art of VA Filter Design*.
 #[derive(Clone, Debug)]
 pub struct FrequencyShifter<F: Float> {
     width: ChannelCount,
@@ -174,8 +184,11 @@ pub struct FrequencyShifter<F: Float> {
 }
 
 impl<F: Float> FrequencyShifter<F> {
-    /// A silent shifter of `width` channels at `sample_rate`, shifting by `controls`, the carrier at
-    /// phase 0. Allocates.
+    /// Creates a silent shifter of `width` channels, shifting by `controls`, with the carrier at
+    /// phase
+    /// 0. This allocates.
+    ///
+    /// See [`FrequencyShifter`] for an example.
     #[must_use]
     pub fn new(
         width: ChannelCount,
@@ -196,25 +209,37 @@ impl<F: Float> FrequencyShifter<F> {
         }
     }
 
-    /// The number of channels.
+    /// Returns the number of channels.
     #[must_use]
     pub fn width(&self) -> ChannelCount {
         self.width
     }
 
-    /// Takes `controls`; the carrier's phase is kept. Allocates nothing.
+    /// Takes a new shift, keeping the carrier's phase. This never allocates.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_buffers::ChannelCount;
+    /// use tutti_dsp_modulator::{FrequencyShifter, FrequencyShifterControls};
+    /// use tutti_units::{Hz, SampleRate};
+    ///
+    /// let mut shifter = FrequencyShifter::<f32>::new(ChannelCount::MONO, SampleRate::HZ_48000,
+    ///     &FrequencyShifterControls::DEFAULT);
+    /// shifter.retarget(&FrequencyShifterControls { shift: Hz::new(-50.0) });
+    /// ```
     pub fn retarget(&mut self, controls: &FrequencyShifterControls) {
         self.shift = domain(controls.shift, self.sample_rate);
         self.carrier.retarget(self.shift, self.sample_rate);
     }
 
-    /// Silences the two networks. The signal state alone is cleared: the carrier keeps its phase,
-    /// as running silence would leave it ([`restart`](Self::restart) goes back to its start).
+    /// Silences the filters. The carrier keeps its phase, as it would running silence;
+    /// [`restart`](Self::restart) goes back to its start.
     pub fn reset(&mut self) {
         self.states.fill(Pair::default());
     }
 
-    /// Puts the carrier back at phase 0. The shift keeps its target, and the networks their state:
+    /// Puts the carrier back at phase 0. The shift keeps its target and the filters their state;
     /// [`reset`](Self::reset) silences them.
     pub fn restart(&mut self) {
         self.carrier.sine.restart();
@@ -222,16 +247,26 @@ impl<F: Float> FrequencyShifter<F> {
         self.carrier.cosine.locate(0.25);
     }
 
-    /// Moves the shifter on by `frames` frames of silence without running them, in constant time:
-    /// the carrier is where `frames` frames of [`process`](Self::process) at offsets of 0 would leave
-    /// it, bit for bit, and the two networks are silenced.
+    /// Moves on by `frames` frames of silence without processing them, in constant time.
     ///
-    /// For a shifter whose networks are silent (new or [`reset`](Self::reset), then retargeted),
-    /// `advance(n)` then `process` gives the same output, bit for bit, as `process` of `n` frames of
-    /// silence then `process`: the carrier's phase is integer arithmetic and identical, and a silent
-    /// network stays silent through silent input. For one that is ringing, the output is as if the
-    /// ring-out had finished. A node that skips its blocks while it is idle calls this with the
-    /// frames it skipped. No frames change nothing.
+    /// The carrier ends where [`process`](Self::process) with a signal of zeros would leave it, bit
+    /// for bit, and the filters are silenced. No frames change nothing.
+    ///
+    /// So on a silent shifter (new, or [`reset`](Self::reset) then retargeted), `advance(n)` then
+    /// `process` gives the same bits as processing `n` frames of silence first. On a ringing one,
+    /// it is as if the ringing had finished. Call it for blocks you skip.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_buffers::ChannelCount;
+    /// use tutti_dsp_modulator::{FrequencyShifter, FrequencyShifterControls};
+    /// use tutti_units::{SampleRate, Samples};
+    ///
+    /// let mut shifter = FrequencyShifter::<f32>::new(ChannelCount::MONO, SampleRate::HZ_48000,
+    ///     &FrequencyShifterControls::DEFAULT);
+    /// shifter.advance(Samples::new(48_000));
+    /// ```
     pub fn advance(&mut self, frames: Samples) {
         if frames == Samples::ZERO {
             return;
@@ -240,19 +275,35 @@ impl<F: Float> FrequencyShifter<F> {
         self.states.fill(Pair::default());
     }
 
-    /// The processing latency: none, the network is a phase network and not a delay.
+    /// Returns the processing delay: none.
     #[must_use]
     pub fn latency(&self) -> Latency {
         Latency::ZERO
     }
 
-    /// How long the shifter rings after its input stops, until it is `floor` below the level it rang
-    /// at ([`TAIL_FLOOR`](tutti_dsp_lti::TAIL_FLOOR), -60 dB, is the usual figure; -120 dB the
-    /// nodes' idle floor). The result may be longer than the true ring-out but never shorter.
+    /// Returns how long it rings after its input stops, until it is `floor` below the level it rang
+    /// at.
     ///
-    /// The output is `i cos + q sin` of the two chains' outputs, so it is under `|i| + |q|`. Each
-    /// chain is asked for the floor less 6.02 dB, half the amplitude, so that the two together are
-    /// under `floor`, and the figure is [`PhaseSplitter::tail`] to that level.
+    /// The answer may be longer than the true ring-out, never shorter.
+    /// [`TAIL_FLOOR`](tutti_dsp_lti::TAIL_FLOOR), -60 dB, is the usual figure.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_buffers::ChannelCount;
+    /// use tutti_dsp_modulator::{FrequencyShifter, FrequencyShifterControls};
+    /// use tutti_units::{Db, SampleRate, Tail};
+    ///
+    /// let shifter = FrequencyShifter::<f32>::new(ChannelCount::MONO, SampleRate::HZ_48000,
+    ///     &FrequencyShifterControls::DEFAULT);
+    /// assert!(matches!(shifter.tail(Db::new(-60.0)), Tail::Finite(_)));
+    /// ```
+    ///
+    /// # Algorithm
+    ///
+    /// The output `I cos + Q sin` is at most `|I| + |Q|`. So each filter chain is asked for the
+    /// floor less 6.02 dB (half the amplitude), and the answer is [`PhaseSplitter::tail`] to that
+    /// level.
     #[must_use]
     pub fn tail(&self, floor: Db) -> Tail {
         // Half an amplitude is 20 log10(2) dB.
@@ -260,15 +311,18 @@ impl<F: Float> FrequencyShifter<F> {
         PhaseSplitter::new().tail(each)
     }
 
-    /// Shifts channel `c` of the block's input into channel `c` of its output, every channel on the
-    /// one carrier, its shift at each frame moved by the offset of `signals`. A signal of zeros is
-    /// the controls alone, bit for bit. Allocates nothing.
+    /// Shifts each channel of the block's input into its output.
+    ///
+    /// The shift is moved by `signals` frame by frame. A signal of zeros is the controls alone, bit
+    /// for bit. This never allocates.
     ///
     /// # Errors
     ///
-    /// [`BlockMismatch`] when the block's input or output is not the shifter's width, or
-    /// [`BlockMismatch::Frames`] when a signal in `signals` is shorter than the block. Nothing is
-    /// processed then.
+    /// Returns [`BlockMismatch`] if the block's input or output does not have the shifter's number
+    /// of channels, or [`BlockMismatch::Frames`] if the signal is shorter than the block. Nothing
+    /// is processed then.
+    ///
+    /// See [`FrequencyShifter`] for an example.
     pub fn process(
         &mut self,
         signals: FrequencyShifterSignals<'_, F>,

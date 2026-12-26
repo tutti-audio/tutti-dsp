@@ -5,30 +5,32 @@ use tutti_units::{Bipolar, Db, Hz, Latency, SampleRate, Samples, Tail};
 
 use crate::lfo_depth::LfoDepth;
 
-/// The per-frame offsets a [`Tremolo`] adds to its controls, in the audio's float. A control that
-/// nothing drives takes a signal of zeros, which leaves the control's value as it is, bit for bit.
-/// A signal is at least as long as the frames a call renders: [`process`](Tremolo::process) refuses a
-/// shorter one and renders nothing. A frame that is not finite is 0.
+/// Changes to a [`Tremolo`]'s rate and depth, one value per frame.
+///
+/// Both are required. A signal of zeros leaves the control exactly as it is. A signal must be at
+/// least as long as the block. A value that is not finite counts as 0.
 #[derive(Clone, Copy, Debug)]
 pub struct TremoloSignals<'a, F> {
-    /// The offset of the rate, added by its law to the rate of the controls, frame by frame (an
-    /// [`Octaves`](tutti_dsp_interpolation::Offset::Octaves) offset of 1 doubles it). The LFO keeps
-    /// its step under half a cycle a frame, either way.
+    /// Added to [`TremoloControls::rate`], in hertz or in octaves
+    /// ([`Octaves`](tutti_dsp_interpolation::Offset::Octaves): 1 doubles it). The LFO's rate is
+    /// kept under half the sample rate either way.
     pub rate: Modulation<'a, F>,
-    /// The offset of the depth, added by its law to the ramped depth: the gain's fall below unity. The sum is
-    /// clamped into `-1..=1`, and the offset is not ramped.
+    /// Added to the depth. The sum is clamped to `-1..=1`, and this value is not ramped.
     pub depth: Modulation<'a, F>,
 }
 
-/// The controls of a [`Tremolo`].
+/// The settings of a [`Tremolo`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct TremoloControls {
-    /// How fast the gain swings. A negative rate runs the LFO backwards and a rate that is not
-    /// finite is not taken ([`Lfo::retarget`](tutti_dsp_oscillator::Lfo::retarget) holds the step under half a cycle a frame).
+    /// How fast the volume swings.
+    ///
+    /// A negative rate runs the wave backwards. One that is not finite is not taken. The rate is
+    /// kept under half the sample rate ([`Lfo::retarget`](tutti_dsp_oscillator::Lfo::retarget)).
     pub rate: Hz,
-    /// How far the gain falls below unity: 0 none, 1 down to silence at the wave's trough. A
-    /// negative depth swings the other way, down to silence at the wave's peak.
+    /// How far the volume drops: 0 not at all, 1 to silence at the wave's lowest point.
+    ///
+    /// A negative depth swings the other way, to silence at the wave's highest point.
     pub depth: Bipolar,
 }
 
@@ -46,26 +48,14 @@ impl Default for TremoloControls {
     }
 }
 
-/// A tremolo of any width: every channel scaled by one gain `g = 1 - (|d| - d u) / 2` for the depth
-/// `d` and the LFO's wave `u` in `-1..=1` at that frame. This is amplitude modulation by a
-/// low-frequency oscillator (Udo Zölzer (ed.), *DAFX*, chapter "Modulators and demodulators"). The
-/// gain is `1 - |d| / 2` times `1 + a u` for a depth-dependent `a`, so it never passes unity.
+/// Makes the volume rise and fall, on any number of channels.
 ///
-/// For a positive depth the gain swings between unity, where the wave is at its peak, and `1 - d`,
-/// where it is at its trough, so depth 0 passes the input unchanged and depth 1 swings down to
-/// silence: `g = 1 - d (1 - u) / 2`. A negative depth swings the other way, `g = 1 - |d| (1 + u) / 2`,
-/// unity at the trough. The wave is any [`LfoWave`] (the square and the saws have their jumps
-/// band-limited by [`Lfo::value`](tutti_dsp_oscillator::Lfo::value)); the sine and the triangle start at zero, so the first frame has the
-/// gain `1 - |d| / 2`. The depth is ramped over the `steps` the tremolo was built with when
-/// [`retarget`](Self::retarget) moves it; the LFO is the closed form of its wave at each frame, so
-/// any cut of the stream into blocks renders the same bits.
-///
-/// The tremolo has no memory, so it has no latency and no tail, and a NaN or an infinity in the input
-/// is passed on as the frame it is and clears with it. A [`TremoloSignals`] moves the rate and the
-/// depth at every frame; the LFO's phase at a frame is the sum of the steps of the frames before it. Nothing allocates, in [`new`](Self::new) or in
-/// [`process`](Self::process).
+/// Every channel is multiplied by one *gain* (volume factor) that a slow wave moves. The gain never
+/// goes above 1.
 ///
 /// # Examples
+///
+/// At full depth the gain goes from silence to unchanged:
 ///
 /// ```
 /// use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
@@ -88,12 +78,30 @@ impl Default for TremoloControls {
 /// let rate = Modulation { law: Offset::Octaves, frames: &zeros };
 /// let depth = Modulation { law: Offset::Linear, frames: &zeros };
 /// tremolo.process(TremoloSignals { rate, depth }, &mut block).unwrap();
-/// // Full depth: the gain is 1/2 at the start of the wave, 0 at its trough (frame 360) and 1 at
-/// // its peak (frame 120).
+/// // The gain is 1/2 at the start of the wave, 0 at its trough (frame 360) and 1 at its peak (120).
 /// assert!((output[0] - 0.5).abs() < 1e-6);
 /// assert!((output[120] - 1.0).abs() < 1e-6);
 /// assert!(output[360].abs() < 1e-6);
 /// ```
+///
+/// # The gain
+///
+/// For a depth `d` and the wave's value `u`, from -1 to 1, the gain is `g = 1 - (|d| - d u) / 2`.
+/// For a positive depth that is `1 - d (1 - u) / 2`: unchanged at the wave's peak and `1 - d` at
+/// its trough. For a negative depth it is `1 - |d| (1 + u) / 2`.
+///
+/// The wave is any [`LfoWave`]; the jumps of the square and saws are smoothed
+/// ([`Lfo::value`](tutti_dsp_oscillator::Lfo::value)). The sine and triangle start at zero, so the
+/// first frame has the gain `1 - |d| / 2`.
+///
+/// This is amplitude modulation by a low-frequency oscillator: Udo Zölzer (ed.), *DAFX*, chapter
+/// "Modulators and demodulators".
+///
+/// # Behaviour
+///
+/// A new depth is ramped over the `steps` given to [`new`](Self::new). The output does not depend
+/// on how the stream is cut into blocks. There is no memory, so no latency and no tail, and a NaN
+/// or an infinity in the input affects only its own frame. Nothing allocates.
 #[derive(Clone, Debug)]
 pub struct Tremolo {
     width: ChannelCount,
@@ -101,9 +109,12 @@ pub struct Tremolo {
 }
 
 impl Tremolo {
-    /// A tremolo of `width` channels at `sample_rate`, reading `wave` at the rate and depth of
-    /// `controls`, with no ramp at the start. A depth set later by [`retarget`](Self::retarget)
+    /// Creates a tremolo of `width` channels, reading `wave` at the rate and depth of `controls`.
+    ///
+    /// It starts at that depth with no ramp. A depth set later by [`retarget`](Self::retarget)
     /// takes `steps` frames to arrive.
+    ///
+    /// See [`Tremolo`] for an example.
     #[must_use]
     pub fn new(
         width: ChannelCount,
@@ -118,86 +129,154 @@ impl Tremolo {
         }
     }
 
-    /// The number of channels.
+    /// Returns the number of channels.
     #[must_use]
     pub fn width(&self) -> ChannelCount {
         self.width
     }
 
-    /// Sets the target to `controls`: the LFO keeps its phase and runs at the new rate from here,
-    /// and the depth moves in a line to the new one over the tremolo's `steps`. A depth equal to the
-    /// target, and a rate that is not finite, leave the ramp and the rate as they are. No
-    /// allocation.
+    /// Takes new settings: the wave runs at the new rate from where it is, and the depth moves to
+    /// the new one over the `steps`.
+    ///
+    /// A depth equal to the current target, or a rate that is not finite, changes nothing. This
+    /// never allocates.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_buffers::ChannelCount;
+    /// use tutti_dsp_modulator::{Tremolo, TremoloControls};
+    /// use tutti_dsp_oscillator::LfoWave;
+    /// use tutti_units::{Bipolar, Hz, SampleRate, Samples};
+    ///
+    /// let mut tremolo = Tremolo::new(ChannelCount::MONO, SampleRate::HZ_48000, LfoWave::Sine,
+    ///     &TremoloControls::DEFAULT, Samples::new(240));
+    /// tremolo.retarget(&TremoloControls { rate: Hz::new(8.0), depth: Bipolar::new(1.0).unwrap() });
+    /// tremolo.jump_to_target(); // without the ramp
+    /// ```
     pub fn retarget(&mut self, controls: &TremoloControls) {
         self.swing.retarget(controls.rate, controls.depth);
     }
 
-    /// Moves the depth to its target at once, skipping the ramp, and ends the glide of a
-    /// [`locate`](Self::locate).
+    /// Moves the depth to its target at once, and ends the glide of a [`locate`](Self::locate).
     pub fn jump_to_target(&mut self) {
         self.swing.jump_to_target();
     }
 
-    /// Sets the LFO to `cycles` cycles since the start of its wave, as
-    /// [`Lfo::locate`](tutti_dsp_oscillator::Lfo::locate) does, to lock the tremolo to a position
-    /// in a song. The rate and the depth, with its ramp, are left as they are. A `cycles` that is
-    /// not finite is ignored.
+    /// Jumps the wave to `cycles` cycles from its start, to line it up with a position in a song.
     ///
-    /// **It does not click.** The wave `u` that sets the gain glides to the new position: what it
-    /// was is kept as an offset from the new wave, which falls in a line to 0 over `n` frames, the
-    /// larger of the tremolo's `steps` and 10 ms. From one frame to the next the gain then moves at
-    /// most `|d| / n` (`d` the depth) more than the wave itself moves it, so a sample steps at most
-    /// that times the input's peak further. After `n` frames the output is that of the new
-    /// position, exactly. [`jump_to_target`](Self::jump_to_target) goes there at once.
+    /// It does not click: the wave glides there, over `n` frames, where `n` is the larger of the
+    /// `steps` and 10 ms. The rate and depth are kept. A value that is not finite is ignored.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_buffers::ChannelCount;
+    /// use tutti_dsp_modulator::{Tremolo, TremoloControls};
+    /// use tutti_dsp_oscillator::LfoWave;
+    /// use tutti_units::{SampleRate, Samples};
+    ///
+    /// let mut tremolo = Tremolo::new(ChannelCount::MONO, SampleRate::HZ_48000, LfoWave::Sine,
+    ///     &TremoloControls::DEFAULT, Samples::new(240));
+    /// tremolo.locate(12.5); // the song moved to 12 and a half cycles
+    /// ```
+    ///
+    /// # The glide
+    ///
+    /// The old value of the wave is kept as an offset from the new wave, which falls in a straight
+    /// line to 0. Each frame the gain then moves at most `|d| / n` more than the wave itself moves
+    /// it (`d` the depth). After `n` frames the output is exactly that of the new position.
+    /// [`jump_to_target`](Self::jump_to_target) goes there at once.
     pub fn locate(&mut self, cycles: f64) {
         self.swing.locate(cycles);
     }
 
-    /// Sets the LFO to `cycles` cycles since the start of its wave, as [`locate`](Self::locate)
-    /// does, with no glide of its own: the depth's ramp and the glide of an earlier `locate` run
-    /// on. A `cycles` that is not finite is ignored.
+    /// Puts the wave at `cycles` cycles from its start, without a new glide.
     ///
-    /// For a tremolo that follows a song: called with the song's position at every frame, the wave
-    /// is exactly there, or, after a `locate` across a jump of the song, glides onto it. Where the
-    /// position is not the one the LFO has, the gain steps.
+    /// For a tremolo that follows a song: call it with the song's position every frame. The wave is
+    /// then exactly there, or, after a [`locate`](Self::locate) across a jump of the song, glides
+    /// onto it. Where the position is not where the wave was, the gain steps. A value that is not
+    /// finite is ignored.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_buffers::ChannelCount;
+    /// use tutti_dsp_modulator::{Tremolo, TremoloControls};
+    /// use tutti_dsp_oscillator::LfoWave;
+    /// use tutti_units::{SampleRate, Samples};
+    ///
+    /// let mut tremolo = Tremolo::new(ChannelCount::MONO, SampleRate::HZ_48000, LfoWave::Sine,
+    ///     &TremoloControls::DEFAULT, Samples::new(240));
+    /// tremolo.follow(3.25);
+    /// ```
     pub fn follow(&mut self, cycles: f64) {
         self.swing.follow(cycles);
     }
 
-    /// Puts the LFO back at the start of its wave. The depth keeps its target.
+    /// Puts the wave back at its start. The depth keeps its target.
     pub fn restart(&mut self) {
         self.swing.restart();
     }
 
-    /// Moves the tremolo on by `frames` frames without running them, in constant time: the LFO and
-    /// the depth ramp are where `frames` frames of [`process`](Self::process) with offsets of 0
-    /// would leave them, bit for bit, whatever the input. A node that skips its blocks while it is idle calls this
-    /// with the frames it skipped.
+    /// Moves on by `frames` frames without processing them, in constant time.
+    ///
+    /// The wave and depth end where [`process`](Self::process) with signals of zeros would leave
+    /// them, bit for bit, whatever the input. Call it for blocks you skip.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_buffers::ChannelCount;
+    /// use tutti_dsp_modulator::{Tremolo, TremoloControls};
+    /// use tutti_dsp_oscillator::LfoWave;
+    /// use tutti_units::{SampleRate, Samples};
+    ///
+    /// let mut tremolo = Tremolo::new(ChannelCount::MONO, SampleRate::HZ_48000, LfoWave::Sine,
+    ///     &TremoloControls::DEFAULT, Samples::new(240));
+    /// tremolo.advance(Samples::new(48_000));
+    /// ```
     pub fn advance(&mut self, frames: Samples) {
         self.swing.advance(frames);
     }
 
-    /// The processing latency: none, the gain applies to the frame it is computed for.
+    /// Returns the processing delay: none.
     #[must_use]
     pub fn latency(&self) -> Latency {
         Latency::ZERO
     }
 
-    /// How long the tremolo sounds after its input stops: not at all, it has no memory, so no `floor` changes the answer.
+    /// Returns how long it sounds after its input stops: not at all, whatever `floor` is.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_buffers::ChannelCount;
+    /// use tutti_dsp_modulator::{Tremolo, TremoloControls};
+    /// use tutti_dsp_oscillator::LfoWave;
+    /// use tutti_units::{Db, SampleRate, Samples, Tail};
+    ///
+    /// let tremolo = Tremolo::new(ChannelCount::MONO, SampleRate::HZ_48000, LfoWave::Sine,
+    ///     &TremoloControls::DEFAULT, Samples::new(240));
+    /// assert_eq!(tremolo.tail(Db::new(-60.0)), Tail::None);
+    /// ```
     #[must_use]
     pub fn tail(&self, _floor: Db) -> Tail {
         Tail::None
     }
 
-    /// Scales channel `c` of the block's input into channel `c` of its output by the gain of each
-    /// frame, its rate and depth moved by the offsets of `signals`. Signals of zeros are the
-    /// controls alone, bit for bit. Allocates nothing.
+    /// Multiplies each channel of the block's input by the gain, into its output.
+    ///
+    /// The rate and depth are moved by `signals` frame by frame. Signals of zeros are the controls
+    /// alone, bit for bit. This never allocates.
     ///
     /// # Errors
     ///
-    /// [`BlockMismatch`] when the block's input or output is not the tremolo's width, or
-    /// [`BlockMismatch::Frames`] when a signal in `signals` is shorter than the block. Nothing is
+    /// Returns [`BlockMismatch`] if the block's input or output does not have the tremolo's number
+    /// of channels, or [`BlockMismatch::Frames`] if a signal is shorter than the block. Nothing is
     /// processed then.
+    ///
+    /// See [`Tremolo`] for an example.
     pub fn process<F: Float>(
         &mut self,
         signals: TremoloSignals<'_, F>,

@@ -6,35 +6,35 @@ use tutti_units::{Bipolar, Db, Hz, Latency, Pan, SampleRate, Samples, Tail};
 
 use crate::lfo_depth::LfoDepth;
 
-/// The per-frame offsets an [`AutoPan`] adds to its controls, in the audio's float. A control that
-/// nothing drives takes a signal of zeros, which leaves the control's value as it is, bit for bit.
-/// A signal is at least as long as the frames a call renders: [`process`](AutoPan::process) refuses a
-/// shorter one and renders nothing. A frame that is not finite is 0.
+/// Changes to an [`AutoPan`]'s rate and depth, one value per frame.
+///
+/// Both are required. A signal of zeros leaves the control exactly as it is. A signal must be at
+/// least as long as the block. A value that is not finite counts as 0.
 #[derive(Clone, Copy, Debug)]
 pub struct AutoPanSignals<'a, F> {
-    /// The offset of the rate, added by its law to the rate of the controls, frame by frame (an
-    /// [`Octaves`](tutti_dsp_interpolation::Offset::Octaves) offset of 1 doubles it). The LFO keeps
-    /// its step under half a cycle a frame, either way.
+    /// Added to [`AutoPanControls::rate`], in hertz or in octaves
+    /// ([`Octaves`](tutti_dsp_interpolation::Offset::Octaves): 1 doubles it). The LFO's rate is
+    /// kept under half the sample rate either way.
     pub rate: Modulation<'a, F>,
-    /// The offset of the depth, added by its law to the ramped depth: the position's travel either side of the centre. The sum is
-    /// clamped into `-1..=1`, and the offset is not ramped.
+    /// Added to the depth. The sum is clamped to `-1..=1`, and this value is not ramped.
     pub depth: Modulation<'a, F>,
 }
 
-/// The controls of an [`AutoPan`].
+/// The settings of an [`AutoPan`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct AutoPanControls {
-    /// How fast the position sweeps. Read as [`TremoloControls::rate`](crate::TremoloControls::rate)
-    /// is.
+    /// How fast the sound travels, read like
+    /// [`TremoloControls::rate`](crate::TremoloControls::rate).
     pub rate: Hz,
-    /// How far the position travels either side of the centre: 0 none, 1 from hard left to hard
-    /// right. A negative depth sweeps the opposite way.
+    /// How far it travels either side of the centre: 0 not at all, 1 from hard left to hard right.
+    ///
+    /// A negative depth travels the opposite way.
     pub depth: Bipolar,
 }
 
 impl AutoPanControls {
-    /// 1 Hz across the whole field.
+    /// 1 Hz from side to side.
     pub const DEFAULT: Self = Self {
         rate: Hz::new(1.0),
         depth: Bipolar::new(1.0).unwrap(),
@@ -47,22 +47,10 @@ impl Default for AutoPanControls {
     }
 }
 
-/// An auto-pan: a stereo pair placed between left and right by an LFO. The left channel scaled by
-/// `cos(theta)` and the right by `sin(theta)`, for `theta = pi/4 (1 + p)` at the position
-/// `p = depth u` of the LFO's wave `u` in `-1..=1` at each frame.
+/// Moves a stereo sound between left and right with a slow wave.
 ///
-/// The gains are [`pan_gains`] under [`PanLaw::Sine`], the equal-power law of `tutti-dsp-spatial`:
-/// the MIDI Default Pan Formula (RP-036), `cos` and `sin` of a quarter turn. The two gains' squares sum to 1
-/// at every position, so a source that is in both channels keeps its power across the sweep, and each
-/// side is `sqrt(1/2)`, -3 dB, at the centre. Position -1 is hard left, `(1, 0)`, and 1 is hard right,
-/// `(0, 1)`. The wave is any [`LfoWave`] (the square and the saws have their jumps band-limited by
-/// [`Lfo::value`](tutti_dsp_oscillator::Lfo::value)); the sine and the triangle are at the centre at the start.
-///
-/// Channel 0 is the left and channel 1 the right; the block has two of each. The depth is ramped over
-/// the `steps` the effect was built with when [`retarget`](Self::retarget) moves it, and any cut of
-/// the stream into blocks renders the same bits. An [`AutoPanSignals`] moves the rate and the depth at
-/// every frame; the LFO's phase at a frame is the sum of the steps of the frames before it. The auto-pan has no memory, so it has no latency
-/// and no tail.
+/// Channel 0 is the left and channel 1 the right, and a block has two of each. A sound in both
+/// keeps the same total power wherever it is.
 ///
 /// # Examples
 ///
@@ -75,7 +63,7 @@ impl Default for AutoPanControls {
 ///
 /// let controls = AutoPanControls { rate: Hz::new(100.0), depth: Bipolar::new(1.0).unwrap() };
 /// let mut pan = AutoPan::new(SampleRate::HZ_48000, LfoWave::Sine, &controls, Samples::new(32));
-/// // A source in both channels: each frame's two gains keep its power.
+/// // A source in both channels.
 /// let input = [1.0f32; 2 * 480];
 /// let mut output = [0.0f32; 2 * 480];
 /// let mut block = Block::new(
@@ -88,19 +76,38 @@ impl Default for AutoPanControls {
 /// let depth = Modulation { law: Offset::Linear, frames: &zeros };
 /// pan.process(AutoPanSignals { rate, depth }, &mut block).unwrap();
 /// let (left, right) = output.split_at(480);
+/// // The two gains keep the power.
 /// assert!((left[7] * left[7] + right[7] * right[7] - 1.0).abs() < 1e-6);
-/// // A quarter of a cycle in, the position is hard right.
+/// // A quarter of a cycle in, the sound is hard right.
 /// assert!(left[120].abs() < 1e-6 && (right[120] - 1.0).abs() < 1e-6);
 /// ```
+///
+/// # The gains
+///
+/// At the position `p = depth * u`, for the wave's value `u`, the left gain is `cos(theta)` and the
+/// right `sin(theta)`, with `theta = pi/4 (1 + p)`. This is `pan_gains` with `PanLaw::Sine` of
+/// `tutti-dsp-spatial`, the MIDI Default Pan Formula (RP-036). The squares of the gains sum to 1.
+/// At the centre each side is `sqrt(1/2)`, -3 dB; -1 is hard left and 1 hard right.
+///
+/// The wave is any [`LfoWave`]; the jumps of the square and saws are smoothed
+/// ([`Lfo::value`](tutti_dsp_oscillator::Lfo::value)). The sine and triangle start at the centre.
+///
+/// # Behaviour
+///
+/// A new depth is ramped over the `steps` given to [`new`](Self::new). The output does not depend
+/// on how the stream is cut into blocks. There is no memory, so no latency and no tail.
 #[derive(Clone, Debug)]
 pub struct AutoPan {
     swing: LfoDepth,
 }
 
 impl AutoPan {
-    /// An auto-pan at `sample_rate`, reading `wave` at the rate and depth of `controls`, with no
-    /// ramp at the start. A depth set later by [`retarget`](Self::retarget) takes `steps` frames to
-    /// arrive.
+    /// Creates an auto-pan reading `wave` at the rate and depth of `controls`.
+    ///
+    /// It starts at that depth with no ramp. A depth set later by [`retarget`](Self::retarget)
+    /// takes `steps` frames to arrive.
+    ///
+    /// See [`AutoPan`] for an example.
     #[must_use]
     pub fn new(
         sample_rate: SampleRate,
@@ -113,80 +120,91 @@ impl AutoPan {
         }
     }
 
-    /// Sets the target to `controls`: the LFO keeps its phase and runs at the new rate from here,
-    /// and the depth moves in a line to the new one over the effect's `steps`. A depth equal to the
-    /// target, and a rate that is not finite, leave the ramp and the rate as they are. No
-    /// allocation.
+    /// Takes new settings: the wave runs at the new rate from where it is, and the depth moves to
+    /// the new one over the `steps`.
+    ///
+    /// A depth equal to the current target, or a rate that is not finite, changes nothing. This
+    /// never allocates.
+    ///
+    /// See [`Tremolo::retarget`](crate::Tremolo::retarget) for an example of the same call.
     pub fn retarget(&mut self, controls: &AutoPanControls) {
         self.swing.retarget(controls.rate, controls.depth);
     }
 
-    /// Moves the depth to its target at once, skipping the ramp, and ends the glide of a
-    /// [`locate`](Self::locate).
+    /// Moves the depth to its target at once, and ends the glide of a [`locate`](Self::locate).
     pub fn jump_to_target(&mut self) {
         self.swing.jump_to_target();
     }
 
-    /// Sets the LFO to `cycles` cycles since the start of its wave, as
-    /// [`Lfo::locate`](tutti_dsp_oscillator::Lfo::locate) does, to lock the auto-pan to a position
-    /// in a song. The rate and the depth, with its ramp, are left as they are. A `cycles` that is
-    /// not finite is ignored.
+    /// Jumps the wave to `cycles` cycles from its start, to line it up with a position in a song.
     ///
-    /// **It does not click.** The wave `u` that sets the position glides to the new one: what it
-    /// was is kept as an offset from the new wave, which falls in a line to 0 over `n` frames, the
-    /// larger of the effect's `steps` and 10 ms. From one frame to the next a gain then moves at
-    /// most `pi |d| / (2 n)` (`d` the depth) more than the wave itself moves it, so a sample steps
-    /// at most that times the input's peak further. After `n` frames the output is that of the new
-    /// position, exactly. [`jump_to_target`](Self::jump_to_target) goes there at once.
+    /// It does not click: the wave glides there, over `n` frames, where `n` is the larger of the
+    /// `steps` and 10 ms. The rate and depth are kept. A value that is not finite is ignored.
+    ///
+    /// See [`Tremolo::locate`](crate::Tremolo::locate) for an example of the same call.
+    ///
+    /// # The glide
+    ///
+    /// The old value of the wave is kept as an offset from the new wave, which falls in a straight
+    /// line to 0. Each frame a gain then moves at most `pi |d| / (2 n)` more than the wave itself
+    /// moves it (`d` the depth). After `n` frames the output is exactly that of the new position.
+    /// [`jump_to_target`](Self::jump_to_target) goes there at once.
     pub fn locate(&mut self, cycles: f64) {
         self.swing.locate(cycles);
     }
 
-    /// Sets the LFO to `cycles` cycles since the start of its wave, as [`locate`](Self::locate)
-    /// does, with no glide of its own: the depth's ramp and the glide of an earlier `locate` run
-    /// on. A `cycles` that is not finite is ignored.
+    /// Puts the wave at `cycles` cycles from its start, without a new glide.
     ///
-    /// For a pan that follows a song: called with the song's position at every frame, the wave
-    /// is exactly there, or, after a `locate` across a jump of the song, glides onto it. Where the
-    /// position is not the one the LFO has, the gain steps.
+    /// For a pan that follows a song: call it with the song's position every frame. The wave is
+    /// then exactly there, or, after a [`locate`](Self::locate) across a jump of the song, glides
+    /// onto it. Where the position is not where the wave was, the gains step. A value that is not
+    /// finite is ignored.
+    ///
+    /// See [`Tremolo::follow`](crate::Tremolo::follow) for an example of the same call.
     pub fn follow(&mut self, cycles: f64) {
         self.swing.follow(cycles);
     }
 
-    /// Puts the LFO back at the start of its wave, the centre. The depth keeps its target.
+    /// Puts the wave back at its start, the centre. The depth keeps its target.
     pub fn restart(&mut self) {
         self.swing.restart();
     }
 
-    /// Moves the auto-pan on by `frames` frames without running them, in constant time: the LFO and
-    /// the depth ramp are where `frames` frames of [`process`](Self::process) with offsets of 0
-    /// would leave them, bit for bit, whatever the input. A node that skips its blocks while it is idle calls this
-    /// with the frames it skipped.
+    /// Moves on by `frames` frames without processing them, in constant time.
+    ///
+    /// The wave and depth end where [`process`](Self::process) with signals of zeros would leave
+    /// them, bit for bit, whatever the input. Call it for blocks you skip.
+    ///
+    /// See [`Tremolo::advance`](crate::Tremolo::advance) for an example of the same call.
     pub fn advance(&mut self, frames: Samples) {
         self.swing.advance(frames);
     }
 
-    /// The processing latency: none.
+    /// Returns the processing delay: none.
     #[must_use]
     pub fn latency(&self) -> Latency {
         Latency::ZERO
     }
 
-    /// How long the auto-pan sounds after its input stops: not at all, it has no memory, so no `floor` changes the answer.
+    /// Returns how long it sounds after its input stops: not at all, whatever `floor` is.
+    ///
+    /// See [`Tremolo::tail`](crate::Tremolo::tail) for an example of the same call.
     #[must_use]
     pub fn tail(&self, _floor: Db) -> Tail {
         Tail::None
     }
 
-    /// Scales the left channel of the block's input into the left of its output by the left gain of
-    /// each frame, and the right likewise, the rate and depth of the frame moved by the offsets of
-    /// `signals`. Signals of zeros are the controls alone, bit for bit. Allocates nothing.
+    /// Multiplies the block's left and right input by their gains, into its output.
+    ///
+    /// The rate and depth are moved by `signals` frame by frame. Signals of zeros are the controls
+    /// alone, bit for bit. This never allocates.
     ///
     /// # Errors
     ///
-    /// [`BlockMismatch`] when the block's input or output is not stereo, or
-    /// [`BlockMismatch::Frames`] when a signal in `signals` is shorter than the block. Nothing is
-    /// processed then.
+    /// Returns [`BlockMismatch`] if the block's input or output is not stereo, or
+    /// [`BlockMismatch::Frames`] if a signal is shorter than the block. Nothing is processed then.
+    ///
+    /// See [`AutoPan`] for an example.
     pub fn process<F: Float>(
         &mut self,
         signals: AutoPanSignals<'_, F>,

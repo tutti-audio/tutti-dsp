@@ -5,30 +5,33 @@ use tutti_units::{Db, Hz, Latency, SampleRate, Samples, Tail};
 
 use crate::per_frame::{CHUNK, LastOffset};
 
-/// The per-frame offsets a [`RingModulator`] adds to its controls, in the audio's float. A control
-/// that nothing drives takes a signal of zeros, which leaves the control's value as it is, bit for
-/// bit. A signal is at least as long as the frames a call renders:
-/// [`process`](RingModulator::process) refuses a shorter one and renders nothing.
+/// Changes to a [`RingModulator`]'s frequency, one value per frame.
+///
+/// It is required. A signal of zeros leaves the control exactly as it is. It must be at least as
+/// long as the block.
 #[derive(Clone, Copy, Debug)]
 pub struct RingModulatorSignals<'a, F> {
-    /// The offset of the carrier's frequency, added by its law to the frequency of the controls,
-    /// frame by frame (an [`Octaves`](tutti_dsp_interpolation::Offset::Octaves) offset of 1 doubles
-    /// it). The sum is clamped into `0..=` half the sample rate. A frame that is not finite is 0.
+    /// Added to [`RingModulatorControls::frequency`], in hertz or in octaves
+    /// ([`Octaves`](tutti_dsp_interpolation::Offset::Octaves): 1 doubles it). The sum is clamped to
+    /// 0 to half the sample rate. A value that is not finite counts as 0.
     pub frequency: Modulation<'a, F>,
 }
 
-/// `frequency` as the carrier takes it: in `0..=` half the sample rate, and 0 when it is not finite.
+/// `frequency` as the carrier takes it: in `0..=` half the sample rate, and 0 when it is not
+/// finite.
 fn domain(frequency: Hz, sample_rate: SampleRate) -> Hz {
     let finite = Hz::finite(frequency.get()).unwrap_or(Hz::ZERO);
     Hz::new(finite.get().clamp(0.0, sample_rate.get() / 2.0))
 }
 
-/// The controls of a [`RingModulator`].
+/// The settings of a [`RingModulator`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct RingModulatorControls {
-    /// The carrier's frequency. Below 0 Hz, or not finite, the carrier's phase holds; above half the
-    /// sample rate it runs at half the sample rate ([`OscillatorStep::new`]).
+    /// The frequency of the tone the input is multiplied by, the *carrier*.
+    ///
+    /// Below 0 Hz, or not finite, the carrier stands still. Above half the sample rate it runs at
+    /// half of it ([`OscillatorStep::new`]).
     pub frequency: Hz,
 }
 
@@ -45,23 +48,15 @@ impl Default for RingModulatorControls {
     }
 }
 
-/// A ring modulator of any width: every channel multiplied by one sine carrier `sin(2 pi fc n / fs)`
-/// (DAFX, "Modulators and demodulators").
+/// Multiplies a sound by a sine tone, for metallic and robot-like sounds.
 ///
-/// For a sine in at `f` the output is `sin(2 pi f n / fs) sin(2 pi fc n / fs)`, which is
-/// `1/2 cos(2 pi (f - fc) n / fs) - 1/2 cos(2 pi (f + fc) n / fs)`: the sum and the difference
-/// frequencies, each at half the input's amplitude, with neither the carrier nor the input in the
-/// output. A dry/wet mix is the caller's.
-///
-/// The carrier's phase is an exact integer count that starts at 0 and is shared by the channels, so
-/// they stay in phase and any cut of the stream into blocks renders the same bits. A change of the
-/// frequency bends the phase's slope and never jumps it, so it needs no ramp. The modulator has no
-/// memory, so it has no latency and no tail.
-///
-/// A [`RingModulatorSignals`] moves the frequency at every frame; the carrier's phase at a frame is
-/// the sum of the steps of the frames before it.
+/// All channels use one carrier. For a sine in at `f` and a carrier at `fc`, what comes out is two
+/// tones, at `f - fc` and `f + fc`, each at half the loudness. Neither `f` nor `fc` remains. Mixing
+/// in the original is up to you.
 ///
 /// # Examples
+///
+/// A constant 1 comes out as the carrier itself:
 ///
 /// ```
 /// use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
@@ -81,9 +76,18 @@ impl Default for RingModulatorControls {
 /// let zeros = [0.0f32; 4];
 /// let frequency = Modulation { law: Offset::Octaves, frames: &zeros };
 /// ring.process(RingModulatorSignals { frequency }, &mut block).unwrap();
-/// // The carrier of a quarter cycle a frame: 0, 1, 0, -1.
+/// // A carrier of a quarter cycle a frame: 0, 1, 0, -1.
 /// assert!((output[1] - 1.0).abs() < 1e-6 && (output[3] + 1.0).abs() < 1e-6);
 /// ```
+///
+/// # Behaviour
+///
+/// `sin(2 pi f t) sin(2 pi fc t)` is `1/2 cos(2 pi (f - fc) t) - 1/2 cos(2 pi (f + fc) t)` (DAFX,
+/// "Modulators and demodulators").
+///
+/// The carrier's phase starts at 0 and is an exact count, so channels stay in phase and the output
+/// does not depend on how the stream is cut into blocks. A new frequency needs no ramp, since the
+/// phase carries on. There is no memory, so no latency and no tail.
 #[derive(Clone, Debug)]
 pub struct RingModulator {
     width: ChannelCount,
@@ -93,8 +97,10 @@ pub struct RingModulator {
 }
 
 impl RingModulator {
-    /// A modulator of `width` channels at `sample_rate`, with the frequency of `controls`, the
-    /// carrier at phase 0.
+    /// Creates a ring modulator of `width` channels with the frequency of `controls`, the carrier
+    /// at phase 0.
+    ///
+    /// See [`RingModulator`] for an example.
     #[must_use]
     pub fn new(
         width: ChannelCount,
@@ -109,13 +115,25 @@ impl RingModulator {
         }
     }
 
-    /// The number of channels.
+    /// Returns the number of channels.
     #[must_use]
     pub fn width(&self) -> ChannelCount {
         self.width
     }
 
-    /// Takes `controls`; the carrier's phase is kept. Allocates nothing.
+    /// Takes a new frequency, keeping the carrier's phase. This never allocates.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_buffers::ChannelCount;
+    /// use tutti_dsp_modulator::{RingModulator, RingModulatorControls};
+    /// use tutti_units::{Hz, SampleRate};
+    ///
+    /// let mut ring = RingModulator::new(ChannelCount::MONO, SampleRate::HZ_48000,
+    ///     &RingModulatorControls::DEFAULT);
+    /// ring.retarget(&RingModulatorControls { frequency: Hz::new(100.0) });
+    /// ```
     pub fn retarget(&mut self, controls: &RingModulatorControls) {
         self.frequency = domain(controls.frequency, self.sample_rate);
     }
@@ -125,36 +143,53 @@ impl RingModulator {
         self.carrier.restart();
     }
 
-    /// Moves the carrier on by `frames` frames without running them, in constant time: its phase is
-    /// where `frames` frames of [`process`](Self::process) at the current frequency and offsets of 0
-    /// would leave it, bit for bit, whatever the input. A node that skips its blocks while it is idle calls this with
-    /// the frames it skipped.
+    /// Moves the carrier on by `frames` frames without processing them, in constant time.
+    ///
+    /// The phase ends where [`process`](Self::process) with a signal of zeros would leave it, bit
+    /// for bit, whatever the input. Call it for blocks you skip.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_buffers::ChannelCount;
+    /// use tutti_dsp_modulator::{RingModulator, RingModulatorControls};
+    /// use tutti_units::{SampleRate, Samples};
+    ///
+    /// let mut ring = RingModulator::new(ChannelCount::MONO, SampleRate::HZ_48000,
+    ///     &RingModulatorControls::DEFAULT);
+    /// ring.advance(Samples::new(48_000));
+    /// ```
     pub fn advance(&mut self, frames: Samples) {
         let step = OscillatorStep::<f64>::new(self.frequency, self.sample_rate);
         self.carrier.advance(step, frames);
     }
 
-    /// The processing latency: none.
+    /// Returns the processing delay: none.
     #[must_use]
     pub fn latency(&self) -> Latency {
         Latency::ZERO
     }
 
-    /// How long the modulator sounds after its input stops: not at all, it has no memory, so no `floor` changes the answer.
+    /// Returns how long it sounds after its input stops: not at all, whatever `floor` is.
+    ///
+    /// See [`Tremolo::tail`](crate::Tremolo::tail) for an example of the same call.
     #[must_use]
     pub fn tail(&self, _floor: Db) -> Tail {
         Tail::None
     }
 
-    /// Multiplies channel `c` of the block's input by the carrier into channel `c` of its output,
-    /// every channel on the one carrier, its frequency at each frame moved by the offset of
-    /// `signals`. A signal of zeros is the controls alone, bit for bit. Allocates nothing.
+    /// Multiplies each channel of the block's input by the carrier, into its output.
+    ///
+    /// The frequency is moved by `signals` frame by frame. A signal of zeros is the controls alone,
+    /// bit for bit. This never allocates.
     ///
     /// # Errors
     ///
-    /// [`BlockMismatch`] when the block's input or output is not the modulator's width, or
-    /// [`BlockMismatch::Frames`] when a signal in `signals` is shorter than the block. Nothing is
-    /// processed then.
+    /// Returns [`BlockMismatch`] if the block's input or output does not have the modulator's
+    /// number of channels, or [`BlockMismatch::Frames`] if the signal is shorter than the block.
+    /// Nothing is processed then.
+    ///
+    /// See [`RingModulator`] for an example.
     pub fn process<F: Float>(
         &mut self,
         signals: RingModulatorSignals<'_, F>,

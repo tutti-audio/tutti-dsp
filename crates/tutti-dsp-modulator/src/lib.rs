@@ -1,42 +1,81 @@
-//! Modulators, as in Udo Zölzer (ed.), *DAFX* (chapter "Modulators and demodulators") and the
-//! "Frequency shifter" of Vadim Zavalishin, *The Art of VA Filter Design*: a signal changed by a
-//! second one.
+//! Wobble and reshape a sound: tremolo, auto-pan, ring modulation and frequency shifting.
 //!
-//! - [`Tremolo`] multiplies the input by a gain that an LFO moves between unity and `1 - |depth|`; a
-//!   negative depth swings it the other way.
-//! - [`AutoPan`] places a stereo pair between left and right by an LFO, under the equal-power law of
-//!   `tutti-dsp-spatial`, so a source in both channels keeps its power across the sweep.
-//! - [`RingModulator`] multiplies the input by a sine carrier. A sine in gives its sum and difference
-//!   frequencies, with neither the carrier nor the input.
-//! - [`FrequencyShifter`] moves every frequency of the input by a shift in hertz, up or down, by
-//!   single-sideband modulation of the quadrature pair of
-//!   [`PhaseSplitter`](tutti_dsp_recursive_design::PhaseSplitter). Within
-//!   [`quadrature_band`](tutti_dsp_recursive_design::quadrature_band) the sideband it should not make
-//!   is at most `tan(QUADRATURE_ERROR / 2)` of the wanted one (-44 dB), where
-//!   [`QUADRATURE_ERROR`](tutti_dsp_recursive_design::QUADRATURE_ERROR) is the splitter's phase error.
+//! These effects take *samples* (the numbers a sound card plays) and change them with a second,
+//! simpler signal. To *modulate* means to change one thing by another.
 //!
-//! A tremolo's and an auto-pan's LFO is the closed form of its wave at each frame, and a carrier's phase
-//! is an exact integer count, so with the same controls any cut of the stream into blocks renders the
-//! same bits. A depth that [`retarget`](Tremolo::retarget) moves is ramped over the `steps` the effect
-//! was built with; a carrier's or a shift's frequency is not ramped, because a change of frequency
-//! bends the phase's slope and never jumps it.
+//! # Quick start
 //!
-//! Each effect takes per-frame offsets of the controls a signal moves: the [`Tremolo`] and the
-//! [`AutoPan`] of their rate and depth, the [`RingModulator`] of its frequency and the
-//! [`FrequencyShifter`] of its shift. `process` is given a signals struct of required
-//! [`Modulation`](tutti_dsp_interpolation::Modulation)s, added frame by frame to the control's
-//! value by their law and clamped into the control's range. A signal of zeros is the control alone,
-//! bit for bit.
+//! A *tremolo* makes the volume rise and fall. Here it wobbles one second of A4, the 440 Hz note,
+//! five times a second:
 //!
-//! The frequency shifter's two all-pass chains are direct-form sections, which compute in `f64` and
-//! set a decayed state to 0. Wrap the render in `flush_denormals::with_no_denormals`, as the filters
-//! of `tutti-dsp-section` ask. The tremolo, the auto-pan and the ring modulator have no state that decays.
+//! ```
+//! use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
+//! use tutti_dsp_interpolation::{Modulation, Offset};
+//! use tutti_dsp_modulator::{Tremolo, TremoloControls, TremoloSignals};
+//! use tutti_dsp_oscillator::{LfoWave, Oscillator, OscillatorStep, OscillatorWave};
+//! use tutti_units::{Hz, SampleRate, Samples};
 //!
-//! The crate is `no_std` and uses `alloc` for the per-channel states.
+//! let rate = SampleRate::HZ_48000;
+//! let mut tone = Oscillator::new(OscillatorWave::Sine);
+//! let step = OscillatorStep::<f32>::new(Hz::new(440.0), rate);
+//! let input: Vec<f32> = (0..48_000).map(|_| tone.tick(step)).collect();
 //!
-//! # Features
+//! // The default controls: 5 Hz, half depth.
+//! let mut tremolo = Tremolo::new(
+//!     ChannelCount::MONO,
+//!     rate,
+//!     LfoWave::Sine,
+//!     &TremoloControls::DEFAULT,
+//!     Samples::new(240),
+//! );
+//! let mut output = vec![0.0f32; 48_000];
+//! let mut block = Block::new(
+//!     Planes::new(&input, ChannelCount::MONO).unwrap(),
+//!     PlanesMut::new(&mut output, ChannelCount::MONO).unwrap(),
+//! )
+//! .unwrap();
+//! // Signals of zeros: nothing else moves the rate or the depth.
+//! let zeros = vec![0.0f32; 48_000];
+//! let signals = TremoloSignals {
+//!     rate: Modulation { law: Offset::Octaves, frames: &zeros },
+//!     depth: Modulation { law: Offset::Linear, frames: &zeros },
+//! };
+//! tremolo.process(signals, &mut block).unwrap();
 //!
-//! - `serde` (off by default): `Serialize` and `Deserialize` of the controls of the tremolo, auto-pan, ring modulator and frequency shifter. It enables no `std`.
+//! // The pitch is unchanged: still 440 cycles.
+//! let cycles = output.windows(2).filter(|w| w[0] > 0.0 && w[1] <= 0.0).count();
+//! assert_eq!(cycles, 440);
+//! // The volume swings between full and half.
+//! let peak = |at: usize| output[at - 60..at + 60].iter().fold(0.0f32, |m, y| m.max(y.abs()));
+//! assert!(peak(2_400) > 0.99 && peak(7_200) < 0.51);
+//! ```
+//!
+//! The slow wave that moves the volume is a *low-frequency oscillator* (LFO): too slow to hear,
+//! fast enough to feel.
+//!
+//! # Which should you use?
+//!
+//! - [`Tremolo`]: the volume rises and falls.
+//! - [`AutoPan`]: the sound travels between the left and right speakers.
+//! - [`RingModulator`]: multiplies by a tone, for metallic and robot sounds. Both new pitches are
+//!   sums and differences; the originals vanish.
+//! - [`FrequencyShifter`]: moves every frequency up or down by the same number of hertz.
+//!
+//! Inside an audio graph, the nodes of `tutti-nodes-modulator` wrap these.
+//!
+//! # What the effects share
+//!
+//! **Controls and signals.** Controls (such as [`TremoloControls`]) are set with `retarget`. Each
+//! `process` also takes *signals*: one value per sample added to a control, for changes faster than
+//! a block. A signal of zeros leaves the control exactly as it is.
+//!
+//! **Adding a signal.** Each signal is a [`Modulation`](tutti_dsp_interpolation::Modulation): the
+//! values and whether they add in units or octaves. The sum is kept in the control's range.
+//!
+//! **Splitting into blocks.** The output does not depend on how the stream is cut into blocks.
+//!
+//! **Ramps.** A new depth moves there in a straight line over the `steps` given to the constructor.
+//! A new carrier frequency or shift needs no ramp: the phase carries on, so nothing jumps.
 //!
 //! # Examples
 //!
@@ -72,6 +111,25 @@
 //! // The wave starts at zero, so the gain starts at `1 - depth / 2`: three quarters at half depth.
 //! assert!((output[0] - 0.375).abs() < 1e-6);
 //! ```
+//!
+//! # Denormals
+//!
+//! The frequency shifter's filters compute in `f64` and set a decayed state to 0. Wrap the
+//! processing in `flush_denormals::with_no_denormals`, as the filters of `tutti-dsp-section` ask,
+//! so that tiny numbers do not slow the processor. The other effects have no state that decays.
+//!
+//! # Crate features
+//!
+//! - `serde` (off by default): `Serialize` and `Deserialize` of the four control types. It does
+//!   not turn on `std`.
+//!
+//! The crate is `no_std` (with `alloc`), has no `unsafe` code and builds for
+//! `wasm32-unknown-unknown`.
+//!
+//! # Background
+//!
+//! Udo Zölzer (ed.), *DAFX*, chapter "Modulators and demodulators"; and the "Frequency shifter" of
+//! Vadim Zavalishin, *The Art of VA Filter Design*.
 #![forbid(unsafe_code)]
 #![cfg_attr(not(test), no_std)]
 #![deny(missing_docs)]
