@@ -1,4 +1,5 @@
-//! Radau IIA of three stages and order 5, the reference integrator of the tests that check a discrete model against its ordinary differential equation.
+//! Radau IIA of three stages and order 5, the reference integrator of the tests that check a
+//! discrete model against its ordinary differential equation.
 
 /// One step `h` of Radau IIA (three stages, order 5) on `u' = rhs(t, u)` from `u` at `t`.
 ///

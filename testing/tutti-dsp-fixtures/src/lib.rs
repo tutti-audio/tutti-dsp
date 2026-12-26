@@ -241,11 +241,11 @@ pub fn dtft_magnitude(h: &[f64], w: f64) -> f64 {
     <f64 as Real>::sqrt(re * re + im * im)
 }
 
-/// The inputs a ring-out is measured after, each ending at its last frame and followed by silence: a
-/// unit impulse, `burst` frames of full-scale noise in `[-1, 1)` (which fills every delay line with
-/// energy of every phase) and `burst` frames of a full-scale step (every line gets the same sign at DC,
-/// the loop gain's highest, and the response rises monotonically so it stops at its peak). A burst
-/// longer than the longest loop is the caller's.
+/// The inputs a ring-out is measured after, each ending at its last frame and followed by silence:
+/// a unit impulse, `burst` frames of full-scale noise in `[-1, 1)` (which fills every delay line
+/// with energy of every phase) and `burst` frames of a full-scale step (every line gets the same
+/// sign at DC, the loop gain's highest, and the response rises monotonically so it stops at its
+/// peak). A burst longer than the longest loop is the caller's.
 #[must_use]
 pub fn tail_stimuli(burst: usize) -> [(&'static str, Vec<f32>); 3] {
     let noise = noise(burst, 0x7a11).iter().map(|&v| v as f32).collect();
@@ -259,8 +259,8 @@ pub fn tail_stimuli(burst: usize) -> [(&'static str, Vec<f32>); 3] {
 /// The input of `length` frames, of peak 1, whose output rings longest past a `tail`: the signs of
 /// the impulse response `h` reversed, so frame `length + tail` of a linear runner's output (the
 /// first frame [`assert_tail_covers`] checks) is the sum of `|h[k]|` for `k` in
-/// `tail + 1 ..= tail + length`, the whole absolute mass of the response past the tail that `length`
-/// frames reach. `h` is read as zero past its end and the input is 0 where `h` is.
+/// `tail + 1 ..= tail + length`, the whole absolute mass of the response past the tail that
+/// `length` frames reach. `h` is read as zero past its end and the input is 0 where `h` is.
 #[must_use]
 pub fn ring_longest_input<F: Real>(h: &[F], tail: usize, length: usize) -> Vec<F> {
     (0..length)
@@ -282,8 +282,8 @@ pub fn ring_longest_input<F: Real>(h: &[F], tail: usize, length: usize) -> Vec<F
 /// what went in"). A render's own peak is no reference: a loop builds a step up far past the input,
 /// and a floor measured from that peak would hide a tail that falls short. A tail of `T` after the
 /// last input frame at index `n - 1` keeps frames `n ..= n - 1 + T`; the check starts at frame
-/// `n + T`, the first frame past the tail, so the frame `n - 1 + T` (an exact FIR's last tap) may be
-/// nonzero.
+/// `n + T`, the first frame past the tail, so the frame `n - 1 + T` (an exact FIR's last tap) may
+/// be nonzero.
 ///
 /// # Panics
 ///
@@ -319,12 +319,13 @@ pub fn assert_tail_covers<F: Real>(
 }
 
 /// Asserts that a linear runner's tail covers the worst input a peak of 1 allows: for each impulse
-/// response in `responses` (one a channel of its output), [`ring_longest_input`] of `length` frames,
-/// followed by `tail + length` frames of silence, is passed to `run`, which resets the runner, renders
-/// the input and returns the output's channels; every channel must then be under `floor` of the input's
-/// peak from the first frame past the tail ([`assert_tail_covers`]); a channel whose response is exactly
-/// 0 from there on is skipped, for it is silent past the tail for every input. The responses must reach
-/// `tail + length` frames, and `length` frames must cover the response's mass past the tail.
+/// response in `responses` (one a channel of its output), [`ring_longest_input`] of `length`
+/// frames, followed by `tail + length` frames of silence, is passed to `run`, which resets the
+/// runner, renders the input and returns the output's channels; every channel must then be under
+/// `floor` of the input's peak from the first frame past the tail ([`assert_tail_covers`]); a
+/// channel whose response is exactly 0 from there on is skipped, for it is silent past the tail for
+/// every input. The responses must reach `tail + length` frames, and `length` frames must cover the
+/// response's mass past the tail.
 ///
 /// # Panics
 ///
@@ -359,14 +360,14 @@ pub fn assert_tail_covers_worst_input<F: Real>(
     }
 }
 
-/// Like [`assert_tail_covers_worst_input`] for a runner that is linear and changes in time (a
-/// swept delay, a phaser): its response to a frame depends on where the frame is, so the response of
-/// each output frame `length + tail` to each input frame is probed by an impulse at it, and the input
-/// is signed as those responses. `run` renders an input from the runner's start (it builds or resets
-/// the runner) and returns the output's channels; it is called `length + channels` times, on inputs of
-/// `length + tail + 1` frames and then `2 length + tail` frames. A channel whose probed response is
-/// exactly 0 for every input frame is skipped; the result is the number of channels that were checked,
-/// which a test that must exercise the bound asserts is not 0.
+/// Like [`assert_tail_covers_worst_input`] for a runner that is linear and changes in time (a swept
+/// delay, a phaser): its response to a frame depends on where the frame is, so the response of each
+/// output frame `length + tail` to each input frame is probed by an impulse at it, and the input is
+/// signed as those responses. `run` renders an input from the runner's start (it builds or resets
+/// the runner) and returns the output's channels; it is called `length + channels` times, on inputs
+/// of `length + tail + 1` frames and then `2 length + tail` frames. A channel whose probed response
+/// is exactly 0 for every input frame is skipped; the result is the number of channels that were
+/// checked, which a test that must exercise the bound asserts is not 0.
 ///
 /// # Panics
 ///
@@ -444,8 +445,8 @@ pub fn schroeder_curve(h: &[f64]) -> Vec<f64> {
 }
 
 /// The reverberation time that the slope of a decay `curve` (in decibels, one point a frame) has
-/// between the frames where it first falls to `from` and to `to`: the seconds that slope takes to fall
-/// 60 dB (a T20 or T30 extrapolated). `None` when the curve never reaches `to`.
+/// between the frames where it first falls to `from` and to `to`: the seconds that slope takes to
+/// fall 60 dB (a T20 or T30 extrapolated). `None` when the curve never reaches `to`.
 #[must_use]
 pub fn decay_time(curve: &[f64], rate: SampleRate, from: Db, to: Db) -> Option<f64> {
     let first = |level: Db| curve.iter().position(|&c| c <= level.get());
