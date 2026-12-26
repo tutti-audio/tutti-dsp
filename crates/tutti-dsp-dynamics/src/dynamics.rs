@@ -771,7 +771,6 @@ impl<F: Float, C: GainCurve> Dynamics<F, C> {
         &self.design.curve
     }
 
-    /// Whether the level is measured through a key filter.
     /// The most the key filter lifts its input's peak (see [`KeyPath::lift`]).
     pub(crate) fn key_lift(&self) -> Option<Db> {
         self.key.lift()
