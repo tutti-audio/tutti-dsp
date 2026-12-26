@@ -70,8 +70,10 @@ pub struct SwitchProbability(f64);
 ///
 /// ```
 /// use tutti_dsp_pitch::PitchTransitionWidth;
+/// use tutti_units::Cents;
 ///
 /// assert_eq!(PitchTransitionWidth::default().get(), 250.0);
+/// assert_eq!(PitchTransitionWidth::default().cents(), Cents::new(250.0));
 /// assert_eq!(PitchTransitionWidth::new(5.0), None);
 /// assert_eq!(PitchTransitionWidth::new(1200.0).map(PitchTransitionWidth::get), Some(1200.0));
 /// ```
@@ -82,6 +84,8 @@ pub struct PitchTransitionWidth(f64);
 
 impl PitchTransitionWidth {
     /// Returns the width as [`Cents`].
+    ///
+    /// See [`PitchTransitionWidth`] for an example.
     #[must_use]
     pub fn cents(self) -> Cents {
         Cents::new(self.get())
