@@ -11,30 +11,20 @@ const PHASES: usize = 512;
 /// The longest reach of a read, in frames each side of the position.
 const MAX_REACH: f64 = 4096.0;
 
-/// A windowed-sinc kernel tabulated for reading a sample, and the highest rate it band-limits.
+/// The high-quality way to read between samples: a windowed-sinc filter that follows the rate.
 ///
-/// At a rate `r` above 1 the kernel is stretched by `r`, which moves its cutoff down to `1/r` of
-/// the sample's Nyquist frequency, so what would fold at the output is removed. A read then weighs
-/// about `2 r half_width` frames. That work has a bound fixed here: above `max_rate` the kernel
-/// stays stretched by `max_rate` and **the output aliases by design**.
+/// Playing a sample faster than recorded pushes its highest tones past what the output can hold
+/// (half its sample rate, the *Nyquist frequency*), and they come back as false tones (*aliasing*).
+/// A `BandLimit` removes them first. Pass it as
+/// [`Interpolation::Sinc`](crate::Interpolation::Sinc).
 ///
-/// The table holds one side of the kernel at 512 points a frame and is read linearly: for a
-/// kernel cutoff of at most 1 it is within `2e-6` of the kernel. Building it allocates; do it off
-/// the audio thread.
-///
-/// With a Blackman-Harris window, a cutoff of 1 and `N` zero crossings, frequencies in cycles per
-/// frame of the sample and `r` above 1 and up to `max_rate`:
-///
-/// | `N` | within 0.1 dB of unity up to | at most -80 dB from |
-/// |---|---|---|
-/// | 8 | `0.35 / r` | `0.72 / r` |
-/// | 16 | `0.42 / r` | `0.61 / r` |
-/// | 32 | `0.46 / r` | `0.56 / r` |
-///
-/// So above rate 1 the output has nothing folded above -80 dB below `0.28`, `0.39` and `0.44`
-/// cycles per output frame.
+/// It is built from a [`WindowedSinc`] kernel (see its page for what a *window* and a *zero
+/// crossing* are) and the highest rate you will play at. Building it allocates, so do it before the
+/// audio starts.
 ///
 /// # Examples
+///
+/// A filter good up to two octaves above the recorded pitch:
 ///
 /// ```
 /// use tutti_dsp_interpolation::WindowedSinc;
@@ -46,6 +36,32 @@ const MAX_REACH: f64 = 4096.0;
 /// assert_eq!(band.max_rate(), ReadRate::new(4.0).unwrap());
 /// # Ok::<(), tutti_dsp_sample::BandLimitError>(())
 /// ```
+///
+/// # Above the highest rate
+///
+/// At a rate `r` above 1 the kernel is stretched by `r`, which lowers its cutoff to `1/r` of the
+/// sample's Nyquist frequency. A read then weighs about `2 r half_width` frames. That work is
+/// limited: above `max_rate` the kernel stays stretched by `max_rate`, and **the output aliases by
+/// design**.
+///
+/// # How clean it is
+///
+/// With a Blackman-Harris window, a cutoff of 1 and `N` zero crossings, in cycles per frame of the
+/// sample, for `r` above 1 and up to `max_rate`:
+///
+/// | `N` | within 0.1 dB of unity up to | at most -80 dB from |
+/// |---|---|---|
+/// | 8 | `0.35 / r` | `0.72 / r` |
+/// | 16 | `0.42 / r` | `0.61 / r` |
+/// | 32 | `0.46 / r` | `0.56 / r` |
+///
+/// So above rate 1 nothing folded stays above -80 dB below `0.28`, `0.39` and `0.44` cycles per
+/// output frame.
+///
+/// # Current implementation
+///
+/// One side of the kernel is tabulated at 512 points a frame and read linearly. For a kernel cutoff
+/// of at most 1 it is within `2e-6` of the kernel.
 #[derive(Clone, Debug)]
 pub struct BandLimit<F> {
     /// `kernel(k / PHASES)`, to the first point past the half-width and one more.
@@ -70,12 +86,26 @@ pub enum BandLimitError {
 }
 
 impl<F: Real> BandLimit<F> {
-    /// Tabulates `kernel` to band-limit rates up to `max_rate`. A `max_rate` of 1 or less never
-    /// stretches the kernel.
+    /// Creates a filter from `kernel` that works up to `max_rate`.
+    ///
+    /// A `max_rate` of 1 or less never stretches the kernel. This allocates.
     ///
     /// # Errors
     ///
-    /// [`BandLimitError::TooLong`] when a read would reach more than 4096 frames each side.
+    /// Returns [`BandLimitError::TooLong`] when a read would reach more than 4096 frames each side.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_interpolation::WindowedSinc;
+    /// use tutti_dsp_sample::{BandLimit, ReadRate};
+    /// use tutti_dsp_window::CosineWindow;
+    ///
+    /// let kernel = WindowedSinc::new(1.0, 512.0, CosineWindow::BLACKMAN_HARRIS).unwrap();
+    /// // 512 crossings times a rate of 16 reaches 8192 frames: too far.
+    /// assert!(BandLimit::<f32>::new(&kernel, ReadRate::new(16.0).unwrap()).is_err());
+    /// assert!(BandLimit::<f32>::new(&kernel, ReadRate::new(8.0).unwrap()).is_ok());
+    /// ```
     pub fn new(kernel: &WindowedSinc, max_rate: ReadRate) -> Result<Self, BandLimitError> {
         let half = kernel.half_width();
         let reach = half * max_rate.get().max(1.0);
@@ -103,7 +133,7 @@ impl<F: Real> BandLimit<F> {
         })
     }
 
-    /// The highest rate this band-limits.
+    /// Returns the highest rate this filters for.
     #[must_use]
     pub fn max_rate(&self) -> ReadRate {
         self.max_rate

@@ -6,8 +6,11 @@ use tutti_units::{ReadPosition, Samples};
 use super::{Interpolation, ReadError, SamplePoint, SampleReader, Sparse, Weights};
 use crate::FrameAccess;
 
-/// A signed playback position: frames from the sample's first frame in the direction of play, in
-/// counts of `2^-32` frames, the counts of a [`ReadPosition`]. It is negative before that frame.
+/// A place in a sample as it plays, which may be before its first frame.
+///
+/// It counts frames from the sample's first frame in the direction of play, in units of `2^-32`
+/// frames, like a [`ReadPosition`], and it is negative before that frame. Use it for
+/// [`SampleReader::read_along`].
 ///
 /// # Examples
 ///
@@ -22,13 +25,17 @@ use crate::FrameAccess;
 pub struct PlaybackPosition(i128);
 
 impl PlaybackPosition {
-    /// The position of `count / 2^32` frames.
+    /// Creates the position `count / 2^32` frames.
+    ///
+    /// See [`PlaybackPosition`] for an example.
     #[must_use]
     pub const fn new(count: i128) -> Self {
         Self(count)
     }
 
-    /// The position as a count of `2^-32` frames.
+    /// Returns the position as a count of `2^-32` frames.
+    ///
+    /// See [`PlaybackPosition`] for an example.
     #[must_use]
     pub const fn get(self) -> i128 {
         self.0
@@ -42,6 +49,8 @@ impl From<ReadPosition> for PlaybackPosition {
 }
 
 /// What one [`SampleReader::read_along`] did.
+///
+/// See [`SampleReader::read_along`] for an example.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ReadAlong {
     /// The output frames that reached an absent frame of the sample. They are silent.
@@ -51,29 +60,33 @@ pub struct ReadAlong {
 impl SampleReader {
     /// Fills `out` with the sample at a list of positions, one for each output frame.
     ///
-    /// The layout's loop and its repeats fold each position as [`locate`](Self::locate) does, so a
-    /// position counts as if the sample played straight on; a released key stays released. A
-    /// position before 0, or past the region with no loop left, reads silence. The reader does not
-    /// move, and no output frame depends on the block it is in.
+    /// Use it when you decide where each frame comes from, such as for scratching or
+    /// time-stretching. The reader does not move, and no output frame depends on the block it is
+    /// in. The layout's loop and repeats fold each position as [`locate`](Self::locate) does, and a
+    /// released key stays released. A position before 0, or past the region with no loop left,
+    /// reads silence.
     ///
-    /// `positions` has one entry more than `out` has frames: the last is where the path goes
-    /// after the block. The **local step** of an output frame is the distance from its position
-    /// to the next, and a [`Interpolation::Sinc`] takes its cutoff from it. So a caller gives the
-    /// positions of one continuous path: where its path jumps, the entry after the last position
-    /// before the jump is where the path was going, in a call of its own.
+    /// `positions` has one entry more than `out` has frames: the last is where the path goes after
+    /// the block. A sinc takes its cutoff from the distance from each position to the next. So give
+    /// the positions of one continuous path. Where the path jumps, make a separate call, with the
+    /// entry after the last position before the jump being where the path was going.
+    ///
+    /// # Absent frames
     ///
     /// The frames come from `sample`, which may not have them all. An output frame whose
-    /// interpolation asks for an absent frame, its crossfade's lead-in included, is silent in
-    /// every channel, and `missing`, one flag for each output frame, says which these are. A
-    /// frame that is silent because of its position is not missing: nothing is asked for it.
+    /// interpolation asks for an absent frame, its crossfade's lead-in included, is silent in every
+    /// channel, and `missing` says which these are, one flag for each output frame. A frame silent
+    /// because of its position is not missing: nothing is asked for it.
     ///
     /// # Errors
     ///
-    /// [`ReadError::SampleFrames`] when `sample` is not as long as the layout, and
-    /// [`ReadError::Block`] when `out` has another width than `sample`, or `positions` or
-    /// `missing` has another length than the block takes. A refused read writes nothing.
+    /// Returns [`ReadError::SampleFrames`] when `sample` is not as long as the layout, and
+    /// [`ReadError::Block`] when `out` has another width than `sample`, or `positions` or `missing`
+    /// has another length than the block takes. A refused read writes nothing.
     ///
     /// # Examples
+    ///
+    /// Reading every one and a half frames, starting a frame before the sample:
     ///
     /// ```
     /// use tutti_buffers::{Planes, PlanesMut};
@@ -83,7 +96,7 @@ impl SampleReader {
     /// let sample = [0.0f32, 0.25, 0.5, 0.75];
     /// let reader = SampleReader::new(SampleLayout::new(Samples::new(4))?);
     ///
-    /// // Every one and a half frames from a frame before the start, and one more position.
+    /// // Five positions for four frames: -1, 0.5, 2, 3.5 and 5.
     /// let positions: [PlaybackPosition; 5] =
     ///     core::array::from_fn(|n| PlaybackPosition::new((3 * n as i128 - 2) << 31));
     /// let mut out = [9.0f32; 4];

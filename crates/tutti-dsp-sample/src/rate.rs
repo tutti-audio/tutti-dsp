@@ -1,11 +1,13 @@
 use tutti_units::Unit;
 
-/// How far a read position moves for each output frame, in frames of the sample: 1 plays the
-/// sample as stored and 2 plays it an octave up.
+/// How fast a reader moves through a sample: 1 plays it as recorded, 2 an octave up.
 ///
-/// It is the product of the pitch ratio and of the sample's rate over the output's. The range is
-/// `2^-16..=2^16`, sixteen octaves either way: [`new`](Self::new) returns `None` outside it and
-/// for NaN, and so does `TryFrom<f64>`.
+/// It counts frames of the sample for each output frame. So it is the pitch ratio times the
+/// sample's rate over the output's: a 44.1 kHz recording played at its own pitch into a 48 kHz
+/// output has a rate of `44100 / 48000`.
+///
+/// The range is `2^-16..=2^16`, sixteen octaves either way. [`new`](Self::new) returns `None`
+/// outside it and for NaN, and so does `TryFrom<f64>`.
 ///
 /// # Examples
 ///

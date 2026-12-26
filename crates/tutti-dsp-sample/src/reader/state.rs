@@ -19,12 +19,14 @@ const WRAPPED: u32 = 9;
 const LEFT: u32 = 10;
 const BITS: u32 = 11;
 
-/// A [`SampleReader`] as plain data: its layout, its position and what it has done. From
-/// [`SampleReader::state`], back with [`SampleReader::from_state`].
+/// A [`SampleReader`] as plain data, to copy to another thread.
 ///
-/// It is [`Pod`], so a queue or a cell that carries plain data carries it: an audio thread states
-/// where each voice is, and another thread reads from that which frames to load
-/// ([`SampleReader::upcoming`]). It is a value of this build of the crate, not a format to save.
+/// The audio thread can state where each voice is, and another thread can rebuild the reader and
+/// ask [`upcoming`](SampleReader::upcoming) what to load. It is [`Pod`] (plain bytes), so a queue
+/// or a shared cell for plain data can carry it. It is a value of this build of the crate, not a
+/// format to save.
+///
+/// See [`SampleReader::from_state`] for an example.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Pod, Zeroable)]
 #[repr(C)]
 pub struct ReaderState {
@@ -43,7 +45,9 @@ pub struct ReaderState {
 }
 
 impl SampleReader {
-    /// This reader as plain data.
+    /// Returns this reader as plain data.
+    ///
+    /// See [`from_state`](Self::from_state) for an example.
     #[must_use]
     pub fn state(&self) -> ReaderState {
         let layout = self.layout;
@@ -98,8 +102,23 @@ impl SampleReader {
         state
     }
 
-    /// The reader [`state`](Self::state) gave `state` for: it reads, releases and turns as that
-    /// one does. `None` for a value no reader gave, such as a zeroed one.
+    /// Returns the reader [`state`](Self::state) was taken from: it reads, releases and turns as
+    /// that one does.
+    ///
+    /// Returns `None` for a value no reader gave, such as a zeroed one.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_sample::{SampleLayout, SampleReader};
+    /// use tutti_units::Samples;
+    ///
+    /// let reader = SampleReader::new(SampleLayout::new(Samples::new(100))?);
+    /// let copy = SampleReader::from_state(reader.state()).unwrap();
+    /// assert_eq!(copy.position(), reader.position());
+    /// assert_eq!(copy.layout(), reader.layout());
+    /// # Ok::<(), tutti_dsp_sample::LayoutError>(())
+    /// ```
     #[must_use]
     pub fn from_state(state: ReaderState) -> Option<Self> {
         let field = |at: u32| (state.flags >> at) & 3;

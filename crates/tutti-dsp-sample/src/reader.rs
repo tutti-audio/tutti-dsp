@@ -19,18 +19,44 @@ pub use state::ReaderState;
 /// One frame of a read position, in its counts.
 const FRAME: u64 = 1 << ReadPosition::FRACTION_BITS;
 
-/// How a [`SampleReader`] reads between two frames.
+/// How a [`SampleReader`] works out the sound between two stored frames (*interpolation*).
 ///
 /// At rate 1 from a whole frame, each gives the stored frames (the sinc with a cutoff of 1, to
 /// rounding).
+///
+/// # Examples
+///
+/// Reading halfway between two frames:
+///
+/// ```
+/// use tutti_buffers::{Planes, PlanesMut};
+/// use tutti_dsp_interpolation::{Modulation, Offset};
+/// use tutti_dsp_sample::{Interpolation, ReadRate, SampleLayout, SampleReader};
+/// use tutti_units::Samples;
+///
+/// let sample = [0.0f32, 1.0, 0.0, 0.0];
+/// let mut reader = SampleReader::new(SampleLayout::new(Samples::new(4))?);
+/// let still = [0.0f32; 2];
+/// let mut out = [0.0f32; 2];
+/// reader.read(
+///     Planes::mono(&sample),
+///     Interpolation::Linear,
+///     ReadRate::new(0.5).unwrap(),
+///     Modulation { law: Offset::Octaves, frames: &still },
+///     &mut PlanesMut::mono(&mut out),
+/// )?;
+/// assert_eq!(out, [0.0, 0.5]);
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
 #[derive(Clone, Copy, Debug)]
 pub enum Interpolation<'a, F> {
-    /// The line between the two frames around the position. It does not band-limit.
+    /// A straight line between the two frames around the position. The cheapest, and it does not
+    /// filter out what aliases.
     Linear,
-    /// The Catmull-Rom cubic through the four frames around the position
-    /// ([`cubic_hermite`]). It does not band-limit.
+    /// A smooth curve (Catmull-Rom) through the four frames around the position, by
+    /// [`cubic_hermite`]. It does not filter out what aliases either.
     CubicHermite,
-    /// A windowed sinc whose cutoff follows the rate up to [`BandLimit::max_rate`].
+    /// A windowed sinc that filters out what would alias, up to [`BandLimit::max_rate`].
     Sinc(&'a BandLimit<F>),
 }
 
@@ -38,10 +64,11 @@ mod sealed {
     pub trait Sealed<F> {}
 }
 
-/// A stored format a reader of `F` reads: `F` itself, or `i16`, [`I24`] or `i32`, whose full
-/// scale reads as 1.
+/// A format a sample can be stored in, for reading into `F`.
 ///
-/// Float data of the other width is not read: converting it is the caller's choice.
+/// These are `F` itself, `i16`, [`I24`] and `i32`, whose full scale (the largest value) reads as 1.
+/// Float data of the other width is not read: converting it is the caller's choice. You do not
+/// implement this trait.
 pub trait SamplePoint<F: Float>: Sample + sealed::Sealed<F> {}
 
 impl sealed::Sealed<f32> for f32 {}
@@ -56,6 +83,8 @@ impl<F: Float> sealed::Sealed<F> for i32 {}
 impl<F: Float> SamplePoint<F> for i32 {}
 
 /// What one [`SampleReader::read`] did.
+///
+/// See [`SampleReader`] for an example.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Read {
     /// The frames at the start of the block that came from the sample. The rest of the block is
@@ -66,7 +95,7 @@ pub struct Read {
     pub saturated: Samples,
 }
 
-/// Why a [`SampleReader::read`] was refused. A refused read writes nothing and does not move.
+/// Why a read was refused. A refused read writes nothing and does not move the reader.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum ReadError {
@@ -78,7 +107,8 @@ pub enum ReadError {
         /// The sample's length.
         found: Samples,
     },
-    /// The output has another width than the sample, or the modulation is shorter than the block.
+    /// The output has another width than the sample, or the modulation or a flag list is the wrong
+    /// length.
     #[error(transparent)]
     Block(#[from] BlockMismatch),
 }
@@ -176,58 +206,66 @@ enum Key {
     Released,
 }
 
-/// Reads a sample at a position that moves by a rate, and loops it as its [`SampleLayout`] says.
+/// Plays a sample: a position that moves by a rate and loops as its [`SampleLayout`] says.
 ///
-/// The reader holds a position and no audio: the sample is passed to each
-/// [`read`](Self::read), as planes of one length, and every plane is read at the same position.
-/// Samples that must keep step but lie apart, such as a SoundFont's linked stereo pair, take a
-/// reader each and the same rate and modulation.
-///
-/// **Positions** are *playback* positions: frames from the sample's first frame in the direction of
-/// play, in counts of `2^-32` frames. A frame sounds while its position is below the region's end,
-/// or while the loop goes round; after that the output is silence.
-///
-/// **Loops.** A hard loop is read as the sequence that plays there, each pass after the last, so
-/// the frames an interpolation reaches across a seam or a turn are the ones that sound on either
-/// side of it, for every kernel. With a [`Crossfade`](crate::Crossfade), the last frames of each
-/// pass are two positions blended, this one and the one that leads into the next pass, by the
-/// crossfade's gains. A counted loop's last pass has no blend: it goes on into the sample.
-///
-/// While an alternating or backward loop goes round, a position counts along its pass, past the
-/// loop's last frame; once it has left the loop it counts on the sample again.
-///
-/// **Outside the sample** an interpolation reads silence.
-///
-/// Nothing allocates, locks or waits.
+/// The reader holds a position and no audio. You pass the sample to each [`read`](Self::read), as
+/// one *plane* (a slice) for each channel, all of one length. Every plane is read at the same
+/// position.
 ///
 /// # Examples
 ///
-/// A four-frame sample, looped, read at twice its rate:
+/// Play a sample once, and see it end:
 ///
 /// ```
 /// use tutti_buffers::{Planes, PlanesMut};
 /// use tutti_dsp_interpolation::{Modulation, Offset};
-/// use tutti_dsp_sample::{Interpolation, Loop, LoopMode, ReadRate, SampleLayout, SampleReader};
+/// use tutti_dsp_sample::{Interpolation, ReadRate, SampleLayout, SampleReader};
 /// use tutti_units::Samples;
 ///
-/// let sample = [0.0f32, 0.25, 0.5, 0.75];
-/// let layout = SampleLayout::new(Samples::new(4))?
-///     .with_loop(LoopMode::Continuous(Loop::new(Samples::ZERO..Samples::new(4))?))?;
-/// let mut reader = SampleReader::new(layout);
-///
+/// let sample = [0.25f32, 0.5];
+/// let mut reader = SampleReader::new(SampleLayout::new(Samples::new(2))?);
 /// let still = [0.0f32; 4];
-/// let mut out = [0.0f32; 4];
+/// let mut out = [9.0f32; 4];
 /// let read = reader.read(
 ///     Planes::mono(&sample),
 ///     Interpolation::Linear,
-///     ReadRate::new(2.0).unwrap(),
+///     ReadRate::new(1.0).unwrap(),
 ///     Modulation { law: Offset::Octaves, frames: &still },
 ///     &mut PlanesMut::mono(&mut out),
 /// )?;
-/// assert_eq!(out, [0.0, 0.5, 0.0, 0.5]);
-/// assert_eq!(read.frames, Samples::new(4));
+/// // Past the end is silence.
+/// assert_eq!(out, [0.25, 0.5, 0.0, 0.0]);
+/// assert_eq!(read.frames, Samples::new(2));
+/// assert!(reader.is_ended());
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
+///
+/// Samples that must keep step but lie apart, such as the two halves of a SoundFont stereo pair,
+/// take a reader each and the same rate and modulation.
+///
+/// # Positions
+///
+/// A *position* is counted in frames from the sample's first frame in the direction of play, to a
+/// fraction of a frame (`2^-32` frames). A frame sounds while its position is below the region's
+/// end, or while the loop goes round. After that the output is silence, and an interpolation that
+/// reaches outside the sample reads silence.
+///
+/// While an alternating or backward loop goes round, a position counts along its pass, past the
+/// loop's last frame. Once it has left the loop it counts on the sample again.
+///
+/// # Loops
+///
+/// A loop without a crossfade is read as what plays there, each pass after the last. So the frames
+/// an interpolation reaches across a seam or a turn are the ones heard on either side of it, with
+/// every kind of interpolation.
+///
+/// With a [`Crossfade`](crate::Crossfade), the last frames of each pass blend two positions, this
+/// one and the one that leads into the next pass. A counted loop's last pass has no blend: it goes
+/// on into the sample.
+///
+/// # Real-time use
+///
+/// Nothing allocates, locks or waits.
 #[derive(Clone, Debug)]
 pub struct SampleReader {
     layout: SampleLayout,
@@ -496,7 +534,9 @@ impl<C, M: Fn(i64) -> i64> Taps<'_, C, M> {
 }
 
 impl SampleReader {
-    /// A reader at the start of `layout`'s region, with the key down.
+    /// Creates a reader at the start of `layout`'s region, with the key down.
+    ///
+    /// See [`SampleReader`] for an example.
     #[must_use]
     pub fn new(layout: SampleLayout) -> Self {
         let path = layout.path();
@@ -511,13 +551,13 @@ impl SampleReader {
         }
     }
 
-    /// The layout this reads.
+    /// Returns the layout this reads.
     #[must_use]
     pub fn layout(&self) -> SampleLayout {
         self.layout
     }
 
-    /// The playback position of the next frame.
+    /// Returns the position of the next frame.
     ///
     /// While an alternating or backward loop goes round it counts along the loop's pass.
     #[must_use]
@@ -530,7 +570,20 @@ impl SampleReader {
         }
     }
 
-    /// Whether no further frame will sound.
+    /// Returns `true` when no further frame will sound.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_sample::{SampleLayout, SampleReader};
+    /// use tutti_units::{ReadPosition, Samples};
+    ///
+    /// let mut reader = SampleReader::new(SampleLayout::new(Samples::new(2))?);
+    /// assert!(!reader.is_ended());
+    /// reader.locate(ReadPosition::new(2 << ReadPosition::FRACTION_BITS));
+    /// assert!(reader.is_ended());
+    /// # Ok::<(), tutti_dsp_sample::LayoutError>(())
+    /// ```
     #[must_use]
     pub fn is_ended(&self) -> bool {
         let shift = match self.course() {
@@ -545,13 +598,49 @@ impl SampleReader {
     }
 
     /// Releases the key, which ends the loop of a
-    /// [`LoopMode::UntilRelease`](crate::LoopMode::UntilRelease) and nothing else.
+    /// [`LoopMode::UntilRelease`](crate::LoopMode::UntilRelease) and does nothing else.
+    ///
+    /// # Examples
+    ///
+    /// A looped sample plays on to its end after release:
+    ///
+    /// ```
+    /// use tutti_buffers::{Planes, PlanesMut};
+    /// use tutti_dsp_interpolation::{Modulation, Offset};
+    /// use tutti_dsp_sample::{Interpolation, Loop, LoopMode, ReadRate, SampleLayout, SampleReader};
+    /// use tutti_units::Samples;
+    ///
+    /// let sample = [1.0f32, 2.0, 3.0];
+    /// // Loop the first two frames while the key is down.
+    /// let looped = Loop::new(Samples::ZERO..Samples::new(2))?;
+    /// let layout = SampleLayout::new(Samples::new(3))?.with_loop(LoopMode::UntilRelease(looped))?;
+    /// let mut reader = SampleReader::new(layout);
+    /// let mut read = |reader: &mut SampleReader| {
+    ///     let mut out = [0.0f32; 4];
+    ///     let still = [0.0f32; 4];
+    ///     reader.read(
+    ///         Planes::mono(&sample),
+    ///         Interpolation::Linear,
+    ///         ReadRate::new(1.0).unwrap(),
+    ///         Modulation { law: Offset::Octaves, frames: &still },
+    ///         &mut PlanesMut::mono(&mut out),
+    ///     )
+    ///     .unwrap();
+    ///     out
+    /// };
+    /// assert_eq!(read(&mut reader), [1.0, 2.0, 1.0, 2.0]);
+    /// reader.release();
+    /// assert_eq!(read(&mut reader), [1.0, 2.0, 3.0, 0.0]);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    ///
+    /// # How each loop type ends
     ///
     /// A forward loop goes on until the position reaches its end, and then passes it (SoundFont
     /// 2.04, section 9.1.2). An alternating or backward loop finishes its pass and then goes on
-    /// from the loop's end; released before the position has entered the loop, it never goes
-    /// round. A release inside a crossfade lets that pass finish its blend and wrap, and the pass
-    /// after it goes through.
+    /// from the loop's end; released before the position has entered the loop, it never goes round.
+    /// A release inside a crossfade lets that pass finish its blend and wrap, and the pass after it
+    /// goes through.
     pub fn release(&mut self) {
         let Some(looped) = self.path.looped else {
             return;
@@ -576,18 +665,30 @@ impl SampleReader {
         }
     }
 
-    /// Turns the read round while it sounds: the next frame is the one at the stored position the
-    /// reader is at, and the frames after it go the other way.
+    /// Turns playing round while it sounds, as when a tape is played the other way.
     ///
-    /// The layout's [`Direction`] becomes the one that does so, and the region, the loop and its
-    /// crossfade apply to it as to a layout built with it. The wraps a counted loop has taken and a
-    /// release are kept. A position beyond the loop, in the new direction, plays on to the region's
-    /// end without going round.
+    /// The next frame is the one at the stored position the reader is at, and the frames after it
+    /// go the other way. The layout's [`Direction`] changes, and the region, the loop and its
+    /// crossfade apply to it as to a layout built that way. A counted loop's wraps and a release
+    /// are kept. A position beyond the loop, in the new direction, plays on to the region's end
+    /// without going round.
     ///
     /// # Errors
     ///
-    /// [`LayoutError::NoLeadIn`] when the loop's crossfade has no lead-in in the new direction. The
-    /// reader is then unchanged.
+    /// Returns [`LayoutError::NoLeadIn`] when the loop's crossfade has no lead-in in the new
+    /// direction. The reader is then unchanged.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_sample::{Direction, SampleLayout, SampleReader};
+    /// use tutti_units::Samples;
+    ///
+    /// let mut reader = SampleReader::new(SampleLayout::new(Samples::new(100))?);
+    /// reader.reverse()?;
+    /// assert_eq!(reader.layout().direction(), Direction::Reverse);
+    /// # Ok::<(), tutti_dsp_sample::LayoutError>(())
+    /// ```
     pub fn reverse(&mut self) -> Result<(), LayoutError> {
         let whole = (self.position >> ReadPosition::FRACTION_BITS) as i64;
         let fraction = (self.position % FRAME) as i64;
@@ -633,9 +734,27 @@ impl SampleReader {
         Ok(())
     }
 
-    /// Moves to `position`, a playback position counted as if the sample played straight on: while
-    /// the loop goes round, a position at or past a pass's end is folded onto the loop, and past
-    /// the last repeat of a counted loop the sample goes on. It does not undo a release.
+    /// Jumps to `position`, counted as if the sample played straight on.
+    ///
+    /// While the loop goes round, a position at or past a pass's end is folded onto the loop, and
+    /// past the last repeat of a counted loop the sample goes on. A release is not undone.
+    ///
+    /// # Examples
+    ///
+    /// Jumping 25 frames into a sample that loops its first 10:
+    ///
+    /// ```
+    /// use tutti_dsp_sample::{Loop, LoopMode, SampleLayout, SampleReader};
+    /// use tutti_units::{ReadPosition, Samples};
+    ///
+    /// let looped = Loop::new(Samples::ZERO..Samples::new(10))?;
+    /// let layout = SampleLayout::new(Samples::new(100))?.with_loop(LoopMode::Continuous(looped))?;
+    /// let mut reader = SampleReader::new(layout);
+    /// let frames = |n: u64| ReadPosition::new(n << ReadPosition::FRACTION_BITS);
+    /// reader.locate(frames(25));
+    /// assert_eq!(reader.position(), frames(5));
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
     pub fn locate(&mut self, position: ReadPosition) {
         self.position = position.get();
         self.wrapped = false;
@@ -644,17 +763,18 @@ impl SampleReader {
         self.fold();
     }
 
-    /// Fills `out` with the next frames of `sample`.
+    /// Fills `out` with the next frames of `sample` and moves on.
     ///
     /// The position moves by `rate` for each frame, moved by `modulation`'s offset for that frame
-    /// ([`Offset::Octaves`](tutti_dsp_interpolation::Offset::Octaves) for pitch). A frame whose
-    /// offset is not finite, or whose result is not, moves at `rate` ([`Modulation::apply`]). A
-    /// rate the offset takes outside [`ReadRate`]'s range is limited to it and counted in
-    /// [`Read::saturated`].
+    /// (use [`Offset::Octaves`](tutti_dsp_interpolation::Offset::Octaves) for pitch). A frame whose
+    /// offset is not finite, or whose result is not, moves at `rate`. A rate that the offset takes
+    /// outside [`ReadRate`]'s range is limited to it and counted in [`Read::saturated`].
+    ///
+    /// See [`SampleReader`] for an example.
     ///
     /// # Errors
     ///
-    /// [`ReadError::SampleFrames`] when `sample` is not as long as the layout, and
+    /// Returns [`ReadError::SampleFrames`] when `sample` is not as long as the layout, and
     /// [`ReadError::Block`] when `out` has another width than `sample` or `modulation` is shorter
     /// than `out`.
     pub fn read<F: Float, S: SamplePoint<F>>(
@@ -676,13 +796,12 @@ impl SampleReader {
         ))
     }
 
-    /// Fills `out` with the next frames of a `sample` that may not have all its frames: what
-    /// [`read`](Self::read) does, over a [`FrameAccess`].
+    /// Fills `out` like [`read`](Self::read), from a sample that may not have all its frames.
     ///
-    /// The position moves as [`read`](Self::read) moves it, whatever is absent: the reader does
-    /// not wait. An output frame whose interpolation reached an absent frame, in any channel, is
-    /// zero in every channel and `true` in `missing`; every other entry of `missing` is `false`,
-    /// and every other frame has the bits `read` gives over the same sample in [`Planes`].
+    /// The position moves as `read` moves it, whatever is absent: the reader does not wait. An
+    /// output frame whose interpolation reached an absent frame, in any channel, is zero in every
+    /// channel and `true` in `missing`. Every other entry of `missing` is `false`, and every other
+    /// frame has the bits `read` gives over the same sample in [`Planes`].
     ///
     /// # Errors
     ///

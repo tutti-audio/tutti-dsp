@@ -9,8 +9,14 @@ use crate::{LoopType, ReadRate};
 /// The most spans a [`TouchedSpans`] holds. Past it the two nearest are joined.
 const CAPACITY: usize = 8;
 
-/// The stored frames a read of some positions asks for: at most eight spans, in order, none
-/// empty, no two overlapping or touching.
+/// The stored frames a read asks for: at most eight spans, in order.
+///
+/// A *span* is a run of frames. None is empty, and no two overlap or touch. It comes from
+/// [`SampleReader::touched`] and [`SampleReader::upcoming`], and says what to have in memory. When
+/// more than eight would be needed, the two nearest are joined, so the spans may then include
+/// frames that are not asked for.
+///
+/// See [`SampleReader::touched`] for an example.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TouchedSpans {
     spans: [Range<Samples>; CAPACITY],
@@ -25,7 +31,7 @@ impl TouchedSpans {
         }
     }
 
-    /// The spans, from the lowest frame.
+    /// Returns the spans, from the lowest frame.
     #[must_use]
     pub fn as_slice(&self) -> &[Range<Samples>] {
         &self.spans[..self.len]
@@ -200,25 +206,17 @@ impl Stored {
 }
 
 impl SampleReader {
-    /// The stored frames that [`read_along`](Self::read_along) asks for at positions within
-    /// `positions`, with steps of at most `rate`.
+    /// Returns the stored frames a read at positions within `positions` asks for, at steps of at
+    /// most `rate`.
     ///
-    /// The positions are those `read_along` takes, folded by the layout's loop as it folds them,
-    /// with this reader's key down or released. The spans are of the sample's stored frames, so a
-    /// reversed layout's are counted from the sample's end.
-    ///
-    /// The spans include every frame such a read asks for by `interpolation`, the reach of a sinc
-    /// at `rate` and a crossfade's lead-in among them, and when the read visits the whole interval
-    /// at steps of `rate` they include nothing else. Positions that read silence, those before 0
-    /// and past the region with no loop left, ask for nothing. An interval whose end is before its
-    /// start is empty.
-    ///
-    /// A step above `rate` can ask for frames outside the spans, by a sinc only, and only while
-    /// `rate` is below its [`BandLimit::max_rate`](crate::BandLimit::max_rate).
-    ///
-    /// The work is bounded and nothing allocates, however long the interval is.
+    /// Use it to load the frames before you read them. The positions are those
+    /// [`read_along`](Self::read_along) takes, folded by the layout's loop, with this reader's key
+    /// down or released. The spans are of the sample's stored frames, so for a reversed layout they
+    /// count from the sample's end.
     ///
     /// # Examples
+    ///
+    /// A loop from frame 10 to 50, read from position 45 to 54:
     ///
     /// ```
     /// use tutti_dsp_sample::{
@@ -226,17 +224,31 @@ impl SampleReader {
     /// };
     /// use tutti_units::Samples;
     ///
-    /// let layout = SampleLayout::new(Samples::new(100))?
-    ///     .with_loop(LoopMode::Continuous(Loop::new(Samples::new(10)..Samples::new(50))?))?;
+    /// let looped = Loop::new(Samples::new(10)..Samples::new(50))?;
+    /// let layout = SampleLayout::new(Samples::new(100))?.with_loop(LoopMode::Continuous(looped))?;
     /// let reader = SampleReader::new(layout);
     /// let at = |frame: i128| PlaybackPosition::new(frame << 32);
     ///
     /// // Frames 45 to 49 of the first pass, then 10 to 14 of the next.
-    /// let spans = reader.touched::<f32>(at(45)..=at(54), Interpolation::Linear, ReadRate::new(1.0).unwrap());
-    /// let samples = |range: core::ops::Range<usize>| Samples::new(range.start)..Samples::new(range.end);
-    /// assert_eq!(spans.as_slice(), [samples(10..15), samples(45..50)]);
+    /// let rate = ReadRate::new(1.0).unwrap();
+    /// let spans = reader.touched::<f32>(at(45)..=at(54), Interpolation::Linear, rate);
+    /// let span = |a, b| Samples::new(a)..Samples::new(b);
+    /// assert_eq!(spans.as_slice(), [span(10, 15), span(45, 50)]);
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
+    ///
+    /// # What the spans include
+    ///
+    /// Every frame such a read asks for by `interpolation`: the reach of a sinc at `rate` and a
+    /// crossfade's lead-in among them. When the read visits the whole interval at steps of `rate`
+    /// they include nothing else (unless spans were joined). Positions that read silence, those
+    /// before 0 and past the region with no loop left, ask for nothing. An interval whose end is
+    /// before its start is empty.
+    ///
+    /// A step above `rate` can ask for frames outside the spans, by a sinc only, and only while
+    /// `rate` is below its [`BandLimit::max_rate`](crate::BandLimit::max_rate).
+    ///
+    /// The work is bounded and nothing allocates, however long the interval is.
     #[must_use]
     pub fn touched<F: Real>(
         &self,
@@ -250,16 +262,33 @@ impl SampleReader {
         self.counted(*positions.start(), *positions.end(), reach, looped)
     }
 
-    /// What reading from this reader's position to `ahead` frames further asks for, as the reader
-    /// is now: what to have in memory before the next blocks of a voice that plays.
+    /// Returns the stored frames that the next reads of this reader will ask for.
     ///
-    /// `ahead` counts the distance the position moves, in frames of the sample: round the loop for
-    /// as long as the loop goes round, and on past it where it lets go. So it is the next
-    /// `ahead / rate` output frames at a steady `rate`, and `interpolation` and `rate` are those
-    /// of the reads, the highest rate where it moves. Unlike [`touched`](Self::touched), which
-    /// counts positions from the start of the sample, this knows the repeats a counted loop has
-    /// taken, a release, and a turn ([`reverse`](Self::reverse)). It does not know a release or a
-    /// turn that has not happened yet: ask again after one.
+    /// `ahead` is how far the position will move, in frames of the sample. So at a steady `rate` it
+    /// covers the next `ahead / rate` output frames. Pass the `interpolation` and `rate` of your
+    /// reads, or the highest rate where it changes. Load these frames before the next blocks of a
+    /// playing voice.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_sample::{Interpolation, ReadRate, SampleLayout, SampleReader};
+    /// use tutti_units::Samples;
+    ///
+    /// let reader = SampleReader::new(SampleLayout::new(Samples::new(100_000))?);
+    /// let rate = ReadRate::new(1.0).unwrap();
+    /// let spans = reader.upcoming::<f32>(Samples::new(512), Interpolation::Linear, rate);
+    /// // The frame at 0 and the 512 after it.
+    /// assert_eq!(spans.as_slice(), [Samples::ZERO..Samples::new(513)]);
+    /// # Ok::<(), tutti_dsp_sample::LayoutError>(())
+    /// ```
+    ///
+    /// # What it knows
+    ///
+    /// Unlike [`touched`](Self::touched), which counts from the start of the sample, this follows
+    /// the reader: the repeats a counted loop has taken, a release, and a turn
+    /// ([`reverse`](Self::reverse)). It does not know of one that has not happened yet, so ask
+    /// again after it.
     ///
     /// Nothing allocates, locks or waits.
     #[must_use]
