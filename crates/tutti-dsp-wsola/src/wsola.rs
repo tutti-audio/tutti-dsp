@@ -4,14 +4,17 @@ use tutti_buffers::{BlockMismatch, ChannelCount, Float, Planes, PlanesMut, Strea
 use tutti_dsp_window::{CosineWindow, Window};
 use tutti_units::{Latency, Real, Samples, StretchFactor, Unit};
 
-/// The length of a grain in frames: even, from 16 to 16384.
+/// The length of a grain in frames: an even number from 16 to 16384.
 ///
-/// The grain is the segment cut from the input and windowed; the output advances half a grain per
-/// grain. `new` refuses a length outside the range or an odd one and never clamps. A grain of 20 to
-/// 30 ms (1024 to 2048 frames at 48 kHz) suits speech and music; it must be longer than the
-/// longest period to be stretched without the grain being a single period.
+/// A *grain* is a short piece of the input. The stretcher cuts grains, fades each in and out, and
+/// lays them down half a grain apart.
+///
+/// 20 to 30 ms (1024 to 2048 frames at 48 kHz) suits speech and music. A grain should be longer
+/// than the longest wave in the sound, so that it does not hold just one.
 ///
 /// # Examples
+///
+/// A length outside the range, or an odd one, is refused and never rounded:
 ///
 /// ```
 /// use tutti_dsp_wsola::GrainLength;
@@ -28,60 +31,71 @@ use tutti_units::{Latency, Real, Samples, StretchFactor, Unit};
 #[cfg_attr(feature = "serde", unit(Serde))]
 pub struct GrainLength(usize);
 
-/// Why a [`WsolaLayout`] cannot be built.
+/// The reason a [`WsolaLayout`] cannot be built.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, thiserror::Error)]
 #[non_exhaustive]
 pub enum WsolaError {
-    /// The search tolerance is longer than the grain: the candidates would not overlap it.
+    /// The tolerance is longer than the grain, so the places tried would not overlap it.
     #[error("the tolerance of {tolerance:?} frames is longer than the grain of {grain} frames")]
     Tolerance {
         /// The tolerance asked for.
         tolerance: Samples,
-        /// The grain's length.
+        /// The grain's length in frames.
         grain: usize,
     },
 }
 
-/// What a [`Wsola`] is built to: the grain's length and how far the search for the best join reaches.
+/// The settings a [`Wsola`] is built with: the grain length and the search tolerance.
 ///
-/// The tolerance is the most the cut of a grain moves from the place the stretch gives, either way, in
-/// frames. It bounds the search (`2 tolerance + 1` candidates a grain), so it is the cost, and it must
-/// reach half the longest period of the sound for the joins to be able to line up in phase: 20 ms of
-/// tolerance serves a voice down to 25 Hz. A tolerance of zero is plain overlap-add.
+/// For each grain the stretcher searches for the place in the input that joins best to the grain
+/// before. The *tolerance* is how many frames it may move from where the stretch alone would put
+/// it, in either direction. A tolerance of 0 does no search.
 ///
-/// # The work of a call
+/// The tolerance should reach half the longest wave in the sound, or the joins cannot line up. 20
+/// ms serves a voice down to 25 Hz.
 ///
-/// A grain is cut for every half grain of output, and its whole search falls in the one call of
-/// [`process`](Wsola::process) that reaches it: `(2 T + 1) N` pairs of a template frame and a
-/// candidate frame, for a grain of `N` and a tolerance of `T`, however short the block. The other
-/// calls only copy. Measured for one grain of a stereo `f32` stretcher on an AMD Ryzen 9 9950X:
+/// # Examples
+///
+/// The tolerance may be at most the grain length:
+///
+/// ```
+/// use tutti_dsp_wsola::{GrainLength, WsolaError, WsolaLayout};
+/// use tutti_units::Samples;
+///
+/// let grain = GrainLength::new(1_024).unwrap();
+/// assert!(WsolaLayout::new(grain, Samples::new(256)).is_ok());
+/// assert!(matches!(
+///     WsolaLayout::new(grain, Samples::new(2_000)),
+///     Err(WsolaError::Tolerance { .. })
+/// ));
+/// ```
+///
+/// # How long a call takes
+///
+/// A new grain is needed for every half grain of output. Its whole search happens in the one call
+/// of [`process`](Wsola::process) that reaches it, however short the block. The other calls only
+/// copy.
+///
+/// For a grain of `N` frames and a tolerance of `T`, one search compares `(2 T + 1) N` pairs of
+/// frames. Measured for one grain of a stereo `f32` stretcher on an AMD Ryzen 9 9950X
+/// (`benches/wsola.rs`):
 ///
 /// | grain and tolerance | pairs | one grain |
 /// | ------------------- | ----- | --------- |
 /// | 1024 and 480 | 0.98 million | 0.19 ms |
 /// | 2048 and 960 | 3.9 million | 0.8 ms |
-/// | 16384 and 16384 | 537 million | 99 ms |
+///
+/// The largest layout, 16384 and 16384, has 537 million pairs, over 500 times the first row: far
+/// longer than an audio block lasts.
 ///
 /// A block of 64 frames at 48 kHz lasts 1.33 ms, and one of 512 frames 10.7 ms. Stretchers built
-/// and fed together reach their grains in the same calls, so their searches add up there: size the
-/// layout so that all of them fit. For a small block, take a shorter tolerance first, as the cost
-/// is proportional to it, then a shorter grain.
-///
-/// # Examples
-///
-/// ```
-/// use tutti_dsp_wsola::{GrainLength, WsolaLayout};
-/// use tutti_units::Samples;
-///
-/// let grain = GrainLength::new(1_024).unwrap();
-/// assert!(WsolaLayout::new(grain, Samples::new(256)).is_ok());
-/// assert!(WsolaLayout::new(grain, Samples::new(2_000)).is_err());
-/// ```
+/// and fed together search in the same calls, so their times add up. For a small block, first take
+/// a shorter tolerance, then a shorter grain.
 ///
 /// # Serde
 ///
-/// With the `serde` feature a layout saves as its `grain` and `tolerance` and is read back through
-/// [`new`](Self::new), so a tolerance longer than the grain is refused with its error.
+/// With the `serde` feature a layout saves as its `grain` and `tolerance`. It is read back through
+/// [`new`](Self::new), so a tolerance longer than the grain is refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct WsolaLayout {
     grain: GrainLength,
@@ -89,11 +103,14 @@ pub struct WsolaLayout {
 }
 
 impl WsolaLayout {
-    /// A layout of `grain` with a search of `tolerance` frames either side.
+    /// Creates a layout with grains of `grain` frames and a search of up to `tolerance` frames
+    /// either way.
+    ///
+    /// See [`WsolaLayout`](Self#examples) for an example.
     ///
     /// # Errors
     ///
-    /// [`WsolaError::Tolerance`] when the tolerance is longer than the grain.
+    /// Returns [`WsolaError::Tolerance`] if the tolerance is longer than the grain.
     pub fn new(grain: GrainLength, tolerance: Samples) -> Result<Self, WsolaError> {
         if tolerance.get() > grain.get() {
             return Err(WsolaError::Tolerance {
@@ -104,13 +121,13 @@ impl WsolaLayout {
         Ok(Self { grain, tolerance })
     }
 
-    /// The grain's length.
+    /// Returns the grain length.
     #[must_use]
     pub const fn grain(&self) -> GrainLength {
         self.grain
     }
 
-    /// How far the search reaches either side of the place the stretch gives.
+    /// Returns how many frames the search may move a grain, in either direction.
     #[must_use]
     pub const fn tolerance(&self) -> Samples {
         self.tolerance
@@ -201,47 +218,14 @@ fn correlate(template: &[f64], region: &[f64], scores: &mut [f64]) {
     }
 }
 
-/// A streaming time-stretcher by waveform-similarity overlap-add (WSOLA) over `width` channels in
-/// the float `F`.
+/// A time-stretcher: it changes how long a stream of audio lasts and keeps its pitch.
 ///
-/// After Verhelst and Roelands 1993 (see the crate documentation for the paper read). The stream is
-/// cut into grains of `N` frames weighted by a periodic Hann window, which added `N / 2` apart sum
-/// to one. Grain `k` of the output is placed at `k N / 2`; it is cut from the input at the place
-/// `k N / (2 stretch)` the stretch gives, moved by the offset `d` within the tolerance `T` that
-/// maximises the normalized cross-correlation `sum t[n] x[c + d + n] / sqrt(sum x[c + d + n]^2)` of
-/// the candidate with the template `t`, the `N` input frames that followed the last grain's cut by
-/// `N / 2` (what the input did next). The first candidate scanned is `d = 0`, then
-/// `+1, -1, +2, ...`, and a candidate must score above the best to replace it, so the nearest of
-/// equal matches wins and an input that continues exactly (a stretch of one) is cut at `d = 0` and
-/// reproduced as it is. The correlation is of the channels' mean, so every channel is cut at one
-/// place and a stereo image survives; a channel's own samples are what is windowed and added.
-///
-/// The stream starts [`latency`](Self::latency) frames of silence ahead of the input, so at unity every
-/// call given `n` input frames can give `n` output frames. The stretch applies from the next grain,
-/// without a restart. A [`StretchFactor`] is `0.25` to `4`, so the input moves a quarter to four frames
-/// a grain's half for each half grain of output: the ring of input is `4 N + 2 T` frames, which holds
-/// the span the search and the template read at either end of that range.
-///
-/// At a stretch other than one a transient is repeated once for each grain that covers it, at most
-/// `ceil(2 * stretch) + 1` times, each copy one frame wide and weighted by the grain's window; a
-/// stretch under one can attenuate a click that falls between two windows. The bound and the
-/// attenuation are pinned by the transient test. Stretching a transient once is a
-/// harmonic/percussive separation (Driedger, Mueller and Ewert 2014, Sec. III), which this type
-/// does not do.
-///
-/// A non-finite input frame reaches the output for the grains whose cut holds it, scores no candidate
-/// that reads it, and leaves no state behind: the ring and the overlap are not recursive, so the
-/// frame is overwritten or added out within a grain and nothing latches.
-///
-/// Everything is allocated in [`new`](Self::new); [`process`](Self::process), [`retarget`](Self::retarget)
-/// and [`reset`](Self::reset) allocate nothing. A grain's search reads `(2 T + 1) N` pairs of frames,
-/// with a multiplication and an addition each for the correlation and for the energy, whatever the
-/// signal; the candidates are summed 32 at a time and the last 32 may repeat some, at most `31 N`
-/// pairs more. [`WsolaLayout`] states the time.
+/// You feed it input and take output in blocks of any size. A *stretch factor* of 2 makes the sound
+/// twice as long, and 0.5 half as long. The range is 0.25 to 4.
 ///
 /// # Examples
 ///
-/// Stretching a sine to twice its length keeps its pitch:
+/// Slowing a tone down to half speed:
 ///
 /// ```
 /// use tutti_buffers::{ChannelCount, Planes, PlanesMut};
@@ -254,13 +238,64 @@ fn correlate(template: &[f64], region: &[f64], scores: &mut [f64]) {
 ///
 /// let input: Vec<f64> = (0..4_800).map(|n| (n as f64 * 0.1).sin()).collect();
 /// let mut output = vec![0.0; 12_000];
-/// let counts = stretcher
-///     .process(Planes::mono(&input), PlanesMut::mono(&mut output))
-///     .unwrap();
+/// let counts = stretcher.process(Planes::mono(&input), PlanesMut::mono(&mut output)).unwrap();
 /// // All the input was taken, and about twice as many frames came out.
 /// assert_eq!(counts.consumed.get(), 4_800);
 /// assert!(counts.produced.get() > 9_000 && counts.produced.get() < 10_500);
 /// ```
+///
+/// # The delay it adds
+///
+/// The output starts with [`latency`](Self::latency) frames of silence. So at a stretch of 1, every
+/// call given `n` frames can return `n` frames, and the output is the input, that much later.
+///
+/// # Sharp sounds
+///
+/// At a stretch other than 1, a *transient* (a sharp sound such as a drum hit) lands in every grain
+/// that covers it. It can be heard up to `ceil(2 * stretch) + 1` times. Below a stretch of 1 it can
+/// also be quieter, if it falls between two grains.
+///
+/// This is how stretchers of this kind behave. Driedger, Mueller and Ewert, "Improving time-scale
+/// modification of music signals using harmonic-percussive separation", *IEEE Signal Processing
+/// Letters* 21(1), 2014, Sec. III, name stuttering at transients as their mark. Their remedy is to
+/// separate the drums from the tones first and stretch the two differently, which this type does
+/// not do.
+///
+/// # Several channels
+///
+/// All channels are cut at the same place, chosen from their average, so the stereo image stays.
+///
+/// # Bad input
+///
+/// A NaN or an infinity in the input reaches the output for the grains that contain it, and no
+/// longer. Nothing feeds back, so it cannot stick. In the search, a place that holds a NaN counts
+/// as silent, and one that holds an infinity is not chosen.
+///
+/// # Algorithm
+///
+/// Grain `k` of the output is placed at `k N / 2`, for a grain of `N` frames, and weighted by a
+/// periodic Hann window. Copies of that window `N / 2` apart add up to 1.
+///
+/// The grain is cut from the input at `k N / (2 stretch)`, moved by an offset `d` within the
+/// tolerance. The offset chosen maximises the normalized cross-correlation
+/// `sum t[n] x[c + d + n] / sqrt(sum x[c + d + n]^2)` with the template `t`: the `N` input frames
+/// that followed the last grain's cut by `N / 2`, which is what the input did next.
+///
+/// The search tries `d = 0`, then `+1, -1, +2, ...`, and only a better score replaces the best. So
+/// the nearest of equal matches wins, and at a stretch of 1 the input comes out as it was.
+///
+/// The method is Verhelst and Roelands 1993; see the [crate page](crate#algorithm).
+///
+/// # Memory and time
+///
+/// [`new`](Self::new) and cloning allocate. [`process`](Self::process),
+/// [`retarget`](Self::retarget) and [`reset`](Self::reset) do not. The input ring holds `4 N + 2 T`
+/// frames a channel, for a grain of `N` and a tolerance of `T`, enough for the whole range of
+/// stretch.
+///
+/// The cost of a search is the same whatever the signal: see [`WsolaLayout`]. It scores 32 places
+/// at a time, and the last 32 may repeat some, so it compares at most `31 N` pairs more than the
+/// count given there.
 #[derive(Clone, Debug)]
 pub struct Wsola<F: Float> {
     width: ChannelCount,
@@ -293,7 +328,22 @@ pub struct Wsola<F: Float> {
 }
 
 impl<F: Float> Wsola<F> {
-    /// A stretcher of `width` channels on `layout`, at [`StretchFactor::UNITY`], silent. Allocates.
+    /// Creates a silent stretcher for `width` channels, at a stretch of 1.
+    ///
+    /// This allocates, so call it while setting up.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_buffers::ChannelCount;
+    /// use tutti_dsp_wsola::{GrainLength, Wsola, WsolaLayout};
+    /// use tutti_units::{Samples, StretchFactor};
+    ///
+    /// let layout = WsolaLayout::new(GrainLength::new(1_024).unwrap(), Samples::new(256)).unwrap();
+    /// let stretcher = Wsola::<f32>::new(ChannelCount::STEREO, &layout);
+    /// assert_eq!(stretcher.width(), ChannelCount::STEREO);
+    /// assert_eq!(stretcher.stretch(), StretchFactor::UNITY);
+    /// ```
     #[must_use]
     pub fn new(width: ChannelCount, layout: &WsolaLayout) -> Self {
         let grain = layout.grain().get();
@@ -329,37 +379,94 @@ impl<F: Float> Wsola<F> {
         stretcher
     }
 
-    /// The channels of every block the stretcher takes and writes.
+    /// Returns the number of channels of the input and output blocks.
     #[must_use]
     pub fn width(&self) -> ChannelCount {
         self.width
     }
 
-    /// The frames from an input impulse to its output at unity: one grain and the tolerance, which the
-    /// first grain waits for. A stretch moves where the impulse lands, not this figure.
+    /// Returns the delay from input to output at a stretch of 1: the grain length plus the
+    /// tolerance.
+    ///
+    /// A change of stretch moves where a sound comes out, but not this figure.
     ///
     /// # Panics
     ///
-    /// Never: a grain is at most 16384 frames and the tolerance at most the grain.
+    /// Never: a layout's sizes are always within the range of a [`Latency`].
+    ///
+    /// # Examples
+    ///
+    /// A click comes out this many frames later:
+    ///
+    /// ```
+    /// use tutti_buffers::{ChannelCount, Planes, PlanesMut};
+    /// use tutti_dsp_wsola::{GrainLength, Wsola, WsolaLayout};
+    /// use tutti_units::Samples;
+    ///
+    /// let layout = WsolaLayout::new(GrainLength::new(256).unwrap(), Samples::new(32)).unwrap();
+    /// let mut stretcher = Wsola::<f64>::new(ChannelCount::MONO, &layout);
+    /// let late = stretcher.latency().get().get();
+    /// assert_eq!(late, 256 + 32);
+    ///
+    /// let mut input = [0.0; 1_024];
+    /// input[100] = 1.0;
+    /// let mut output = [0.0; 1_024];
+    /// stretcher.process(Planes::mono(&input), PlanesMut::mono(&mut output)).unwrap();
+    /// assert!((output[100 + late] - 1.0).abs() < 1e-12);
+    /// ```
     #[must_use]
     pub fn latency(&self) -> Latency {
         Latency::new(Samples::new(self.grain + self.tolerance))
             .expect("a grain is at most 16384 frames and the tolerance at most the grain")
     }
 
-    /// The stretch in force.
+    /// Returns the stretch factor in use.
     #[must_use]
     pub fn stretch(&self) -> StretchFactor {
         self.stretch
     }
 
-    /// Reads `stretch` from the next grain on, with no restart. Allocates nothing.
+    /// Sets the stretch factor, from the next grain on.
+    ///
+    /// The stream is not restarted.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_buffers::ChannelCount;
+    /// use tutti_dsp_wsola::{GrainLength, Wsola, WsolaLayout};
+    /// use tutti_units::{Samples, StretchFactor};
+    ///
+    /// let layout = WsolaLayout::new(GrainLength::new(512).unwrap(), Samples::new(64)).unwrap();
+    /// let mut stretcher = Wsola::<f32>::new(ChannelCount::MONO, &layout);
+    /// let slower = StretchFactor::new(1.25).unwrap();
+    /// stretcher.retarget(slower);
+    /// assert_eq!(stretcher.stretch(), slower);
+    /// ```
     pub fn retarget(&mut self, stretch: StretchFactor) {
         self.stretch = stretch;
     }
 
-    /// Back to silence at the stretch in force: the stream starts again, with
-    /// [`latency`](Self::latency) frames of silence ahead of it. Allocates nothing.
+    /// Forgets all audio and starts the stream again, keeping the stretch factor.
+    ///
+    /// # Examples
+    ///
+    /// After a reset, silent input gives silent output:
+    ///
+    /// ```
+    /// use tutti_buffers::{ChannelCount, Planes, PlanesMut};
+    /// use tutti_dsp_wsola::{GrainLength, Wsola, WsolaLayout};
+    /// use tutti_units::Samples;
+    ///
+    /// let layout = WsolaLayout::new(GrainLength::new(64).unwrap(), Samples::new(8)).unwrap();
+    /// let mut stretcher = Wsola::<f64>::new(ChannelCount::MONO, &layout);
+    /// let mut output = [0.0; 256];
+    /// stretcher.process(Planes::mono(&[1.0; 256]), PlanesMut::mono(&mut output)).unwrap();
+    ///
+    /// stretcher.reset();
+    /// stretcher.process(Planes::mono(&[0.0; 256]), PlanesMut::mono(&mut output)).unwrap();
+    /// assert_eq!(output, [0.0; 256]);
+    /// ```
     pub fn reset(&mut self) {
         self.input.fill(F::ZERO);
         self.mean.fill(0.0);
@@ -411,8 +518,8 @@ impl<F: Float> Wsola<F> {
         search.min(template).max(0) as usize
     }
 
-    /// The offset within the tolerance, scanned as `0, +1, -1, +2, ...`, at which the candidate best
-    /// continues the template.
+    /// The offset within the tolerance, scanned as `0, +1, -1, +2, ...`, at which the candidate
+    /// best continues the template.
     fn best_offset(&mut self, nominal: i64, last: i64) -> i64 {
         let start = last + self.hop as i64;
         for n in 0..self.grain {
@@ -477,20 +584,43 @@ impl<F: Float> Wsola<F> {
         self.fed += 1;
     }
 
-    /// Fills `output` from `input`, as far as the input reaches.
+    /// Stretches: reads from `input` and writes `output`.
     ///
-    /// Input frames are taken as the grains need them, no earlier, and counted in
-    /// [`consumed`](StreamCounts::consumed): the caller drops that many frames from the front of the
-    /// input and no more. At a stretch `s` that is `1 / s` frames for each frame of output over a run.
-    /// When the input is short of what `output` needs, the output is written as far as it reaches, the
-    /// rest is silence, and [`produced`](StreamCounts::produced) says how far. The stream ends at the last
-    /// input frame given: the grains that need more wait for it. The render is the same bits however the
-    /// stream is cut into calls, at a stretch that does not change between them. Allocates nothing.
+    /// It returns two counts. [`consumed`](StreamCounts::consumed) is how many input frames were
+    /// taken: drop that many from the front of your input, and give the rest again next time.
+    /// [`produced`](StreamCounts::produced) is how many output frames were written.
+    ///
+    /// Input is taken only as it is needed. At a stretch `s`, that is on average `1 / s` frames for
+    /// each frame of output.
+    ///
+    /// If there is not enough input to fill `output`, the rest of `output` is set to silence and
+    /// `produced` says where it begins. The last grains wait for more input.
+    ///
+    /// While the stretch does not change, the output is the same however the stream is cut into
+    /// calls.
     ///
     /// # Errors
     ///
-    /// [`BlockMismatch::Input`] or [`BlockMismatch::Output`] when `input` or `output` is not
-    /// [`width`](Self::width) channels. Nothing is processed then.
+    /// Returns [`BlockMismatch::Input`] or [`BlockMismatch::Output`] if `input` or `output` does
+    /// not have [`width`](Self::width) channels. Nothing is processed then.
+    ///
+    /// # Examples
+    ///
+    /// With too little input, only part of the output is written:
+    ///
+    /// ```
+    /// use tutti_buffers::{ChannelCount, Planes, PlanesMut};
+    /// use tutti_dsp_wsola::{GrainLength, Wsola, WsolaLayout};
+    /// use tutti_units::Samples;
+    ///
+    /// let layout = WsolaLayout::new(GrainLength::new(256).unwrap(), Samples::new(32)).unwrap();
+    /// let mut stretcher = Wsola::<f64>::new(ChannelCount::MONO, &layout);
+    /// let mut output = [1.0; 2_048];
+    /// let counts = stretcher.process(Planes::mono(&[0.5; 512]), PlanesMut::mono(&mut output)).unwrap();
+    /// assert_eq!(counts.consumed.get(), 512);
+    /// assert!(counts.produced.get() < 2_048);
+    /// assert_eq!(output[2_047], 0.0);
+    /// ```
     pub fn process(
         &mut self,
         input: Planes<'_, F>,
