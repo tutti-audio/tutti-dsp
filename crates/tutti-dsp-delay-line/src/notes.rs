@@ -36,8 +36,8 @@ use tutti_music::NoteDuration;
 )]
 pub struct NoteTimes(Notes);
 
-/// What [`NoteTimes`] holds: the first `count` of `notes`, which are one note for every channel when
-/// `linked` and a note for each channel otherwise.
+/// What [`NoteTimes`] holds: the first `count` of `notes`, which are one note for every channel
+/// when `linked` and a note for each channel otherwise.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 struct Notes {
     linked: bool,
@@ -64,6 +64,8 @@ pub enum NoteTimesError {
 
 impl NoteTimes {
     /// Returns the setting where every channel plays `note`.
+    ///
+    /// See [`NoteTimes`](Self#examples) for an example.
     #[must_use]
     pub const fn linked(note: NoteDuration) -> Self {
         Self(Notes {

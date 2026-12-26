@@ -223,11 +223,13 @@ impl<F: Float> Delay<F> {
     /// The delay starts with a time of 0 and no feedback. So call [`retarget`](Self::retarget) and
     /// [`jump_to_target`](Self::jump_to_target) before the first block.
     ///
-    /// `steps` is how many frames a new feedback value takes to arrive. Each channel gets a buffer for
-    /// the longest delay, so call this while setting up, not in an audio callback.
+    /// `steps` is how many frames a new feedback value takes to arrive. Each channel gets a buffer
+    /// for the longest delay, so call this while setting up, not in an audio callback.
     ///
     /// A layout of more than 64 channels ([`MAX_CHANNELS`]) is accepted here, but
     /// [`retarget`](Self::retarget) then panics.
+    ///
+    /// See [`Delay`](Self#examples) for an example.
     #[must_use]
     pub fn new(layout: &DelayLayout, rate: SampleRate, steps: Samples) -> Self {
         let width = layout.width().count();
@@ -272,8 +274,8 @@ impl<F: Float> Delay<F> {
 
     /// Returns `true` if every line holds only zeros.
     ///
-    /// Silent input then gives exactly silent output, even while settings are still gliding. So you can
-    /// skip processing: see [`advance`](Self::advance).
+    /// Silent input then gives exactly silent output, even while settings are still gliding. So you
+    /// can skip processing: see [`advance`](Self::advance).
     #[must_use]
     pub fn is_at_rest(&self) -> bool {
         self.lines.iter().all(FeedbackLine::is_at_rest)
@@ -307,8 +309,8 @@ impl<F: Float> Delay<F> {
 
     /// Moves the gliding settings forward by `frames` frames without processing any audio.
     ///
-    /// Use it when you skip silent input while the delay is [at rest](Self::is_at_rest). The settings
-    /// end up where processing that much silence would have left them, in constant time.
+    /// Use it when you skip silent input while the delay is [at rest](Self::is_at_rest). The
+    /// settings end up where processing that much silence would have left them, in constant time.
     ///
     /// Do not use it while echoes are still sounding.
     ///
@@ -336,7 +338,8 @@ impl<F: Float> Delay<F> {
 
     /// Moves every setting to its target at once, with no glide.
     ///
-    /// Call it after the first [`retarget`](Self::retarget), so that the delay starts at its settings.
+    /// Call it after the first [`retarget`](Self::retarget), so that the delay starts at its
+    /// settings.
     pub fn jump_to_target(&mut self) {
         for time in &mut self.time {
             time.jump_to_target();
@@ -386,13 +389,14 @@ impl<F: Float> Delay<F> {
     /// `tempo` is the current tempo, or `None` if it is not known yet. It is used only when
     /// `controls.sync` is [`Synced`](DelaySync::Synced).
     ///
-    /// - While [`Free`](DelaySync::Free), times are in seconds. A time past the longest delay counts as
-    ///   the longest, and a NaN or infinite one as 0.
-    /// - While [`Synced`](DelaySync::Synced), each channel takes its note at `tempo`, up to the longest
-    ///   delay. With no tempo the times keep their targets.
+    /// - While [`Free`](DelaySync::Free), times are in seconds. A time past the longest delay
+    ///   counts as the longest, and a NaN or infinite one as 0.
+    /// - While [`Synced`](DelaySync::Synced), each channel takes its note at `tempo`, up to the
+    ///   longest delay. With no tempo the times keep their targets.
     ///
-    /// The time glides at no more than [`DELAY_SLEW`], so switching between seconds and notes bends the
-    /// pitch briefly and does not click. Setting the same target again does not restart a glide.
+    /// The time glides at no more than [`DELAY_SLEW`], so switching between seconds and notes bends
+    /// the pitch briefly and does not click. Setting the same target again does not restart a
+    /// glide.
     ///
     /// Cross-feedback is ignored if the routing feeds no channel into another.
     ///
@@ -473,39 +477,40 @@ impl<F: Float> Delay<F> {
 
     /// Returns how long the delay keeps sounding after its input stops.
     ///
-    /// This is its *tail*. `floor` is the level it must fall to, in decibels below the input's peak;
-    /// -60 dB is usual. The answer may be longer than the real tail, never shorter.
+    /// This is its *tail*. `floor` is the level it must fall to, in decibels below the input's
+    /// peak; -60 dB is usual. The answer may be longer than the real tail, never shorter.
     ///
-    /// It holds for any input, and is always [`Tail::Finite`], at most [`DelayLayout::tail`]. To ask
-    /// about settings before applying them, use [`tail_at`](Self::tail_at).
+    /// It holds for any input, and is always [`Tail::Finite`], at most [`DelayLayout::tail`]. To
+    /// ask about settings before applying them, use [`tail_at`](Self::tail_at).
     ///
     /// # What it takes into account
     ///
-    /// The figure uses the settings last given to [`retarget`](Self::retarget), taking the larger of
-    /// where a gliding value is and where it is going.
+    /// The figure uses the settings last given to [`retarget`](Self::retarget), taking the larger
+    /// of where a gliding value is and where it is going.
     ///
-    /// It also remembers the past. Until the delay is [at rest](Self::is_at_rest) or reset, a higher
-    /// feedback used earlier still counts, and a delay time that has moved is still treated as moving.
+    /// It also remembers the past. Until the delay is [at rest](Self::is_at_rest) or reset, a
+    /// higher feedback used earlier still counts, and a delay time that has moved is still treated
+    /// as moving.
     ///
     /// Some settings make the figure much longer:
     ///
     /// - [`Synced`](DelaySync::Synced): counted as the longest delay, moving, because the tempo can
     ///   change it at any time.
-    /// - Cubic or higher Lagrange reads with a combined feedback above `3 / (4w - 1)` (0.75 for cubic;
-    ///   `w` is the [weight sum](crate::LagrangeOrder::weight_sum)): the line's limiter can act. See
-    ///   [`echo_train_to_input_limited`].
+    /// - Cubic or higher Lagrange reads with a combined feedback above `3 / (4w - 1)` (0.75 for
+    ///   cubic; `w` is the [weight sum](crate::LagrangeOrder::weight_sum)): the line's limiter can
+    ///   act. See [`echo_train_to_input_limited`].
     /// - Below that feedback, a moving delay time still counts for longer than a fixed one.
-    /// - A [modulating signal](DelaySignals) that was not all zeros in the last block: the worst case,
-    ///   with the longest delay and [`Feedback::MAX_STABLE`]. After the signals return to zero, the
-    ///   highest feedback they reached counts as past feedback does.
+    /// - A [modulating signal](DelaySignals) that was not all zeros in the last block: the worst
+    ///   case, with the longest delay and [`Feedback::MAX_STABLE`]. After the signals return to
+    ///   zero, the highest feedback they reached counts as past feedback does.
     ///
     /// # Algorithm
     ///
-    /// One pass keeps `g = feedback + cross_feedback` of the level, because a routing's rows sum to at
-    /// most 1. It takes at most the longest channel's delay, plus a few frames for the read.
+    /// One pass keeps `g = feedback + cross_feedback` of the level, because a routing's rows sum to
+    /// at most 1. It takes at most the longest channel's delay, plus a few frames for the read.
     ///
-    /// The figure is the first echo and as many passes as it takes for all later echoes to add up to
-    /// less than `floor`: see [`echo_train_to_input`](crate::echo_train_to_input).
+    /// The figure is the first echo and as many passes as it takes for all later echoes to add up
+    /// to less than `floor`: see [`echo_train_to_input`](crate::echo_train_to_input).
     ///
     /// When the limiter can act, a pass keeps at most `p = min(w * g, (3 + g) / 4)`, and the echoes
     /// past `n` passes add to at most `w p^n / (1 - p)` of the input's peak.
@@ -516,8 +521,8 @@ impl<F: Float> Delay<F> {
     ///
     /// # Examples
     ///
-    /// A 100-frame delay at feedback 0.5. The echoes after the 11th add up to less than -60 dB, so the
-    /// tail is 12 passes of 100 frames and 2 for the read:
+    /// A 100-frame delay at feedback 0.5. The echoes after the 11th add up to less than -60 dB, so
+    /// the tail is 12 passes of 100 frames and 2 for the read:
     ///
     /// ```
     /// use tutti_buffers::ChannelCount;
@@ -554,7 +559,8 @@ impl<F: Float> Delay<F> {
     /// Returns what [`tail`](Self::tail) would return after [`retarget`](Self::retarget) with
     /// `controls`, without changing the delay.
     ///
-    /// The tempo is not needed: a [`Synced`](DelaySync::Synced) delay is counted as the longest one.
+    /// The tempo is not needed: a [`Synced`](DelaySync::Synced) delay is counted as the longest
+    /// one.
     ///
     /// # Panics
     ///
@@ -664,13 +670,13 @@ impl<F: Float> Delay<F> {
     /// Input channel `c` feeds output channel `c`, plus whatever the routing sends elsewhere. The
     /// output is overwritten, not mixed into.
     ///
-    /// `signals` modulates the time and feedback frame by frame, and a value that is not finite counts
-    /// as 0. See [`DelaySignals`] and the [ping-pong example](Delay#examples).
+    /// `signals` modulates the time and feedback frame by frame, and a value that is not finite
+    /// counts as 0. See [`DelaySignals`] and the [ping-pong example](Delay#examples).
     ///
     /// # Errors
     ///
-    /// Returns a [`BlockMismatch`] if the block's input or output does not have the delay's number of
-    /// channels, or [`BlockMismatch::Frames`] if a signal is shorter than the block. Nothing is
+    /// Returns a [`BlockMismatch`] if the block's input or output does not have the delay's number
+    /// of channels, or [`BlockMismatch::Frames`] if a signal is shorter than the block. Nothing is
     /// processed then.
     ///
     /// # Panics

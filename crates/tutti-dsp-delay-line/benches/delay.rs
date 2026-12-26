@@ -1,6 +1,6 @@
 //! The per-sample cost of the filters and the delay: one block of 512 frames at `f32`, for each
-//! realization of a `CombFilter` or `AllPassFilter` ticked, for a `Comb` and for a `Delay` (mono, and stereo with the
-//! cross-feedback) at rest and with a time in flight.
+//! realization of a `CombFilter` or `AllPassFilter` ticked, for a `Comb` and for a `Delay` (mono,
+//! and stereo with the cross-feedback) at rest and with a time in flight.
 
 use core::num::NonZeroUsize;
 use std::hint::black_box;

@@ -7,8 +7,8 @@
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub enum DelaySync {
-    /// The time is in seconds: [`DelayControls::time`](crate::DelayControls::time), and for channels
-    /// after the first, the layout's [`ChannelTimes`](crate::ChannelTimes).
+    /// The time is in seconds: [`DelayControls::time`](crate::DelayControls::time), and for
+    /// channels after the first, the layout's [`ChannelTimes`](crate::ChannelTimes).
     #[default]
     Free,
     /// The time follows the tempo: each channel lasts its note from the layout's

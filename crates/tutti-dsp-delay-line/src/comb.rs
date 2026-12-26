@@ -53,8 +53,8 @@ use crate::{CombFilter, CombForm};
 /// given to [`new`](Self::new). The output does not depend on how you split the stream into blocks.
 /// [`jump_to_target`](Self::jump_to_target) skips the glide.
 ///
-/// A new [damping](Self::retarget_damping) applies at once. It keeps the filter's state, so there is
-/// no jump to smooth.
+/// A new [damping](Self::retarget_damping) applies at once. It keeps the filter's state, so there
+/// is no jump to smooth.
 ///
 /// # Bad input
 ///
@@ -121,7 +121,9 @@ impl<F: Float> Comb<F> {
 
     /// Sets the low-pass in every channel's loop, from the next frame.
     ///
-    /// See [`CombFilter::retarget_damping`]. A feedforward comb ignores it.
+    /// A feedforward comb ignores it.
+    ///
+    /// See [`CombFilter::retarget_damping`](crate::CombFilter::retarget_damping) for an example.
     pub fn retarget_damping(&mut self, damping: OnePole<F>) {
         for filter in &mut self.filters {
             filter.retarget_damping(damping);
@@ -130,8 +132,8 @@ impl<F: Float> Comb<F> {
 
     /// Moves the gain's glide forward by `frames` frames without processing any audio.
     ///
-    /// Use it when you skip silent input while the comb is [at rest](Self::is_at_rest). The gain ends
-    /// up where processing that much silence would have left it, in constant time.
+    /// Use it when you skip silent input while the comb is [at rest](Self::is_at_rest). The gain
+    /// ends up where processing that much silence would have left it, in constant time.
     ///
     /// Do not use it while echoes are still sounding.
     ///
@@ -156,7 +158,8 @@ impl<F: Float> Comb<F> {
 
     /// Moves the gain to its target at once, with no glide.
     ///
-    /// Call it after the first [`retarget`](Self::retarget), so that the comb starts at its setting.
+    /// Call it after the first [`retarget`](Self::retarget), so that the comb starts at its
+    /// setting.
     pub fn jump_to_target(&mut self) {
         self.gain.jump_to_target();
     }
@@ -184,14 +187,14 @@ impl<F: Float> Comb<F> {
         Latency::ZERO
     }
 
-    /// Returns how long the comb keeps sounding after its input stops, until it is `floor` below the
-    /// input's peak.
+    /// Returns how long the comb keeps sounding after its input stops, until it is `floor` below
+    /// the input's peak.
     ///
     /// The answer may be longer than the real tail, never shorter. A feedforward comb returns its
     /// delay.
     ///
-    /// A feedback comb uses the largest of the current gain, the target, and every gain used since it
-    /// was last at rest or reset. With no channels it returns [`Tail::Unknown`]. See
+    /// A feedback comb uses the largest of the current gain, the target, and every gain used since
+    /// it was last at rest or reset. With no channels it returns [`Tail::Unknown`]. See
     /// [`CombFilter::tail`].
     ///
     /// # Examples
@@ -234,8 +237,10 @@ impl<F: Float> Comb<F> {
     ///
     /// # Errors
     ///
-    /// Returns a [`BlockMismatch`] if the block's input or output does not have the comb's number of
-    /// channels. Nothing is processed then.
+    /// Returns a [`BlockMismatch`] if the block's input or output does not have the comb's number
+    /// of channels. Nothing is processed then.
+    ///
+    /// See [`Comb`](Self#examples) for an example.
     pub fn process(&mut self, block: &mut Block<'_, F>) -> Result<(), BlockMismatch> {
         let width = self.width();
         block.check_channels(width, width)?;

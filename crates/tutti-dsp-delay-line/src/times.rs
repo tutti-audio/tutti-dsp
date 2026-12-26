@@ -49,7 +49,8 @@ pub enum ChannelTimesError {
     /// A time is NaN, infinite or negative.
     #[error("the time of channel {channel} is {time:?}: it must be finite and not negative")]
     NotATime {
-        /// The channel, counting the first channel as 0, so the first time in the list is channel 1.
+        /// The channel, counting the first channel as 0, so the first time in the list is channel
+        /// 1.
         channel: usize,
         /// The value that was refused.
         time: Seconds,

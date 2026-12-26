@@ -12,8 +12,8 @@ const STRETCH: usize = 256;
 /// The stretches either side of a read whose maxima the limit takes.
 const AROUND: usize = 4;
 
-/// The frames past a loop's delay that the limit of a [`FeedbackLine`] reaches: the stretches beyond
-/// the read, the one the oldest of them ends in, and the taps of the longest read.
+/// The frames past a loop's delay that the limit of a [`FeedbackLine`] reaches: the stretches
+/// beyond the read, the one the oldest of them ends in, and the taps of the longest read.
 pub(crate) const PEAK_REACH: usize = (AROUND + 1) * STRETCH + LagrangeOrder::MAX_FRAMES;
 
 /// The most a pass of a loop of feedback `gain` keeps of the peak: the feedback times the read's
@@ -23,13 +23,14 @@ pub(crate) fn pass_gain(weights: f64, gain: f64) -> f64 {
     f64::min(weights * gain, (3.0 + gain) / 4.0)
 }
 
-/// The feedback above which [`pass_gain`] is under `weights * gain`, so that the limit can act: 0.75
-/// for a cubic read, and 1 or more for a read of non-negative weights, which it never touches.
+/// The feedback above which [`pass_gain`] is under `weights * gain`, so that the limit can act:
+/// 0.75 for a cubic read, and 1 or more for a read of non-negative weights, which it never touches.
 pub(crate) fn limit_above(weights: f64) -> f64 {
     3.0 / (4.0 * weights - 1.0)
 }
 
-/// A delay line for a feedback loop whose delay can change as fast as you like without running away.
+/// A delay line for a feedback loop whose delay can change as fast as you like without running
+/// away.
 ///
 /// In a feedback loop the output is scaled and fed back in. With cubic or higher Lagrange reads, a
 /// read can peak higher than the samples it reads.
@@ -121,6 +122,8 @@ impl<F: Real> FeedbackLine<F> {
     /// Creates a silent line that can delay by up to `capacity` frames and reads as `mode` says.
     ///
     /// The capacity is limited to [`MAX_CAPACITY`](crate::MAX_CAPACITY). It allocates.
+    ///
+    /// See [`FeedbackLine`](Self#examples) for an example.
     #[must_use]
     pub fn new(capacity: Samples, mode: InterpolationMode) -> Self {
         let line = DelayLine::new(capacity);
@@ -182,6 +185,19 @@ impl<F: Real> FeedbackLine<F> {
     /// Returns the output `delay` frames back from the last push.
     ///
     /// No limit is applied: this is [`DelayLine::read`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_delay_line::{FeedbackLine, InterpolationMode};
+    /// use tutti_units::{ReadPosition, Samples};
+    ///
+    /// let mut line = FeedbackLine::<f32>::new(Samples::new(8), InterpolationMode::Linear);
+    /// line.push(1.0);
+    /// line.push(3.0);
+    /// // Half way between the last value (delay 0) and the one before.
+    /// assert_eq!(line.read(ReadPosition::new(1 << 31)), 2.0);
+    /// ```
     #[inline]
     #[must_use]
     pub fn read(&self, delay: ReadPosition) -> F {

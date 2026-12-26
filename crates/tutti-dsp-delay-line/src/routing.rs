@@ -87,6 +87,8 @@ pub enum FeedbackRoutingError {
 
 impl FeedbackRouting {
     /// Creates a routing in which no channel feeds another, so cross-feedback has no effect.
+    ///
+    /// See [`FeedbackRouting`](Self#examples) for an example.
     #[must_use]
     pub const fn none(width: ChannelCount) -> Self {
         Self {
@@ -106,7 +108,8 @@ impl FeedbackRouting {
 
     /// Creates a ring: each channel feeds the next, and the last feeds the first.
     ///
-    /// With one channel or none there is nothing to feed, so the result is like [`none`](Self::none).
+    /// With one channel or none there is nothing to feed, so the result is like
+    /// [`none`](Self::none).
     ///
     /// # Panics
     ///
@@ -141,7 +144,8 @@ impl FeedbackRouting {
     ///
     /// # Errors
     ///
-    /// - Returns [`FeedbackRoutingError::Length`] if `matrix` does not have `width * width` weights.
+    /// - Returns [`FeedbackRoutingError::Length`] if `matrix` does not have `width * width`
+    ///   weights.
     /// - Returns [`FeedbackRoutingError::NotFinite`] if a weight is NaN or infinite.
     /// - Returns [`FeedbackRoutingError::Row`] if the magnitudes in a row sum past 1.
     ///
@@ -171,7 +175,8 @@ impl FeedbackRouting {
     ///
     /// # Errors
     ///
-    /// - Returns [`FeedbackRoutingError::Length`] if `matrix` does not have `width * width` weights.
+    /// - Returns [`FeedbackRoutingError::Length`] if `matrix` does not have `width * width`
+    ///   weights.
     /// - Returns [`FeedbackRoutingError::NotFinite`] if a weight is NaN or infinite.
     ///
     /// # Panics
@@ -245,6 +250,8 @@ impl FeedbackRouting {
     /// Returns how much of channel `from`'s echo goes into channel `to`.
     ///
     /// For a channel the routing does not have, this is 0.
+    ///
+    /// See [`FeedbackRouting`](Self#examples) for an example.
     #[must_use]
     pub fn weight(&self, to: usize, from: usize) -> Gain {
         if to < MAX_CHANNELS && from < MAX_CHANNELS {
@@ -261,9 +268,9 @@ impl FeedbackRouting {
     }
 }
 
-/// How far past 1 a saved row may sum: the rounding of [`FeedbackRouting::normalized`], which scales
-/// a row to a sum that can land a few units in the last place above 1, and which a read must accept
-/// for a routing it wrote.
+/// How far past 1 a saved row may sum: the rounding of [`FeedbackRouting::normalized`], which
+/// scales a row to a sum that can land a few units in the last place above 1, and which a read must
+/// accept for a routing it wrote.
 #[cfg(feature = "serde")]
 const ROW_SLACK: f64 = 1e-12;
 

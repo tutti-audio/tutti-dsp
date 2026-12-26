@@ -23,15 +23,15 @@ pub enum CombForm {
     ///
     /// The output stops `D` frames after the input does, `D` being the delay.
     ///
-    /// With `x` the input and `g` the gain, `y[n] = x[n] + g x[n - D]`,
-    /// and `H(z) = 1 + g z^-D`. At sample rate `fs`, a positive
-    /// `g` boosts by `1 + g` at multiples of `fs / D` and cuts to `1 - g` halfway between. A negative
-    /// `g` swaps the two.
+    /// With `x` the input and `g` the gain, `y[n] = x[n] + g x[n - D]`, and `H(z) = 1 + g z^-D`. At
+    /// sample rate `fs`, a positive `g` boosts by `1 + g` at multiples of `fs / D` and cuts to
+    /// `1 - g` halfway between. A negative `g` swaps the two.
     Feedforward,
     /// Feeds the delayed output back into the line, giving repeating echoes.
     ///
-    /// There is an echo every `D` frames, each `g` times the last. The output is only the echoes, so
-    /// the first is at frame `D`. A low-pass can sit [inside the loop](CombFilter::retarget_damping).
+    /// There is an echo every `D` frames, each `g` times the last. The output is only the echoes,
+    /// so the first is at frame `D`. A low-pass can sit
+    /// [inside the loop](CombFilter::retarget_damping).
     ///
     /// Its transfer function is `z^-D / (1 - g z^-D)`. It boosts by `1 / (1 - g)` at multiples of
     /// `fs / D` and cuts to `1 / (1 + g)` halfway between.
@@ -42,8 +42,8 @@ impl CombForm {
     /// Returns `gain` limited to what a comb of this form allows.
     ///
     /// A [`Feedforward`](Self::Feedforward) comb allows any gain in `-1..=1`. A
-    /// [`Feedback`](Self::Feedback) comb is limited to `0..=`[`Feedback::MAX_STABLE`] (0.99), so that
-    /// its echoes die away. A negative gain becomes 0.
+    /// [`Feedback`](Self::Feedback) comb is limited to `0..=`[`Feedback::MAX_STABLE`] (0.99), so
+    /// that its echoes die away. A negative gain becomes 0.
     ///
     /// # Examples
     ///
@@ -119,8 +119,8 @@ pub struct CombFilter<F> {
     store: OnePoleState<F>,
     /// Whether the loop is frozen: gain one, no damping.
     frozen: bool,
-    /// The largest input a frozen loop has taken, and the largest value it has written, since it was
-    /// last silent; 0 for none.
+    /// The largest input a frozen loop has taken, and the largest value it has written, since it
+    /// was last silent; 0 for none.
     frozen_input: f64,
     frozen_peak: f64,
 }
@@ -128,8 +128,10 @@ pub struct CombFilter<F> {
 impl<F: Real> CombFilter<F> {
     /// Creates a silent comb with a delay of `delay` frames and no damping.
     ///
-    /// `gain` is limited by [`CombForm::clamp`]. It allocates, so call it while setting up and not from
-    /// a real-time audio callback.
+    /// `gain` is limited by [`CombForm::clamp`]. It allocates, so call it while setting up and not
+    /// from a real-time audio callback.
+    ///
+    /// See [`CombFilter`](Self#examples) for an example.
     #[must_use]
     pub fn new(form: CombForm, delay: NonZeroUsize, gain: Bipolar) -> Self {
         Self {
@@ -224,8 +226,8 @@ impl<F: Real> CombFilter<F> {
 
     /// Freezes or unfreezes the loop of a feedback comb.
     ///
-    /// A frozen loop has a gain of exactly 1 and no damping, so what it holds repeats for ever. It is
-    /// the only way past a gain of 0.99. A feedforward comb has no loop, so nothing happens.
+    /// A frozen loop has a gain of exactly 1 and no damping, so what it holds repeats for ever. It
+    /// is the only way past a gain of 0.99. A feedforward comb has no loop, so nothing happens.
     ///
     /// This is Freeverb's freeze mode, except that muting the input is up to you: input added while
     /// frozen piles up. The [`tail`](Self::tail) of a frozen comb is [`Tail::Unbounded`].
@@ -274,8 +276,8 @@ impl<F: Real> CombFilter<F> {
 
     /// Returns `false` if a NaN or an infinity is stuck in the loop.
     ///
-    /// Check it at the end of a block, and [`reset`](Self::reset) if it is `false`. A feedforward comb
-    /// has no loop, so this is always `true` for it.
+    /// Check it at the end of a block, and [`reset`](Self::reset) if it is `false`. A feedforward
+    /// comb has no loop, so this is always `true` for it.
     #[must_use]
     pub fn is_finite(&self) -> bool {
         self.form == CombForm::Feedforward || self.core.is_finite()
@@ -283,8 +285,9 @@ impl<F: Real> CombFilter<F> {
 
     /// Returns `true` if the line and the damping filter hold only zeros.
     ///
-    /// Silent input then gives exactly silent output. A fading loop does get there, because very quiet
-    /// values are [stored as 0](tutti_dsp_section::negligible). The check does not search the buffer.
+    /// Silent input then gives exactly silent output. A fading loop does get there, because very
+    /// quiet values are [stored as 0](tutti_dsp_section::negligible). The check does not search the
+    /// buffer.
     #[must_use]
     pub fn is_at_rest(&self) -> bool {
         self.core.is_at_rest() && self.store == OnePoleState::ZERO
@@ -323,19 +326,19 @@ impl<F: Real> CombFilter<F> {
     /// Use it for a delay that moves, as in a flanger. A fraction of a frame is read by linear
     /// interpolation. With the built length it is the same as [`tick`](Self::tick).
     ///
-    /// To sweep around `D` frames by up to `E`, build the comb with `D + E`. A longer `delay` is treated
-    /// as the built length, and one under a frame reads the value pushed last.
+    /// To sweep around `D` frames by up to `E`, build the comb with `D + E`. A longer `delay` is
+    /// treated as the built length, and one under a frame reads the value pushed last.
     ///
     /// # Stability
     ///
-    /// A swept delay cannot make the loop grow, because a linear read lies between two stored values.
-    /// For an input of peak 1 the stored signal never exceeds `1 / (1 - g)`, damped or not.
+    /// A swept delay cannot make the loop grow, because a linear read lies between two stored
+    /// values. For an input of peak 1 the stored signal never exceeds `1 / (1 - g)`, damped or not.
     ///
     /// After the input stops it falls no more slowly than at the longest delay, so
     /// [`tail`](Self::tail) still holds. A frozen comb keeps its peak.
     ///
-    /// Cubic and Lagrange reads give no such bound, so there is no mode to choose. For one, build the
-    /// loop on a [`FeedbackLine`](crate::FeedbackLine).
+    /// Cubic and Lagrange reads give no such bound, so there is no mode to choose. For one, build
+    /// the loop on a [`FeedbackLine`](crate::FeedbackLine).
     ///
     /// # Examples
     ///
@@ -390,8 +393,9 @@ impl<F: Real> CombFilter<F> {
     ///
     /// Reverbs take extra output *taps* like this. A fraction of a frame is filled as `mode` says.
     ///
-    /// A feedback comb stores the input plus what was fed back. A feedforward comb stores the input.
-    /// The line's capacity is [`delay`](Self::delay) minus 1, and a longer `delay` reads the capacity.
+    /// A feedback comb stores the input plus what was fed back. A feedforward comb stores the
+    /// input. The line's capacity is [`delay`](Self::delay) minus 1, and a longer `delay` reads the
+    /// capacity.
     ///
     /// # Examples
     ///
@@ -414,8 +418,8 @@ impl<F: Real> CombFilter<F> {
 
     /// Processes a block in place.
     ///
-    /// If a NaN or an infinity got into the loop, the comb is reset afterwards. This block is passed on
-    /// as it came out, and the next starts from silence.
+    /// If a NaN or an infinity got into the loop, the comb is reset afterwards. This block is
+    /// passed on as it came out, and the next starts from silence.
     ///
     /// See the [type's example](CombFilter#examples).
     pub fn process(&mut self, block: &mut [F]) {
@@ -433,15 +437,17 @@ impl<F: Real> CombFilter<F> {
 
     /// Returns how long the comb keeps sounding after its input stops.
     ///
-    /// This is its *tail*. `floor` is the level it must fall to, in decibels below the input's peak;
-    /// -60 dB is usual. The answer may be longer than the real tail, never shorter, for any input.
+    /// This is its *tail*. `floor` is the level it must fall to, in decibels below the input's
+    /// peak; -60 dB is usual. The answer may be longer than the real tail, never shorter, for any
+    /// input.
     ///
     /// - A feedforward comb returns [`Tail::Finite`] of its delay, at any floor.
     /// - A frozen feedback comb returns [`Tail::Unbounded`].
     /// - Any other feedback comb returns [`Tail::Finite`]. It returns [`Tail::Unknown`] only if a
     ///   frozen loop's stored level is not finite.
     ///
-    /// A higher gain used earlier still counts until the comb is [at rest](Self::is_at_rest) or reset.
+    /// A higher gain used earlier still counts until the comb is [at rest](Self::is_at_rest) or
+    /// reset.
     ///
     /// # Algorithm
     ///
@@ -451,13 +457,13 @@ impl<F: Real> CombFilter<F> {
     /// Echo `k` is at frame `k D`, and the figure is `(1 + n)(D + 2)`. See
     /// [`echo_train_to_input`](crate::echo_train_to_input).
     ///
-    /// Damping smears each echo in time. The figure is then the first frame where Chernoff's bound on
-    /// the rest of the impulse response is under the floor. It holds for every input and is finite for
-    /// every gain and pole the comb accepts.
+    /// Damping smears each echo in time. The figure is then the first frame where Chernoff's bound
+    /// on the rest of the impulse response is under the floor. It holds for every input and is
+    /// finite for every gain and pole the comb accepts.
     ///
-    /// Input into a frozen comb piles up. Until the comb is at rest or reset, the floor is lowered by
-    /// the largest value the frozen loop stored over the largest input it took. Freezing while feeding
-    /// silence changes nothing.
+    /// Input into a frozen comb piles up. Until the comb is at rest or reset, the floor is lowered
+    /// by the largest value the frozen loop stored over the largest input it took. Freezing while
+    /// feeding silence changes nothing.
     ///
     /// # Examples
     ///

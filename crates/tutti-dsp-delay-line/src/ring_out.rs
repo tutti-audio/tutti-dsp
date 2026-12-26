@@ -79,19 +79,19 @@ pub fn echo_train_to_input(trip: f64, spread: usize, taps: usize, gain: f64, flo
 ///
 /// # Algorithm
 ///
-/// A moving delay squeezes and stretches the signal, so only the peak can be bounded. Let `k` be the
-/// most one read can multiply it by: the [weight sum](crate::LagrangeOrder::weight_sum) for the
+/// A moving delay squeezes and stretches the signal, so only the peak can be bounded. Let `k` be
+/// the most one read can multiply it by: the [weight sum](crate::LagrangeOrder::weight_sum) for the
 /// read of `taps` values, 1 for fewer than 3 taps, `sqrt(taps)` past 8.
 ///
 /// The output is read once more than the loop goes round, so echo `n` is at most `gain^n k^(n + 1)`
 /// of the input's peak. From the `n`th on they sum to at most `k (k gain)^n / (1 - k gain)`. The
 /// figure is the `n` where that is at `floor`, times `trip + spread`, plus one pass.
 ///
-/// Where `k gain` is 1 or more, no bound holds for every movement of the delay. Moved at audio rate,
-/// the loop can grow in silence without limit.
+/// Where `k gain` is 1 or more, no bound holds for every movement of the delay. Moved at audio
+/// rate, the loop can grow in silence without limit.
 ///
-/// A cubic read does so swept at half the sample rate at a gain of 0.85, or at 2.4 kHz at 0.99, both
-/// at 48 kHz. A slowly moving delay may well fade, but that is not proven, so the answer is
+/// A cubic read does so swept at half the sample rate at a gain of 0.85, or at 2.4 kHz at 0.99,
+/// both at 48 kHz. A slowly moving delay may well fade, but that is not proven, so the answer is
 /// [`Tail::Unknown`].
 ///
 /// # Examples
@@ -159,8 +159,8 @@ pub fn echo_train_to_input_moving(
 /// [`echo_train_to_input`], or of [`echo_train_to_input_moving`] when `moving`.
 ///
 /// Above it the limit may act. A pass reads at most `T = trip + spread + 1288` frames back, so an
-/// input of peak 1 leaves at most `p^(n + 1) / (1 - p)` in the line `n T` frames after it stops. The
-/// figure is `(1 + n) T` for the least `n` where `w p^n / (1 - p)` is at `floor`.
+/// input of peak 1 leaves at most `p^(n + 1) / (1 - p)` in the line `n T` frames after it stops.
+/// The figure is `(1 + n) T` for the least `n` where `w p^n / (1 - p)` is at `floor`.
 ///
 /// # Examples
 ///
@@ -225,10 +225,10 @@ fn echo_train_passes(trip: f64, peak: f64, kept: f64, floor: Db) -> Samples {
 }
 
 /// The most a pass of a read of `taps` frames keeps of the peak: the sum of its weights' absolute
-/// values at the worst fraction. A read of fewer than 3 taps has no negative weight and keeps 1; the
-/// reads of 3 to 8 taps are the Lagrange orders of [`LagrangeOrder::weight_sum`] (the cubic Hermite
-/// read of 4 taps weighs `1 + t (1 - t)`, the same 5/4 as the order 3 read); a response of magnitude
-/// at most 1 has weights of energy at most 1, so more taps keep at most `sqrt(taps)`.
+/// values at the worst fraction. A read of fewer than 3 taps has no negative weight and keeps 1;
+/// the reads of 3 to 8 taps are the Lagrange orders of [`LagrangeOrder::weight_sum`] (the cubic
+/// Hermite read of 4 taps weighs `1 + t (1 - t)`, the same 5/4 as the order 3 read); a response of
+/// magnitude at most 1 has weights of energy at most 1, so more taps keep at most `sqrt(taps)`.
 pub(crate) fn read_weight_sum(taps: usize) -> f64 {
     match u8::try_from(taps.saturating_sub(1))
         .ok()
@@ -241,7 +241,8 @@ pub(crate) fn read_weight_sum(taps: usize) -> f64 {
 }
 
 /// The echoes after the first that carry any of the most the loop can output past the figure: the
-/// least `n` where the sum of the echoes past the `n`th is at `floor`, for a read that stays as it is.
+/// least `n` where the sum of the echoes past the `n`th is at `floor`, for a read that stays as it
+/// is.
 fn echoes_to_input(gain: f64, taps: usize, floor: Db) -> f64 {
     let level = floor.to_amplitude().get();
     if gain <= 0.0 {
@@ -281,11 +282,12 @@ fn echoes_to_input(gain: f64, taps: usize, floor: Db) -> f64 {
     high as f64
 }
 
-/// The most the echoes past the `n`th add up to for a read of `taps` frames at rest, as a fraction of
-/// the peak: the sum of `gain^k sqrt(S_k)` for `k >= n + 1`, `S_k = (k + 1)(taps - 1) + 1` the frames of the
-/// response of `k` trips, with `sqrt(S_k)` taken as `sqrt(S_j)(1 + (k - j)(taps - 1) / (2 S_j))` (the
-/// tangent above a square root): `gain^j sqrt(S_j) (1 / (1 - gain) + c gain / (1 - gain)^2)`, `c = (taps -
-/// 1) / (2 S_j)`, at `j = n + 1`.
+/// The most the echoes past the `n`th add up to for a read of `taps` frames at rest, as a fraction
+/// of the peak: the sum of `gain^k sqrt(S_k)` for `k >= n + 1`, `S_k = (k + 1)(taps - 1) + 1` the
+/// frames of the response of `k` trips, with `sqrt(S_k)` taken as
+/// `sqrt(S_j)(1 + (k - j)(taps - 1) / (2 S_j))` (the tangent above a square root):
+/// `gain^j sqrt(S_j) (1 / (1 - gain) + c gain / (1 - gain)^2)`, `c = (taps - 1) / (2 S_j)`, at
+/// `j = n + 1`.
 fn echo_sum(gain: f64, taps: usize, n: usize) -> f64 {
     let j = (n + 1) as f64;
     let length = (j + 1.0) * (taps - 1) as f64 + 1.0;
@@ -297,13 +299,13 @@ fn echo_sum(gain: f64, taps: usize, n: usize) -> f64 {
 }
 
 /// The frames a loop of `trip` frames rings until the output past them is at `floor` of the input's
-/// peak for every input, when the echoes past the `n`th add up to `scale gain^n` at most: `ceil((1 +
-/// n)(trip + spread))`, `n` the least count with `scale gain^n` at `floor`.
+/// peak for every input, when the echoes past the `n`th add up to `scale gain^n` at most:
+/// `ceil((1 + n)(trip + spread))`, `n` the least count with `scale gain^n` at `floor`.
 ///
 /// `scale` is what the echoes past the `n`th sum to in units of `gain^n`: `1 / (1 - gain)` for the
-/// echoes `gain^k` of a feedback comb ([`echo_train_to_input`]), `1 + gain` for those of a Schroeder
-/// all-pass, `(1 - gain^2) gain^(k - 1)`. A gain of 0, or a `scale` already at
-/// `floor`, is the first echo alone, and a gain of 1 or more saturates.
+/// echoes `gain^k` of a feedback comb ([`echo_train_to_input`]), `1 + gain` for those of a
+/// Schroeder all-pass, `(1 - gain^2) gain^(k - 1)`. A gain of 0, or a `scale` already at `floor`,
+/// is the first echo alone, and a gain of 1 or more saturates.
 pub(crate) fn echo_train_scaled(
     trip: f64,
     spread: usize,
@@ -327,19 +329,21 @@ pub(crate) fn echo_train_scaled(
 /// The fractions of the widest `ln z` that [`echo_train_damped`] tries.
 const LADDER: [f64; 8] = [0.9, 0.7, 0.5, 0.35, 0.25, 0.12, 0.06, 0.03];
 
-/// The frames a feedback comb of `delay` frames and gain `gain` rings, with a one-pole of pole `pole`
-/// (`s = (1 - pole) y + pole s`) in its loop, until the output past them is at `floor` of the input's
-/// peak for every input; `None` where no candidate below proves one.
+/// The frames a feedback comb of `delay` frames and gain `gain` rings, with a one-pole of pole
+/// `pole` (`s = (1 - pole) y + pole s`) in its loop, until the output past them is at `floor` of
+/// the input's peak for every input; `None` where no candidate below proves one.
 ///
-/// The impulse response is `gain^m` times the `m`th power of the one-pole at frame `(m + 1) delay`, and
-/// the power is the law of the sum `S_m` of `m` geometric variables (`P(j) = (1 - pole) pole^j`, mass 1,
-/// no negative weight). The most an input of peak 1 holds past frame `T` is the response's absolute sum
-/// past it, `sum_m gain^m P(S_m > T - (m + 1) delay)`. Chernoff's bound for any `z` in `1 .. 1 / pole` is
-/// `P(S_m >= s) <= z^-s ((1 - pole) / (1 - pole z))^m`, so the sum is at most `z^(delay - T) / (1 - q)`
-/// with `q = gain z^delay (1 - pole) / (1 - pole z)`, which is under 1 for `z` near 1. The figure is the
-/// least `T` over eight `z` that the ladder `LADDER` places between 1 and `a0 = -ln(gain) / (delay + pole
-/// / (1 - pole))` (the `ln z` past which `q` is over 1, since `(1 - pole) / (1 - pole z)` is at least
-/// `z^(pole / (1 - pole))`) and under `1 / pole`, where that is at the floor. A pole of 0 is the plain comb of [`echo_train_to_input`].
+/// The impulse response is `gain^m` times the `m`th power of the one-pole at frame `(m + 1) delay`,
+/// and the power is the law of the sum `S_m` of `m` geometric variables
+/// (`P(j) = (1 - pole) pole^j`, mass 1, no negative weight). The most an input of peak 1 holds past
+/// frame `T` is the response's absolute sum past it, `sum_m gain^m P(S_m > T - (m + 1) delay)`.
+/// Chernoff's bound for any `z` in `1 .. 1 / pole` is
+/// `P(S_m >= s) <= z^-s ((1 - pole) / (1 - pole z))^m`, so the sum is at most
+/// `z^(delay - T) / (1 - q)` with `q = gain z^delay (1 - pole) / (1 - pole z)`, which is under 1
+/// for `z` near 1. The figure is the least `T` over eight `z` that the ladder `LADDER` places
+/// between 1 and `a0 = -ln(gain) / (delay + pole / (1 - pole))` (the `ln z` past which `q` is over
+/// 1, since `(1 - pole) / (1 - pole z)` is at least `z^(pole / (1 - pole))`) and under `1 / pole`,
+/// where that is at the floor. A pole of 0 is the plain comb of [`echo_train_to_input`].
 pub(crate) fn echo_train_damped(delay: f64, gain: f64, pole: f64, floor: Db) -> Option<Samples> {
     let (gain, level) = (gain.abs(), floor.to_amplitude().get());
     if pole <= 0.0 {

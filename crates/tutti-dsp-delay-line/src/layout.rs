@@ -11,7 +11,8 @@ use crate::{
 /// The fastest a delay time may change: 1/8 of a frame of delay per frame.
 ///
 /// Changing a delay while it plays changes the pitch of the echoes (the Doppler effect). If the
-/// delay grows by `s` frames per frame, the pitch drops to `1 - s` of itself. Shrinking raises it to `1 + s`.
+/// delay grows by `s` frames per frame, the pitch drops to `1 - s` of itself. Shrinking raises it
+/// to `1 + s`.
 ///
 /// At 1/8 the pitch moves by at most 12.5%, a little over two semitones (2.3 down, 2.0 up), however
 /// far the time jumps. A jump of 0.5 s at 48 kHz therefore takes 4 s.
@@ -63,15 +64,16 @@ pub struct DelayControls {
     /// The delay time of the first channel, and of every channel
     /// [linked](ChannelTimes::linked) to it.
     ///
-    /// It is clamped to between 0 and the longest delay, and a NaN or infinity means 0. It is not used
-    /// while [`Synced`](DelaySync::Synced), but it is remembered for when you switch back.
+    /// It is clamped to between 0 and the longest delay, and a NaN or infinity means 0. It is not
+    /// used while [`Synced`](DelaySync::Synced), but it is remembered for when you switch back.
     pub time: Seconds,
     /// How much of a channel's own echo goes back into it.
     ///
     /// With the cross-feedback it is scaled so that the two sum to at most
     /// [`Feedback::MAX_STABLE`] (see [`stable_pair`](crate::stable_pair)).
     pub feedback: Feedback,
-    /// How much of the other channels' echoes goes into a channel, as the [`FeedbackRouting`] directs.
+    /// How much of the other channels' echoes goes into a channel, as the [`FeedbackRouting`]
+    /// directs.
     ///
     /// This makes a ping-pong bounce. It does nothing if the routing feeds no channel into another.
     pub cross_feedback: Feedback,
@@ -183,12 +185,14 @@ pub struct DelayLayout {
 impl DelayLayout {
     /// Creates a layout of `width` channels that can delay by up to `max_delay`.
     ///
-    /// It reads with the default [`InterpolationMode`]. All channels are linked, both in seconds and,
-    /// when synced, at a quarter note. Two channels are routed as a ping-pong, and other widths not at
-    /// all.
+    /// It reads with the default [`InterpolationMode`]. All channels are linked, both in seconds
+    /// and, when synced, at a quarter note. Two channels are routed as a ping-pong, and other
+    /// widths not at all.
     ///
     /// A [`Delay`](crate::Delay) supports at most 64 channels
     /// ([`MAX_CHANNELS`](tutti_buffers::MAX_CHANNELS)). This method does not check that.
+    ///
+    /// See [`DelayLayout`](Self#examples) for an example.
     #[must_use]
     pub fn new(width: ChannelCount, max_delay: DelayTime) -> Self {
         Self {
@@ -206,6 +210,8 @@ impl DelayLayout {
     }
 
     /// Sets how the delay lines are read between frames.
+    ///
+    /// See [`DelayLayout`](Self#examples) for an example.
     #[must_use]
     pub const fn with_interpolation(mut self, interpolation: InterpolationMode) -> Self {
         self.interpolation = interpolation;
@@ -216,8 +222,8 @@ impl DelayLayout {
     ///
     /// # Errors
     ///
-    /// Returns [`DelayLayoutError::Routing`], holding [`FeedbackRoutingError::Width`], if the routing
-    /// is for a different number of channels.
+    /// Returns [`DelayLayoutError::Routing`], holding [`FeedbackRoutingError::Width`], if the
+    /// routing is for a different number of channels.
     ///
     /// # Examples
     ///
@@ -290,13 +296,13 @@ impl DelayLayout {
 
     /// Sets each channel's note, used while the delay is [`Synced`](DelaySync::Synced).
     ///
-    /// A note that lasts longer than the longest delay at the current tempo is treated as the longest
-    /// delay.
+    /// A note that lasts longer than the longest delay at the current tempo is treated as the
+    /// longest delay.
     ///
     /// # Errors
     ///
-    /// Returns [`DelayLayoutError::NotesLength`] if the notes are not [linked](NoteTimes::linked) and
-    /// are not one for each channel.
+    /// Returns [`DelayLayoutError::NotesLength`] if the notes are not [linked](NoteTimes::linked)
+    /// and are not one for each channel.
     ///
     /// # Examples
     ///
@@ -358,11 +364,11 @@ impl DelayLayout {
 
     /// Returns the longest tail any [`Delay`](crate::Delay) with this layout can have at `rate`.
     ///
-    /// The *tail* is how long it keeps sounding after the input stops, until it is `floor` below the
-    /// input's peak. [`Delay::tail`](crate::Delay::tail) at the same `floor` is never longer.
+    /// The *tail* is how long it keeps sounding after the input stops, until it is `floor` below
+    /// the input's peak. [`Delay::tail`](crate::Delay::tail) at the same `floor` is never longer.
     ///
-    /// Use it to size a buffer or to report a bound before the settings are known. It assumes feedback
-    /// at [`Feedback::MAX_STABLE`], the longest delay and a moving time.
+    /// Use it to size a buffer or to report a bound before the settings are known. It assumes
+    /// feedback at [`Feedback::MAX_STABLE`], the longest delay and a moving time.
     ///
     /// It is always finite, but long. With cubic or Lagrange order 2 and up, each pass counts 1288
     /// extra frames and four times as many passes are needed: see [`echo_train_to_input_limited`].

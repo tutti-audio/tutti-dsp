@@ -9,8 +9,8 @@ const STABILITY_EPSILONS: f64 = 64.0;
 
 /// The order of a [`ThiranAllPass`], from 1 to 16.
 ///
-/// The order is the number of the filter's poles, and the delay is chosen near it. A higher order is
-/// accurate over more frequencies, needs a longer delay and costs more.
+/// The order is the number of the filter's poles, and the delay is chosen near it. A higher order
+/// is accurate over more frequencies, needs a longer delay and costs more.
 ///
 /// It is also more sensitive to rounding, so use `f64` above about order 4.
 /// [`new`](Self::new) returns `None` outside `1..=16` and never clamps.
@@ -124,9 +124,9 @@ pub enum ThiranError {
 /// a_k = (-1)^k C(N, k) prod_{n=0}^{N} (D - N + n) / (D - N + k + n)
 /// ```
 ///
-/// At order 1 this is `H(z) = (a + z^-1) / (1 + a z^-1)` with `a = (1 - D) / (1 + D)`, the one-frame
-/// lattice with `g = -a`. String tuning usually fits `g` at the string's fundamental; this design
-/// fits it at 0 Hz.
+/// At order 1 this is `H(z) = (a + z^-1) / (1 + a z^-1)` with `a = (1 - D) / (1 + D)`, the
+/// one-frame lattice with `g = -a`. String tuning usually fits `g` at the string's fundamental;
+/// this design fits it at 0 Hz.
 ///
 /// A design is refused as unstable when the product of `1 - k_i^2` over its reflection
 /// coefficients `k_i`, after rounding, is under 64 machine epsilons of `F`.
@@ -190,6 +190,8 @@ impl<F: Real> ThiranAllPass<F> {
     ///
     /// - Returns [`ThiranError::TooShort`] unless `delay > order - 1`.
     /// - Returns [`ThiranError::Unstable`] if the design for `delay` is not stable in `F`.
+    ///
+    /// See [`ThiranAllPass`](Self#examples) for an example.
     pub fn new(order: ThiranOrder, delay: SampleSpan) -> Result<Self, ThiranError> {
         let mut filter = Self {
             order,
@@ -266,7 +268,8 @@ impl<F: Real> ThiranAllPass<F> {
         self.s = [F::ZERO; MAX_ORDER];
     }
 
-    /// Returns `true` if the filter's memory is exactly 0, so that silent input gives silent output.
+    /// Returns `true` if the filter's memory is exactly 0, so that silent input gives silent
+    /// output.
     ///
     /// A low-order filter gets there with [flush-to-zero](Self#tiny-numbers) on. The rounding of a
     /// high-order one can keep a memory near 1e-17 going for ever.

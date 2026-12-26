@@ -18,9 +18,9 @@ fn non_zero(n: usize) -> NonZeroUsize {
     NonZeroUsize::new(n).unwrap()
 }
 
-/// The frames a loop of `delay` frames at `gain` takes to bring a peak of 1 under `negligible::<f32>()`
-/// (the trips to it at the longest trip a modulated read takes, `reach`) and the frames a line then takes
-/// to hold only zeros.
+/// The frames a loop of `delay` frames at `gain` takes to bring a peak of 1 under
+/// `negligible::<f32>()` (the trips to it at the longest trip a modulated read takes, `reach`) and
+/// the frames a line then takes to hold only zeros.
 fn landing_bound(gain: f64, reach: usize, line: usize) -> usize {
     let trips = (f64::from(negligible::<f32>()).ln() / gain.ln()).ceil() as usize;
     trips * reach + line
@@ -86,8 +86,8 @@ fn a_word_under_negligible_is_written_as_zero_and_a_word_over_it_is_kept_to_the_
     assert!(!line.is_finite());
 }
 
-/// The snap changes no bit of a signal that stays over `negligible`: a line fed one reads every delay
-/// and every mode as a plain buffer of the words does.
+/// The snap changes no bit of a signal that stays over `negligible`: a line fed one reads every
+/// delay and every mode as a plain buffer of the words does.
 #[test]
 fn the_snap_changes_no_bit_of_a_signal_over_negligible() {
     let words: Vec<f32> = wide_signal(300)
@@ -235,8 +235,8 @@ fn a_thiran_all_pass_reaches_rest() {
     }
 }
 
-/// A runner that skipped silence it was at rest for gives the bits of one that ran the silence, once sound
-/// returns: at rest the silence leaves every state as it is.
+/// A runner that skipped silence it was at rest for gives the bits of one that ran the silence,
+/// once sound returns: at rest the silence leaves every state as it is.
 #[test]
 fn a_comb_that_skipped_its_silence_gives_the_bits_of_one_that_ran_it() {
     flush_denormals::with_no_denormals(|| {

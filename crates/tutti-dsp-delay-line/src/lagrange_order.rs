@@ -25,19 +25,19 @@ pub struct LagrangeOrder(u8);
 impl LagrangeOrder {
     /// Returns how many times louder than its input a read of this order can peak, at worst.
     ///
-    /// It matters in a feedback loop: over 1, one pass can raise a peak. For orders 1 to 7 the values
-    /// are 1, 5/4, 5/4, 89/64, 89/64, 381/256 and 381/256, at every delay.
+    /// It matters in a feedback loop: over 1, one pass can raise a peak. For orders 1 to 7 the
+    /// values are 1, 5/4, 5/4, 89/64, 89/64, 381/256 and 381/256, at every delay.
     ///
     /// # Background
     ///
     /// The figure is the sum of the absolute values of a read's weights, at the worst fraction of a
     /// frame. That is `1 + 2N`, where `N` is the total size of the negative weights.
     ///
-    /// In the interval a centred read covers, each weight keeps one sign. So the sum is a polynomial of
-    /// the fraction, and it peaks at one half.
+    /// In the interval a centred read covers, each weight keeps one sign. So the sum is a
+    /// polynomial of the fraction, and it peaks at one half.
     ///
-    /// The cubic Hermite read weighs `1 + t (1 - t)`, at most 5/4 too. A read near the newest frame uses
-    /// a lower, centred order, so these figures hold there as well.
+    /// The cubic Hermite read weighs `1 + t (1 - t)`, at most 5/4 too. A read near the newest frame
+    /// uses a lower, centred order, so these figures hold there as well.
     ///
     /// # Examples
     ///

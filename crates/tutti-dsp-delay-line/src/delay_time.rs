@@ -43,8 +43,8 @@ impl DelayTime {
     ///
     /// It is the time multiplied by the rate, rounded up: at least 1 and at most [`MAX_CAPACITY`].
     ///
-    /// Use it to size a buffer, not to tune a loop. The product is computed in `f64` and can land just
-    /// above a whole number. So choose an exact loop length, such as a comb's, in frames.
+    /// Use it to size a buffer, not to tune a loop. The product is computed in `f64` and can land
+    /// just above a whole number. So choose an exact loop length, such as a comb's, in frames.
     ///
     /// # Examples
     ///

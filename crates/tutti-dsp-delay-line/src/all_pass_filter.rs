@@ -109,6 +109,8 @@ impl<F: Real> AllPassFilter<F> {
     /// Creates a silent all-pass with a delay of `delay` frames and coefficient `gain`.
     ///
     /// It allocates, so call it while setting up and not from a real-time audio callback.
+    ///
+    /// See [`AllPassFilter`](Self#examples) for an example.
     #[must_use]
     pub fn new(form: AllPassForm, delay: NonZeroUsize, gain: AllPassCoefficient) -> Self {
         let complement = complement_of(gain.get());
@@ -165,8 +167,8 @@ impl<F: Real> AllPassFilter<F> {
 
     /// Returns `true` if the line holds only zeros.
     ///
-    /// Silent input then gives exactly silent output. A fading loop does get there: very quiet values
-    /// are stored as 0 (see [`negligible`](tutti_dsp_section::negligible)).
+    /// Silent input then gives exactly silent output. A fading loop does get there: very quiet
+    /// values are stored as 0 (see [`negligible`](tutti_dsp_section::negligible)).
     #[must_use]
     pub fn is_at_rest(&self) -> bool {
         self.core.is_at_rest()
@@ -193,24 +195,24 @@ impl<F: Real> AllPassFilter<F> {
 
     /// Processes one frame with the loop `delay` frames long, in place of [`delay`](Self::delay).
     ///
-    /// Use it for a delay that moves, as in the modulated all-pass of Dattorro's plate reverb ("Effect
-    /// Design, Part 1", 1997). A fraction of a frame is read by linear interpolation.
+    /// Use it for a delay that moves, as in the modulated all-pass of Dattorro's plate reverb
+    /// ("Effect Design, Part 1", 1997). A fraction of a frame is read by linear interpolation.
     ///
     /// To sweep around `D` frames by up to `E`, build the filter with `D + E`. A longer `delay` is
     /// treated as the built length, and one under a frame reads the value pushed last.
     ///
     /// # Stability
     ///
-    /// With a fixed coefficient, a swept delay cannot make the loop grow, because a linear read lies
-    /// between two stored values. For an input of peak 1:
+    /// With a fixed coefficient, a swept delay cannot make the loop grow, because a linear read
+    /// lies between two stored values. For an input of peak 1:
     ///
     /// - the loop signal `v` stays within `1 / (1 - |g|)`;
     /// - the lattice's output stays within `1 + 2 |g|`;
     /// - the Freeverb form's output stays within `1 + 1 / (1 - |g|)`.
     ///
     /// After the input stops, each `D` frames peak at most `|g|` times the one before, so
-    /// [`tail`](Self::tail) still holds. Cubic and Lagrange reads give no such bound: for one, build the
-    /// loop on a [`FeedbackLine`](crate::FeedbackLine).
+    /// [`tail`](Self::tail) still holds. Cubic and Lagrange reads give no such bound: for one,
+    /// build the loop on a [`FeedbackLine`](crate::FeedbackLine).
     ///
     /// # Examples
     ///
@@ -261,9 +263,9 @@ impl<F: Real> AllPassFilter<F> {
     /// Reverbs take output *taps* from inside their all-passes like this (Dattorro's table 2). A
     /// fraction of a frame is filled as `mode` says.
     ///
-    /// The loop signal is `v[n] = x[n] + g v[n - D]`. The capacity is [`delay`](Self::delay) minus 1,
-    /// and a longer `delay` reads the capacity. The lattice's result is exact, to rounding, only while
-    /// the coefficient stays put.
+    /// The loop signal is `v[n] = x[n] + g v[n - D]`. The capacity is [`delay`](Self::delay) minus
+    /// 1, and a longer `delay` reads the capacity. The lattice's result is exact, to rounding, only
+    /// while the coefficient stays put.
     ///
     /// # Examples
     ///
@@ -299,8 +301,8 @@ impl<F: Real> AllPassFilter<F> {
 
     /// Processes a block in place.
     ///
-    /// If a NaN or an infinity got into the loop, the filter is reset afterwards. This block is passed
-    /// on as it came out, and the next starts from silence.
+    /// If a NaN or an infinity got into the loop, the filter is reset afterwards. This block is
+    /// passed on as it came out, and the next starts from silence.
     ///
     /// See the [type's example](AllPassFilter#examples).
     pub fn process(&mut self, block: &mut [F]) {
@@ -333,9 +335,9 @@ impl<F: Real> AllPassFilter<F> {
 
     /// Returns how long the all-pass keeps sounding after its input stops.
     ///
-    /// This is its *tail*. `floor` is the level it must fall to, in decibels below the input's peak;
-    /// -60 dB is usual. The answer is always [`Tail::Finite`], maybe longer than the real tail, never
-    /// shorter.
+    /// This is its *tail*. `floor` is the level it must fall to, in decibels below the input's
+    /// peak; -60 dB is usual. The answer is always [`Tail::Finite`], maybe longer than the real
+    /// tail, never shorter.
     ///
     /// A coefficient of greater magnitude used earlier still counts until the filter is
     /// [at rest](Self::is_at_rest) or reset.
@@ -345,13 +347,12 @@ impl<F: Real> AllPassFilter<F> {
     /// An input that stays on one side of zero adds up all the echoes. So the count runs until the
     /// echoes after the `n`th, in absolute value, sum to less than the floor.
     ///
-    /// With `a = |g|`, that sum is `(1 + a) a^n` for the lattice and `a^n / (1 - a)` for the Freeverb
-    /// form. The figure is `(1 + n)(D + 2)`.
+    /// With `a = |g|`, that sum is `(1 + a) a^n` for the lattice and `a^n / (1 - a)` for the
+    /// Freeverb form. The figure is `(1 + n)(D + 2)`.
     ///
     /// After a coefficient of greater magnitude `b`, the figure is at least that for `n` trips with
-    /// `b^n / (1 - b)` at the floor. The line then holds at most `1 / (1 - b)` of the input's peak, and
-    /// no later trip keeps more than `b` of it.
-    /// Neither form outputs more than it reads.
+    /// `b^n / (1 - b)` at the floor. The line then holds at most `1 / (1 - b)` of the input's peak,
+    /// and no later trip keeps more than `b` of it. Neither form outputs more than it reads.
     ///
     /// # Examples
     ///
