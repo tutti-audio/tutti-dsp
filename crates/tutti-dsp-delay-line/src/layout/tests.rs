@@ -161,10 +161,10 @@ fn the_routing_presets_are_what_their_names_say() {
 /// layout's default is the swap at width 2 and none at any other.
 #[test]
 fn a_layout_takes_a_routing_for_its_own_width_and_defaults_by_its_width() {
-    let stereo = DelayLayout::new(ChannelCount::STEREO, max_delay(1.0));
+    let stereo = DelayLayout::new(ChannelCount::STEREO, max_delay(1.0)).unwrap();
     assert_eq!(*stereo.routing(), FeedbackRouting::swap());
     for n in [1, 3, 6] {
-        let layout = DelayLayout::new(width(n), max_delay(1.0));
+        let layout = DelayLayout::new(width(n), max_delay(1.0)).unwrap();
         assert!(layout.routing().is_none(), "{n} channels");
     }
     assert_eq!(
@@ -176,6 +176,7 @@ fn a_layout_takes_a_routing_for_its_own_width_and_defaults_by_its_width() {
         .into())
     );
     let ring = DelayLayout::new(width(3), max_delay(1.0))
+        .unwrap()
         .with_routing(FeedbackRouting::ring(width(3)))
         .unwrap();
     assert!(!ring.routing().is_none());
@@ -205,7 +206,7 @@ fn channel_times_refuse_what_is_not_a_time_and_what_does_not_fit() {
     assert!(!times.is_linked());
     assert!(ChannelTimes::default().is_linked());
 
-    let layout = |n| DelayLayout::new(width(n), max_delay(1.0));
+    let layout = |n| DelayLayout::new(width(n), max_delay(1.0)).unwrap();
     assert_eq!(
         layout(2).with_times(times),
         Err(DelayLayoutError::TimesLength {
@@ -255,7 +256,7 @@ fn note_times_fit_the_width_they_are_built_for() {
     );
     let all = NoteTimes::linked(half);
     assert_eq!((all.channel_note(0), all.channel_note(7)), (half, half));
-    let layout = |n| DelayLayout::new(width(n), max_delay(1.0));
+    let layout = |n| DelayLayout::new(width(n), max_delay(1.0)).unwrap();
     assert_eq!(
         layout(3).with_notes(both),
         Err(DelayLayoutError::NotesLength { width: 3, got: 2 })
@@ -272,7 +273,7 @@ fn a_layout_holds_its_seconds_and_its_notes_together() {
     let notes =
         NoteTimes::try_from(&[NoteDuration::QUARTER, NoteDuration::new(NoteValue::HALF)][..])
             .unwrap();
-    let base = DelayLayout::new(ChannelCount::STEREO, max_delay(1.0));
+    let base = DelayLayout::new(ChannelCount::STEREO, max_delay(1.0)).unwrap();
     let a = base.with_times(times).unwrap().with_notes(notes).unwrap();
     let b = base.with_notes(notes).unwrap().with_times(times).unwrap();
     assert_eq!(a, b);
@@ -304,6 +305,7 @@ fn the_layout_tail_is_the_ceiling_over_every_control() {
     let rate = SampleRate::new(8_000.0).unwrap();
     let tail = |mode| {
         DelayLayout::new(ChannelCount::MONO, max_delay(1.0))
+            .unwrap()
             .with_interpolation(mode)
             .tail(rate, TAIL_FLOOR)
     };
@@ -316,5 +318,23 @@ fn the_layout_tail_is_the_ceiling_over_every_control() {
     assert_eq!(
         tail(InterpolationMode::CubicHermite),
         Tail::Finite(Samples::new(5_244 * (8_000 + 1 + 2 + 1_288)))
+    );
+}
+
+/// A delay holds [`MAX_CHANNELS`] channels and no more: the widest is made and takes settings, and
+/// one channel past it is refused where the layout is made.
+#[test]
+fn a_layout_past_the_widest_delay_is_refused() {
+    let rate = tutti_units::SampleRate::HZ_48000;
+    let widest = DelayLayout::new(width(MAX_CHANNELS), max_delay(0.01)).unwrap();
+    let mut delay = crate::Delay::<f32>::new(&widest, rate, Samples::new(16));
+    delay.retarget(&crate::DelayControls::DEFAULT, None);
+    delay.jump_to_target();
+    assert_eq!(delay.width(), width(MAX_CHANNELS));
+    assert_eq!(
+        DelayLayout::new(width(MAX_CHANNELS + 1), max_delay(0.01)),
+        Err(DelayLayoutError::Width {
+            width: MAX_CHANNELS + 1
+        })
     );
 }

@@ -108,7 +108,7 @@ fn blocks(c: &mut Criterion) {
         ("mono", ChannelCount::MONO),
         ("stereo_ping_pong", ChannelCount::STEREO),
     ] {
-        let layout = DelayLayout::new(width, time);
+        let layout = DelayLayout::new(width, time).unwrap();
         let mut delay = Delay::<f32>::new(&layout, RATE, Samples::new(240));
         delay.retarget(&controls, None);
         delay.jump_to_target();

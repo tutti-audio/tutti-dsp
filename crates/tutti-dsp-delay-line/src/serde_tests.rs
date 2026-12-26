@@ -176,9 +176,10 @@ fn a_routing_round_trips_and_refuses_a_matrix_the_constructor_refuses() {
 #[test]
 fn a_layout_round_trips_through_its_builder_and_refuses_what_the_builder_refuses() {
     let max = DelayTime::new(Seconds::new(4.0)).unwrap();
-    let plain = DelayLayout::new(ChannelCount::STEREO, max);
+    let plain = DelayLayout::new(ChannelCount::STEREO, max).unwrap();
     assert_eq!(round_trip(&plain), plain);
     let full = DelayLayout::new(ChannelCount::from_count(3), max)
+        .unwrap()
         .with_interpolation(InterpolationMode::Lagrange(LagrangeOrder::new(5).unwrap()))
         .with_routing(FeedbackRouting::ring(ChannelCount::from_count(3)))
         .unwrap()
@@ -215,6 +216,8 @@ fn a_layout_round_trips_through_its_builder_and_refuses_what_the_builder_refuses
     let notes =
         serde_json::to_value(NoteTimes::try_from(&[NoteDuration::QUARTER][..]).unwrap()).unwrap();
     assert!(with("notes", notes).is_err());
+    // More channels than a delay has.
+    assert!(with("width", serde_json::json!(65)).is_err());
     // A longest delay outside the range.
     assert!(with("max_delay", serde_json::json!(0.0)).is_err());
 }

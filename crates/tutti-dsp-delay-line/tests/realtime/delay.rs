@@ -20,10 +20,14 @@ fn a_delay_processes_and_retargets_without_allocating() {
     let rate = SampleRate::new(48_000.0).unwrap();
     let max = DelayTime::new(Seconds::new(1.0)).unwrap();
     let layouts = [
-        DelayLayout::new(ChannelCount::MONO, max).with_interpolation(InterpolationMode::Nearest),
+        DelayLayout::new(ChannelCount::MONO, max)
+            .unwrap()
+            .with_interpolation(InterpolationMode::Nearest),
         DelayLayout::new(ChannelCount::STEREO, max)
+            .unwrap()
             .with_interpolation(InterpolationMode::CubicHermite),
         DelayLayout::new(ChannelCount::STEREO, max)
+            .unwrap()
             .with_times(ChannelTimes::try_from(&[Seconds::new(0.3)][..]).unwrap())
             .unwrap(),
     ];

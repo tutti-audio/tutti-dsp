@@ -27,12 +27,14 @@ fn controls(time: f64, feedback: f64, cross: f64) -> DelayControls {
 }
 
 fn mono(mode: InterpolationMode) -> DelayLayout {
-    DelayLayout::new(ChannelCount::MONO, max_delay(MAX)).with_interpolation(mode)
+    DelayLayout::new(ChannelCount::MONO, max_delay(MAX))
+        .unwrap()
+        .with_interpolation(mode)
 }
 
 /// A stereo delay: the default swap routing, the channels linked in time.
 fn stereo() -> DelayLayout {
-    DelayLayout::new(ChannelCount::STEREO, max_delay(MAX))
+    DelayLayout::new(ChannelCount::STEREO, max_delay(MAX)).unwrap()
 }
 
 /// A stereo delay with no routing between the channels and a time of its own for the right.
@@ -346,7 +348,7 @@ fn channel_times_are_linked_or_each_their_own() {
     assert_eq!(heard(&k.run(&both)), [10, 10]);
     // Six channels with no routing never recirculate across channels, whatever the cross-feedback
     // says: an impulse in channel 3 is heard on channel 3 alone.
-    let wide = DelayLayout::new(ChannelCount::from_count(6), max_delay(MAX));
+    let wide = DelayLayout::new(ChannelCount::from_count(6), max_delay(MAX)).unwrap();
     let mut k = runner(&wide, &controls(10.0 / 1024.0, 0.0, 0.9));
     let mut x = vec![vec![0.0; 60]; 6];
     x[3] = impulse(60);
@@ -905,6 +907,7 @@ fn a_non_finite_input_does_not_latch() {
 /// A mono synced delay of `note` that holds up to four seconds.
 fn synced(note: NoteDuration) -> DelayLayout {
     DelayLayout::new(ChannelCount::MONO, max_delay(4.0))
+        .unwrap()
         .with_notes(NoteTimes::linked(note))
         .unwrap()
 }
@@ -1042,6 +1045,7 @@ fn a_switch_on_a_running_delay_keeps_the_lines_and_slews_every_channel_from_wher
         NoteTimes::try_from(&[NoteDuration::QUARTER, NoteDuration::new(NoteValue::HALF)][..])
             .unwrap();
     let base = DelayLayout::new(ChannelCount::STEREO, max_delay(4.0))
+        .unwrap()
         .with_notes(notes)
         .unwrap();
     let own = ChannelTimes::try_from(&[Seconds::new(0.75)][..]).unwrap();
@@ -1667,6 +1671,7 @@ fn a_cubic_delay_at_a_high_gain_has_the_figure_of_its_limit() {
 #[test]
 fn a_swept_cross_fed_cubic_delay_does_not_grow() {
     let layout = DelayLayout::new(ChannelCount::STEREO, max_delay(0.02))
+        .unwrap()
         .with_interpolation(InterpolationMode::CubicHermite)
         .with_routing(FeedbackRouting::swap())
         .unwrap();
@@ -1697,6 +1702,7 @@ fn a_swept_cross_fed_cubic_delay_does_not_grow() {
 #[test]
 fn a_note_longer_than_the_line_reads_as_the_longest() {
     let layout = DelayLayout::new(ChannelCount::MONO, max_delay(1.0))
+        .unwrap()
         .with_notes(NoteTimes::linked(NoteDuration::new(NoteValue::WHOLE)))
         .unwrap();
     // A whole note at 60 bpm is 4 s on a 1 s line.
@@ -1766,8 +1772,9 @@ fn a_signal_shorter_than_the_block_is_refused() {
 fn a_delay_with_its_time_moving_reaches_rest_at_the_highest_feedback() {
     let rate = rate_8_khz();
     for mode in [InterpolationMode::Linear, InterpolationMode::CubicHermite] {
-        let layout =
-            DelayLayout::new(ChannelCount::STEREO, max_delay(MAX)).with_interpolation(mode);
+        let layout = DelayLayout::new(ChannelCount::STEREO, max_delay(MAX))
+            .unwrap()
+            .with_interpolation(mode);
         let c = controls(0.005, Feedback::MAX_STABLE.get(), 0.0);
         let mut rig = Rig::at_rest(&layout, &c, rate);
         assert!(rig.delay.is_at_rest());

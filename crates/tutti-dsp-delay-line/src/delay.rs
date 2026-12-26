@@ -35,7 +35,7 @@ use crate::{
 ///
 /// let rate = SampleRate::new(1_000.0).unwrap();
 /// let longest = DelayTime::new(Seconds::new(1.0)).unwrap();
-/// let layout = DelayLayout::new(ChannelCount::MONO, longest);
+/// let layout = DelayLayout::new(ChannelCount::MONO, longest).unwrap();
 /// let mut delay = Delay::<f32>::new(&layout, rate, Samples::new(16));
 /// let controls = DelayControls { time: Seconds::new(0.02), ..DelayControls::DEFAULT };
 /// delay.retarget(&controls, None);
@@ -112,7 +112,7 @@ struct Fed {
 /// // Up to 1 s of delay at 1 kHz, so that 1 frame is 1 ms.
 /// let rate = SampleRate::new(1_000.0).unwrap();
 /// let longest = DelayTime::new(Seconds::new(1.0)).unwrap();
-/// let layout = DelayLayout::new(ChannelCount::STEREO, longest);
+/// let layout = DelayLayout::new(ChannelCount::STEREO, longest).unwrap();
 /// let mut delay = Delay::<f32>::new(&layout, rate, Samples::new(16));
 /// let controls = DelayControls {
 ///     time: Seconds::new(0.02),
@@ -226,9 +226,6 @@ impl<F: Float> Delay<F> {
     /// `steps` is how many frames a new feedback value takes to arrive. Each channel gets a buffer
     /// for the longest delay, so call this while setting up, not in an audio callback.
     ///
-    /// A layout of more than 64 channels ([`MAX_CHANNELS`]) is accepted here, but
-    /// [`retarget`](Self::retarget) then panics.
-    ///
     /// See [`Delay`](Self#examples) for an example.
     #[must_use]
     pub fn new(layout: &DelayLayout, rate: SampleRate, steps: Samples) -> Self {
@@ -293,7 +290,7 @@ impl<F: Float> Delay<F> {
     /// use tutti_dsp_delay_line::{Delay, DelayLayout, DelayTime};
     /// use tutti_units::{SampleRate, Samples};
     ///
-    /// let layout = DelayLayout::new(ChannelCount::MONO, DelayTime::DEFAULT);
+    /// let layout = DelayLayout::new(ChannelCount::MONO, DelayTime::DEFAULT).unwrap();
     /// let mut delay = Delay::<f32>::new(&layout, SampleRate::HZ_48000, Samples::new(16));
     /// delay.reset();
     /// assert!(delay.is_at_rest());
@@ -322,7 +319,7 @@ impl<F: Float> Delay<F> {
     /// use tutti_units::{SampleRate, Samples, Seconds};
     ///
     /// let longest = DelayTime::new(Seconds::new(1.0)).unwrap();
-    /// let layout = DelayLayout::new(ChannelCount::MONO, longest);
+    /// let layout = DelayLayout::new(ChannelCount::MONO, longest).unwrap();
     /// let mut delay = Delay::<f32>::new(&layout, SampleRate::HZ_48000, Samples::new(16));
     /// assert!(delay.is_at_rest());
     /// delay.advance(Samples::new(100_000));
@@ -400,10 +397,6 @@ impl<F: Float> Delay<F> {
     ///
     /// Cross-feedback is ignored if the routing feeds no channel into another.
     ///
-    /// # Panics
-    ///
-    /// Panics if the delay has more than 64 channels ([`MAX_CHANNELS`]).
-    ///
     /// # Examples
     ///
     /// A quarter note at 120 beats per minute is 500 ms, which is 500 frames at 1 kHz:
@@ -418,7 +411,7 @@ impl<F: Float> Delay<F> {
     ///
     /// let rate = SampleRate::new(1_000.0).unwrap();
     /// let longest = DelayTime::new(Seconds::new(1.0)).unwrap();
-    /// let layout = DelayLayout::new(ChannelCount::MONO, longest);
+    /// let layout = DelayLayout::new(ChannelCount::MONO, longest).unwrap();
     /// let mut delay = Delay::<f32>::new(&layout, rate, Samples::new(16));
     /// let synced = DelayControls { sync: DelaySync::Synced, ..DelayControls::DEFAULT };
     /// delay.retarget(&synced, Some(Bpm::new(120.0).unwrap()));
@@ -531,7 +524,7 @@ impl<F: Float> Delay<F> {
     ///
     /// let rate = SampleRate::new(1_000.0).unwrap();
     /// let longest = DelayTime::new(Seconds::new(1.0)).unwrap();
-    /// let layout = DelayLayout::new(ChannelCount::MONO, longest);
+    /// let layout = DelayLayout::new(ChannelCount::MONO, longest).unwrap();
     /// let mut delay = Delay::<f32>::new(&layout, rate, Samples::new(16));
     /// let controls = DelayControls {
     ///     time: Seconds::new(0.1),
@@ -576,7 +569,7 @@ impl<F: Float> Delay<F> {
     ///
     /// let rate = SampleRate::new(1_000.0).unwrap();
     /// let longest = DelayTime::new(Seconds::new(1.0)).unwrap();
-    /// let layout = DelayLayout::new(ChannelCount::MONO, longest);
+    /// let layout = DelayLayout::new(ChannelCount::MONO, longest).unwrap();
     /// let mut delay = Delay::<f32>::new(&layout, rate, Samples::new(16));
     /// let controls = DelayControls {
     ///     time: Seconds::new(0.1),
@@ -679,9 +672,6 @@ impl<F: Float> Delay<F> {
     /// of channels, or [`BlockMismatch::Frames`] if a signal is shorter than the block. Nothing is
     /// processed then.
     ///
-    /// # Panics
-    ///
-    /// Panics if the delay has more than 64 channels.
     pub fn process(
         &mut self,
         signals: DelaySignals<'_, F>,

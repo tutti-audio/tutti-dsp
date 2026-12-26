@@ -1,4 +1,4 @@
-use tutti_buffers::ChannelCount;
+use tutti_buffers::{ChannelCount, MAX_CHANNELS};
 use tutti_music::NoteDuration;
 use tutti_units::{Db, Feedback, SampleRate, Seconds, Tail};
 
@@ -99,6 +99,12 @@ impl Default for DelayControls {
 #[derive(Clone, Copy, Debug, PartialEq, thiserror::Error)]
 #[non_exhaustive]
 pub enum DelayLayoutError {
+    /// The delay would have more than [`MAX_CHANNELS`] channels.
+    #[error("a delay has at most {MAX_CHANNELS} channels, not {width}")]
+    Width {
+        /// The number of channels asked for.
+        width: usize,
+    },
     /// The routing was made for a different number of channels.
     #[error(transparent)]
     Routing(#[from] FeedbackRoutingError),
@@ -156,7 +162,7 @@ pub enum DelayLayoutError {
 /// use tutti_units::Seconds;
 ///
 /// let longest = DelayTime::new(Seconds::new(4.0)).unwrap();
-/// let layout = DelayLayout::new(ChannelCount::STEREO, longest)
+/// let layout = DelayLayout::new(ChannelCount::STEREO, longest).unwrap()
 ///     .with_interpolation(InterpolationMode::CubicHermite)
 ///     .with_times(ChannelTimes::try_from(&[Seconds::new(0.75)][..]).unwrap())
 ///     .unwrap();
@@ -189,13 +195,30 @@ impl DelayLayout {
     /// and, when synced, at a quarter note. Two channels are routed as a ping-pong, and other
     /// widths not at all.
     ///
-    /// A [`Delay`](crate::Delay) supports at most 64 channels
-    /// ([`MAX_CHANNELS`](tutti_buffers::MAX_CHANNELS)). This method does not check that.
+    /// # Errors
     ///
-    /// See [`DelayLayout`](Self#examples) for an example.
-    #[must_use]
-    pub fn new(width: ChannelCount, max_delay: DelayTime) -> Self {
-        Self {
+    /// Returns [`DelayLayoutError::Width`] if `width` is more than 64
+    /// ([`MAX_CHANNELS`]).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_buffers::ChannelCount;
+    /// use tutti_dsp_delay_line::{DelayLayout, DelayLayoutError, DelayTime};
+    ///
+    /// assert!(DelayLayout::new(ChannelCount::from_count(64), DelayTime::DEFAULT).is_ok());
+    /// assert_eq!(
+    ///     DelayLayout::new(ChannelCount::from_count(65), DelayTime::DEFAULT),
+    ///     Err(DelayLayoutError::Width { width: 65 })
+    /// );
+    /// ```
+    pub fn new(width: ChannelCount, max_delay: DelayTime) -> Result<Self, DelayLayoutError> {
+        if width.count() > MAX_CHANNELS {
+            return Err(DelayLayoutError::Width {
+                width: width.count(),
+            });
+        }
+        Ok(Self {
             width,
             max_delay,
             interpolation: InterpolationMode::default(),
@@ -206,7 +229,7 @@ impl DelayLayout {
             },
             times: ChannelTimes::linked(),
             notes: NoteTimes::linked(NoteDuration::QUARTER),
-        }
+        })
     }
 
     /// Sets how the delay lines are read between frames.
@@ -231,10 +254,10 @@ impl DelayLayout {
     /// use tutti_buffers::ChannelCount;
     /// use tutti_dsp_delay_line::{DelayLayout, DelayTime, FeedbackRouting};
     ///
-    /// let mono = DelayLayout::new(ChannelCount::MONO, DelayTime::DEFAULT);
+    /// let mono = DelayLayout::new(ChannelCount::MONO, DelayTime::DEFAULT).unwrap();
     /// assert!(mono.with_routing(FeedbackRouting::swap()).is_err());
     ///
-    /// let stereo = DelayLayout::new(ChannelCount::STEREO, DelayTime::DEFAULT);
+    /// let stereo = DelayLayout::new(ChannelCount::STEREO, DelayTime::DEFAULT).unwrap();
     /// assert!(stereo.with_routing(FeedbackRouting::swap()).is_ok());
     /// ```
     pub fn with_routing(mut self, routing: FeedbackRouting) -> Result<Self, DelayLayoutError> {
@@ -265,12 +288,12 @@ impl DelayLayout {
     /// use tutti_dsp_delay_line::{ChannelTimes, DelayLayout, DelayTime};
     /// use tutti_units::Seconds;
     ///
-    /// let stereo = DelayLayout::new(ChannelCount::STEREO, DelayTime::DEFAULT);
+    /// let stereo = DelayLayout::new(ChannelCount::STEREO, DelayTime::DEFAULT).unwrap();
     /// let right = ChannelTimes::try_from(&[Seconds::new(0.75)][..]).unwrap();
     /// assert!(stereo.with_times(right).is_ok());
     ///
     /// // A mono delay has no channel after the first.
-    /// let mono = DelayLayout::new(ChannelCount::MONO, DelayTime::DEFAULT);
+    /// let mono = DelayLayout::new(ChannelCount::MONO, DelayTime::DEFAULT).unwrap();
     /// assert!(mono.with_times(right).is_err());
     /// ```
     pub fn with_times(mut self, times: ChannelTimes) -> Result<Self, DelayLayoutError> {
@@ -311,7 +334,7 @@ impl DelayLayout {
     /// use tutti_dsp_delay_line::{DelayLayout, DelayTime, NoteTimes};
     /// use tutti_music::NoteDuration;
     ///
-    /// let stereo = DelayLayout::new(ChannelCount::STEREO, DelayTime::DEFAULT);
+    /// let stereo = DelayLayout::new(ChannelCount::STEREO, DelayTime::DEFAULT).unwrap();
     /// let quarters = NoteTimes::linked(NoteDuration::QUARTER);
     /// assert!(stereo.with_notes(quarters).is_ok());
     /// ```
@@ -383,7 +406,7 @@ impl DelayLayout {
     /// use tutti_units::{Db, SampleRate, Samples, Seconds, Tail};
     ///
     /// let longest = DelayTime::new(Seconds::new(1.0)).unwrap();
-    /// let layout = DelayLayout::new(ChannelCount::MONO, longest);
+    /// let layout = DelayLayout::new(ChannelCount::MONO, longest).unwrap();
     /// let tail = layout.tail(SampleRate::new(1_000.0).unwrap(), Db::new(-60.0));
     /// assert_eq!(tail, Tail::Finite(Samples::new(1147 * 1002)));
     /// ```
@@ -433,7 +456,7 @@ impl TryFrom<DelayLayoutForm> for DelayLayout {
     type Error = DelayLayoutError;
 
     fn try_from(form: DelayLayoutForm) -> Result<Self, DelayLayoutError> {
-        Self::new(form.width, form.max_delay)
+        Self::new(form.width, form.max_delay)?
             .with_interpolation(form.interpolation)
             .with_routing(form.routing)?
             .with_times(form.times)?
