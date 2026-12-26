@@ -886,6 +886,8 @@ dependencies = [
  "flush-denormals",
  "rand_core",
  "rand_xoshiro",
+ "serde",
+ "serde_json",
  "thiserror",
  "tutti-buffers",
  "tutti-dsp-interpolation",

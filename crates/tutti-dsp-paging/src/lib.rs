@@ -29,6 +29,12 @@
 //! - [`AnyPage`]: a page of up to [`AnyPage::BYTES`] in one of the stored formats a
 //!   [`PageSample`] is, so that pages of one format serve every sample of it.
 //!
+//! # What an instrument says of it
+//!
+//! [`StreamSettings`] is how much of each sample an instrument keeps in memory and how many files
+//! stay open, and [`LateFade`] what a voice gives for a frame that is not there yet: the same for
+//! every kind of instrument.
+//!
 //! # Both
 //!
 //! **Nothing here is shared between threads.** The two ends are plain values: a swap and its answer
@@ -41,6 +47,11 @@
 //! [`paging`], [`Page::new`] and [`AnyPage::new`] allocate. No other call allocates, frees, locks or waits. The
 //! crate is `no_std` (with `alloc`), has no `unsafe`, and depends on `tutti-dsp-sample`,
 //! `tutti-units` and `tutti-buffers`.
+//!
+//! # Features
+//!
+//! - `serde` (off by default): `Serialize` and `Deserialize` of [`Lead`] and [`StreamSettings`].
+//!   It enables no `std`.
 //!
 //! # Examples
 //!
@@ -77,16 +88,20 @@
 extern crate alloc;
 
 mod any_page;
+mod late;
 mod page;
 mod planner;
 mod slots;
+mod stream_settings;
 mod window;
 mod window_planner;
 
 pub use any_page::{AnyPage, PageSample};
+pub use late::LateFade;
 pub use page::{Page, PageShape, ShapeError};
 pub use planner::{Emptying, Filling, Loading, Plan, Planner, Refused, Step};
 pub use slots::{Slots, Swap};
+pub use stream_settings::{Lead, LeadError, StreamSettings};
 pub use window::{SampleId, Window, WindowSwap, WindowView};
 pub use window_planner::{
     PagedSample, WindowEmptying, WindowFilling, WindowLoading, WindowPlan, WindowPlanner,

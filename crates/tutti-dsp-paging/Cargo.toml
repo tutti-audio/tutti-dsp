@@ -24,8 +24,16 @@ tutti-units.workspace = true
 tutti-buffers.workspace = true
 # The `Error` derive of the crate's errors, with core's `Error`.
 thiserror.workspace = true
+# `Serialize` and `Deserialize`, behind the `serde` feature.
+serde = { workspace = true, optional = true }
+
+[features]
+# `Serialize` and `Deserialize` of `Lead` and `StreamSettings`.
+serde = ["dep:serde", "tutti-units/serde"]
 
 [dev-dependencies]
+# The `serde` feature's round trip.
+serde_json.workspace = true
 # The seeded random requests of the window tests.
 rand_xoshiro.workspace = true
 rand_core.workspace = true

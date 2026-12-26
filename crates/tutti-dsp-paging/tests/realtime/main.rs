@@ -6,5 +6,6 @@ use assert_no_alloc::AllocDisabler;
 #[global_allocator]
 static ALLOC: AllocDisabler = AllocDisabler;
 
+mod late;
 mod paging;
 mod window;
