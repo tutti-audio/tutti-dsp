@@ -177,6 +177,8 @@ impl Position {
     }
 
     /// Returns the read position.
+    ///
+    /// See [`Position`] for an example.
     #[inline]
     #[must_use]
     pub const fn get(self) -> ReadPosition {

@@ -41,6 +41,8 @@ impl FrameProgress {
     }
 
     /// Returns how much of the move is done, from 0 to 1.
+    ///
+    /// See [`FrameProgress`] for an example.
     #[inline]
     #[must_use]
     pub fn get(self) -> Normalized {
@@ -48,6 +50,8 @@ impl FrameProgress {
     }
 
     /// Returns `true` once the whole length has been advanced through.
+    ///
+    /// See [`FrameProgress`] for an example.
     #[inline]
     #[must_use]
     pub fn has_arrived(self) -> bool {
