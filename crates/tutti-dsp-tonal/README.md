@@ -3,43 +3,43 @@
 [![license](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
 [![rust 1.100+](https://img.shields.io/badge/rust-1.100%2B-orange.svg)](https://github.com/tutti-audio/tutti-dsp/blob/main/Cargo.toml)
 
-Tonal analysis of audio: chroma (a harmonic pitch class profile after Gomez and Herrera, 2004: the spectral peaks of a magnitude frame folded into the twelve pitch classes, with their subharmonics and an estimate of the tuning) and the key of a chroma (Pearson correlation with the Krumhansl-Kessler or Temperley profiles rotated to each of the 24 keys) and the chords of a chromagram (cosine similarity with a data table of chord shapes, the major and minor triads by default, smoothed by Viterbi decoding). The readings are `tutti-music` values (`PitchClass`, `Key`, `Chord`), and a chroma frame is a `tutti-spectrum` `Spectrum` on the pitch-class axis, whose twelve columns the type enforces.
+Find the key and the chords of a piece of music.
 
-```rust
-use tutti_dsp_tonal::{ChromaConfig, ChromaFolder};
-use tutti_spectrum::{Bin, ColumnCount, PitchClass, Spectrum, SpectrumMut};
-use tutti_dsp_tonal::HarmonicCount;
-use tutti_units::{Cents, PositiveHz};
+- How strongly each of the twelve notes sounds, from the spectrum of a recording.
+- The key: major or minor, how sure the estimate is, and the next best.
+- The chord at each moment, smoothed so that it does not flicker.
+- Recordings tuned a little high or low.
 
-let config = ChromaConfig {
-    harmonics: HarmonicCount::new(1).unwrap(),
-    ..ChromaConfig::default()
-};
-let width = PositiveHz::new(10.0).unwrap();
-let folder = ChromaFolder::new(config, ColumnCount::<Bin>::new(1024), width).unwrap();
+## Example
 
-let mut magnitudes = [0.0f64; 1024];
-magnitudes[44] = 0.5; // 440 Hz
-let mut chroma = [0.0f64; 12];
-folder
-    .fold(
-        Spectrum::new(&magnitudes),
-        Cents::new(0.0),
-        SpectrumMut::<f64, PitchClass>::of_classes(&mut chroma),
-    )
-    .unwrap();
-assert_eq!(chroma[9], 1.0); // A
+```toml
+[dependencies]
+tutti-dsp-tonal = { git = "https://github.com/tutti-audio/tutti-dsp" }
+tutti-spectrum = { git = "https://github.com/tutti-audio/tutti-buffers", rev = "c7a169b9d93cc75959d4bd389025eefb3ce7f18a" }
+tutti-music = { git = "https://github.com/tutti-audio/tutti-units", rev = "3c1b1b05e59207b4966eac702d26c956ed9b8d39" }
 ```
 
-The crate is `no_std` (with `alloc`), has no `unsafe`, builds for `wasm32-unknown-unknown`, and depends on [`tutti-dsp-analysis`](https://github.com/tutti-audio/tutti-dsp/tree/main/crates/tutti-dsp-analysis), [`tutti-units`](https://github.com/tutti-audio/tutti-units) (with `tutti-music`), [`tutti-spectrum`](https://github.com/tutti-audio/tutti-buffers) and `thiserror`. The tutti crates are git dependencies pinned by revision until they are on crates.io.
+Each `rev` must be the one in tutti-dsp's [`Cargo.toml`](https://github.com/tutti-audio/tutti-dsp/blob/main/Cargo.toml), or Cargo builds two copies of a crate whose types do not match.
 
-## Features
+The key of the notes of a C major scale, given as the strength of each note from C:
 
-- `serde` (off by default): `Serialize` and `Deserialize` of the key profile, the chord table and the two configs, with their range-checked values. It enables no `std`.
+```rust
+use tutti_dsp_tonal::{KeyProfile, estimate_key};
+use tutti_music::{Key, Mode, PitchClass};
+use tutti_spectrum::Spectrum;
 
-## Minimum Rust version
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    //           C    C#   D    D#   E    F    F#   G    G#   A    A#   B
+    let scale = [1.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0f64];
+    let estimate = estimate_key(KeyProfile::Krumhansl, Spectrum::of_classes(&scale))?;
+    assert_eq!(estimate.key, Key { tonic: PitchClass::C, mode: Mode::Major });
+    Ok(())
+}
+```
 
-Requires Rust 1.100 or later. The minimum is raised only in a minor release.
+Read more with `cargo doc --open -p tutti-dsp-tonal`.
+
+The crate is `no_std` (with `alloc`). The optional `serde` feature saves and loads settings. It needs Rust 1.100 or later; that minimum is raised only in a minor release.
 
 ## License
 

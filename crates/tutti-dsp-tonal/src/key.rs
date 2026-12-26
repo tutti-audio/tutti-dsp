@@ -27,24 +27,37 @@ const TEMPERLEY_MAJOR: [f64; 12] = [5.0, 2.0, 3.5, 2.0, 4.5, 4.0, 2.0, 4.5, 2.0,
 /// Temperley's minor-key profile, from the same figure.
 const TEMPERLEY_MINOR: [f64; 12] = [5.0, 2.0, 3.5, 4.5, 2.0, 4.0, 2.0, 4.5, 3.5, 2.0, 1.5, 4.0];
 
-/// The ratings a chroma is correlated with.
+/// Which table of note weights a key is judged by.
 ///
-/// The profiles are probe-tone ratings, one value per pitch class from the tonic, so the profile of
-/// a key is the rating of the tonic, the semitone above it, and so on up the octave.
+/// A *profile* says how well each of the twelve notes fits a key, as rated by listeners. The first
+/// value is for the *tonic*, the home note, and the rest follow upwards.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub enum KeyProfile {
-    /// The probe-tone ratings of Krumhansl and Kessler (1982), as printed in Temperley (1999), Fig. 1.
+    /// The ratings of Krumhansl and Kessler (1982), as printed in Temperley (1999), Fig. 1.
     #[default]
     Krumhansl,
-    /// Temperley's profiles (1999), which weigh the scale degrees more evenly and read minor keys
+    /// Temperley's ratings (1999), which weigh the notes of a scale more evenly and read minor keys
     /// better.
     Temperley,
 }
 
 impl KeyProfile {
-    /// The ratings of `mode` from the tonic up: twelve values, one per semitone above the tonic.
+    /// Returns the twelve ratings of `mode`, from the tonic upwards by semitones.
+    ///
+    /// # Examples
+    ///
+    /// The tonic is rated highest:
+    ///
+    /// ```
+    /// use tutti_dsp_tonal::KeyProfile;
+    /// use tutti_music::Mode;
+    ///
+    /// let ratings = KeyProfile::Krumhansl.ratings(Mode::Major);
+    /// assert_eq!(ratings[0], 6.35);
+    /// assert!(ratings[1..].iter().all(|&r| r < ratings[0]));
+    /// ```
     #[must_use]
     pub fn ratings(self, mode: Mode) -> &'static [f64; 12] {
         match (self, mode) {
@@ -56,32 +69,33 @@ impl KeyProfile {
     }
 }
 
-/// What [`estimate_key`] refuses a chroma for.
+/// The reason [`estimate_key`] gave no key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, thiserror::Error)]
 #[non_exhaustive]
 pub enum KeyError {
     /// A column is NaN or infinite.
     #[error("the chroma holds a NaN or an infinity")]
     NonFiniteInput,
-    /// A column is negative: a chroma is a sum of energies.
+    /// A column is negative, which an amount of energy cannot be.
     #[error("the chroma holds a negative value")]
     NegativeInput,
-    /// The chroma is silent or flat: all 24 keys correlate alike.
+    /// All twelve notes are about equally strong, or silent, so no key fits better than another.
     #[error("the chroma has no spread, so no key fits it better than another")]
     NoTonalContent,
 }
 
-/// The best key, how sure the estimate is, and the second best.
+/// The key [`estimate_key`] found, how sure it is and the next best.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct KeyEstimate {
-    /// The key whose profile correlates best.
+    /// The best key.
     pub key: Key,
-    /// The Pearson correlation of the chroma with that key's profile.
+    /// How well the chroma matches that key's profile: the Pearson correlation, from -1 to 1.
     pub correlation: Bipolar,
-    /// How far the best correlation `r1` is ahead of the runner-up's `r2`, as the share of the
-    /// distance from `r2` to a perfect fit that it closes: `(r1 - r2) / (1 - r2)`. 1 for a chroma
-    /// that is exactly a key's profile, 0 for a tie, and low for a pair of closely related keys (a
-    /// major key and its relative minor share seven notes) or a chroma that fits nothing.
+    /// How far ahead of the second best key it is, from 0 to 1.
+    ///
+    /// It is `(r1 - r2) / (1 - r2)` for the two correlations. It is 1 for a chroma that is exactly
+    /// the key's profile and 0 for a tie. It is low between related keys: a major key and its
+    /// relative minor share seven notes.
     pub confidence: Normalized,
     /// The second best key.
     pub runner_up: Key,
@@ -102,23 +116,28 @@ fn key_at(index: usize) -> Key {
     }
 }
 
-/// The key of a chroma, usually the mean of a chromagram ([`mean_chroma`]): the best of the 24
-/// keys by Pearson correlation with `profile`, with the runner-up and a confidence (the
-/// Krumhansl-Schmuckler method).
+/// Returns the key that fits a chroma best.
 ///
-/// The mean chroma of a piece is correlated (Pearson) with a major and a minor key profile rotated
-/// to each of the twelve tonics: 24 correlations, the highest of which names the key. Pearson
-/// correlation ignores the level and the offset of the chroma, so loudness and a noise floor do not
-/// move the result. It is undefined for a chroma with no spread, which is why silence and a flat
-/// chroma are an error and not an arbitrary key.
+/// It is usually the average chroma of a whole piece, from [`mean_chroma`]. All 24 major and minor
+/// keys are tried (the Krumhansl-Schmuckler method).
 ///
-/// The correlation is read at `f64` whatever the float, and a tie goes to major before minor,
-/// then to the lower tonic. It allocates nothing.
+/// The measure is the Pearson correlation with each key's profile. It ignores loudness and a steady
+/// noise floor. A tie goes to major before minor, then to the lower tonic.
+///
+/// This does not allocate.
+///
+/// # Errors
+///
+/// - [`KeyError::NonFiniteInput`] for a NaN or an infinity.
+/// - [`KeyError::NegativeInput`] for a negative column.
+/// - [`KeyError::NoTonalContent`] if the chroma is silent or flat.
 ///
 /// # Examples
 ///
+/// A scale names its key, and twelve equal notes name none:
+///
 /// ```
-/// use tutti_dsp_tonal::{KeyProfile, estimate_key};
+/// use tutti_dsp_tonal::{KeyError, KeyProfile, estimate_key};
 /// use tutti_music::{Key, Mode, PitchClass};
 /// use tutti_spectrum::Spectrum;
 ///
@@ -126,13 +145,12 @@ fn key_at(index: usize) -> Key {
 /// let scale = [1.0f64, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0];
 /// let estimate = estimate_key(KeyProfile::Krumhansl, Spectrum::of_classes(&scale))?;
 /// assert_eq!(estimate.key, Key { tonic: PitchClass::C, mode: Mode::Major });
-/// # Ok::<(), tutti_dsp_tonal::KeyError>(())
+///
+/// let flat = [1.0f64; 12];
+/// let refused = estimate_key(KeyProfile::Krumhansl, Spectrum::of_classes(&flat));
+/// assert_eq!(refused, Err(KeyError::NoTonalContent));
+/// # Ok::<(), KeyError>(())
 /// ```
-///
-/// # Errors
-///
-/// [`KeyError::NonFiniteInput`] for a NaN or an infinity, [`KeyError::NegativeInput`] for a
-/// negative column, and [`KeyError::NoTonalContent`] when the chroma is silent or flat.
 pub fn estimate_key<F: Real>(
     profile: KeyProfile,
     chroma: Spectrum<'_, F, Class>,
@@ -190,11 +208,28 @@ pub fn estimate_key<F: Real>(
     })
 }
 
-/// The mean of the frames of a chromagram, per pitch class, written into `out`; all zero for no
-/// frames.
+/// Writes the average of the frames of a chromagram to `out`.
 ///
-/// The sum is taken at `f64`. A frame with a NaN or an infinity makes that column NaN, which
+/// With no frames, `out` is all zeros. A NaN or an infinity makes its column NaN, which
 /// [`estimate_key`] refuses.
+///
+/// # Examples
+///
+/// ```
+/// use tutti_dsp_tonal::mean_chroma;
+/// use tutti_spectrum::{ColumnCount, Grid, PitchClass, SpectrumMut};
+///
+/// // Two frames: C alone, then E alone.
+/// let mut data = vec![0.0f64; 24];
+/// data[0] = 1.0;
+/// data[12 + 4] = 1.0;
+/// let chromagram = Grid::<f64, PitchClass>::new(data, ColumnCount::TWELVE)?;
+///
+/// let mut mean = [0.0f64; 12];
+/// mean_chroma(chromagram.as_view(), SpectrumMut::<f64, PitchClass>::of_classes(&mut mean));
+/// assert_eq!((mean[0], mean[4], mean[7]), (0.5, 0.5, 0.0));
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
 pub fn mean_chroma<F: Real>(
     chromagram: GridView<'_, F, Class>,
     mut out: SpectrumMut<'_, F, Class>,

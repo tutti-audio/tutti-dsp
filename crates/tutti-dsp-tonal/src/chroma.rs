@@ -7,21 +7,27 @@ use tutti_units::{Amplitude, Cents, Db, Hz, PositiveHz, Real, Semitones, Unit};
 /// is taken.
 const TINY: f64 = 1e-30;
 
-/// How many partials a peak may be, itself included: `1..=16`. 1 folds a peak to its own class
+/// How many *harmonics* a peak may be, from 1 to 16.
+///
+/// A note sounds at its own frequency and at whole multiples of it, its harmonics. So a peak may be
+/// a harmonic of a lower note, and it counts for that note too. 1 counts each peak as its own note
 /// only.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Unit)]
 #[unit(range(min = 1, max = 16))]
 #[cfg_attr(feature = "serde", unit(Serde))]
 pub struct HarmonicCount(u8);
 
-/// The weight of a subharmonic per order past the first: `0.01..=1`, 0.6 by default.
+/// How much less a peak counts for each lower note it might be a harmonic of: from 0.01 to 1, 0.6
+/// by default.
 #[derive(Clone, Copy, Debug, PartialEq, Unit)]
 #[unit(range(min = 0.01, max = 1.0, neutral = 0.6))]
 #[cfg_attr(feature = "serde", unit(Serde))]
 pub struct HarmonicDecay(f64);
 
-/// How far under a frame's strongest peak a peak is still counted, in decibels: `-120..=0`, -40
-/// by default. A peak a million times under the strongest is below any spectrum's resolution.
+/// How far below the strongest peak of a frame a peak still counts, in decibels: -120 to 0, -40 by
+/// default.
+///
+/// A decibel (dB) measures a ratio of levels; -40 dB is a hundredth of the size.
 #[derive(Clone, Copy, Debug, PartialEq, Unit)]
 #[unit(range(min = -120.0, max = 0.0, neutral = -40.0))]
 #[cfg_attr(feature = "serde", unit(Serde))]
@@ -33,28 +39,38 @@ impl From<PeakFloor> for Db {
     }
 }
 
-/// What a [`ChromaFolder`] folds with.
+/// The settings of a [`ChromaFolder`].
+///
+/// # Examples
+///
+/// ```
+/// use tutti_dsp_tonal::ChromaConfig;
+///
+/// let config = ChromaConfig::default();
+/// assert_eq!((config.band_min.get(), config.band_max.get()), (100.0, 5000.0));
+/// ```
 ///
 /// # Serde
 ///
 /// With the `serde` feature a config saves as its fields, each read back through its own type. The
-/// order of the band is checked by [`ChromaFolder::new`], as for a config built by hand.
+/// order of the band is checked by [`ChromaFolder::new`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct ChromaConfig {
-    /// The lower edge of the band a peak may sit in; also the lowest subharmonic that votes.
+    /// The lowest frequency a peak may have, which is also the lowest note a peak counts for.
     pub band_min: PositiveHz,
-    /// The upper edge of the band a peak may sit in.
+    /// The highest frequency a peak may have.
     pub band_max: PositiveHz,
-    /// How many partials a peak may be, itself included.
+    /// How many harmonics a peak may be, itself included.
     pub harmonics: HarmonicCount,
-    /// The weight of a subharmonic per order past the first.
+    /// The weight of each further lower note.
     pub harmonic_decay: HarmonicDecay,
-    /// Peaks this far under the frame's strongest are ignored.
+    /// Peaks this far below the frame's strongest are ignored.
     pub peak_floor: PeakFloor,
-    /// The strongest in-band magnitude below which a frame has no pitch, in the units of the
-    /// magnitudes read. The floor is absolute because a relative one would call the rounding
-    /// noise of a silent buffer a signal.
+    /// A frame whose strongest peak in the band is below this has no pitch.
+    ///
+    /// It is in the units of the magnitudes you give. It is a fixed level, because a level relative
+    /// to the frame would take the rounding noise of silence for a signal.
     pub silence: Amplitude,
 }
 
@@ -74,7 +90,7 @@ impl Default for ChromaConfig {
     }
 }
 
-/// What a [`ChromaFolder`] refuses at construction.
+/// The reason a [`ChromaFolder`] cannot be built.
 #[derive(Debug, Clone, Copy, PartialEq, thiserror::Error)]
 #[non_exhaustive]
 pub enum ChromaError {
@@ -86,7 +102,7 @@ pub enum ChromaError {
         /// The upper edge.
         max: Hz,
     },
-    /// The band's upper edge is above the spectrum's last bin.
+    /// The top of the band is above the spectrum's highest frequency, the *Nyquist* frequency.
     #[error("band top {max} is above Nyquist {nyquist}")]
     AboveNyquist {
         /// The upper edge.
@@ -94,27 +110,58 @@ pub enum ChromaError {
         /// The frequency of the spectrum's last bin.
         nyquist: Hz,
     },
-    /// The band holds fewer than three bins, so no bin has both neighbours to interpolate with.
+    /// The band is so narrow that no bin in it has a neighbour on both sides.
     #[error("the band holds no peak that has both neighbours inside the spectrum")]
     NarrowBand,
 }
 
-/// The circular mean of the distances of peaks from the equal-tempered grid, kept as its two
-/// components, so a recording's tuning accumulates over frames.
+/// How far a recording is tuned above or below standard pitch, gathered over its frames.
 ///
-/// A frame with a NaN or an infinity resets the estimate, and the next frame starts it again. The
-/// default is an estimate with no evidence: it reads 0 cents.
+/// Standard pitch puts A at 440 Hz. Give each frame's spectrum to [`ChromaFolder::observe`], then
+/// pass [`cents`](Self::cents) to [`ChromaFolder::fold`] so that each note lands on its own name. A
+/// *cent* is a hundredth of a semitone.
 ///
-/// A peak `f` is `s = 12 log2(f / 440)` semitones from A4; its distance from the nearest
-/// equal-tempered pitch is `s - round(s)`. The tuning is the energy-weighted circular mean of
-/// that distance (a full turn per semitone), in [`Cents`] within `-50..=50`: a recording that
-/// sits 30 cents sharp reads +30, and folding subtracts it, so its notes land on their own
-/// classes. A `TuningEstimate` accumulates it over frames. A peak is folded to the nearest
-/// class: a signal tuned near a quarter tone is ambiguous, whatever the estimate.
+/// A new estimate reads 0.
 ///
-/// The partials of a harmonic tone are not all on the grid: the third sits 2 cents sharp of an
-/// equal-tempered fifth, the fifth 14 cents flat of a major third, so the estimate of a tone rich
-/// in partials is a few cents off, which only matters near the quarter-tone ambiguity.
+/// # Examples
+///
+/// A tone 30 cents sharp of A:
+///
+/// ```
+/// use tutti_dsp_tonal::{ChromaConfig, ChromaFolder, TuningEstimate};
+/// use tutti_spectrum::{Bin, ColumnCount, Spectrum};
+/// use tutti_units::PositiveHz;
+///
+/// let sharp = 440.0 * 2f64.powf(30.0 / 1200.0);
+/// // Bins spaced so that the tone falls exactly on bin 100.
+/// let width = PositiveHz::new(sharp / 100.0).unwrap();
+/// let folder = ChromaFolder::new(ChromaConfig::default(), ColumnCount::<Bin>::new(2048), width)?;
+///
+/// let mut magnitudes = vec![0.0f64; 2048];
+/// magnitudes[100] = 0.5;
+/// let mut tuning = TuningEstimate::default();
+/// folder.observe(Spectrum::new(&magnitudes), &mut tuning)?;
+/// assert!((tuning.cents().get() - 30.0).abs() < 0.1);
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+///
+/// # Limits
+///
+/// The tuning is within -50 to 50 cents. A sound tuned near a quarter tone, halfway between two
+/// notes, is ambiguous whatever the estimate.
+///
+/// Some harmonics of a note do not lie on the twelve notes: the third is 2 cents sharp of its note
+/// and the fifth 14 cents flat. So a rich tone reads a few cents off.
+///
+/// # Bad input
+///
+/// A frame with a NaN or an infinity resets the estimate.
+///
+/// # Algorithm
+///
+/// A peak at frequency `f` is `s = 12 log2(f / 440)` semitones from A4, so its distance to the
+/// nearest note is `s - round(s)`. The tuning is the circular mean of that distance, weighted by
+/// energy, with a full turn for each semitone.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct TuningEstimate {
     cos: f64,
@@ -122,12 +169,14 @@ pub struct TuningEstimate {
 }
 
 impl TuningEstimate {
-    /// Forgets the peaks seen.
+    /// Forgets all frames, so that the estimate reads 0.
+    ///
+    /// See [`TuningEstimate`](Self#examples) for how one is filled.
     pub fn reset(&mut self) {
         *self = Self::default();
     }
 
-    /// The tuning, within `-50..=50` cents; 0 with no peak seen.
+    /// Returns the tuning: positive for sharp, within -50 to 50 cents, and 0 if no peak was seen.
     #[must_use]
     pub fn cents(&self) -> Cents {
         Cents::new(Real::atan2(self.sin, self.cos) / core::f64::consts::TAU * 100.0)
@@ -168,48 +217,26 @@ enum Scan {
     NonFinite,
 }
 
-/// Folds one magnitude spectrum into the twelve pitch classes: the [`ChromaConfig`] checked
-/// against the spectrum's width and the width of a bin, once.
+/// Turns a spectrum into a chroma: how strongly each of the twelve notes sounds.
 ///
-/// The chroma is the energy of a magnitude spectrum folded into the twelve pitch classes. This
-/// follows the harmonic pitch class profile of E. Gomez and P. Herrera, "Estimating the
-/// tonality of polyphonic audio files: cognitive versus machine learning modelling strategies",
-/// *ISMIR* 2004, Sec. 3: the magnitudes of the spectral peaks within a frequency band are summed
-/// into the twelve pitch classes, a tuning is taken into account, and the vector is normalized in
-/// each frame. The rest of this description is this crate's own choice, not the paper's: the
-/// pitch class of a peak is not weighted over neighbouring classes, the peak positions and the
-/// subharmonic votes below are this crate's. The local maxima of the magnitude spectrum inside a
-/// band are placed to a fraction of a bin by parabolic
-/// interpolation of the log magnitude, and each peak's energy (its squared amplitude) is added to
-/// the pitch class of its frequency and of its subharmonics `f/2 .. f/n`, each weighted by the
-/// decay to the power of its order less one. A peak thereby also votes for the notes it may be a
-/// partial of. A subharmonic below the band's lower edge is not a candidate fundamental and does
-/// not vote.
-///
-/// A frame is divided by its largest column, so each column reads `0..=1` with a maximum of
-/// exactly 1. A frame whose strongest in-band peak is under the [`silence`](ChromaConfig::silence)
-/// floor, or that holds a NaN or an infinity, has no pitch and reads all zero, never NaN. Within
-/// a frame, a peak under [`peak_floor`](ChromaConfig::peak_floor) of the strongest is ignored,
-/// which keeps window sidelobes out of the profile. The tuning a peak is folded by is that of a
-/// [`TuningEstimate`].
-///
-/// It owns no buffer: [`fold`](Self::fold) and [`observe`](Self::observe) read a frame and write
-/// into the caller's, so they allocate nothing and run on the audio thread.
+/// It finds the peaks of the spectrum and adds each one's energy to its note, whatever the octave.
+/// A peak also counts, more weakly, for the lower notes it could be a harmonic of.
 ///
 /// # Examples
 ///
-/// A tone at 330 Hz, with a subharmonic at 110 Hz (A) that votes at `0.6^2`:
+/// A tone at 330 Hz is an E. It could also be the third harmonic of 110 Hz, an A, which it counts
+/// for more weakly:
 ///
 /// ```
-/// use tutti_dsp_tonal::{ChromaConfig, ChromaFolder};
+/// use tutti_dsp_tonal::{ChromaConfig, ChromaFolder, HarmonicCount};
 /// use tutti_spectrum::{Bin, ColumnCount, PitchClass, Spectrum, SpectrumMut};
-/// use tutti_dsp_tonal::HarmonicCount;
 /// use tutti_units::{Cents, PositiveHz};
 ///
 /// let config = ChromaConfig {
 ///     harmonics: HarmonicCount::new(3).unwrap(),
 ///     ..ChromaConfig::default()
 /// };
+/// // 1024 bins, 10 Hz apart.
 /// let width = PositiveHz::new(10.0).unwrap();
 /// let folder = ChromaFolder::new(config, ColumnCount::<Bin>::new(1024), width)?;
 ///
@@ -222,9 +249,32 @@ enum Scan {
 ///     SpectrumMut::<f64, PitchClass>::of_classes(&mut chroma),
 /// )?;
 /// assert_eq!(chroma[4], 1.0); // E: the peak and its octave
-/// assert!((chroma[9] - 0.36 / 1.6).abs() < 1e-12); // A: the third subharmonic
+/// assert!((chroma[9] - 0.36 / 1.6).abs() < 1e-12); // A
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
+///
+/// # What the numbers mean
+///
+/// Each frame is divided by its largest column, so the strongest note reads exactly 1. A frame with
+/// no pitch, or with a NaN or an infinity, reads all zeros.
+///
+/// # Algorithm
+///
+/// This is the harmonic pitch class profile of E. Gómez and P. Herrera, "Estimating the tonality of
+/// polyphonic audio files: cognitive versus machine learning modelling strategies", *ISMIR* 2004,
+/// Sec. 3: the magnitudes of the peaks within a band are summed into the twelve pitch classes, the
+/// tuning is taken into account, and each frame is normalized.
+///
+/// The rest is this crate's own choice. Peaks are placed between bins by parabolic interpolation of
+/// the log magnitude. The energy (squared amplitude) of a peak at `f` is added to the class of `f`
+/// and of `f/2 .. f/n`, weighted by the decay to the power of the order less one. A frequency below
+/// the band does not count, and a peak is not spread over neighbouring classes.
+///
+/// The peak floor keeps the side lobes of the analysis window out.
+///
+/// # Real-time use
+///
+/// A folder holds no buffers. [`fold`](Self::fold) and [`observe`](Self::observe) do not allocate.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ChromaFolder {
     config: ChromaConfig,
@@ -236,13 +286,27 @@ pub struct ChromaFolder {
 }
 
 impl ChromaFolder {
-    /// A folder for spectra of `bins` bins, `bin_width` apart, with bin `k` at `k * bin_width`.
+    /// Creates a folder for spectra of `bins` bins, where bin `k` is at `k * bin_width`.
     ///
     /// # Errors
     ///
-    /// [`ChromaError::EmptyBand`] when `band_min` is not below `band_max`,
-    /// [`ChromaError::AboveNyquist`] when the band's top is above the last bin, and
-    /// [`ChromaError::NarrowBand`] when no bin of the band has both neighbours.
+    /// - [`ChromaError::EmptyBand`] if `band_min` is not below `band_max`.
+    /// - [`ChromaError::AboveNyquist`] if the band reaches above the last bin.
+    /// - [`ChromaError::NarrowBand`] if no bin of the band has a neighbour on both sides.
+    ///
+    /// # Examples
+    ///
+    /// The default band reaches 5 kHz, which 256 bins of 10 Hz do not:
+    ///
+    /// ```
+    /// use tutti_dsp_tonal::{ChromaConfig, ChromaError, ChromaFolder};
+    /// use tutti_spectrum::{Bin, ColumnCount};
+    /// use tutti_units::PositiveHz;
+    ///
+    /// let width = PositiveHz::new(10.0).unwrap();
+    /// let refused = ChromaFolder::new(ChromaConfig::default(), ColumnCount::<Bin>::new(256), width);
+    /// assert!(matches!(refused, Err(ChromaError::AboveNyquist { .. })));
+    /// ```
     pub fn new(
         config: ChromaConfig,
         bins: ColumnCount<Bin>,
@@ -271,7 +335,7 @@ impl ChromaFolder {
         })
     }
 
-    /// The configuration folded with.
+    /// Returns the settings.
     #[must_use]
     pub fn config(&self) -> ChromaConfig {
         self.config
@@ -322,13 +386,15 @@ impl ChromaFolder {
         Scan::Peaks
     }
 
-    /// Adds the peaks of `magnitudes` to `estimate`.
+    /// Adds the peaks of one frame to a [`TuningEstimate`].
     ///
-    /// A frame with no pitch adds nothing. A frame with a NaN or an infinity resets `estimate`.
+    /// A frame with no pitch adds nothing, and one with a NaN or an infinity resets the estimate.
+    ///
+    /// See [`TuningEstimate`](TuningEstimate#examples) for an example.
     ///
     /// # Errors
     ///
-    /// [`GridError::Width`] when `magnitudes` is not the width the folder was built for.
+    /// Returns [`GridError::Width`] if `magnitudes` does not have the folder's number of bins.
     pub fn observe<F: Real>(
         &self,
         magnitudes: Spectrum<'_, F, Bin>,
@@ -341,13 +407,16 @@ impl ChromaFolder {
         Ok(())
     }
 
-    /// Writes the chroma of `magnitudes` into `out`, folded with `tuning` taken out, each column
-    /// in `0..=1` and the largest exactly 1; all zero for a frame with no pitch or with a NaN or
-    /// an infinity.
+    /// Writes the chroma of one frame to `out`.
+    ///
+    /// `magnitudes` is the size of each frequency in the frame. `tuning` is taken out first; pass
+    /// 0, or what a [`TuningEstimate`] reads.
+    ///
+    /// See [`ChromaFolder`](Self#examples) for an example.
     ///
     /// # Errors
     ///
-    /// [`GridError::Width`] when `magnitudes` is not the width the folder was built for.
+    /// Returns [`GridError::Width`] if `magnitudes` does not have the folder's number of bins.
     pub fn fold<F: Real>(
         &self,
         magnitudes: Spectrum<'_, F, Bin>,

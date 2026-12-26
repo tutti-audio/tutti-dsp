@@ -13,20 +13,20 @@ const TRIAD_NO_CHORD: f64 = 0.85;
 /// The states a `u16` can count, one of them "no chord".
 const MAX_STATES: usize = u16::MAX as usize;
 
-/// What a [`ChordTemplates`] or a decode refuses.
+/// The reason a [`ChordTemplates`] could not be built or used.
 #[derive(Debug, Clone, Copy, PartialEq, thiserror::Error)]
 #[non_exhaustive]
 pub enum ChordError {
     /// The table has no chord shape.
     #[error("a table of no chord shapes")]
     NoShapes,
-    /// A chord shape has no pitch class, so its template is all zero.
+    /// The chord shape at this index has no note.
     #[error("chord shape {0} has no pitch class")]
     EmptyShape(usize),
-    /// The table has more states (12 per shape and one for no chord) than a `u16` counts.
+    /// There are too many shapes to number their chords with a `u16`.
     #[error("{0} chord shapes are more states than a u16 counts")]
     TooManyShapes(usize),
-    /// The score slice is not as long as the number of states.
+    /// The slice for the scores is not [`states`](ChordTemplates::states) long.
     #[error("{found} scores asked for {states} states")]
     ScoresLength {
         /// The number of states.
@@ -34,52 +34,74 @@ pub enum ChordError {
         /// The length given.
         found: usize,
     },
-    /// The decode needs more back pointers (`frames * states`, two bytes each) than
-    /// [`MAX_BACK_POINTERS`](tutti_dsp_analysis::MAX_BACK_POINTERS).
+    /// Decoding would need more memory than
+    /// [`MAX_BACK_POINTERS`](tutti_dsp_analysis::MAX_BACK_POINTERS) allows: two bytes for each
+    /// frame and state.
     #[error("{frames} frames of {states} chord states need more back pointers than a decode keeps")]
     TooLarge {
         /// The frames of the chromagram.
         frames: usize,
-        /// The states of the table: twelve per shape and one for no chord.
+        /// The states of the table.
         states: usize,
     },
     /// A chroma value is NaN or infinite.
     #[error("the chromagram holds a NaN or an infinity")]
     NonFiniteInput,
-    /// A chroma value is negative: a chroma is a sum of energies.
+    /// A chroma value is negative, which an amount of energy cannot be.
     #[error("the chromagram holds a negative value")]
     NegativeInput,
 }
 
-/// A table of chord shapes and the score of "no chord": the templates a chroma is matched with.
+/// The chords to listen for, as a table of shapes.
 ///
-/// Chord recognition reads the chord of each frame of a chromagram from the table, in two steps
-/// ([`decode_chords`] then smooths the frames).
+/// A *shape* is a set of notes counted from the chord's *root*, the note the chord is named after.
+/// A major triad is the root and the notes 4 and 7 semitones above it. Each shape is tried on all
+/// twelve roots.
 ///
-/// 1. **Templates.** A [`ChordTemplates`] table holds chord shapes as sets of pitch classes above
-///    a root (a [`PitchClassSet`], as in [`tutti_music::Chord::intervals`]). Each shape on each of
-///    the twelve roots is a binary template, and its score is the cosine similarity of the
-///    frame's chroma with it. Matching a pitch class profile numerically against chord shapes to
-///    find the root and the chord type is the approach of Fujishima, "Realtime chord recognition
-///    of musical sound: a system using Common Lisp Music", *ICMC* 1999 (its abstract); the
-///    cosine score is this crate's choice. The table is data: [`ChordTemplates::triads`] holds
-///    the major and minor triads, and a seventh or suspended chord is one more row, not another
-///    algorithm.
-/// 2. **No chord.** A fixed score stands for "no chord" in a frame that has pitch, and 1 in a
-///    frame that has none. A frame must therefore match a template better than that score to read
-///    as a chord. With the triads and 0.85, a single pitch class, which every triad containing
-///    it matches at `1/sqrt(3) = 0.577`, and a bare fifth or third, which the triads that contain
-///    it match at `sqrt(2/3) = 0.816`, are under it: they have no root or mode to name. A triad
-///    with a third at 0.15 of its root and fifth still reads, at 0.87.
+/// # Examples
 ///
-/// The states are numbered shape by shape: state `12 * shape + root` is the shape on root `root`
-/// (a [`PitchClass`] counted from C), and the last state is "no chord".
+/// Adding a shape adds a kind of chord. Here, a suspended fourth (0, 5 and 7):
+///
+/// ```
+/// use tutti_dsp_tonal::ChordTemplates;
+/// use tutti_music::{PitchClass, PitchClassSet};
+///
+/// let triads = ChordTemplates::triads();
+/// // Major and minor on 12 roots, and "no chord".
+/// assert_eq!(triads.states(), 25);
+///
+/// let mut shapes = triads.shapes().to_vec();
+/// shapes.push([0, 5, 7].map(PitchClass::from_semitones_above_c).into_iter().collect::<PitchClassSet>());
+/// let more = ChordTemplates::new(&shapes, triads.no_chord())?;
+/// assert_eq!(more.states(), 37);
+/// # Ok::<(), tutti_dsp_tonal::ChordError>(())
+/// ```
+///
+/// # States
+///
+/// Each shape on each root is one *state*, and one more state means "no chord". State
+/// `12 * shape + root` is the shape on that root, counted from C, and "no chord" is the last.
+///
+/// # No chord
+///
+/// "No chord" has a fixed score in a frame with pitch, and 1 in a silent frame. A chord must match
+/// better than that score to be named.
+///
+/// With the triads and their score of 0.85, a single note matches at most `1/sqrt(3) = 0.577`, and
+/// a bare fifth or third `sqrt(2/3) = 0.816`. Neither names a chord, as they have no root or mode.
+/// A triad whose third is at 0.15 of the others still does, at 0.87.
+///
+/// # Algorithm
+///
+/// A frame's score for a shape is the cosine similarity of its chroma with the shape's notes.
+/// Matching a pitch class profile against chord shapes is the approach of Fujishima, "Realtime
+/// chord recognition of musical sound: a system using Common Lisp Music", *ICMC* 1999. The cosine
+/// score is this crate's choice.
 ///
 /// # Serde
 ///
-/// With the `serde` feature a table saves as its `shapes` and `no_chord` score, and is read back
-/// through [`new`](Self::new), so an empty table, a shape with no pitch class or more shapes than a
-/// `u16` counts states for is refused with its [`ChordError`].
+/// With the `serde` feature a table saves as its `shapes` and `no_chord` score. It is read back
+/// through [`new`](Self::new), so what `new` refuses is refused.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ChordTemplates {
     shapes: Vec<PitchClassSet>,
@@ -87,9 +109,9 @@ pub struct ChordTemplates {
 }
 
 impl ChordTemplates {
-    /// The major and minor triads, with a "no chord" score of 0.85.
+    /// Returns a table of the major and minor triads, with a "no chord" score of 0.85.
     ///
-    /// It allocates the table, so it is for the control side.
+    /// This allocates. See [`ChordTemplates`](Self#examples) for an example.
     #[must_use]
     pub fn triads() -> Self {
         Self {
@@ -101,15 +123,17 @@ impl ChordTemplates {
         }
     }
 
-    /// A table of `shapes`, each a set of classes relative to the root (bit 0 is the root), and
-    /// the score a frame must beat to read as a chord.
+    /// Creates a table of `shapes`, where `no_chord` is the score a frame must beat to be named a
+    /// chord.
     ///
-    /// It allocates the table, so it is for the control side.
+    /// In each shape, bit 0 is the root. This allocates. See [`ChordTemplates`](Self#examples) for
+    /// an example.
     ///
     /// # Errors
     ///
-    /// [`ChordError::NoShapes`] for an empty table, [`ChordError::EmptyShape`] for a shape with
-    /// no pitch class, and [`ChordError::TooManyShapes`] when the states do not fit a `u16`.
+    /// - [`ChordError::NoShapes`] for an empty table.
+    /// - [`ChordError::EmptyShape`] for a shape with no note.
+    /// - [`ChordError::TooManyShapes`] if the states do not fit a `u16`.
     pub fn new(shapes: &[PitchClassSet], no_chord: Normalized) -> Result<Self, ChordError> {
         if shapes.is_empty() {
             return Err(ChordError::NoShapes);
@@ -126,27 +150,40 @@ impl ChordTemplates {
         })
     }
 
-    /// The chord shapes, relative to the root.
+    /// Returns the chord shapes, counted from the root.
     #[must_use]
     pub fn shapes(&self) -> &[PitchClassSet] {
         &self.shapes
     }
 
-    /// The score of "no chord" in a frame with pitch.
+    /// Returns the score of "no chord" in a frame with pitch.
     #[must_use]
     pub fn no_chord(&self) -> Normalized {
         self.no_chord
     }
 
-    /// The number of states: twelve roots of each shape, and "no chord".
+    /// Returns the number of states: twelve for each shape, and one for "no chord".
     #[must_use]
     pub fn states(&self) -> u16 {
         // `new` bounds the count by `u16`.
         (self.shapes.len() * 12 + 1) as u16
     }
 
-    /// The chord of `state`, with the root as its bass; `None` for the last state, "no chord",
-    /// and for a state past it.
+    /// Returns the chord of `state`, with the root as its lowest note.
+    ///
+    /// Returns `None` for "no chord", the last state, and for any number past it.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_tonal::ChordTemplates;
+    /// use tutti_music::{Chord, PitchClass};
+    ///
+    /// let triads = ChordTemplates::triads();
+    /// assert_eq!(triads.chord(0), Some(Chord::major(PitchClass::C)));
+    /// assert_eq!(triads.chord(12 + 9), Some(Chord::minor(PitchClass::A)));
+    /// assert_eq!(triads.chord(24), None);
+    /// ```
     #[must_use]
     pub fn chord(&self, state: u16) -> Option<Chord> {
         let state = usize::from(state);
@@ -157,16 +194,32 @@ impl ChordTemplates {
         ))
     }
 
-    /// Writes into `scores` how well `chroma` fits each state, in state order: the cosine
-    /// similarity with the state's template, and the table's "no chord" score for the last. A
-    /// frame with no energy scores 1 for "no chord" and 0 for the rest, and so does a frame with
-    /// a NaN or an infinity.
+    /// Writes how well `chroma` matches each state to `scores`, in state order.
     ///
-    /// It reads the chroma at `f64` and allocates nothing.
+    /// The last is the "no chord" score. A silent frame, or one with a NaN or an infinity, scores 1
+    /// for "no chord" and 0 for the rest.
+    ///
+    /// This does not allocate.
     ///
     /// # Errors
     ///
-    /// [`ChordError::ScoresLength`] when `scores` is not [`states`](Self::states) long.
+    /// Returns [`ChordError::ScoresLength`] if `scores` is not [`states`](Self::states) long.
+    ///
+    /// # Examples
+    ///
+    /// A frame with exactly C, E and G matches C major perfectly:
+    ///
+    /// ```
+    /// use tutti_dsp_tonal::ChordTemplates;
+    /// use tutti_spectrum::Spectrum;
+    ///
+    /// let c_major = [1.0f64, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0];
+    /// let mut scores = [0.0; 25];
+    /// ChordTemplates::triads().scores(Spectrum::of_classes(&c_major), &mut scores)?;
+    /// assert!((scores[0] - 1.0).abs() < 1e-12);
+    /// assert_eq!(scores[24], 0.85);
+    /// # Ok::<(), tutti_dsp_tonal::ChordError>(())
+    /// ```
     pub fn scores<F: Real>(
         &self,
         chroma: Spectrum<'_, F, Class>,
@@ -243,28 +296,40 @@ impl Default for ChordTemplates {
     }
 }
 
-/// The probability of staying in a chord from one frame to the next: `0.001..=0.999`, 0.9 by
-/// default. The even share `1 / states` leaves each frame to its own best state.
+/// How likely a chord is to last from one frame to the next: from 0.001 to 0.999, 0.9 by default.
+///
+/// A higher value keeps a chord through short disturbances. At `1 / states` each frame is judged on
+/// its own.
 #[derive(Clone, Copy, Debug, PartialEq, Unit)]
 #[unit(range(min = 0.001, max = 0.999, neutral = 0.9))]
 #[cfg_attr(feature = "serde", unit(Serde))]
 pub struct SelfTransition(f64);
 
-/// How strongly a frame's similarity weighs against the transition prior: `0.01..=100`, 8 by
-/// default. The Viterbi scores are summed over every frame, so the upper bound keeps their sum
-/// within what `f64` resolves.
+/// How much a frame's own score counts against the habit of staying: from 0.01 to 100, 8 by
+/// default.
+///
+/// The limit keeps the scores summed over all frames within what `f64` can tell apart.
 #[derive(Clone, Copy, Debug, PartialEq, Unit)]
 #[unit(range(min = 0.01, max = 100.0, neutral = 8.0))]
 #[cfg_attr(feature = "serde", unit(Serde))]
 pub struct Sharpness(f64);
 
-/// What [`decode_chords`] smooths with.
+/// How much [`decode_chords`] smooths.
+///
+/// # Examples
+///
+/// ```
+/// use tutti_dsp_tonal::ChordConfig;
+///
+/// let config = ChordConfig::default();
+/// assert_eq!((config.self_transition.get(), config.sharpness.get()), (0.9, 8.0));
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct ChordConfig {
     /// The probability of staying in a state from one frame to the next.
     pub self_transition: SelfTransition,
-    /// How strongly a frame's similarity weighs against the transition prior.
+    /// How much a frame's own score counts.
     pub sharpness: Sharpness,
 }
 
@@ -279,41 +344,21 @@ impl Default for ChordConfig {
     }
 }
 
-/// The chord of each frame of `chromagram`, smoothed by a Viterbi search: one entry per frame,
-/// `None` where the best reading is "no chord".
+/// Returns the chord of each frame of a chromagram, or `None` where there is none.
 ///
-/// The states (every template of the [`ChordTemplates`] on every root, and "no chord") are smoothed
-/// by a Viterbi search (Mauch and Dixon, "Simultaneous estimation of chords and musical context
-/// from audio", *IEEE Transactions on Audio, Speech, and Language Processing* 18(6), 2010, infer
-/// their chord sequences by Viterbi over a far richer network, Sec. IV; the model here is this
-/// crate's own): an emission of `sharpness * score` per frame, a probability
-/// [`self_transition`](ChordConfig::self_transition) of staying in a state and the rest shared
-/// evenly among the others. A short flicker costs two switches and a short chord pays for them, so
-/// the prior sets how many frames a chord must last, which depends on the hop.
-///
-/// No floor is taken off the chroma first: a chord standing over a diffuse floor reads lower,
-/// by the share of the frame's norm the floor holds, and the "no chord" score is the bar it has
-/// to clear.
-///
-/// The search is `O(frames * states)`: with an even switch probability the best way into a state
-/// is a stay or a switch from the best other state ([`StickyTransition`]), and the back pointers
-/// are two bytes per frame and state, so at most
-/// [`MAX_BACK_POINTERS`](tutti_dsp_analysis::MAX_BACK_POINTERS) (2^27, 256 MiB) frames times states:
-/// about 5 million frames of the triads' 25 states, or 2000 frames of the largest table. Scores are `f64`, and each frame's are shifted so the best
-/// is 0, so a long input costs no precision. The chroma is scaled by its own norm, so the result
-/// does not depend on its level.
-///
-/// It allocates the back pointers and the result, so it is for the control or offline side, not
-/// the audio thread.
+/// Judging each frame alone would flicker. Instead, one sequence of chords is chosen for all
+/// frames, in which changing chord has a price. With the default settings and the triads, a chord
+/// must last about three frames to be kept.
 ///
 /// # Examples
+///
+/// Four frames of C major, then four of A minor:
 ///
 /// ```
 /// use tutti_dsp_tonal::{ChordConfig, ChordTemplates, decode_chords};
 /// use tutti_music::{Chord, PitchClass};
 /// use tutti_spectrum::{ColumnCount, Grid};
 ///
-/// // Four frames of a C major triad (C, E, G), then four of A minor (A, C, E).
 /// let mut data = Vec::new();
 /// for tones in [[0, 4, 7]; 4].into_iter().chain([[9, 0, 4]; 4]) {
 ///     let mut frame = [0.0f32; 12];
@@ -327,11 +372,35 @@ impl Default for ChordConfig {
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 ///
+/// # Algorithm
+///
+/// A Viterbi search finds the best sequence of states. Each frame scores a state at
+/// `sharpness * score`. The path stays in a state with probability
+/// [`self_transition`](ChordConfig::self_transition), and the rest is shared evenly among the
+/// others. How long a chord must last in seconds therefore depends on the time between frames.
+///
+/// Mauch and Dixon, "Simultaneous estimation of chords and musical context from audio", *IEEE
+/// Transactions on Audio, Speech, and Language Processing* 18(6), 2010, Sec. IV, also decode chords
+/// by Viterbi, over a far richer model. The model here is this crate's own.
+///
+/// No noise floor is removed from the chroma first, so a chord over a broad floor scores lower. The
+/// result does not depend on the chroma's level.
+///
+/// # Time and memory
+///
+/// The search takes time proportional to frames times states ([`StickyTransition`]). It keeps two
+/// bytes for each frame and state, up to
+/// [`MAX_BACK_POINTERS`](tutti_dsp_analysis::MAX_BACK_POINTERS) (256 MiB): about 5 million frames
+/// of the triads, or 2000 of the largest table. Each frame's scores are shifted so that the best is
+/// 0, so a long input loses no precision. It allocates, so run it off the audio thread.
+///
 /// # Errors
 ///
-/// [`ChordError::NonFiniteInput`] for a NaN or an infinity in the chromagram,
-/// [`ChordError::NegativeInput`] for a negative value, and [`ChordError::TooLarge`] when frames
-/// times states pass the bound above, before anything is allocated. Nothing is decoded then.
+/// - [`ChordError::NonFiniteInput`] for a NaN or an infinity.
+/// - [`ChordError::NegativeInput`] for a negative value.
+/// - [`ChordError::TooLarge`] past the memory limit, before anything is allocated.
+///
+/// Nothing is decoded then.
 pub fn decode_chords<F: Real>(
     templates: &ChordTemplates,
     chromagram: GridView<'_, F, Class>,

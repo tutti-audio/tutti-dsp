@@ -1,55 +1,56 @@
-//! Tonal analysis: the pitch classes of a spectrum, the key they point to and the chords they
-//! spell. The readings are given as [`tutti_music`] values ([`Key`](tutti_music::Key),
-//! [`Chord`](tutti_music::Chord)), so no type of their own stands beside them.
+//! Finds the key and the chords of a piece of music.
 //!
-//! - **Chroma**: a [`ChromaFolder`] folds the peaks of one magnitude spectrum into the twelve
-//!   pitch classes, a harmonic pitch class profile after Gomez and Herrera (2004). A [`TuningEstimate`]
-//!   carries the tuning of a recording across frames.
-//! - **Key**: [`estimate_key`] correlates a chroma with the major and minor profiles of
-//!   Krumhansl and Kessler or of Temperley, rotated to each tonic; [`mean_chroma`] averages a
-//!   chromagram's frames first.
-//! - **Chord**: a [`ChordTemplates`] table of chord shapes scores each frame by cosine
-//!   similarity, and [`decode_chords`] smooths the readings with a Viterbi search.
+//! Music is built from twelve notes, C to B, which repeat in every octave. Which of them sound
+//! tells you the chord being played, and over a whole piece, the *key*: the home note and whether
+//! it is major or minor.
 //!
-//! A chroma frame is a [`Spectrum`](tutti_spectrum::Spectrum) on the
-//! [`PitchClass`](tutti_spectrum::PitchClass) axis, whose twelve columns the type enforces:
-//! column `k` is [`tutti_music::PitchClass::ALL`]`[k]`, so column 0 is C. The axis marker and the
-//! enum share a name; this crate writes the enum as `tutti_music::PitchClass`.
+//! # Quick start
 //!
-//! The crate is `no_std` and needs only `alloc`, for the chord table and the decoder's path.
-//!
-//! # Features
-//!
-//! - `serde` (off by default): `Serialize` and `Deserialize` of the key profile, the chord table and the two configs, with their range-checked values. It enables no `std`.
-//!
-//! # Examples
-//!
-//! A peak at 440 Hz folds into the pitch class A:
+//! The notes of a scale are enough to name a key. A *chroma* is a list of twelve numbers, one for
+//! each note from C, saying how strongly it sounds:
 //!
 //! ```
-//! use tutti_dsp_tonal::{ChromaConfig, ChromaFolder, HarmonicCount};
-//! use tutti_spectrum::{Bin, ColumnCount, PitchClass, Spectrum, SpectrumMut};
-//! use tutti_units::{Cents, PositiveHz};
+//! use tutti_dsp_tonal::{KeyProfile, estimate_key};
+//! use tutti_music::{Key, Mode, PitchClass};
+//! use tutti_spectrum::Spectrum;
 //!
-//! let config = ChromaConfig {
-//!     harmonics: HarmonicCount::new(1).unwrap(),
-//!     ..ChromaConfig::default()
-//! };
-//! let width = PositiveHz::new(10.0).unwrap();
-//! let folder = ChromaFolder::new(config, ColumnCount::<Bin>::new(1024), width).unwrap();
-//!
-//! let mut magnitudes = [0.0f64; 1024];
-//! magnitudes[44] = 0.5; // 440 Hz
-//! let mut chroma = [0.0f64; 12];
-//! folder
-//!     .fold(
-//!         Spectrum::new(&magnitudes),
-//!         Cents::new(0.0),
-//!         SpectrumMut::<f64, PitchClass>::of_classes(&mut chroma),
-//!     )
-//!     .unwrap();
-//! assert_eq!(chroma[9], 1.0); // A
+//! //           C    C#   D    D#   E    F    F#   G    G#   A    A#   B
+//! let scale = [1.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0f64];
+//! let estimate = estimate_key(KeyProfile::Krumhansl, Spectrum::of_classes(&scale))?;
+//! assert_eq!(estimate.key, Key { tonic: PitchClass::C, mode: Mode::Major });
+//! # Ok::<(), tutti_dsp_tonal::KeyError>(())
 //! ```
+//!
+//! # From sound to chords and keys
+//!
+//! You start with a *spectrum*: how strong each frequency is in one short frame of audio. You
+//! compute it with an FFT, for instance with `tutti-dsp-stft`.
+//!
+//! - To turn a spectrum into a chroma, use a [`ChromaFolder`].
+//! - To correct for an instrument tuned a little high or low, gather a [`TuningEstimate`] first.
+//! - To name the key of a piece, average its chromas with [`mean_chroma`] and give the result to
+//!   [`estimate_key`].
+//! - To name the chord of each frame, give all chromas to [`decode_chords`] with a table of
+//!   [`ChordTemplates`].
+//!
+//! A chroma for each frame, in order, is a *chromagram*. Keys and chords are the
+//! [`Key`](tutti_music::Key) and [`Chord`](tutti_music::Chord) types of `tutti-music`.
+//!
+//! # The chroma type
+//!
+//! A chroma is a [`Spectrum`](tutti_spectrum::Spectrum) on the
+//! [`PitchClass`](tutti_spectrum::PitchClass) axis, so it always has twelve columns. Column 0 is C,
+//! in the order of [`tutti_music::PitchClass::ALL`].
+//!
+//! A *pitch class* is a note name in any octave. The axis marker and the `tutti-music` enum share
+//! the name `PitchClass`.
+//!
+//! # Crate features
+//!
+//! - `serde` (off by default): `Serialize` and `Deserialize` for the key profile, the chord table
+//!   and the two configs, with their range-checked values. It does not turn on `std`.
+//!
+//! The crate is `no_std`, needs `alloc` and builds for `wasm32-unknown-unknown`.
 #![forbid(unsafe_code)]
 #![cfg_attr(not(test), no_std)]
 #![deny(missing_docs)]
