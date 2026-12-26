@@ -4,7 +4,7 @@ use tutti_units::Real;
 ///
 /// The four samples are consecutive, and `t` is the offset from `y1` toward `y2`, from 0 to 1. `y0`
 /// and `y3`, the samples before and after, set how the curve slopes. Reading a recording this way
-/// sounds cleaner than [`lerp`](crate::lerp), for a few more multiplications.
+/// sounds cleaner than [`lerp`](crate::lerp()), for a few more multiplications.
 ///
 /// The result is exactly `y1` at `t = 0` and exactly `y2` at `t = 1`, for finite samples.
 ///

@@ -103,7 +103,7 @@ pub enum FirResponse {
 /// Kaiser window (Julius O. Smith, *Spectral Audio Signal Processing*, "Window Method").
 ///
 /// For an attenuation of `A` dB and a transition of `dw` radians per frame, the window's shape is
-/// [`kaiser_beta`](tutti_dsp_window::kaiser_beta) of `A`. The length is
+/// [`kaiser_beta`] of `A`. The length is
 /// `(A - 7.95) / (2.285 dw) + 1`, rounded up to an odd number.
 ///
 /// These are Kaiser's formulas (1974), as scipy's `kaiserord` uses them, with the shape after
