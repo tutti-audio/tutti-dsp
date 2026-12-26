@@ -1,8 +1,11 @@
 use tutti_units::Unit;
 
-/// The rate `r` of the logistic map, in `0..=4`: the range on which the map keeps `[0, 1]` inside
-/// itself. The map converges to a fixed point below 3, a cycle from 3, and is chaotic above about
-/// 3.57.
+/// The rate `r` of the [`Logistic`](crate::Logistic) map, from 0 to 4.
+///
+/// That is the range in which the map keeps `0..=1` within itself. Below 3 it comes to rest, from 3
+/// it cycles and above about 3.57 it is chaotic.
+///
+/// # Examples
 ///
 /// ```
 /// use tutti_dsp_chaos::LogisticRate;
@@ -15,7 +18,9 @@ use tutti_units::Unit;
 #[unit(range(min = 0.0, max = 4.0, neutral = 3.9))]
 pub struct LogisticRate(f64);
 
-/// The parameter `a` of the Henon map, in `0..=2`. The classical value is 1.4.
+/// The parameter `a` of the [`Henon`](crate::Henon) map, from 0 to 2. The usual value is 1.4.
+///
+/// # Examples
 ///
 /// ```
 /// use tutti_dsp_chaos::HenonA;
@@ -28,8 +33,11 @@ pub struct LogisticRate(f64);
 #[unit(range(min = 0.0, max = 2.0, neutral = 1.4))]
 pub struct HenonA(f64);
 
-/// The parameter `b` of the Henon map, in `0..=1`: the factor by which the map shrinks an area
-/// (its Jacobian determinant is `-b`). The classical value is 0.3.
+/// The parameter `b` of the [`Henon`](crate::Henon) map, from 0 to 1. The usual value is 0.3.
+///
+/// It is the factor by which each step shrinks an area (the Jacobian determinant is `-b`).
+///
+/// # Examples
 ///
 /// ```
 /// use tutti_dsp_chaos::HenonB;
@@ -42,8 +50,12 @@ pub struct HenonA(f64);
 #[unit(range(min = 0.0, max = 1.0, neutral = 0.3))]
 pub struct HenonB(f64);
 
-/// A positive coefficient of a flow (`sigma`, `rho`, `beta` of [`Lorenz`](crate::Lorenz); `a`, `b`, `c` of
-/// [`Rossler`](crate::Rossler)): above 0 and at most 1000.
+/// A coefficient of a flow, above 0 and at most 1000.
+///
+/// It is `sigma`, `rho` or `beta` of [`Lorenz`](crate::Lorenz), or `a`, `b` or `c` of
+/// [`Rossler`](crate::Rossler).
+///
+/// # Examples
 ///
 /// ```
 /// use tutti_dsp_chaos::Coefficient;
@@ -56,8 +68,12 @@ pub struct HenonB(f64);
 #[unit(range(min = f64::MIN_POSITIVE, max = 1000.0, neutral = 1.0))]
 pub struct Coefficient(f64);
 
-/// The integration step `h` of a flow, in the flow's own time units, above 0 and at most 0.1
-/// (past which the fourth-order method is not accurate on the classical systems).
+/// How far a flow moves each sample, `h`, above 0 and at most 0.1.
+///
+/// It is in the flow's own time, so a larger step sounds higher. Past 0.1 the method is not
+/// accurate on the usual systems.
+///
+/// # Examples
 ///
 /// ```
 /// use tutti_dsp_chaos::StepSize;

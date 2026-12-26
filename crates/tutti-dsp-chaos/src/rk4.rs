@@ -1,11 +1,15 @@
 use tutti_units::Real;
 
-/// One step `h` of the classical fourth-order Runge-Kutta method for `dx/dt = f(x)`:
-/// `x + h (k1 + 2 k2 + 2 k3 + k4) / 6` with `k1 = f(x)`, `k2 = f(x + h k1 / 2)`,
-/// `k3 = f(x + h k2 / 2)` and `k4 = f(x + h k3)`.
+/// Takes one step of size `h` of the classical fourth-order Runge-Kutta method for `dx/dt = f(x)`.
 ///
-/// The local error is of order `h^5` and the error over a fixed span of order `h^4`: halving the
-/// step divides the error by 16. `f` is called four times and nothing allocates.
+/// This is how [`Integrated`](crate::Integrated) moves a flow. It calls `f` four times and does not
+/// allocate.
+///
+/// The step is `x + h (k1 + 2 k2 + 2 k3 + k4) / 6` with `k1 = f(x)`, `k2 = f(x + h k1 / 2)`,
+/// `k3 = f(x + h k2 / 2)` and `k4 = f(x + h k3)`. The error of one step is of order `h^5`, and over
+/// a fixed span of order `h^4`: halving the step divides it by 16.
+///
+/// # Examples
 ///
 /// ```
 /// use tutti_dsp_chaos::rk4;

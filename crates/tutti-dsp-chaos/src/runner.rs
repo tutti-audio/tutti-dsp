@@ -2,8 +2,10 @@ use tutti_units::Real;
 
 use crate::{StepSize, rk4};
 
-/// A [`retarget`](Integrated::retarget) refused: the new system's bound does not contain the
-/// orbit's start, so an orbit that escaped could not be put back inside it. Nothing changes.
+/// [`retarget`](Integrated::retarget) refused new settings whose bounds leave out the orbit's
+/// start.
+///
+/// An orbit that escaped could not then be put back inside them. Nothing changes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct StartOutsideBound;
 
@@ -15,27 +17,93 @@ impl core::fmt::Display for StartOutsideBound {
 
 impl core::error::Error for StartOutsideBound {}
 
-/// A map `x[n+1] = f(x[n])` over `K` coordinates, run by [`Iterated`].
+/// A rule that gives the next values from the current ones, run by [`Iterated`].
+///
+/// `F` is `f32` or `f64` and `K` is how many numbers it keeps.
+///
+/// # Examples
+///
+/// A map that flips the sign each step:
+///
+/// ```
+/// use tutti_dsp_chaos::{ChaosMap, Iterated};
+///
+/// struct Flip;
+///
+/// impl ChaosMap<f64, 1> for Flip {
+///     fn apply(&self, x: [f64; 1]) -> [f64; 1] {
+///         [-x[0]]
+///     }
+///     fn contains(&self, x: [f64; 1]) -> bool {
+///         x[0].abs() <= 1.0
+///     }
+///     fn output(&self, x: [f64; 1]) -> f64 {
+///         x[0]
+///     }
+/// }
+///
+/// let mut orbit = Iterated::new(Flip, [0.5]).unwrap();
+/// assert_eq!([orbit.tick(), orbit.tick()], [-0.5, 0.5]);
+/// ```
 pub trait ChaosMap<F: Real, const K: usize> {
-    /// The next state.
+    /// Returns the next values.
+    ///
+    /// See [`ChaosMap`] for an example.
     fn apply(&self, x: [F; K]) -> [F; K];
 
-    /// Whether `x` is inside the map's bound. A non-finite state is never inside.
+    /// Returns `true` if `x` is within the bounds. A value that is not finite never is.
+    ///
+    /// See [`ChaosMap`] for an example.
     fn contains(&self, x: [F; K]) -> bool;
 
-    /// The sample a state stands for, within `[-1, 1]`.
+    /// Returns the sample that `x` stands for, from -1 to 1.
+    ///
+    /// See [`ChaosMap`] for an example.
     fn output(&self, x: [F; K]) -> F;
 }
 
-/// A flow `dx/dt = f(x)` over `N` coordinates, run by [`Integrated`].
+/// A rule for how values change over time, `dx/dt = f(x)`, run by [`Integrated`].
+///
+/// `F` is `f32` or `f64` and `N` is how many numbers it keeps.
+///
+/// # Examples
+///
+/// A value that decays:
+///
+/// ```
+/// use tutti_dsp_chaos::{Flow, Integrated, StepSize};
+///
+/// struct Decay;
+///
+/// impl Flow<f64, 1> for Decay {
+///     fn derivative(&self, x: [f64; 1]) -> [f64; 1] {
+///         [-x[0]]
+///     }
+///     fn contains(&self, x: [f64; 1]) -> bool {
+///         x[0].abs() <= 1.0
+///     }
+///     fn output(&self, x: [f64; 1]) -> f64 {
+///         x[0]
+///     }
+/// }
+///
+/// let mut orbit = Integrated::new(Decay, StepSize::new(0.1).unwrap(), [1.0]).unwrap();
+/// assert!((orbit.tick() - (-0.1f64).exp()).abs() < 1e-7);
+/// ```
 pub trait Flow<F: Real, const N: usize> {
-    /// The derivative `f(x)`.
+    /// Returns the rate of change at `x`.
+    ///
+    /// See [`Flow`] for an example.
     fn derivative(&self, x: [F; N]) -> [F; N];
 
-    /// Whether `x` is inside the flow's bound. A non-finite state is never inside.
+    /// Returns `true` if `x` is within the bounds. A value that is not finite never is.
+    ///
+    /// See [`Flow`] for an example.
     fn contains(&self, x: [F; N]) -> bool;
 
-    /// The sample a state stands for, within `[-1, 1]`.
+    /// Returns the sample that `x` stands for, from -1 to 1.
+    ///
+    /// See [`Flow`] for an example.
     fn output(&self, x: [F; N]) -> F;
 }
 
@@ -159,80 +227,139 @@ impl<F: Real, T: Stepper<F, N>, const N: usize> Runner<F, T, N> {
     }
 }
 
-/// A [`ChaosMap`] iterated once a step from a start state.
+/// Runs a [`ChaosMap`] one step a sample, from a start value.
 ///
-/// A step that leaves the map's bound puts the state back at the start and adds one to
-/// [`resets`](Self::resets); the returned state is then the start.
+/// A step that leaves the map's bounds puts the values back at the start and adds one to
+/// [`resets`](Self::resets); the start is then what is returned.
+///
+/// # Examples
+///
+/// ```
+/// use tutti_dsp_chaos::{Iterated, Logistic, LogisticRate};
+///
+/// let map = Logistic::new(LogisticRate::new(2.0).unwrap());
+/// let mut orbit = Iterated::<f64, _, 1>::new(map, [0.5]).unwrap();
+/// assert_eq!(orbit.tick(), 0.0); // 0.5 stays, and 2 * 0.5 - 1 = 0
+/// ```
 #[derive(Clone, Debug, PartialEq)]
 pub struct Iterated<F: Real, M, const K: usize> {
     runner: Runner<F, MapStep<M>, K>,
 }
 
 impl<F: Real, M: ChaosMap<F, K>, const K: usize> Iterated<F, M, K> {
-    /// The map started at `start`, or `None` when `start` is outside the map's bound.
+    /// Creates an orbit of `map` at `start`, or `None` if `start` is out of its bounds.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_chaos::{Iterated, Logistic, LogisticRate};
+    ///
+    /// let map = Logistic::new(LogisticRate::new(3.7).unwrap());
+    /// assert!(Iterated::<f64, _, 1>::new(map, [0.3]).is_some());
+    /// assert!(Iterated::<f64, _, 1>::new(map, [1.5]).is_none());
+    /// ```
     #[must_use]
     pub fn new(map: M, start: [F; K]) -> Option<Self> {
         Runner::starting(MapStep { map }, start).map(|runner| Self { runner })
     }
 
-    /// Runs `map` from here on, from the state the orbit is in: the start and the reset count
-    /// stay, and a map that is the one in force changes nothing. A state the new bound leaves out
-    /// is put back at the start by the first step that ends outside it, and counted. Allocates
-    /// nothing.
+    /// Changes the map from here on, keeping the current values, the start and the reset count.
+    ///
+    /// The same map changes nothing. Values that the new bounds leave out are put back at the start
+    /// by the first step that ends outside them, and counted. This never allocates.
     ///
     /// # Errors
     ///
-    /// [`StartOutsideBound`] when the new map's bound does not contain the start; the old map
+    /// Returns [`StartOutsideBound`] if the new map's bounds leave out the start. The old map
     /// stays.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_chaos::{Iterated, Logistic, LogisticRate};
+    ///
+    /// let map = |r| Logistic::new(LogisticRate::new(r).unwrap());
+    /// let mut orbit = Iterated::<f64, _, 1>::new(map(2.5), [0.3]).unwrap();
+    /// orbit.tick();
+    /// orbit.retarget(map(3.7)).unwrap();
+    /// ```
     pub fn retarget(&mut self, map: M) -> Result<(), StartOutsideBound> {
         self.runner.retarget(MapStep { map })
     }
 
-    /// Advances one step and returns the new state.
+    /// Moves one step and returns the new values.
     pub fn step(&mut self) -> [F; K] {
         self.runner.step()
     }
 
-    /// Advances one step and returns the output sample, within `[-1, 1]`.
+    /// Moves one step and returns the sample, from -1 to 1.
+    ///
+    /// See [`Iterated`] for an example.
     pub fn tick(&mut self) -> F {
         self.runner.tick()
     }
 
-    /// Fills `out` with the next `out.len()` samples of [`tick`](Self::tick).
+    /// Fills `out` with the next samples, the same as that many [`tick`](Self::tick) calls.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_chaos::{Iterated, Logistic, LogisticRate};
+    ///
+    /// let map = Logistic::new(LogisticRate::new(2.0).unwrap());
+    /// let mut orbit = Iterated::<f64, _, 1>::new(map, [0.5]).unwrap();
+    /// let mut out = [1.0f64; 4];
+    /// orbit.process(&mut out);
+    /// assert_eq!(out, [0.0; 4]);
+    /// ```
     pub fn process(&mut self, out: &mut [F]) {
         self.runner.process(out);
     }
 
-    /// The current state.
+    /// Returns the current values.
     #[must_use]
     pub fn state(&self) -> [F; K] {
         self.runner.state
     }
 
-    /// How many times the orbit left the bound and was put back at the start. Cumulative.
+    /// Returns how many times the orbit left its bounds and was put back at the start, in total.
     #[must_use]
     pub fn resets(&self) -> u64 {
         self.runner.resets
     }
 
-    /// Puts the state back at the start. The count of resets keeps its value.
+    /// Returns to the start values. The reset count stays.
     pub fn restart(&mut self) {
         self.runner.restart();
     }
 }
 
-/// A [`Flow`] integrated one [`rk4()`] step of a fixed [`StepSize`] a sample.
+/// Runs a [`Flow`] one [`rk4()`] step of a fixed [`StepSize`] a sample.
 ///
-/// A step that leaves the flow's bound puts the state back at the start and adds one to
-/// [`resets`](Self::resets); the returned state is then the start.
+/// A step that leaves the flow's bounds puts the values back at the start and adds one to
+/// [`resets`](Self::resets); the start is then what is returned.
+///
+/// # Examples
+///
+/// ```
+/// use tutti_dsp_chaos::{Integrated, Rossler, StepSize};
+///
+/// let step = StepSize::new(0.05).unwrap();
+/// let mut orbit = Integrated::<f32, _, 3>::new(Rossler::classical(), step, [1.0, 1.0, 1.0]).unwrap();
+/// let mut block = [0.0f32; 256];
+/// orbit.process(&mut block);
+/// assert!(block.iter().all(|y| y.abs() <= 1.0));
+/// ```
 #[derive(Clone, Debug, PartialEq)]
 pub struct Integrated<F: Real, S, const N: usize> {
     runner: Runner<F, Rk4Step<F, S>, N>,
 }
 
 impl<F: Real, S: Flow<F, N>, const N: usize> Integrated<F, S, N> {
-    /// The flow started at `start` with the integration step `h`, or `None` when `start` is
-    /// outside the flow's bound.
+    /// Creates an orbit of `system` at `start` with the step `h`, or `None` if `start` is out of
+    /// its bounds.
+    ///
+    /// See [`Integrated`] for an example.
     #[must_use]
     pub fn new(system: S, h: StepSize, start: [F; N]) -> Option<Self> {
         let stepper = Rk4Step {
@@ -242,17 +369,28 @@ impl<F: Real, S: Flow<F, N>, const N: usize> Integrated<F, S, N> {
         Runner::starting(stepper, start).map(|runner| Self { runner })
     }
 
-    /// Runs `system` with the step `h` from here on, from the state the orbit is in: the start and
-    /// the reset count stay, and the system and step in force change nothing. So a coefficient can
-    /// be moved while the flow sounds, and the orbit goes on from where it is. A state the new bound
-    /// leaves out is put back at the start by the first step that ends outside it, and counted.
-    /// Allocates nothing.
+    /// Changes the flow and step from here on, keeping the current values, the start and the reset
+    /// count.
+    ///
+    /// So a coefficient can be moved while it sounds. The same flow and step change nothing. Values
+    /// that the new bounds leave out are put back at the start by the first step that ends outside
+    /// them, and counted. This never allocates.
     ///
     /// # Errors
     ///
-    /// [`StartOutsideBound`] when the new system's bound does not contain the start; the old system
-    /// and step stay. Of the flows here only [`Lorenz`](crate::Lorenz)'s bound depends on its
-    /// coefficients, and it holds the start `(1, 1, 1)` whenever `sigma + rho` is at least 1.5.
+    /// Returns [`StartOutsideBound`] if the new flow's bounds leave out the start; the old flow and
+    /// step stay. Of the flows here only [`Lorenz`](crate::Lorenz)'s bounds depend on its
+    /// coefficients. They contain the start `(1, 1, 1)` whenever `sigma + rho` is at least 1.5.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_chaos::{Integrated, Lorenz, StepSize};
+    ///
+    /// let step = StepSize::new(0.01).unwrap();
+    /// let mut orbit = Integrated::<f64, _, 3>::new(Lorenz::classical(), step, [1.0, 1.0, 1.0]).unwrap();
+    /// orbit.retarget(Lorenz::classical(), StepSize::new(0.02).unwrap()).unwrap();
+    /// ```
     pub fn retarget(&mut self, system: S, h: StepSize) -> Result<(), StartOutsideBound> {
         self.runner.retarget(Rk4Step {
             system,
@@ -260,34 +398,38 @@ impl<F: Real, S: Flow<F, N>, const N: usize> Integrated<F, S, N> {
         })
     }
 
-    /// Advances one integration step and returns the new state.
+    /// Moves one step and returns the new values.
     pub fn step(&mut self) -> [F; N] {
         self.runner.step()
     }
 
-    /// Advances one step and returns the output sample, within `[-1, 1]`.
+    /// Moves one step and returns the sample, from -1 to 1.
+    ///
+    /// See [`Flow`] for an example.
     pub fn tick(&mut self) -> F {
         self.runner.tick()
     }
 
-    /// Fills `out` with the next `out.len()` samples of [`tick`](Self::tick).
+    /// Fills `out` with the next samples, the same as that many [`tick`](Self::tick) calls.
+    ///
+    /// See [`Integrated`] for an example.
     pub fn process(&mut self, out: &mut [F]) {
         self.runner.process(out);
     }
 
-    /// The current state.
+    /// Returns the current values.
     #[must_use]
     pub fn state(&self) -> [F; N] {
         self.runner.state
     }
 
-    /// How many times the orbit left the bound and was put back at the start. Cumulative.
+    /// Returns how many times the orbit left its bounds and was put back at the start, in total.
     #[must_use]
     pub fn resets(&self) -> u64 {
         self.runner.resets
     }
 
-    /// Puts the state back at the start. The count of resets keeps its value.
+    /// Returns to the start values. The reset count stays.
     pub fn restart(&mut self) {
         self.runner.restart();
     }

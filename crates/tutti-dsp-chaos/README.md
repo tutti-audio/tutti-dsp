@@ -1,31 +1,44 @@
 # tutti-dsp-chaos
 
 [![license](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
+[![CI](https://github.com/tutti-audio/tutti-dsp/actions/workflows/ci.yml/badge.svg)](https://github.com/tutti-audio/tutti-dsp/actions/workflows/ci.yml)
 [![rust 1.100+](https://img.shields.io/badge/rust-1.100%2B-orange.svg)](https://github.com/tutti-audio/tutti-dsp/blob/main/Cargo.toml)
 
-Chaos generators. The logistic and Henon maps are iterated once per sample (`Iterated`); the Lorenz and Rossler flows are integrated by fourth-order Runge-Kutta with a fixed step (`Integrated`, `rk4`). Parameters are range-checked types, the output is scaled to `[-1, 1]`, and an orbit that leaves its bound is put back at its start and counted, never latched. `retarget` moves a running orbit to other parameters and keeps its state.
+Make unruly sounds and wobbles from chaos: rules that never quite repeat.
+
+- Four classic systems: the logistic and Henon maps, the Lorenz and Rossler flows.
+- Samples from -1 to 1, ready to hear or to move a setting with.
+- The same start gives the same run every time.
+- A run that escapes is started again and counted.
+- Safe to run in a real-time audio callback: it never allocates.
+
+## Example
+
+```toml
+[dependencies]
+tutti-dsp-chaos = { git = "https://github.com/tutti-audio/tutti-dsp" }
+```
+
+A block of the Lorenz "butterfly":
 
 ```rust
 use tutti_dsp_chaos::{Integrated, Lorenz, StepSize};
 
-let step = StepSize::new(0.01).unwrap();
-let mut lorenz = Integrated::<f64, _, 3>::new(Lorenz::classical(), step, [1.0, 1.0, 1.0]).unwrap();
-let mut block = [0.0f64; 64];
-lorenz.process(&mut block);
-assert!(block.iter().all(|y| y.abs() <= 1.0));
-assert_eq!(lorenz.resets(), 0);
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let step = StepSize::new(0.01).ok_or("step out of range")?;
+    let mut lorenz = Integrated::<f64, _, 3>::new(Lorenz::classical(), step, [1.0, 1.0, 1.0])
+        .ok_or("start out of bounds")?;
+    let mut block = [0.0f64; 64];
+    lorenz.process(&mut block);
+    assert!(block.iter().all(|y| y.abs() <= 1.0));
+    assert_eq!(lorenz.resets(), 0);
+    Ok(())
+}
 ```
 
-The crate is `no_std`, has no `unsafe`, builds for `wasm32-unknown-unknown`, and depends on [`tutti-units`](https://github.com/tutti-audio/tutti-units), a git dependency pinned by revision until it is on crates.io.
+The [documentation of the crate](https://github.com/tutti-audio/tutti-dsp/blob/main/crates/tutti-dsp-chaos/src/lib.rs) says which system to use and what an escape is. Build it with `cargo doc --open -p tutti-dsp-chaos`.
 
-## Features
-
-- `param` (off by default): `LogisticRate`, `HenonA`, `HenonB`, `Coefficient` and `StepSize` are each a `tutti_param::ParamValue`, so each can be a `tutti_param::Param`. It enables no `std`.
-- `serde` (off by default): `Serialize` and `Deserialize` of the range-checked parameters and of the maps and flows built from them. It enables no `std`.
-
-## Minimum Rust version
-
-Requires Rust 1.100 or later. The minimum is raised only in a minor release.
+The crate is `no_std`. The optional `serde` feature saves and loads parameters; `param` lets another thread change them. It needs Rust 1.100 or later; that minimum is raised only in a minor release.
 
 ## License
 

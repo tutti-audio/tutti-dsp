@@ -6,25 +6,13 @@ use crate::{Coefficient, Flow};
 /// attractor keeps `|x|` below it.
 const FULL_SCALE: f64 = 25.0;
 
-/// The Lorenz system `dx/dt = sigma (y - x)`, `dy/dt = x (rho - z) - y`, `dz/dt = x y - beta z`
-/// (E. N. Lorenz, "Deterministic nonperiodic flow", J. Atmos. Sci. 20, 1963, Eqs. 25 to 27, with
-/// `r = rho`, `b = beta`, `sigma` the Prandtl number). The classical values are `sigma = 10`,
-/// `rho = 28`, `beta = 8/3`, the values Lorenz chooses for his numerical integration (Sec. 7,
-/// p. 136).
+/// The Lorenz system, a flow of three numbers that circles two points and jumps between them.
 ///
-/// For `rho > 1` the fixed points are the origin and
-/// `(+-sqrt(beta (rho - 1)), +-sqrt(beta (rho - 1)), rho - 1)` (Lorenz, p. 135). The divergence is
-/// `-(sigma + 1 + beta)` at every point (his Eq. 31), so a volume of states shrinks at `exp(-(sigma + 1 + beta))`
-/// a unit of time.
+/// Run it with [`Integrated`](crate::Integrated). Its equations are `dx/dt = sigma (y - x)`,
+/// `dy/dt = x (rho - z) - y` and `dz/dt = x y - beta z`. The output is `x / 25`, clamped to -1 to
+/// 1.
 ///
-/// With `V = x^2 + y^2 + (z - sigma - rho)^2` the rate is
-/// `dV/dt / 2 = -sigma x^2 - y^2 - beta (z - sigma - rho)^2 - beta (sigma + rho)(z - sigma - rho)`,
-/// which is negative once `sqrt(V)` exceeds `beta (sigma + rho) / min(sigma, 1, beta)`. So the
-/// ball `V <= R^2` with `R` that value traps every orbit that starts in it. The system is
-/// [contained](Flow::contains) inside this ball: an orbit that leaves it (a step too large for
-/// the integrator, a non-finite state) is reset. The ball is loose (`R` is about 101 at the
-/// classical values); the output is `x / 25` clamped to `[-1, 1]`, from the classical attractor's
-/// measured largest value.
+/// # Examples
 ///
 /// ```
 /// use tutti_dsp_chaos::{Flow, Lorenz};
@@ -33,6 +21,33 @@ const FULL_SCALE: f64 = 25.0;
 /// // The origin is a fixed point.
 /// assert_eq!(lorenz.derivative([0.0f64; 3]), [0.0; 3]);
 /// ```
+///
+/// # Bounds
+///
+/// An orbit that leaves a ball around `(0, 0, sigma + rho)` is reset: a step too large, or a value
+/// that is not finite. The ball has the radius `R = beta (sigma + rho) / min(sigma, 1, beta)`,
+/// about 101 at the usual values, and no true orbit that starts inside it leaves it.
+///
+/// With `V = x^2 + y^2 + (z - sigma - rho)^2`, the rate of change is
+///
+/// ```text
+/// dV/dt / 2 = -sigma x^2 - y^2 - beta (z - sigma - rho)^2
+///             - beta (sigma + rho) (z - sigma - rho)
+/// ```
+///
+/// which is negative once `sqrt(V)` is over `R`.
+///
+/// The division by 25 comes from the largest value measured on the usual attractor.
+///
+/// # Facts
+///
+/// For `rho > 1` it rests at the origin and at
+/// `(+-sqrt(beta (rho - 1)), +-sqrt(beta (rho - 1)), rho - 1)`. Every volume of states shrinks by
+/// `exp(-(sigma + 1 + beta))` per unit of time.
+///
+/// E. N. Lorenz, "Deterministic nonperiodic flow", J. Atmos. Sci. 20, 1963: Eqs. 25 to 27 (`r` is
+/// `rho`, `b` is `beta`), p. 135 (rest points), Eq. 31 (the shrinking) and Sec. 7, p. 136 (the
+/// usual values).
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Lorenz {
@@ -42,31 +57,43 @@ pub struct Lorenz {
 }
 
 impl Lorenz {
-    /// The system with the coefficients `sigma`, `rho` and `beta`.
+    /// Creates the system with the coefficients `sigma`, `rho` and `beta`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_chaos::{Coefficient, Lorenz};
+    ///
+    /// let c = |v| Coefficient::new(v).unwrap();
+    /// let lorenz = Lorenz::new(c(10.0), c(28.0), c(8.0 / 3.0));
+    /// assert_eq!(lorenz, Lorenz::classical());
+    /// ```
     #[must_use]
     pub const fn new(sigma: Coefficient, rho: Coefficient, beta: Coefficient) -> Self {
         Self { sigma, rho, beta }
     }
 
-    /// The coefficient `sigma`.
+    /// Returns the coefficient `sigma`.
     #[must_use]
     pub const fn sigma(&self) -> Coefficient {
         self.sigma
     }
 
-    /// The coefficient `rho`.
+    /// Returns the coefficient `rho`.
     #[must_use]
     pub const fn rho(&self) -> Coefficient {
         self.rho
     }
 
-    /// The coefficient `beta`.
+    /// Returns the coefficient `beta`.
     #[must_use]
     pub const fn beta(&self) -> Coefficient {
         self.beta
     }
 
-    /// The classical system, `sigma = 10`, `rho = 28`, `beta = 8/3`.
+    /// Returns the usual system, `sigma = 10`, `rho = 28`, `beta = 8/3`.
+    ///
+    /// See [`Lorenz`] for an example.
     #[must_use]
     pub const fn classical() -> Self {
         Self::new(
