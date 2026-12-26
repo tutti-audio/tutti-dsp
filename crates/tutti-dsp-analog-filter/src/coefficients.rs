@@ -7,11 +7,7 @@ use tutti_units::{Db, Hz, Real, SampleRate, Tail};
 
 use crate::{LadderControls, LadderSaturation, LadderType};
 
-/// The four stored integrator values of a ladder for one channel. `Default` is the zero state: the
-/// filter has seen only zeros.
-///
-/// Value `n` is the state `s` of the trapezoidal stage `n + 1`: the stage's output is `y = s + G (a -
-/// s)` for the input `a`, and the value moves to `y + G (a - s)`.
+/// What a ladder remembers for one channel. The default is silence.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LadderState<F>([F; 4]);
 
@@ -29,22 +25,25 @@ impl<F: Real> LadderState<F> {
     }
 }
 
-/// The set a ladder's recurrence runs on, the coefficients that [`Ladder`](crate::Ladder) runs on,
-/// for one design. Build one with
-/// [`new`](Self::new) and filter one sample at a time with [`tick`](Self::tick), for example in a
-/// polyphonic synthesizer with one ladder per voice.
+// The stage keeps the integrator pair and is not a transposed-form `FirstOrder`: the increment
+// `G (a - s)` is exact for a small `G`, where the direct form rounds its pole `1 - 2 G` to the
+// float's last place. An `f32` ladder at 5 Hz and 192 kHz at resonance 0 reads -1/4 at its cutoff to
+// 2.5e-10 of a sine of 1e-3; four `FirstOrder` low-passes in `f32` read it to 1.3e-8.
+// The loop: each stage is affine in its input, so `y4 = G^4 u + S` with
+// `S = (1 - G) (G^3 s1 + G^2 s2 + G s3 + s4)`, and `u = x - k y4` solves to `(x - k S) / (1 + k G^4)`.
+/// The numbers a Moog ladder runs on. Use it to run one ladder per voice.
 ///
-/// A set holds the stage gain, the loop gain, the gain into the loop, the tap and where it
-/// saturates. The fields are public: a set with no relation between them still runs, and a
-/// synthesizer that gives each voice a cutoff of its own builds the sets by hand or by
-/// [`new`](Self::new), copies them, and calls [`tick`](Self::tick) per voice. A blend of two sets
-/// ([`Lerp`]) blends the three numbers linearly and takes the tap
-/// and the saturation of the target, so the tap changes at once.
+/// Make it from [`LadderControls`] with [`new`](Self::new), keep a [`LadderState`] per voice and
+/// call [`tick`](Self::tick). It is small and `Copy`.
+///
+/// A NaN or an infinity in the input stays in the state. Check [`Section::is_finite`] and start
+/// that voice from a default state.
 ///
 /// # Examples
 ///
 /// ```
-/// use tutti_dsp_analog_filter::{LadderCoefficients, LadderControls, LadderSaturation, LadderState, LadderType};
+/// use tutti_dsp_analog_filter::{LadderCoefficients, LadderControls, LadderSaturation};
+/// use tutti_dsp_analog_filter::{LadderState, LadderType};
 /// use tutti_units::{Drive, Hz, Resonance, SampleRate};
 ///
 /// let controls = LadderControls {
@@ -54,43 +53,50 @@ impl<F: Real> LadderState<F> {
 ///     drive: Drive::UNITY,
 ///     saturation: LadderSaturation::Linear,
 /// };
-/// let ladder = LadderCoefficients::<f64>::new(&controls, SampleRate::HZ_48000).unwrap();
-/// let mut state = LadderState::default();
-/// // A constant input converges to the DC gain, 1.
-/// let last = (0..2_000).map(|_| ladder.tick(&mut state, 1.0)).last().unwrap();
+/// let ladder = LadderCoefficients::<f64>::new(&controls, SampleRate::HZ_48000)?;
+/// let mut voices = [LadderState::default(); 8];
+/// let last = (0..2_000).map(|_| ladder.tick(&mut voices[0], 1.0)).last().unwrap();
+/// // A constant passes a low-pass with no resonance.
 /// assert!((last - 1.0).abs() < 1e-12);
+/// # Ok::<(), tutti_dsp_section::DesignError>(())
 /// ```
 ///
-/// # Numerical behaviour
+/// # Blending
 ///
-/// One stage is the trapezoidal one-pole of Zavalishin, *The Art of VA Filter Design*, section 3.6,
-/// `y = s + G (a - s)`, `s' = y + G (a - s)`, with the stage gain `G = g / (1 + g)` of the
-/// prewarped `g = tan(pi fc / fs)` (section 3.8). The stage keeps the integrator pair of section 3.6
-/// and is not a [`FirstOrder`](tutti_dsp_section::FirstOrder) in transposed form: both are the
-/// trapezoidal rule, but the increment `G (a - s)` is exact for a small `G`, where the direct form
-/// rounds its pole `1 - 2 G` to the float's last place. An `f32` ladder at 5 Hz and 192 kHz at
-/// resonance 0 reads `-1/4` at its cutoff to `2.5e-10` of a sine of `1e-3`; four `FirstOrder`
-/// low-passes in `f32` read it to `1.3e-8`.
+/// The fields are public, and a set built by hand still runs. A blend of two sets ([`Lerp`]) moves
+/// `g1`, `k` and `drive` in a straight line. The tap and the saturation are those of the target, so
+/// they change at once.
 ///
-/// The loop is closed with no unit delay (section 3.9, zero-delay feedback): each stage is affine
-/// in its input, so `y4 = G^4 u + S` with `S = (1 - G) (G^3 s1 + G^2 s2 + G s3 + s4)` and the
-/// linear loop `u = x - k y4` solves to `u = (x - k S) / (1 + k G^4)`.
+/// # Tail with saturation
+///
+/// The tail of [`Section::tail`] is proven for a quiet signal. For a loud one through a saturating
+/// model it is **measured**: after loud bursts no output rang past it on the settings tried.
+///
+/// # Algorithm
+///
+/// Four trapezoidal one-pole stages (Zavalishin, section 3.6), each `y = s + G (a - s)`,
+/// `s' = y + G (a - s)` with `G = g / (1 + g)` and `g = tan(pi fc / fs)`. The loop is closed with
+/// no delay of a sample (section 3.9).
+///
+/// A quiet signal sees the analog ladder `1 / ((1 + s)^4 + k)`, so its poles reach the unit circle
+/// exactly at `k = 4`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LadderCoefficients<F> {
-    /// The stage gain `G = g / (1 + g)`, `g = tan(pi fc / fs)`.
+    /// The stage gain `G = g / (1 + g)`, with `g = tan(pi * cutoff / rate)`.
     pub g1: F,
-    /// The loop gain `k = 4 resonance`: the analog ladder oscillates by itself from `k = 4`.
+    /// The loop gain, `4 * resonance`.
     pub k: F,
-    /// The gain into the loop.
+    /// The multiplier of the input.
     pub drive: F,
-    /// The tap taken as the output.
+    /// Which output is taken.
     pub ladder_type: LadderType,
-    /// Where the saturators sit.
+    /// Where the filter saturates.
     pub saturation: LadderSaturation,
 }
 
 /// The stages from the first stage's input `a0` (before any saturator): the saturated stage inputs
-/// `a`, the stage outputs `y` and the increments `v` (`y = s + v`, the stored value moving by `v` more).
+/// `a`, the stage outputs `y` and the increments `v` (`y = s + v`, the stored value moving by `v`
+/// more).
 struct Chain<F> {
     a: [F; 4],
     y: [F; 4],
@@ -134,7 +140,7 @@ impl<F: Real> Chain<F> {
 }
 
 impl<F: Real> LadderCoefficients<F> {
-    /// The set that passes its input unchanged: no stage gain, no loop, the 24 dB high-pass tap.
+    /// The set that passes its input unchanged.
     pub const IDENTITY: Self = Self {
         g1: F::ZERO,
         k: F::ZERO,
@@ -143,14 +149,16 @@ impl<F: Real> LadderCoefficients<F> {
         saturation: LadderSaturation::Linear,
     };
 
-    /// The set of `controls` at `rate`, solved in `f64` and narrowed to `F` once. The drive is
-    /// moved into [`MIN_DRIVE`](crate::MIN_DRIVE) up to [`MAX_DRIVE`](crate::MAX_DRIVE) (a NaN
-    /// is unity), as [`clamp_drive`] does.
+    /// Designs the ladder of `controls` at `rate`.
+    ///
+    /// The drive is moved into range, as by [`clamp_drive`].
     ///
     /// # Errors
     ///
-    /// [`DesignError::Cutoff`] for a cutoff that is not above 0 Hz and below the Nyquist
-    /// frequency, where `tan(pi fc / fs)` of the prewarping is zero or diverges.
+    /// Returns [`DesignError::Cutoff`] unless the cutoff is above 0 Hz and below half the sample
+    /// rate.
+    ///
+    /// See [`LadderCoefficients`] for an example.
     pub fn new(controls: &LadderControls, rate: SampleRate) -> Result<Self, DesignError> {
         Ok(Self::from_prewarped(
             prewarp(controls.cutoff, rate)?,
@@ -158,9 +166,29 @@ impl<F: Real> LadderCoefficients<F> {
         ))
     }
 
-    /// As [`new`](Self::new) with the cutoff moved into
-    /// [`cutoff_range`](tutti_dsp_section::cutoff_range) (a NaN gives the lower edge), so no
-    /// controls are refused. Inside the range it is the set `new` designs, bit for bit.
+    /// As [`new`](Self::new), but never fails: the cutoff is moved into
+    /// [`cutoff_range`](tutti_dsp_section::cutoff_range).
+    ///
+    /// A NaN cutoff gives the lower end.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_analog_filter::{LadderCoefficients, LadderControls, LadderSaturation, LadderType};
+    /// use tutti_units::{Drive, Hz, Resonance, SampleRate};
+    ///
+    /// let controls = LadderControls {
+    ///     ladder_type: LadderType::LP24,
+    ///     cutoff: Hz::new(1e9),
+    ///     resonance: Resonance::MIN,
+    ///     drive: Drive::UNITY,
+    ///     saturation: LadderSaturation::Linear,
+    /// };
+    /// let rate = SampleRate::HZ_48000;
+    /// assert!(LadderCoefficients::<f64>::new(&controls, rate).is_err());
+    /// let top = LadderCoefficients::<f64>::new_clamped(&controls, rate);
+    /// assert!(top.g1 > 0.99);
+    /// ```
     #[must_use]
     pub fn new_clamped(controls: &LadderControls, rate: SampleRate) -> Self {
         Self::from_prewarped(prewarp_clamped(controls.cutoff, rate), controls)
@@ -177,8 +205,9 @@ impl<F: Real> LadderCoefficients<F> {
         }
     }
 
-    /// Runs one frame in the saturation the set names: the loop solved, the stages advanced and the
-    /// tap returned. The input is multiplied by the drive first.
+    /// Filters one sample with the saturation this set names. The drive is applied first.
+    ///
+    /// See [`LadderCoefficients`] for an example.
     #[inline]
     pub fn tick(&self, state: &mut LadderState<F>, x: F) -> F {
         match self.saturation {
@@ -198,32 +227,44 @@ impl<F: Real> LadderCoefficients<F> {
         (x - self.k * tail) / (one + self.k * g2 * g2)
     }
 
-    /// Filters one sample as [`LadderSaturation::Linear`] would, ignoring this set's own
-    /// `saturation`.
+    /// As [`tick`](Self::tick) with [`LadderSaturation::Linear`], whatever the set says.
+    ///
+    /// # Examples
+    ///
+    /// Choosing the model at the call:
+    ///
+    /// ```
+    /// use tutti_dsp_analog_filter::{LadderCoefficients, LadderState};
+    ///
+    /// let wire = LadderCoefficients::<f64>::IDENTITY;
+    /// let mut state = LadderState::default();
+    /// assert_eq!(wire.tick_linear(&mut state, 0.5), 0.5);
+    /// assert_eq!(wire.tick_input(&mut state, 8.0), 8.0f64.tanh());
+    /// assert!(wire.tick_per_stage(&mut state, 8.0) < 1.0);
+    /// ```
     #[inline]
     pub fn tick_linear(&self, state: &mut LadderState<F>, x: F) -> F {
         let u = self.linear_loop(&state.0, x * self.drive);
         Chain::new(self.g1, &state.0, u, |a| a).finish(&mut state.0, self.ladder_type)
     }
 
-    /// Filters one sample as [`LadderSaturation::Input`] would, ignoring this set's own
-    /// `saturation`: the linear loop's solution through one `tanh`, which is the first stage's
-    /// input.
+    /// As [`tick`](Self::tick) with [`LadderSaturation::Input`], whatever the set says.
+    ///
+    /// See [`tick_linear`](Self::tick_linear) for an example.
     #[inline]
     pub fn tick_input(&self, state: &mut LadderState<F>, x: F) -> F {
         let u = self.linear_loop(&state.0, x * self.drive).tanh();
         Chain::new(self.g1, &state.0, u, |a| a).finish(&mut state.0, self.ladder_type)
     }
 
-    /// Filters one sample as [`LadderSaturation::PerStage`] would, ignoring this set's own
-    /// `saturation`.
+    // The stage outputs are explicit in the loop variable `u`, and the loop closes on
+    // `F(u) = u - x + k y4(u) = 0` with `F'(u) = 1 + k G^4 prod (1 - a_i^2) >= 1` (Zavalishin, section
+    // 6.4), so `F` has one root. No tolerance test: the cost per frame is fixed.
+    /// As [`tick`](Self::tick) with [`LadderSaturation::PerStage`], whatever the set says.
     ///
-    /// With `tanh` at every stage input the stage outputs are explicit functions of the loop
-    /// variable `u`, and the loop closes on the one scalar equation `F(u) = u - x + k y4(u) = 0`
-    /// with `F'(u) = 1 + k G^4 prod (1 - a_i^2)`, `a_i` the saturated stage inputs (Zavalishin,
-    /// section 6.4, "Nonlinear zero-delay feedback equation"). `F' >= 1`, so `F` has one root. It is
-    /// solved by [`NEWTON_CAP`] Newton steps from the closed-form solution of the linear loop, no
-    /// tolerance test: the cost per frame is fixed and the output is a function of the inputs alone.
+    /// The cost per sample is fixed, and the output depends only on the inputs.
+    ///
+    /// See [`tick_linear`](Self::tick_linear) for an example.
     #[inline]
     pub fn tick_per_stage(&self, state: &mut LadderState<F>, x: F) -> F {
         let x = x * self.drive;
@@ -256,11 +297,32 @@ impl<F: Real> LadderCoefficients<F> {
         g1 * (1.0 + zi) / (1.0 - (1.0 - 2.0 * g1) * zi)
     }
 
-    /// The response of the linearised ladder at `frequency`: the drive times the tap of `1 / (1 +
-    /// k L^4)` over the stage `L`, which is the analog ladder `1 / ((1 + s)^4 + k)` (for the 24 dB
-    /// low-pass) under the bilinear transform prewarped at the cutoff. It is the filter's response
-    /// for a signal small against the saturator's knee, and exactly the response of
-    /// [`LadderSaturation::Linear`].
+    /// Returns the gain and phase at `frequency`, as a complex number.
+    ///
+    /// It is exact for [`LadderSaturation::Linear`], and holds for quiet signals in the other
+    /// models.
+    ///
+    /// # Examples
+    ///
+    /// The 24 dB low-pass is a quarter of the level (12 dB down) at its cutoff:
+    ///
+    /// ```
+    /// use tutti_dsp_analog_filter::{LadderCoefficients, LadderControls, LadderSaturation, LadderType};
+    /// use tutti_units::{Drive, Hz, Resonance, SampleRate};
+    ///
+    /// let rate = SampleRate::HZ_48000;
+    /// let controls = LadderControls {
+    ///     ladder_type: LadderType::LP24,
+    ///     cutoff: Hz::new(1_000.0),
+    ///     resonance: Resonance::MIN,
+    ///     drive: Drive::UNITY,
+    ///     saturation: LadderSaturation::Linear,
+    /// };
+    /// let ladder = LadderCoefficients::<f64>::new(&controls, rate)?;
+    /// let h = ladder.response(Hz::new(1_000.0), rate);
+    /// assert!((h.re + 0.25).abs() < 1e-12 && h.im.abs() < 1e-12);
+    /// # Ok::<(), tutti_dsp_section::DesignError>(())
+    /// ```
     #[must_use]
     pub fn response(&self, frequency: Hz, rate: SampleRate) -> Complex64 {
         let w = frequency.to_radians_per_frame(rate).get();
@@ -280,9 +342,7 @@ impl<F: Real> LadderCoefficients<F> {
         }
     }
 
-    /// The four poles of the linearised loop, the roots of `1 + k L^4`: the bilinear images `z =
-    /// (1 - G + G s) / (1 - G - G s)` of the analog poles `s = -1 + k^(1/4) e^(i (pi/4 + n pi/2))`.
-    /// They are on the unit circle exactly at `k = 4`.
+    /// Returns the four poles of the quiet-signal filter. They reach the unit circle at `k = 4`.
     #[must_use]
     pub fn poles(&self) -> [Complex64; 4] {
         let g1: f64 = self.g1.into();
@@ -296,15 +356,7 @@ impl<F: Real> LadderCoefficients<F> {
         [map(c, c), map(-c, c), map(-c, -c), map(c, -c)]
     }
 
-    /// The bound of the linearised loop's impulse response, the tap of `drive / (1 + k L^4)` over the
-    /// stage `L = G (1 + w) / (1 - (1 - 2 G) w)` (see [`Decay`]): the response for a signal small
-    /// against the saturators' knee, and exactly that of [`LadderSaturation::Linear`].
-    ///
-    /// With `P = 1 - (1 - 2 G) w` the denominator is `P^4 + k G^4 (1 + w)^4`, and the numerator is
-    /// `G^4 (1 + w)^4`, `G^2 (1 + w)^2 P^2`, `(1 - G)^2 (1 - w)^2 P^2` or `(1 - G)^4 (1 - w)^4` for the
-    /// four taps (`P - G (1 + w)` is `(1 - G) (1 - w)`); both are divided by the denominator's value at
-    /// `w = 0`, `1 + k G^4`. At `k = 0` the response is the stage's tap to the power 2 or 4, bounded
-    /// as that cascade.
+    /// Returns a bound on how the response to a click dies away, for a quiet signal: see [`Decay`].
     #[must_use]
     pub fn decay(&self) -> Decay {
         use crate::decay::{multiply, power, scale};
@@ -343,7 +395,7 @@ impl<F: Real> LadderCoefficients<F> {
         Decay::rational(&top, &self.poles())
     }
 
-    /// The largest pole modulus of the linearised loop.
+    /// Returns the largest pole magnitude. The filter is stable below 1.
     #[must_use]
     pub fn spectral_radius(&self) -> f64 {
         self.poles()
@@ -353,9 +405,9 @@ impl<F: Real> LadderCoefficients<F> {
     }
 }
 
+/// Blends the three numbers; the tap and saturation are the target's.
 impl<F: Real> Lerp for LadderCoefficients<F> {
-    /// The stage gain, the loop gain and the drive blended linearly; the tap and the saturation are
-    /// the target's.
+    /// Blends the three numbers; the tap and saturation are the target's.
     #[inline]
     fn lerp(&self, to: &Self, k: u32, n: u32) -> Self {
         Self {
@@ -367,7 +419,7 @@ impl<F: Real> Lerp for LadderCoefficients<F> {
         }
     }
 
-    /// The sum of the changes of the stage gain, the loop gain and the drive.
+    /// The sum of the changes of the three numbers.
     #[inline]
     fn distance(&self, to: &Self) -> f64 {
         step_distance(self.g1, to.g1)
@@ -406,18 +458,14 @@ impl<F: Real> Section for LadderCoefficients<F> {
         state.0.iter().all(|w| w.is_finite())
     }
 
-    /// How long the linearised loop rings, to `floor` of the input's peak, summed over its whole
-    /// response (see [`Decay`]): the figure of the filter for a signal small against the
-    /// saturators' knees, and of [`LadderSaturation::Linear`] at any level. For a loud signal in a
-    /// saturating model it is **measured**, not proven: after loud bursts no output rang past it on
-    /// the grid below, over both models and the four types.
-    ///
-    /// The grid, in `f64` at 48 kHz: square waves at the cutoff and an eighth of it, noise and a step, each
-    /// 40 periods of the cutoff (2 000 to 100 000 frames). At 50, 100, 500, 1 000, 5 000, 10 000,
-    /// 15 000, 20 000 and 23 000 Hz: resonances 0, 0.25, 0.5, 0.75, 0.9 and 0.99, drives 1, 4, 10
-    /// and 1000, peaks 0.1, 0.5, 1, 1.5, 2, 3, 5, 10, 100 and 1000, floors -40, -60 and -120 dB.
-    /// At 20 and 30 Hz: resonances 0, 0.25 and 0.99, drives 1, 4 and 1000, peaks 0.1, 1, 5 and
-    /// 1000, floors -40 and -120 dB.
+    // The four taps of both models. The measurement behind the saturating figure, in `f64` at 48 kHz: square waves at the cutoff and
+    // an eighth of it, noise and a step, each 40 periods of the cutoff (2 000 to 100 000 frames). At 50,
+    // 100, 500, 1 000, 5 000, 10 000, 15 000, 20 000 and 23 000 Hz: resonances 0, 0.25, 0.5, 0.75, 0.9
+    // and 0.99, drives 1, 4, 10 and 1000, peaks 0.1, 0.5, 1, 1.5, 2, 3, 5, 10, 100 and 1000, floors -40,
+    // -60 and -120 dB. At 20 and 30 Hz: resonances 0, 0.25 and 0.99, drives 1, 4 and 1000, peaks 0.1, 1,
+    // 5 and 1000, floors -40 and -120 dB.
+    /// How long the ladder rings for a quiet signal; see
+    /// [tail with saturation](LadderCoefficients#tail-with-saturation).
     ///
     /// [`Tail::Unbounded`] from a resonance of 1.
     fn tail(&self, floor: Db) -> Tail {

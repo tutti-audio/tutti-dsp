@@ -26,10 +26,11 @@ pub(crate) fn controls(
     }
 }
 
-/// The analog ladder `1 / ((1 + s)^4 + k)` and its taps at `s = j tan(pi f / fs) / tan(pi fc / fs)`:
-/// the bilinear transform with its corner prewarped at the cutoff (Zavalishin, section 3.8 and
-/// chapter 5), times `drive`. With `L = 1 / (1 + s)` and `u = (1 + s)^4 / ((1 + s)^4 + k)` the taps are `L^2
-/// u`, `L^4 u`, `(1 - L)^2 u` and `(1 - L)^4 u`.
+/// The analog ladder `1 / ((1 + s)^4 + k)` and its taps at
+/// `s = j tan(pi f / fs) / tan(pi fc / fs)`: the bilinear transform with its corner prewarped at
+/// the cutoff (Zavalishin, section 3.8 and chapter 5), times `drive`. With `L = 1 / (1 + s)` and
+/// `u = (1 + s)^4 / ((1 + s)^4 + k)` the taps are `L^2 u`, `L^4 u`, `(1 - L)^2 u` and
+/// `(1 - L)^4 u`.
 pub(crate) fn analog(
     ladder_type: LadderType,
     cutoff: f64,
@@ -85,7 +86,8 @@ pub(crate) fn impulse_response<S: Section<Sample = f64>>(section: S, frames: usi
     )
 }
 
-/// The frequency of `y` from its upward zero crossings, each placed by linear interpolation, in hertz.
+/// The frequency of `y` from its upward zero crossings, each placed by linear interpolation, in
+/// hertz.
 pub(crate) fn crossing_frequency(y: &[f64]) -> f64 {
     let times: Vec<f64> = (0..y.len() - 1)
         .filter(|&n| y[n] <= 0.0 && y[n + 1] > 0.0)

@@ -1,44 +1,46 @@
 use tutti_units::{Drive, Hz, Resonance};
 
-/// Which output of the four-stage ladder is used, which sets the response (low-pass or high-pass)
-/// and its slope (12 or 24 dB per octave); after Zavalishin, *The Art of VA Filter Design*,
-/// chapter 5.
+/// Which response a ladder has: low-pass or high-pass, at 12 or 24 dB per octave.
 ///
-/// All four run the same four stages and the same feedback and differ only in which signals are
-/// mixed, so the type costs nothing to switch. With `L = 1 / (1 + s)` the stage of the analog
-/// prototype and `u` the input of the first stage, the taps are `L^2 u` (12 dB low-pass), `L^4 u`
-/// (24 dB low-pass, the classic response), `(1 - L)^2 u` (12 dB high-pass) and `(1 - L)^4 u` (24 dB
-/// high-pass); the high-pass taps are the binomial mixes `u - 2 y1 + y2` and `u - 4 y1 + 6 y2 - 4
-/// y3 + y4` of the stage outputs.
+/// All four share one circuit and differ only in which signals are mixed into the output
+/// (Zavalishin, chapter 5).
+///
+/// Switching between them costs nothing.
+///
+/// # Algorithm
+///
+/// With `L = 1 / (1 + s)` for one stage and `u` the input of the first, the four outputs are
+/// `L^2 u`, `L^4 u`, `(1 - L)^2 u` and `(1 - L)^4 u`.
+///
+/// See [`LadderControls`] for an example.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum LadderType {
-    /// The second stage's output: a low-pass at 12 dB per octave.
+    /// A low-pass falling 12 dB per octave.
     LP12,
-    /// The fourth stage's output: a low-pass at 24 dB per octave.
+    /// A low-pass falling 24 dB per octave: the classic sound.
     LP24,
-    /// The binomial mix `u - 2 y1 + y2`: a high-pass at 12 dB per octave.
+    /// A high-pass falling 12 dB per octave toward the lows.
     HP12,
-    /// The binomial mix `u - 4 y1 + 6 y2 - 4 y3 + y4`: a high-pass at 24 dB per octave.
+    /// A high-pass falling 24 dB per octave toward the lows.
     HP24,
 }
 
-/// Where a ladder's `tanh` saturators sit: the three models of its zero-delay loop.
+/// Where a ladder rounds off loud signals.
 ///
-/// All three close the loop within the frame and have the same response for a signal small against
-/// the saturator's knee, the analog ladder `1 / ((1 + s)^4 + k)` under the bilinear transform
-/// prewarped at the cutoff; they differ in what a loud signal does and in what a frame costs. There
-/// is no default: each configuration states its own.
+/// *Saturation* squeezes a loud signal toward a limit (here with a `tanh` curve), which adds warmth
+/// and distortion. All three choices sound the same for quiet signals. There is no default.
 ///
 /// # Examples
 ///
-/// ```
-/// use tutti_dsp_analog_filter::LadderSaturation;
+/// A loud constant is squeezed by `PerStage` and not by `Linear`:
 ///
-/// # use tutti_dsp_analog_filter::{LadderCoefficients, LadderControls, LadderState, LadderType};
-/// # use tutti_units::{Drive, Hz, Resonance, SampleRate};
-/// let rate = SampleRate::HZ_48000;
+/// ```
+/// use tutti_dsp_analog_filter::{LadderCoefficients, LadderControls, LadderState, LadderType};
+/// use tutti_dsp_analog_filter::LadderSaturation;
+/// use tutti_units::{Drive, Hz, Resonance, SampleRate};
+///
 /// let mut controls = LadderControls {
 ///     ladder_type: LadderType::LP24,
 ///     cutoff: Hz::new(1_000.0),
@@ -46,43 +48,45 @@ pub enum LadderType {
 ///     drive: Drive::UNITY,
 ///     saturation: LadderSaturation::Linear,
 /// };
-/// let linear = LadderCoefficients::<f64>::new(&controls, rate).unwrap();
+/// let rate = SampleRate::HZ_48000;
+/// let clean = LadderCoefficients::<f64>::new(&controls, rate)?;
 /// controls.saturation = LadderSaturation::PerStage;
-/// let saturated = LadderCoefficients::<f64>::new(&controls, rate).unwrap();
-/// // A loud constant is compressed by the per-stage model and not by the linear one: the linear
-/// // loop converges to `8 / (1 + k)` and a `tanh` at every stage cannot pass more than 1.
+/// let warm = LadderCoefficients::<f64>::new(&controls, rate)?;
+///
 /// let (mut a, mut b) = (LadderState::default(), LadderState::default());
-/// let (mut y_linear, mut y_saturated) = (0.0, 0.0);
+/// let (mut y_clean, mut y_warm) = (0.0, 0.0);
 /// for _ in 0..4_000 {
-///     y_linear = linear.tick(&mut a, 8.0);
-///     y_saturated = saturated.tick(&mut b, 8.0);
+///     y_clean = clean.tick(&mut a, 8.0);
+///     y_warm = warm.tick(&mut b, 8.0);
 /// }
-/// assert!((y_linear - 8.0 / 3.0).abs() < 1e-9);
-/// assert!(y_saturated.abs() < 1.0);
+/// // Clean: a third of the input. Warm: a `tanh` at every stage cannot pass more than 1.
+/// assert!((y_clean - 8.0 / 3.0).abs() < 1e-9);
+/// assert!(y_warm.abs() < 1.0);
+/// # Ok::<(), tutti_dsp_section::DesignError>(())
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum LadderSaturation {
-    /// No saturator: the loop is solved in closed form and the four stages are linear. At resonance
-    /// 1 the poles are on the unit circle and the output does not decay; the filter is the exact
-    /// image of the analog ladder, the reference the other two reduce to for small signals.
+    /// No saturation: a clean filter.
+    ///
+    /// At a resonance of 1 it rings forever. The other two models behave like this one for quiet
+    /// signals.
     Linear,
-    /// One saturator, on the loop's input: the loop is solved in closed form as for
-    /// [`Linear`](Self::Linear) and its solution goes through one `tanh`, leaving the stages linear.
-    /// A constant input at resonance 0 converges to `tanh` applied once.
+    /// One `tanh` on the signal entering the loop. The four stages stay clean.
+    ///
+    /// At resonance 0, a constant comes out as one `tanh` of itself.
     Input,
-    /// A saturator at each stage's input and in the loop: the implicit loop equation is solved by a
-    /// capped Newton iteration ([`NEWTON_CAP`](tutti_dsp_nonlinear::NEWTON_CAP) steps from the
-    /// closed-form solution of the linear loop). A constant input at resonance 0 converges to `tanh`
-    /// applied four times. About an order of magnitude more than [`Input`](Self::Input) a frame.
+    /// A `tanh` at every stage, the richest and the most expensive.
+    ///
+    /// At resonance 0, a constant comes out as `tanh` applied four times.
+    ///
+    /// It is solved with [`NEWTON_CAP`](tutti_dsp_nonlinear::NEWTON_CAP) steps per sample. The
+    /// bench `benches/ladder.rs` measures its cost against [`Input`](Self::Input).
     PerStage,
 }
 
-/// What a ladder is asked to be and to do: its tap, cutoff, resonance, the gain into the loop and
-/// where it saturates.
-///
-/// The tap is a [`LadderType`] and the saturation a [`LadderSaturation`].
+/// The settings of a Moog ladder.
 ///
 /// # Examples
 ///
@@ -102,16 +106,16 @@ pub enum LadderSaturation {
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct LadderControls {
-    /// The tap taken as the output.
+    /// Low-pass or high-pass, and how steep.
     pub ladder_type: LadderType,
-    /// The cutoff: where the analog prototype's stages have their corner. It must be above 0 Hz and
-    /// below the Nyquist frequency.
+    /// The cutoff frequency. It must be above 0 Hz and below half the sample rate.
     pub cutoff: Hz,
-    /// The loop gain as a fraction of `4`: `k = 4 resonance`. At 1 the analog ladder oscillates by
-    /// itself at the cutoff. This is not a [`Q`](tutti_units::Q).
+    /// How much is fed back, from 0 to 1. At 1 the filter rings on its own at the cutoff.
+    ///
+    /// The loop gain is `k = 4 * resonance`. This is not a [`Q`](tutti_units::Q).
     pub resonance: Resonance,
-    /// The gain into the loop, a multiplier of the input.
+    /// A multiplier of the input. More drive pushes harder into the saturation.
     pub drive: Drive,
-    /// Where the `tanh` saturators sit.
+    /// Where the filter saturates.
     pub saturation: LadderSaturation,
 }

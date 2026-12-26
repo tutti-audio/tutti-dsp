@@ -9,8 +9,9 @@ use tutti_dsp_section::Decay;
 /// bilinear transform `s = (1 - w) / (g (1 + w))` with the poles `poles` (a Sallen-Key filter has
 /// `c = 2 - k`, a state-variable filter `c = 2 R`).
 ///
-/// Multiplying numerator and denominator by `g^2 (1 + w)^2`: the numerator is `a0 g^2 (1 + w)^2 + a1 g
-/// (1 - w^2) + a2 (1 - w)^2` and the denominator `(1 - w)^2 + c g (1 - w^2) + g^2 (1 + w)^2`.
+/// Multiplying numerator and denominator by `g^2 (1 + w)^2`: the numerator is
+/// `a0 g^2 (1 + w)^2 + a1 g (1 - w^2) + a2 (1 - w)^2` and the denominator
+/// `(1 - w)^2 + c g (1 - w^2) + g^2 (1 + w)^2`.
 pub(crate) fn two_pole(
     g: f64,
     c: f64,

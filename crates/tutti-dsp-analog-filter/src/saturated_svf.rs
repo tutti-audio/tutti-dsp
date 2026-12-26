@@ -5,58 +5,64 @@ use tutti_dsp_nonlinear::newton;
 use tutti_dsp_section::{Decay, DesignError, Section, prewarp, prewarp_clamped};
 use tutti_units::{Db, Drive, Hz, Mix, Real, Resonance, SampleRate, Tail};
 
-/// The Newton steps of the antisaturated loop: six, from the closed-form solution of the linear loop (the
-/// `sinh` is stiff: four leave a few parts in 1e9 at a hot input).
+/// The Newton steps of the antisaturated loop: six, from the closed-form solution of the linear
+/// loop (the `sinh` is stiff: four leave a few parts in 1e9 at a hot input).
 const NEWTON_STEPS: usize = 6;
 
 /// Up to this size of the linear solution the Newton steps start from it: there they reach the
 /// root to the rounding of the float.
 const PAST_LINEAR: f64 = 2.0;
 
-/// Which output of the state-variable filter is taken.
+/// Which output of the state-variable filter you hear.
+///
+/// See [`SaturatedSvfControls`] for an example.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum SaturatedSvfOutput {
-    /// The morph from low-pass through notch to high-pass: `0` is the low-pass `1 / D`, `1/2` the notch
-    /// `(s^2 + 1) / D` (the low-pass and the high-pass added: the input less the band-pass) and `1` the
-    /// high-pass `s^2 / D`, with `D = s^2 + 2 R s + 1`; between them the low-pass fades out as the
-    /// notch is reached (its weight `2 (1 - m)`, at most one) and the high-pass fades in (`2 m`).
+    /// A blend from low-pass through notch to high-pass.
+    ///
+    /// 0 is the low-pass, 0.5 the notch (both added) and 1 the high-pass. The low-pass keeps full
+    /// weight up to 0.5 and then fades out; the high-pass mirrors it.
     Morph(Mix),
-    /// The normalized band-pass `2 R s / D`, of unit gain at the cutoff whatever the resonance (the
-    /// Zavalishin's `y_BP1`).
+    /// A band-pass with a gain of 1 at the cutoff, whatever the resonance.
     BandPass,
 }
 
-/// Where the state-variable filter saturates.
+/// Whether the filter's damping grows for loud signals.
+///
+/// *Damping* is what makes a resonance die away. See [`SaturatedSvfControls`] for an example.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum SaturatedSvfDamping {
-    /// No antisaturator: the loop is solved in closed form. At a resonance of 1 the poles are on the unit
-    /// circle.
+    /// Fixed damping: a clean filter. At a resonance of 1 it rings forever.
     Linear,
-    /// An antisaturator `sinh` in the damping path (Zavalishin, section 6.11): the damping signal is `2 ((R - 1) y +
-    /// sinh y)` for the band-pass state `y`, which is `2 R y` for a small signal and grows exponentially
-    /// for a large one, so the state cannot grow without bound at any `R >= 0`, and the filter stays
-    /// stable at a resonance of 1, where the linear one oscillates. The loop is the scalar equation of
-    /// the first integrator, solved by six Newton steps from the closed form, or from a bound on
-    /// the root where the closed form is past 2. For a damping in `0..=1` the steps end within
-    /// `1e-6` of the root in `f32` and `1e-14` in `f64`, relative to the larger of the root and 1,
-    /// at every cutoff, state and input.
+    /// Damping that grows with the level, so the filter cannot blow up.
+    ///
+    /// It stays stable even at a resonance of 1. For quiet signals it sounds like
+    /// [`Linear`](Self::Linear).
+    ///
+    /// # Algorithm
+    ///
+    /// The antisaturator of Zavalishin, section 6.11: the damping signal is
+    /// `2 ((R - 1) y + sinh y)` for the band-pass state `y`. Six Newton steps solve each sample.
+    ///
+    /// For a damping in `0..=1` they end within `1e-6` of the root in `f32` and `1e-14` in `f64`,
+    /// relative to the larger of the root and 1.
     Sinh,
 }
 
-/// What a state-variable filter of this kind is asked to be.
+/// The settings of a saturating state-variable filter.
 ///
 /// # Examples
 ///
 /// ```
-/// use tutti_dsp_analog_filter::{SaturatedSvfControls, SaturatedSvfOutput, SaturatedSvfDamping};
+/// use tutti_dsp_analog_filter::{SaturatedSvfControls, SaturatedSvfDamping, SaturatedSvfOutput};
 /// use tutti_units::{Drive, Hz, Mix, Resonance};
 ///
 /// let controls = SaturatedSvfControls {
-///     output: SaturatedSvfOutput::Morph(Mix::new(0.5).unwrap()),
+///     output: SaturatedSvfOutput::Morph(Mix::new(0.5).unwrap()), // the notch
 ///     cutoff: Hz::new(800.0),
 ///     resonance: Resonance::new(0.7).unwrap(),
 ///     drive: Drive::UNITY,
@@ -67,24 +73,21 @@ pub enum SaturatedSvfDamping {
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct SaturatedSvfControls {
-    /// Which output is taken.
+    /// Which output you hear.
     pub output: SaturatedSvfOutput,
-    /// The cutoff of the two integrators. It must be above 0 Hz and below the Nyquist frequency.
+    /// The cutoff frequency. It must be above 0 Hz and below half the sample rate.
     pub cutoff: Hz,
-    /// How far the damping is taken from its neutral value: `R = 1 - resonance`, so `R = 1` (the damping of
-    /// a Butterworth-less, critically damped pair) at 0 and `R = 0`, the self-oscillation point of the
-    /// analog filter, at 1. This is not a [`Q`](tutti_units::Q).
+    /// From 0, heavily damped, to 1, where the clean filter rings on its own.
+    ///
+    /// The damping is `R = 1 - resonance`. This is not a [`Q`](tutti_units::Q).
     pub resonance: Resonance,
-    /// The gain into the filter, a multiplier of the input.
+    /// A multiplier of the input.
     pub drive: Drive,
-    /// Where the filter saturates.
+    /// Whether the damping grows with the level.
     pub saturation: SaturatedSvfDamping,
 }
 
-/// The two integrator states of the filter for one channel. `Default` is the zero state.
-///
-/// Value `n` is the stored value `s` of the trapezoidal integrator `n + 1`: its output is `y = s + g f` for
-/// its input `f`, and the value moves to `2 y - s`.
+/// What the filter remembers for one channel. The default is silence.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SaturatedSvfState<F>([F; 2]);
 
@@ -95,74 +98,74 @@ impl<F: Real> Default for SaturatedSvfState<F> {
 }
 
 impl<F: Real> SaturatedSvfState<F> {
-    /// Returns the two stored values: the band-pass integrator's, then the low-pass's.
+    /// Returns the two stored values: the band-pass one, then the low-pass one.
     #[must_use]
     pub fn get(&self) -> [F; 2] {
         self.0
     }
 }
 
-/// The coefficients the filter runs on, for one design, as a [`Section`], so a
-/// [`Filter`](tutti_dsp_section::Filter) runs it over a block.
+/// The numbers a saturating state-variable filter runs on.
 ///
-/// The filter is a state-variable filter with an antisaturator in its damping and a multimode morph
-/// (Zavalishin, *The Art of VA Filter Design*, chapter 4 and section 6.11, "Antisaturation in
-/// SVF"): two integrators of gain `g` in a loop, `y_HP = x - 2 R y_BP - y_LP`, `y_BP = int y_HP`,
-/// `y_LP = int y_BP`, with the transfer function `1 / (s^2 + 2 R s + 1)` to the low-pass. The
-/// trapezoidal integrator of section 3.6 is `y = g f + s` with the prewarped `g = tan(pi fc / fs)`
-/// (section 3.8), and the zero-delay loop of section 3.9 is solved for the first integrator's
-/// output `y_BP`: `y (1 + g (2 (R - 1) + g)) + 2 g sinh y = g (x - s_2) + s_1` with the
-/// antisaturator (or without the `sinh`, a closed form), whose slope is at least
-/// `1 + g (2 R + g) > 0`. `y_HP + y_BP1 + y_LP = x` holds for the damping signal
-/// `y_BP1 = 2 ((R - 1) y + sinh y)`, the normalized band-pass, in both models, so the notch
-/// `y_LP + y_HP` is the input less the band-pass. The morph and the band-pass output are this
-/// crate's. `tutti_dsp_section::Svf` is the linear state-variable filter; this one adds the
-/// antisaturator.
-///
-/// The fields are public: a set with no relation between them still runs. A blend of two sets
-/// ([`Lerp`]) blends the numbers linearly and takes the output and the saturation of the target.
+/// It is a [`Section`], so a [`Filter`](tutti_dsp_section::Filter) runs it over blocks, or you call
+/// [`tick`](Self::tick) yourself. For a clean state-variable filter, take `Svf` from
+/// `tutti-dsp-section`.
 ///
 /// # Examples
 ///
 /// ```
-/// use tutti_dsp_analog_filter::{SaturatedSvfCoefficients, SaturatedSvfControls, SaturatedSvfOutput, SaturatedSvfDamping};
+/// use tutti_dsp_analog_filter::{SaturatedSvfCoefficients, SaturatedSvfControls};
+/// use tutti_dsp_analog_filter::{SaturatedSvfDamping, SaturatedSvfOutput};
 /// use tutti_units::{Drive, Hz, Mix, Resonance, SampleRate};
 ///
 /// let controls = SaturatedSvfControls {
-///     output: SaturatedSvfOutput::Morph(Mix::DRY),
+///     output: SaturatedSvfOutput::Morph(Mix::DRY), // 0: the low-pass
 ///     cutoff: Hz::new(1_000.0),
 ///     resonance: Resonance::MIN,
 ///     drive: Drive::UNITY,
 ///     saturation: SaturatedSvfDamping::Linear,
 /// };
-/// let filter = SaturatedSvfCoefficients::<f64>::new(&controls, SampleRate::HZ_48000).unwrap();
+/// let filter = SaturatedSvfCoefficients::<f64>::new(&controls, SampleRate::HZ_48000)?;
 /// let mut state = Default::default();
-/// // The low-pass converges to the DC gain, 1.
 /// let last = (0..4_000).map(|_| filter.tick(&mut state, 1.0)).last().unwrap();
 /// assert!((last - 1.0).abs() < 1e-9);
+/// # Ok::<(), tutti_dsp_section::DesignError>(())
 /// ```
+///
+/// # Blending
+///
+/// The fields are public, and a set built by hand still runs. A blend of two sets ([`Lerp`]) moves
+/// the numbers in a straight line and takes the target's saturation.
+///
+/// # Algorithm
+///
+/// A state-variable filter (Zavalishin, chapter 4) of two trapezoidal integrators, with
+/// `y_HP = x - 2 R y_BP - y_LP`, solved with no delay of a sample. `y_HP + y_BP1 + y_LP = x`, where
+/// `y_BP1` is the damping signal, so the notch is the input less the band-pass. The morph and the
+/// band-pass output are this crate's own.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SaturatedSvfCoefficients<F> {
-    /// The prewarped integrator gain `g = tan(pi fc / fs)`.
+    /// `tan(pi * cutoff / rate)`.
     pub g: F,
-    /// The damping `R`: 1 is critical damping and 0 the analog filter's self-oscillation.
+    /// The damping `R`: 1 is heavily damped and 0 rings on its own.
     pub damping: F,
-    /// The gain into the filter.
+    /// The multiplier of the input.
     pub drive: F,
     /// The weight of the low-pass in the output.
     pub low: F,
     /// The weight of the high-pass in the output.
     pub high: F,
-    /// The weight of the normalized band-pass in the output.
+    /// The weight of the band-pass in the output.
     pub band: F,
-    /// Whether the damping path has the antisaturator.
+    /// Whether the damping grows with the level.
     pub saturation: SaturatedSvfDamping,
 }
 
 impl<F: Real> SaturatedSvfCoefficients<F> {
-    /// The set that passes its input unchanged: an integrator gain of zero, which no design makes (a
-    /// cutoff of 0 Hz is refused), read by [`tick`](Self::tick) as a wire. It fills the unused places of
-    /// a [`Series`](tutti_dsp_section::Series).
+    /// The set that passes its input unchanged.
+    ///
+    /// It has a gain `g` of zero, which no design makes, and [`tick`](Self::tick) reads it as a
+    /// wire.
     pub const IDENTITY: Self = Self {
         g: F::ZERO,
         damping: F::ONE,
@@ -173,14 +176,16 @@ impl<F: Real> SaturatedSvfCoefficients<F> {
         saturation: SaturatedSvfDamping::Linear,
     };
 
-    /// The set of `controls` at `rate`, solved in `f64` and narrowed to `F` once. The drive is
-    /// moved into [`MIN_DRIVE`](crate::MIN_DRIVE) up to [`MAX_DRIVE`](crate::MAX_DRIVE) (a NaN
-    /// is unity), as [`clamp_drive`] does.
+    /// Designs the filter of `controls` at `rate`.
+    ///
+    /// The drive is moved into range, as by [`clamp_drive`].
     ///
     /// # Errors
     ///
-    /// [`DesignError::Cutoff`] for a cutoff that is not above 0 Hz and below the Nyquist
-    /// frequency, where `tan(pi fc / fs)` of the prewarping is zero or diverges.
+    /// Returns [`DesignError::Cutoff`] unless the cutoff is above 0 Hz and below half the sample
+    /// rate.
+    ///
+    /// See [`SaturatedSvfCoefficients`] for an example.
     pub fn new(controls: &SaturatedSvfControls, rate: SampleRate) -> Result<Self, DesignError> {
         Ok(Self::from_prewarped(
             prewarp(controls.cutoff, rate)?,
@@ -188,9 +193,27 @@ impl<F: Real> SaturatedSvfCoefficients<F> {
         ))
     }
 
-    /// As [`new`](Self::new) with the cutoff moved into
-    /// [`cutoff_range`](tutti_dsp_section::cutoff_range) (a NaN gives the lower edge), so no
-    /// controls are refused. Inside the range it is the set `new` designs, bit for bit.
+    /// As [`new`](Self::new), but never fails: the cutoff is moved into
+    /// [`cutoff_range`](tutti_dsp_section::cutoff_range).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_analog_filter::{SaturatedSvfCoefficients, SaturatedSvfControls};
+    /// use tutti_dsp_analog_filter::{SaturatedSvfDamping, SaturatedSvfOutput};
+    /// use tutti_units::{Drive, Hz, Resonance, SampleRate};
+    ///
+    /// let controls = SaturatedSvfControls {
+    ///     output: SaturatedSvfOutput::BandPass,
+    ///     cutoff: Hz::new(1e9),
+    ///     resonance: Resonance::MIN,
+    ///     drive: Drive::UNITY,
+    ///     saturation: SaturatedSvfDamping::Linear,
+    /// };
+    /// let rate = SampleRate::HZ_48000;
+    /// assert!(SaturatedSvfCoefficients::<f64>::new(&controls, rate).is_err());
+    /// assert!(SaturatedSvfCoefficients::<f64>::new_clamped(&controls, rate).g > 300.0);
+    /// ```
     #[must_use]
     pub fn new_clamped(controls: &SaturatedSvfControls, rate: SampleRate) -> Self {
         Self::from_prewarped(prewarp_clamped(controls.cutoff, rate), controls)
@@ -258,8 +281,9 @@ impl<F: Real> SaturatedSvfCoefficients<F> {
         if linear < F::ZERO { -start } else { start }
     }
 
-    /// Runs one frame in the saturation the set names. The input is multiplied by the drive first. The set
-    /// of [`IDENTITY`](Self::IDENTITY) returns the input.
+    /// Filters one sample. The drive is applied first.
+    ///
+    /// See [`SaturatedSvfCoefficients`] for an example.
     #[inline]
     pub fn tick(&self, state: &mut SaturatedSvfState<F>, x: F) -> F {
         if self.g == F::ZERO {
@@ -281,8 +305,8 @@ impl<F: Real> SaturatedSvfCoefficients<F> {
         self.low * y_lp + self.high * y_hp + self.band * damp
     }
 
-    /// The two poles of the linearised filter, the roots of `s^2 + 2 R s + 1` mapped by the bilinear
-    /// transform `z = (1 + g s) / (1 - g s)`. They are on the unit circle exactly at `R = 0`.
+    /// Returns the two poles of the quiet-signal filter. They reach the unit circle at a damping of
+    /// 0.
     #[must_use]
     pub fn poles(&self) -> [Complex64; 2] {
         let g: f64 = self.g.into();
@@ -298,9 +322,7 @@ impl<F: Real> SaturatedSvfCoefficients<F> {
         roots.map(|s| (Complex64::new(1.0, 0.0) + g * s) / (Complex64::new(1.0, 0.0) - g * s))
     }
 
-    /// The bound of the linearised filter's impulse response, `drive` times `(low + 2 R band s + high
-    /// s^2) / (s^2 + 2 R s + 1)` under the bilinear transform (see [`Decay`]): the response for a signal
-    /// small against the antisaturator's knee, where `sinh y` is `y`.
+    /// Returns a bound on how the response to a click dies away, for a quiet signal: see [`Decay`].
     #[must_use]
     pub fn decay(&self) -> Decay {
         let (g, r, drive): (f64, f64, f64) =
@@ -314,7 +336,7 @@ impl<F: Real> SaturatedSvfCoefficients<F> {
         crate::decay::two_pole(g, 2.0 * r, [low, 2.0 * r * band, high], drive, self.poles())
     }
 
-    /// The largest pole modulus of the linearised filter.
+    /// Returns the largest pole magnitude. The filter is stable below 1.
     #[must_use]
     pub fn spectral_radius(&self) -> f64 {
         self.poles()
@@ -362,8 +384,9 @@ fn sinh_cosh<F: Real>(y: F) -> (F, F) {
     }
 }
 
+/// Blends the numbers; the saturation is the target's.
 impl<F: Real> Lerp for SaturatedSvfCoefficients<F> {
-    /// The numbers blended linearly; the saturation is the target's.
+    /// Blends the numbers; the saturation is the target's.
     #[inline]
     fn lerp(&self, to: &Self, k: u32, n: u32) -> Self {
         Self {
@@ -425,14 +448,14 @@ impl<F: Real> Section for SaturatedSvfCoefficients<F> {
         state.0.iter().all(|w| w.is_finite())
     }
 
-    /// With the antisaturator ([`SaturatedSvfDamping::Sinh`]) [`Tail::Unknown`]: the
-    /// antisaturator adds damping with the level, which slows the ring of a little damped or heavily
-    /// driven filter past the linear figure, so no figure of the controls alone bounds it. A runner
-    /// asks [`Filter::is_at_rest`](tutti_dsp_section::Filter::is_at_rest) in its place, which a
-    /// ring reaches once the state is under [`negligible()`](tutti_dsp_section::negligible).
+    /// [`Tail::Unknown`] with [`SaturatedSvfDamping::Sinh`].
     ///
-    /// Without it, how long the filter rings, to `floor` of the input's peak, summed over its whole
-    /// response (see [`Decay`]), and [`Tail::Unbounded`] at a damping of 0.
+    /// Its damping grows with the level, which slows the ring of a lightly damped or hard-driven
+    /// filter past that of the clean filter. So no bound follows from the controls alone. To know
+    /// when the ring has ended, ask [`Filter::is_at_rest`](tutti_dsp_section::Filter::is_at_rest).
+    ///
+    /// Without it, it is how long the filter rings, to `floor` of the input's peak, and
+    /// [`Tail::Unbounded`] at a damping of 0.
     fn tail(&self, floor: Db) -> Tail {
         if self.has_no_bound() {
             return Tail::Unknown;

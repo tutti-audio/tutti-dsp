@@ -5,50 +5,52 @@ use tutti_dsp_nonlinear::newton;
 use tutti_dsp_section::{Decay, DesignError, Section, prewarp, prewarp_clamped};
 use tutti_units::{Db, Drive, Hz, Normalized, Real, Resonance, SampleRate, Tail};
 
-/// The feedback gain at a resonance of one: the analog filter's poles are on the imaginary axis from
-/// `k = 2` (section 5.8: the transfer function's damping is `2 - k`, "k = 2 is the self-oscillation
-/// point").
+/// The feedback gain at a resonance of one: the analog filter's poles are on the imaginary axis
+/// from `k = 2` (section 5.8: the transfer function's damping is `2 - k`, "k = 2 is the
+/// self-oscillation point").
 const SELF_OSCILLATION: f64 = 2.0;
 
 /// The Newton steps of the saturated loop: four, from the closed-form solution of the linear loop.
 const NEWTON_STEPS: usize = 4;
 
-/// Where the input enters the Sallen-Key filter, which sets its response: the three 2-pole responses
-/// `{1, s, s^2} / (s^2 + (2 - k) s + 1)`.
+/// Which response a Sallen-Key filter has.
 ///
-/// The lowpass SKF has two inputs (section 5.8, "MIMO Sallen-Key filters": `x_LP` gives a low-pass and `x_BP`
-/// a band-pass at its one output); the high-pass is the filter under the low-pass to high-pass substitution `s <- 1 / s` (Zavalishin, section 5.8), whose one-pole low-pass becomes a high-pass.
+/// For a quiet signal the three are `1`, `s` and `s^2` over `s^2 + (2 - k) s + 1`.
+///
+/// See [`SallenKeyControls`] for an example.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum SallenKeyMode {
-    /// `1 / (s^2 + (2 - k) s + 1)`: a low-pass at 12 dB an octave.
+    /// Keeps the lows, falling 12 dB per octave above the cutoff.
     LowPass,
-    /// `s / (s^2 + (2 - k) s + 1)`: a band-pass with its peak at the cutoff.
+    /// Keeps a band around the cutoff.
     BandPass,
-    /// `s^2 / (s^2 + (2 - k) s + 1)`: a high-pass at 12 dB an octave.
+    /// Keeps the highs, falling 12 dB per octave below the cutoff.
     HighPass,
 }
 
-/// Where the Sallen-Key filter saturates.
+/// Whether a Sallen-Key filter rounds off its feedback.
+///
+/// See [`SallenKeyControls`] for an example.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum SallenKeySaturation {
-    /// No saturator: the loop is solved in closed form. At a resonance of 1 the poles are on the unit
-    /// circle.
+    /// No saturation: a clean filter. At a resonance of 1 it rings forever.
     Linear,
-    /// The asymptotically linear saturator `a x + (1 - a) asinh x` of Zavalishin's section 6.3 in the feedback path,
-    /// after the output and before the gain `k`: `a` is the `linear_part`, from 1 (no
-    /// saturation) to 0 (pure `asinh`), and the loop is solved by four Newton steps. The saturator is
-    /// unbounded, so it weakens the feedback at high levels and does not clip the output.
+    /// A curve in the feedback path that weakens the feedback at high levels.
+    ///
+    /// It does not clip the output, and it keeps the filter from blowing up past self-oscillation.
+    /// The curve is `a x + (1 - a) asinh x` (Zavalishin, section 6.3), solved with four Newton
+    /// steps per sample.
     Asinh {
-        /// The share `a` of the saturator that is linear.
+        /// The share `a` of the curve that stays straight: 1 is no saturation, 0 pure `asinh`.
         linear_part: Normalized,
     },
 }
 
-/// What a Sallen-Key filter is asked to be.
+/// The settings of a Sallen-Key filter.
 ///
 /// # Examples
 ///
@@ -68,24 +70,22 @@ pub enum SallenKeySaturation {
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct SallenKeyControls {
-    /// Where the input enters, which is the response.
+    /// Low-pass, band-pass or high-pass.
     pub mode: SallenKeyMode,
-    /// The cutoff, the natural frequency of the two poles. It must be above 0 Hz and below the Nyquist
-    /// frequency.
+    /// The cutoff frequency. It must be above 0 Hz and below half the sample rate.
     pub cutoff: Hz,
-    /// The feedback gain as a fraction of `2`: `k = 2 resonance`. At 1 the analog filter oscillates by
-    /// itself at the cutoff. This is not a [`Q`](tutti_units::Q): the damping is `2 - k`.
+    /// How much is fed back, from 0 to 1. At 1 the filter rings on its own at the cutoff.
+    ///
+    /// The loop gain is `k = 2 * resonance` and the damping `2 - k`. This is not a
+    /// [`Q`](tutti_units::Q).
     pub resonance: Resonance,
-    /// The gain into the filter, a multiplier of the input.
+    /// A multiplier of the input.
     pub drive: Drive,
     /// Where the filter saturates.
     pub saturation: SallenKeySaturation,
 }
 
-/// The two integrator states of a Sallen-Key filter for one channel. `Default` is the zero state.
-///
-/// Value `n` is the state `s` of trapezoidal one-pole `n + 1`: it outputs `y = s + G (a - s)` for the
-/// input `a` and moves to `y + G (a - s)`.
+/// What a Sallen-Key filter remembers for one channel. The default is silence.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SallenKeyState<F>([F; 2]);
 
@@ -103,27 +103,19 @@ impl<F: Real> SallenKeyState<F> {
     }
 }
 
-/// The coefficients a Sallen-Key filter runs on, for one design: the Sallen-Key filter of
-/// Zavalishin, *The Art of VA Filter Design*, section 5.8, with the saturator of section 6.3, as a
-/// [`Section`], so a [`Filter`](tutti_dsp_section::Filter) runs it over a block.
+/// The numbers a Sallen-Key filter runs on: a two-pole filter with a saturating resonance.
 ///
-/// The filter is two 1-pole low-passes and a feedback `k y` that comes back to the input of the first
-/// as its high-pass part: with `w = x_BP + k y`, `y = LP1(LP1(x_LP - w) + w)` (Zavalishin, section 5.8;
-/// `LP1 = 1 / (1 + s)`). Its transfer functions are `{1, s} / (s^2 + (2 - k) s + 1)` for the inputs `x_LP` and
-/// `x_BP`, so the damping is `2 - k` and the poles are on the imaginary axis at `k = 2`. Each 1-pole is
-/// the trapezoidal integrator of section 3.6 with the prewarped gain `G = g / (1 + g)`, `g = tan(pi fc /
-/// fs)` (section 3.8), so `y = A + B w` with `B = G (1 - G)`; the zero-delay loop `w = x_BP + k y` is
-/// linear and solved in closed form, or, with the saturator in the feedback, the scalar equation `y = A + B
-/// (x_BP + k sat(y))` solved by four Newton steps from the closed form (section 6.4); its slope is `1 - B k
-/// sat'(y) >= 1/2` for `k <= 2`, so it has one root.
-///
-/// The fields are public: a set with no relation between them still runs. A blend of two sets
-/// ([`Lerp`]) blends the three numbers linearly and takes the mode and the saturation of the target.
+/// It is a [`Section`], so a [`Filter`](tutti_dsp_section::Filter) runs it over blocks, or you call
+/// [`tick`](Self::tick) yourself. This is the filter of Zavalishin's book. It makes no claim about
+/// the Korg 35 or the MS-20.
 ///
 /// # Examples
 ///
+/// A high-pass removes a constant offset:
+///
 /// ```
-/// use tutti_dsp_analog_filter::{SallenKeyCoefficients, SallenKeyControls, SallenKeyMode, SallenKeySaturation};
+/// use tutti_dsp_analog_filter::{SallenKeyCoefficients, SallenKeyControls};
+/// use tutti_dsp_analog_filter::{SallenKeyMode, SallenKeySaturation};
 /// use tutti_units::{Drive, Hz, Resonance, SampleRate};
 ///
 /// let controls = SallenKeyControls {
@@ -133,23 +125,39 @@ impl<F: Real> SallenKeyState<F> {
 ///     drive: Drive::UNITY,
 ///     saturation: SallenKeySaturation::Linear,
 /// };
-/// let filter = SallenKeyCoefficients::<f64>::new(&controls, SampleRate::HZ_48000).unwrap();
+/// let filter = SallenKeyCoefficients::<f64>::new(&controls, SampleRate::HZ_48000)?;
 /// let mut state = Default::default();
-/// // A constant input is blocked by a high-pass.
 /// let last = (0..4_000).map(|_| filter.tick(&mut state, 1.0)).last().unwrap();
 /// assert!(last.abs() < 1e-9);
+/// # Ok::<(), tutti_dsp_section::DesignError>(())
 /// ```
+///
+/// # Blending
+///
+/// The fields are public, and a set built by hand still runs. A blend of two sets ([`Lerp`]) moves
+/// the numbers in a straight line and takes the target's mode.
+///
+/// # Tail with saturation
+///
+/// The tail of [`Section::tail`] is proven for a quiet signal. For a loud one through the saturator
+/// it is **measured**: after loud bursts no output rang past it on the settings tried.
+///
+/// # Algorithm
+///
+/// Two trapezoidal one-pole low-passes (Zavalishin, section 3.6) and a feedback `k y` that returns
+/// as a high-pass (section 5.8). With no saturator the loop is solved in closed form. With one,
+/// four Newton steps solve it (section 6.4); the equation has one root for `k <= 2`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SallenKeyCoefficients<F> {
-    /// The prewarped integrator gain `g = tan(pi fc / fs)`.
+    /// `tan(pi * cutoff / rate)`.
     pub g: F,
-    /// The feedback gain `k = 2 resonance`.
+    /// The loop gain, `2 * resonance`.
     pub k: F,
-    /// The gain into the filter.
+    /// The multiplier of the input.
     pub drive: F,
-    /// Where the input enters.
+    /// Which response is taken.
     pub mode: SallenKeyMode,
-    /// The share `a` of the feedback saturator that is linear; one is no saturator.
+    /// The share of the saturator that is linear; 1 is no saturator.
     pub linear_part: F,
 }
 
@@ -179,9 +187,10 @@ fn asinh<F: Real>(y: F, root: F) -> F {
 }
 
 impl<F: Real> SallenKeyCoefficients<F> {
-    /// The set that passes its input unchanged: an integrator gain of zero, which no design makes (a
-    /// cutoff of 0 Hz is refused), read by [`tick`](Self::tick) as a wire. It fills the unused places of
-    /// a [`Series`](tutti_dsp_section::Series).
+    /// The set that passes its input unchanged.
+    ///
+    /// It has a gain `g` of zero, which no design makes, and [`tick`](Self::tick) reads it as a
+    /// wire.
     pub const IDENTITY: Self = Self {
         g: F::ZERO,
         k: F::ZERO,
@@ -190,14 +199,16 @@ impl<F: Real> SallenKeyCoefficients<F> {
         linear_part: F::ONE,
     };
 
-    /// The set of `controls` at `rate`, solved in `f64` and narrowed to `F` once. The drive is
-    /// moved into [`MIN_DRIVE`](crate::MIN_DRIVE) up to [`MAX_DRIVE`](crate::MAX_DRIVE) (a NaN
-    /// is unity), as [`clamp_drive`] does.
+    /// Designs the Sallen-Key filter of `controls` at `rate`.
+    ///
+    /// The drive is moved into range, as by [`clamp_drive`].
     ///
     /// # Errors
     ///
-    /// [`DesignError::Cutoff`] for a cutoff that is not above 0 Hz and below the Nyquist
-    /// frequency, where `tan(pi fc / fs)` of the prewarping is zero or diverges.
+    /// Returns [`DesignError::Cutoff`] unless the cutoff is above 0 Hz and below half the sample
+    /// rate.
+    ///
+    /// See [`SallenKeyCoefficients`] for an example.
     pub fn new(controls: &SallenKeyControls, rate: SampleRate) -> Result<Self, DesignError> {
         Ok(Self::from_prewarped(
             prewarp(controls.cutoff, rate)?,
@@ -205,9 +216,27 @@ impl<F: Real> SallenKeyCoefficients<F> {
         ))
     }
 
-    /// As [`new`](Self::new) with the cutoff moved into
-    /// [`cutoff_range`](tutti_dsp_section::cutoff_range) (a NaN gives the lower edge), so no
-    /// controls are refused. Inside the range it is the set `new` designs, bit for bit.
+    /// As [`new`](Self::new), but never fails: the cutoff is moved into
+    /// [`cutoff_range`](tutti_dsp_section::cutoff_range).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_analog_filter::{SallenKeyCoefficients, SallenKeyControls};
+    /// use tutti_dsp_analog_filter::{SallenKeyMode, SallenKeySaturation};
+    /// use tutti_units::{Drive, Hz, Resonance, SampleRate};
+    ///
+    /// let controls = SallenKeyControls {
+    ///     mode: SallenKeyMode::LowPass,
+    ///     cutoff: Hz::new(1e9),
+    ///     resonance: Resonance::MIN,
+    ///     drive: Drive::UNITY,
+    ///     saturation: SallenKeySaturation::Linear,
+    /// };
+    /// let rate = SampleRate::HZ_48000;
+    /// assert!(SallenKeyCoefficients::<f64>::new(&controls, rate).is_err());
+    /// assert!(SallenKeyCoefficients::<f64>::new_clamped(&controls, rate).g > 300.0);
+    /// ```
     #[must_use]
     pub fn new_clamped(controls: &SallenKeyControls, rate: SampleRate) -> Self {
         Self::from_prewarped(prewarp_clamped(controls.cutoff, rate), controls)
@@ -227,9 +256,9 @@ impl<F: Real> SallenKeyCoefficients<F> {
         }
     }
 
-    /// The solved loop: `y = A + B (b + k sat(y))` for the injection `b` into the feedback node, with
-    /// `A` and `B` from the states and the input; closed form when the saturator is linear, else `STEPS`
-    /// Newton steps from it. Returns `y` and the feedback node `w`.
+    /// The solved loop: `y = A + B (b + k sat(y))` for the injection `b` into the feedback node,
+    /// with `A` and `B` from the states and the input; closed form when the saturator is linear,
+    /// else `STEPS` Newton steps from it. Returns `y` and the feedback node `w`.
     #[inline(always)]
     fn output<const STEPS: usize>(&self, s: &[F; 2], x: F) -> (F, F) {
         let one = F::ONE;
@@ -268,8 +297,9 @@ impl<F: Real> SallenKeyCoefficients<F> {
         (y, inject + self.k * saturated)
     }
 
-    /// Runs one frame in the saturation the set names. The input is multiplied by the drive first. The set
-    /// of [`IDENTITY`](Self::IDENTITY) returns the input.
+    /// Filters one sample. The drive is applied first.
+    ///
+    /// See [`SallenKeyCoefficients`] for an example.
     #[inline]
     pub fn tick(&self, state: &mut SallenKeyState<F>, x: F) -> F {
         if self.g == F::ZERO {
@@ -304,8 +334,7 @@ impl<F: Real> SallenKeyCoefficients<F> {
         out
     }
 
-    /// The two poles of the linearised filter, the roots of `s^2 + (2 - k) s + 1` mapped by the bilinear
-    /// transform `z = (1 + g s) / (1 - g s)`. They are on the unit circle exactly at `k = 2`.
+    /// Returns the two poles of the quiet-signal filter. They reach the unit circle at `k = 2`.
     #[must_use]
     pub fn poles(&self) -> [Complex64; 2] {
         let g: f64 = self.g.into();
@@ -325,9 +354,7 @@ impl<F: Real> SallenKeyCoefficients<F> {
         roots.map(|s| (Complex64::new(1.0, 0.0) + g * s) / (Complex64::new(1.0, 0.0) - g * s))
     }
 
-    /// The bound of the linearised filter's impulse response, `drive` times `{1, s, s^2} / (s^2 + (2 -
-    /// k) s + 1)` under the bilinear transform (see [`Decay`]): the response for a signal small against
-    /// the saturator's knee, and the response of the filter with no saturator.
+    /// Returns a bound on how the response to a click dies away, for a quiet signal: see [`Decay`].
     #[must_use]
     pub fn decay(&self) -> Decay {
         let (g, k, drive): (f64, f64, f64) = (self.g.into(), self.k.into(), self.drive.into());
@@ -343,7 +370,7 @@ impl<F: Real> SallenKeyCoefficients<F> {
         crate::decay::two_pole(g, 2.0 - k, numerator, drive, self.poles())
     }
 
-    /// The largest pole modulus of the linearised filter.
+    /// Returns the largest pole magnitude. The filter is stable below 1.
     #[must_use]
     pub fn spectral_radius(&self) -> f64 {
         self.poles()
@@ -353,9 +380,9 @@ impl<F: Real> SallenKeyCoefficients<F> {
     }
 }
 
+/// Blends the four numbers; the mode is the target's.
 impl<F: Real> Lerp for SallenKeyCoefficients<F> {
-    /// The integrator gain, the loop gain, the drive and the saturator's linear part blended linearly;
-    /// the mode is the target's.
+    /// Blends the four numbers; the mode is the target's.
     #[inline]
     fn lerp(&self, to: &Self, k: u32, n: u32) -> Self {
         Self {
@@ -407,18 +434,14 @@ impl<F: Real> Section for SallenKeyCoefficients<F> {
         state.0.iter().all(|w| w.is_finite())
     }
 
-    /// How long the linearised filter rings, to `floor` of the input's peak, summed over its whole
-    /// response (see [`Decay`]): the figure of the filter for a signal small against the
-    /// saturator's knee, and of the filter with no saturator. For a loud signal through the
-    /// saturator it is **measured**, not proven: after loud bursts no output rang past it on the
-    /// grid below, over the three modes and linear parts of 0 and 0.5.
-    ///
-    /// The grid, in `f64` at 48 kHz: square waves at the cutoff and an eighth of it, noise and a step, each
-    /// 40 periods of the cutoff (2 000 to 100 000 frames). At 50, 100, 500, 1 000, 5 000, 10 000,
-    /// 15 000, 20 000 and 23 000 Hz: resonances 0, 0.25, 0.5, 0.75, 0.9 and 0.99, drives 1, 4, 10
-    /// and 1000, peaks 0.1, 0.5, 1, 1.5, 2, 3, 5, 10, 100 and 1000, floors -40, -60 and -120 dB.
-    /// At 20 and 30 Hz: resonances 0, 0.25 and 0.99, drives 1, 4 and 1000, peaks 0.1, 1, 5 and
-    /// 1000, floors -40 and -120 dB.
+    // The three modes and linear parts of 0 and 0.5. The measurement behind the saturating figure, in `f64` at 48 kHz: square waves at the cutoff and
+    // an eighth of it, noise and a step, each 40 periods of the cutoff (2 000 to 100 000 frames). At 50,
+    // 100, 500, 1 000, 5 000, 10 000, 15 000, 20 000 and 23 000 Hz: resonances 0, 0.25, 0.5, 0.75, 0.9
+    // and 0.99, drives 1, 4, 10 and 1000, peaks 0.1, 0.5, 1, 1.5, 2, 3, 5, 10, 100 and 1000, floors -40,
+    // -60 and -120 dB. At 20 and 30 Hz: resonances 0, 0.25 and 0.99, drives 1, 4 and 1000, peaks 0.1, 1,
+    // 5 and 1000, floors -40 and -120 dB.
+    /// How long the filter rings for a quiet signal; see
+    /// [tail with saturation](SallenKeyCoefficients#tail-with-saturation).
     ///
     /// [`Tail::Unbounded`] from a resonance of 1.
     fn tail(&self, floor: Db) -> Tail {
