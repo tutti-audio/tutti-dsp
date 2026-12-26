@@ -11,13 +11,11 @@ use tutti_units::Unit;
 use crate::denoise::check_frames;
 use crate::hpss::MaskError;
 
-/// The quefrency cutoff of the cepstral envelope, in samples: the real cepstrum keeps its
-/// quefrencies `-n_c` to `n_c` and drops the rest. At least 1.
+/// How smooth a spectral envelope is: a cutoff of at least 1, in samples.
 ///
-/// A small cutoff gives a smooth envelope, the broad shape of the formants; a large one follows
-/// finer structure. For a periodic signal the cutoff is under its period in samples, so the
-/// envelope does not follow the harmonics (Smith, "Spectral Envelope by the Cepstral Windowing
-/// Method").
+/// A small cutoff gives a broad shape, the peaks that make a vowel. A large one follows finer
+/// detail. For a repeating signal keep it under the period in samples, so the envelope does not
+/// follow the harmonics.
 ///
 /// ```
 /// use tutti_dsp_spectral_mask::Lifter;
@@ -26,9 +24,12 @@ use crate::hpss::MaskError;
 /// assert_eq!(Lifter::new(0), None);
 /// ```
 ///
-/// With the `serde` feature it saves as the number and is read back through [`new`](Self::new),
-/// which refuses 0. A cutoff that is too long for a transform is refused later, by
-/// [`EnvelopeTransfer::new`].
+/// This is the "quefrency cutoff" of the cepstrum, a transform of the log spectrum: it keeps
+/// quefrencies `-n_c` to `n_c` (Smith, *Spectral Audio Signal Processing*, "Spectral Envelope by
+/// the Cepstral Windowing Method").
+///
+/// With the `serde` feature it saves as the number, and loading refuses 0. A cutoff too long for a
+/// transform is refused later, by [`EnvelopeTransfer::new`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Unit)]
 #[unit(range(what = "a cutoff of at least 1", valid = |raw| raw >= 1))]
 #[cfg_attr(feature = "serde", unit(Serde))]
@@ -55,19 +56,17 @@ mod param {
     }
 }
 
-/// What building a cross-synthesis refuses.
+/// Why a cross-synthesis could not be built.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, thiserror::Error)]
 #[non_exhaustive]
 pub enum CrossSynthesisError {
-    /// The transform has fewer than 3 bins, or an odd window: the cepstrum needs an even size of
-    /// at least 4.
+    /// The transform is too small. The cepstrum needs an even size of at least 4, which is 3 bins.
     #[error("a transform of {bins} bins has no even size of at least 4")]
     Size {
         /// The bins of a frame.
         bins: usize,
     },
-    /// The cutoff reaches the other half of the cepstrum: the cutoff must be under half the
-    /// transform size.
+    /// The cutoff is not under half the transform size.
     #[error("a lifter of {lifter} is not under half the transform size {size}")]
     Lifter {
         /// The cutoff.
@@ -75,7 +74,7 @@ pub enum CrossSynthesisError {
         /// The transform size.
         size: usize,
     },
-    /// The window of the geometry is odd, so a frame's bins are not those of an even transform.
+    /// The window length is odd, so a frame's bins are not those of an even transform.
     #[error("the window of {length} samples is odd")]
     OddWindow {
         /// The window length.
@@ -147,35 +146,13 @@ fn limit_to_energy<F: FftFloat>(gains: &mut [F], carrier: &[F], modulator: &[F])
     }
 }
 
-/// The gain of each bin of a carrier frame that replaces the carrier's spectral envelope by a
-/// modulator's: `E_m / E_c`, where `E` is the cepstrally smoothed magnitude of the frame.
+/// Computes the gains that give one frame the spectral envelope of another.
 ///
-/// The method is the one J. O. Smith, *Spectral Audio Signal Processing* ("Cross-Synthesis")
-/// prints. Take the STFT of the carrier and the modulator, find the spectral envelope of each
-/// frame, divide the carrier's frame by its own envelope (which flattens it) and multiply the
-/// flattened frame by the modulator's envelope. A frame's bins are scaled by `E_m[k] / E_c[k]`,
-/// the ratio of the two envelopes, which this type computes;
-/// [`CrossSynthesizer`](crate::CrossSynthesizer) runs it on audio inside an
-/// [`Stft`](tutti_dsp_stft::Stft).
+/// The envelope is the smooth outline of a spectrum, without the individual harmonics. Dividing a
+/// carrier's frame by its own envelope flattens it, and multiplying by the modulator's shapes it.
+/// [`CrossSynthesizer`](crate::CrossSynthesizer) does this on audio.
 ///
-/// The envelope of a magnitude spectrum is `exp` of the low-quefrency part of its log: the real
-/// cepstrum `IDFT(ln |X|)` (a [`Cepstrum`]) with the quefrencies past the [`Lifter`] set to zero,
-/// transformed back (Smith, *Spectral Audio Signal Processing*, "Spectral Envelope by the
-/// Cepstral Windowing Method"). It is the geometric mean of the magnitude over the quefrency's
-/// resolution. The envelope of `C E_m / E_c` is the modulator's: the liftering is linear and keeps
-/// what it kept, so its log envelope is `ln E_m`.
-///
-/// **No frame has more energy than the modulator's.** A geometric mean is far under the peaks of
-/// a peaky frame, so `C E_m / E_c` alone can be tens of dB over the modulator. Where it would have
-/// more energy than the modulator's frame, every gain of that frame is scaled down by one factor
-/// ([`gains`](Self::gains)): the output's envelope is then the modulator's, that much lower.
-///
-/// A frame whose magnitudes are all zero has no envelope: it reads as silence, and a gain with
-/// a silent carrier or a silent modulator is 0 in every bin. Every magnitude under `1e-12` of the
-/// frame's largest counts as that much (the floor of the cepstrum's logarithm).
-///
-/// Built on the control side: the transforms and the scratch are sized there, and nothing after
-/// allocates.
+/// # Examples
 ///
 /// ```
 /// use tutti_dsp_spectral_mask::{EnvelopeTransfer, Lifter};
@@ -191,6 +168,28 @@ fn limit_to_energy<F: FftFloat>(gains: &mut [F], carrier: &[F], modulator: &[F])
 ///     .unwrap();
 /// assert!((gains[10] - 3.0).abs() < 1e-9);
 /// ```
+///
+/// # How is the envelope found?
+///
+/// Take the log of the bin sizes, transform it (the "real cepstrum"), zero everything past the
+/// [`Lifter`], and transform back. The result is a geometric mean of the spectrum around each bin.
+///
+/// The envelope of the result, `C * E_m / E_c`, is then exactly the modulator's, since the
+/// smoothing is linear.
+///
+/// # Why can the output be quieter than the modulator?
+///
+/// A geometric mean sits far below the peaks of a peaky frame, so the gains alone could make a
+/// frame tens of dB louder than the modulator. When a frame would have more energy than the
+/// modulator's, all its gains are scaled down by one factor. See [`gains`](Self::gains).
+///
+/// A frame of all zeros has no envelope. A gain with a silent carrier or modulator is 0 in every
+/// bin. A bin under `1e-12` of the frame's largest counts as that much.
+///
+/// # Background
+///
+/// J. O. Smith, *Spectral Audio Signal Processing*, "Cross-Synthesis" and "Spectral Envelope by the
+/// Cepstral Windowing Method".
 #[derive(Clone)]
 pub struct EnvelopeTransfer<F: FftFloat> {
     bins: usize,
@@ -219,13 +218,16 @@ impl<F: FftFloat> fmt::Debug for EnvelopeTransfer<F> {
 }
 
 impl<F: FftFloat> EnvelopeTransfer<F> {
-    /// The transfer for frames of `bins` bins (those of an even transform of `2 (bins - 1)`
-    /// points) with the cutoff `lifter`. It allocates its transforms and scratch.
+    /// Creates a transfer for frames of `bins` bins with the cutoff `lifter`.
+    ///
+    /// The bins are those of an even transform of `2 * (bins - 1)` points. It allocates.
     ///
     /// # Errors
     ///
-    /// [`CrossSynthesisError::Size`] for fewer than 3 bins, and [`CrossSynthesisError::Lifter`]
-    /// when the cutoff is not under half the transform size.
+    /// Returns [`CrossSynthesisError::Size`] for fewer than 3 bins, and
+    /// [`CrossSynthesisError::Lifter`] when the cutoff is not under half the transform size.
+    ///
+    /// See [`EnvelopeTransfer`] for an example.
     pub fn new(bins: ColumnCount<Bin>, lifter: Lifter) -> Result<Self, CrossSynthesisError> {
         let bins = bins.get();
         let size = 2 * bins.saturating_sub(1);
@@ -254,49 +256,63 @@ impl<F: FftFloat> EnvelopeTransfer<F> {
         })
     }
 
-    /// The bins of every frame.
+    /// Returns the number of bins per frame.
     #[must_use]
     pub fn bins(&self) -> ColumnCount<Bin> {
         ColumnCount::new(self.bins)
     }
 
-    /// The quefrency cutoff.
+    /// Returns the envelope cutoff.
     #[must_use]
     pub fn lifter(&self) -> Lifter {
         self.lifter
     }
 
-    /// Takes `lifter` as the quefrency cutoff of the envelopes from the next call on. Allocates
-    /// nothing.
+    /// Changes the envelope cutoff for later calls. It allocates nothing.
     ///
     /// # Errors
     ///
-    /// [`CrossSynthesisError::Lifter`] when the cutoff is not under half the transform size.
-    /// Nothing changes then.
+    /// Returns [`CrossSynthesisError::Lifter`] when the cutoff is not under half the transform
+    /// size. Nothing changes then.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_spectral_mask::{EnvelopeTransfer, Lifter};
+    /// use tutti_spectrum::{Bin, ColumnCount};
+    ///
+    /// let mut transfer = EnvelopeTransfer::<f64>::new(ColumnCount::<Bin>::new(65), Lifter::new(4).unwrap())?;
+    /// transfer.set_lifter(Lifter::new(10).unwrap())?;
+    /// assert_eq!(transfer.lifter().get(), 10);
+    /// // The transform is 128 points, so a cutoff of 64 is too long.
+    /// assert!(transfer.set_lifter(Lifter::new(64).unwrap()).is_err());
+    /// # Ok::<(), tutti_dsp_spectral_mask::CrossSynthesisError>(())
+    /// ```
     pub fn set_lifter(&mut self, lifter: Lifter) -> Result<(), CrossSynthesisError> {
         check_lifter(lifter, self.size)?;
         self.lifter = lifter;
         Ok(())
     }
 
-    /// Writes to `gains` the gain `E_m / E_c` of each bin, from the carrier's magnitudes and the
-    /// modulator's. The carrier's bins times the gains have the modulator's envelope. No
-    /// allocation.
+    /// Writes the gain of each bin that turns the carrier's envelope into the modulator's. It
+    /// allocates nothing.
     ///
-    /// The gains are `E_m / E_c` times one factor for the frame,
-    /// `min(1, |M| / |C E_m / E_c|)`, so the carrier's frame times the gains never has more
-    /// energy than the modulator's, to rounding (`|X|` is the root of the frame's energy, over
-    /// the one-sided spectrum: every bin but the first and the last counted twice). The factor is
-    /// under 1 where the carrier has peaks far above its envelope, which is a geometric mean: a
-    /// sine's or a sawtooth's harmonics. The gain is 0 in every bin when either frame is silent. A
-    /// single gain is not bounded: a bin the carrier's envelope lacks and the modulator's has is
-    /// boosted by the ratio.
+    /// Each gain is `E_m / E_c`, the ratio of the two envelopes, times one factor for the frame,
+    /// `min(1, |M| / |C * E_m / E_c|)`. So the scaled carrier frame never has more energy than the
+    /// modulator's, to rounding. `|X|` is the root of a frame's energy over its one-sided spectrum,
+    /// with every bin but the first and last counted twice.
+    ///
+    /// The factor is under 1 where the carrier has peaks far above its envelope, as a sine or
+    /// sawtooth does. A single gain is not bounded: a bin the modulator has and the carrier's
+    /// envelope lacks is boosted by their ratio. Every gain is 0 when either frame is silent.
     ///
     /// # Errors
     ///
-    /// [`MaskError::Shape`] when a frame is not [`bins`](Self::bins) wide, and
-    /// [`MaskError::NotAMagnitude`] (frame 0) for a negative or non-finite magnitude. Nothing is
+    /// Returns [`MaskError::Shape`] when a frame is not [`bins`](Self::bins) wide, and
+    /// [`MaskError::NotAMagnitude`] (frame 0) for a negative or non-finite value. Nothing is
     /// written then.
+    ///
+    /// See [`EnvelopeTransfer`] for an example.
     pub fn gains(
         &mut self,
         carrier: Spectrum<'_, F, Bin>,
@@ -322,12 +338,26 @@ impl<F: FftFloat> EnvelopeTransfer<F> {
         Ok(())
     }
 
-    /// Writes to `envelope` the spectral envelope of the frame whose magnitudes are `magnitudes`:
-    /// `exp` of the liftered log magnitude. A silent frame gives zeros. Allocates nothing.
+    /// Writes the spectral envelope of one frame. A silent frame gives zeros. It allocates nothing.
     ///
     /// # Errors
     ///
     /// As [`gains`](Self::gains).
+    ///
+    /// # Examples
+    ///
+    /// A flat spectrum is its own envelope:
+    ///
+    /// ```
+    /// use tutti_dsp_spectral_mask::{EnvelopeTransfer, Lifter};
+    /// use tutti_spectrum::{Bin, ColumnCount, Spectrum, SpectrumMut};
+    ///
+    /// let mut transfer = EnvelopeTransfer::<f64>::new(ColumnCount::<Bin>::new(65), Lifter::new(4).unwrap())?;
+    /// let mut envelope = [0.0; 65];
+    /// transfer.envelope(Spectrum::new(&[2.0; 65]), SpectrumMut::new(&mut envelope))?;
+    /// assert!((envelope[10] - 2.0).abs() < 1e-9);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
     pub fn envelope(
         &mut self,
         magnitudes: Spectrum<'_, F, Bin>,

@@ -31,20 +31,17 @@ const INVERSE_DEGREES_MAX: f64 = 0.5;
 /// factors finite and at least 1.
 const INVERSE_DEGREES_MIN: f64 = 1e-3;
 
-/// The length of the minimum search of [`MinimumStatistics`]: `D = U V` frames, in `U` sub-windows
-/// of `V` frames each. The estimate keeps the smallest smoothed power of the last `U` sub-windows
-/// and the current one: a rise in the noise is followed with a delay of `D + V` frames (Sec. VI,
-/// "Efficient implementation of the minimum search"). A longer window rides over the pauses of a
-/// speaker longer; a shorter one follows a changing noise sooner.
+/// How far back [`MinimumStatistics`] looks for quiet moments: `U * V` frames.
 ///
-/// The default is Martin's, `U = 8` and `V = 12` (`D = 96`).
+/// The frames are in `U` sub-windows of `V` each. A longer window rides over longer pauses in
+/// speech. A shorter one follows changing noise sooner. A rise in the noise is noticed after about
+/// `U * V + V` frames.
 ///
-/// The search is at most [`MAX_FRAMES`](Self::MAX_FRAMES) frames, so the tracker's memory,
-/// `U` rows of a frame's bins, is bounded by what the caller asks of it and the product `U V`
-/// never overflows.
+/// The default is `U = 8` and `V = 12`, 96 frames. The limit is [`MAX_FRAMES`](Self::MAX_FRAMES),
+/// which bounds the tracker's memory.
 ///
-/// With the `serde` feature a window saves as its two counts and is read back through
-/// [`new`](Self::new), so a saved window is refused for the same reasons as a built one.
+/// With the `serde` feature it saves both counts, and loading checks them as [`new`](Self::new)
+/// does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(
     feature = "serde",
@@ -56,17 +53,16 @@ pub struct SearchWindow {
     sub_window_frames: usize,
 }
 
-/// What [`SearchWindow::new`] refuses.
+/// Why [`SearchWindow::new`] refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, thiserror::Error)]
 pub enum SearchWindowError {
-    /// Fewer than 2 sub-windows: the search needs the current one and a past one.
+    /// Fewer than 2 sub-windows. The search needs the current one and a past one.
     #[error("a search window has at least 2 sub-windows, not {0}")]
     TooFewSubWindows(usize),
     /// A sub-window of no frames.
     #[error("a sub-window has at least 1 frame")]
     EmptySubWindow,
-    /// A search longer than [`SearchWindow::MAX_FRAMES`], or one whose length does not fit a
-    /// count.
+    /// More than [`SearchWindow::MAX_FRAMES`] frames in all, or too many to count.
     #[error("{sub_windows} sub-windows of {sub_window_frames} frames is past the most a search has, {max} frames", max = SearchWindow::MAX_FRAMES)]
     TooLong {
         /// The sub-windows asked for.
@@ -77,16 +73,30 @@ pub enum SearchWindowError {
 }
 
 impl SearchWindow {
-    /// The longest search, `D = U V`, a window has: 65536 frames, over 5 minutes at a 5 ms hop
-    /// and 400 times Martin's longest table entry (`D = 160`).
+    /// The longest window: 65536 frames, over 5 minutes at a 5 ms hop.
+    ///
+    /// That is 400 times the longest in the source paper's table.
     pub const MAX_FRAMES: usize = 1 << 16;
 
-    /// `sub_windows` (`U`) of `sub_window_frames` (`V`) frames each.
+    /// Creates a window of `sub_windows` sub-windows of `sub_window_frames` frames each.
     ///
     /// # Errors
     ///
-    /// [`SearchWindowError`] unless `U` is at least 2, `V` at least 1 and `U V` at most
-    /// [`MAX_FRAMES`](Self::MAX_FRAMES).
+    /// Returns a [`SearchWindowError`] unless there are at least 2 sub-windows of at least 1 frame,
+    /// at most [`MAX_FRAMES`](Self::MAX_FRAMES) frames in all.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_spectral_mask::SearchWindow;
+    /// use tutti_spectrum::FrameCount;
+    ///
+    /// let window = SearchWindow::new(8, 12)?;
+    /// assert_eq!(window, SearchWindow::default());
+    /// assert_eq!(window.frames(), FrameCount::new(96));
+    /// assert!(SearchWindow::new(1, 12).is_err());
+    /// # Ok::<(), tutti_dsp_spectral_mask::SearchWindowError>(())
+    /// ```
     pub const fn new(
         sub_windows: usize,
         sub_window_frames: usize,
@@ -109,19 +119,19 @@ impl SearchWindow {
         }
     }
 
-    /// The number of sub-windows, `U`.
+    /// Returns the number of sub-windows, `U`.
     #[must_use]
     pub const fn sub_windows(self) -> usize {
         self.sub_windows
     }
 
-    /// The frames of a sub-window, `V`.
+    /// Returns the frames in a sub-window, `V`.
     #[must_use]
     pub const fn sub_window_frames(self) -> usize {
         self.sub_window_frames
     }
 
-    /// The frames of the whole search, `D = U V`, at most [`MAX_FRAMES`](Self::MAX_FRAMES).
+    /// Returns the frames in the whole window, `U * V`.
     #[must_use]
     pub const fn frames(self) -> FrameCount {
         FrameCount::new(self.sub_windows * self.sub_window_frames)
@@ -223,61 +233,17 @@ fn noise_slope_max(mean_inverse_degrees: f64) -> f64 {
     }
 }
 
-/// A noise tracker by minimum statistics: the noise power in each bin follows from the smallest
-/// smoothed power the bin shows within a window of frames, with no frame marked as noise.
+/// Follows the noise level while the sound plays, with no noise-only recording.
 ///
-/// R. Martin, "Noise power spectral density estimation based on optimal smoothing and minimum
-/// statistics", IEEE Trans. Speech and Audio Processing 9(5), 504-512, July 2001. Equation, table
-/// and figure numbers here are that paper's. A bin of speech or music falls to the noise between
-/// its sounds, so the minimum of its smoothed power over a window longer than a sound is the
-/// noise's, below the noise's mean by a bias the tracker corrects. The tracker is the algorithm of
-/// the paper's Fig. 5, per frame and per bin:
+/// Speech and music pause, note by note, in every bin. So the smallest level a bin has shown
+/// lately is close to the noise. The tracker takes that minimum and corrects for how far below the
+/// average a minimum sits.
 ///
-/// 1. The periodogram `|Y|^2` is smoothed by `P = alpha P + (1 - alpha) |Y|^2` (eq. 4) with the
-///    time-varying `alpha = max(alpha_hat, alpha_min)`. `alpha_hat = alpha_max alpha_c / (1 + (P /
-///    sigma^2 - 1)^2)` (eqs. 7 and 11) is the optimal smoothing for the noise estimate `sigma^2` of
-///    the frame before, with `alpha_max = 0.96`, times the correction `alpha_c` (eqs. 9 and 10),
-///    which slows `alpha` when the frame's power, summed over the bins, departs from the smoothed
-///    power summed over the bins. `alpha_min = min(0.3, SNR^(-R / (0.064 f_s)))` (eq. 12) limits
-///    how fast `P` rises and falls; `R / f_s` is the frame period and the SNR is read from the
-///    tracker's own state, the smoothed power summed over the bins over the noise estimate
-///    summed over the bins.
-/// 2. The variance of `P` is the recursive means of `P` and `P^2` with `beta = min(alpha^2, 0.8)`
-///    (eqs. 20 to 22), which gives `1/Q_eq = var(P) / (2 sigma^4)` (eq. 23), limited to 0.5.
-/// 3. The bias of a minimum of `D` frames is `B_min = 1 + 2 (D - 1) / Q~` with `Q~ = (Q_eq - 2
-///    M(D)) / (1 - M(D))` (eqs. 17 and 16, the simplified form of eq. 15), `M(D)` from Table III
-///    (Appendix II) by linear interpolation. `B_min_sub` is the same for the `V` frames of a
-///    sub-window. `B_c = 1 + 2.12 sqrt(mean over the bins of 1/Q_eq)` (Sec. V) is the factor for
-///    the variance of the bias.
-/// 4. Each frame `P B_min B_c` goes to the running minimum of the current sub-window (and `P
-///    B_min_sub B_c` to the sub-window's own). Every `V` frames the sub-window's minimum is
-///    stored, the overall minimum is the minimum of the last `U` stored ones, and a local minimum
-///    of the sub-window (one not reached at its first or last frame) that is above the overall
-///    minimum but under `noise_slope_max` times it replaces the stored minima: `noise_slope_max`
-///    is 8, 4, 2 or 1.2 as the mean `1/Q_eq` is under 0.03, 0.05, 0.06 or above (Fig. 5).
-///    The estimate is the smaller of the overall minimum and the sub-window's.
+/// A tone that never stops is indistinguishable from noise, and raises that bin's estimate toward
+/// the tone's power. The estimate does not exceed the power the bin shows by more than the
+/// correction factors.
 ///
-/// A rise in the noise is followed with a delay of `D + V` frames (Sec. VI, the minimum search),
-/// sooner where a local minimum is found. The window `D = U V` is the [`SearchWindow`].
-///
-/// Choices of this tracker, where the paper is silent or one value is needed:
-///
-/// - `1/Q_eq` is limited below by 0.001 (the paper limits it above only).
-/// - `M(D)` past the table's last row, `D = 160`, is that row's value.
-/// - The first frame is the estimate itself: the paper does not say how the smoothed state starts.
-/// - `B_min` takes `Q_eq` of the frame in hand, which Fig. 5 computes per frame, so the
-///   minimum is of bias-corrected values.
-/// - The estimate of the frame that starts a sub-window is the one before it, as Fig. 5 has it.
-///
-/// It reads magnitudes and squares them, so it is on the scale of the frames it is given; the
-/// [`profile`](NoiseSource::profile) it writes is the square root of the power estimate, a
-/// magnitude. A frame with a bin that is negative, non-finite or whose square overflows is
-/// refused and the tracker starts again: its profile is silent until the next frame. It
-/// allocates in [`new`](Self::new) and never after.
-///
-/// A stationary tone in a bin is not noise and raises that bin's estimate toward the tone's
-/// power: the minimum of a steady power is that power. The estimate does not exceed the power the
-/// bin shows by more than the bias factors.
+/// # Examples
 ///
 /// ```
 /// use tutti_dsp_spectral_mask::{MinimumStatistics, NoiseSource, SearchWindow};
@@ -293,6 +259,50 @@ fn noise_slope_max(mean_inverse_degrees: f64) -> f64 {
 /// // The first frame is all the tracker knows: its magnitude is the estimate.
 /// assert_eq!(tracker.profile().as_spectrum().as_slice(), [3.0, 0.5]);
 /// ```
+///
+/// # What goes in and comes out?
+///
+/// It takes bin sizes and squares them, so it works on whatever scale you give it. The
+/// [`profile`](NoiseSource::profile) is the square root of its power estimate. A frame with a
+/// negative or non-finite bin, or one whose square overflows, is refused. The tracker then starts
+/// again, with a silent profile until the next frame. It allocates only in [`new`](Self::new).
+///
+/// A rise in the noise is followed after `D + V` frames, where `D = U * V` is the
+/// [`SearchWindow`]. It is sooner where a local minimum is found.
+///
+/// # The method
+///
+/// R. Martin, "Noise power spectral density estimation based on optimal smoothing and minimum
+/// statistics", IEEE Trans. Speech and Audio Processing 9(5), 504-512, July 2001. Equation, table
+/// and figure numbers are that paper's. Per frame and per bin, after its Fig. 5:
+///
+/// 1. The power `|Y|^2` is smoothed, `P = alpha P + (1 - alpha) |Y|^2` (eq. 4), with
+///    `alpha = max(alpha_hat, alpha_min)`. Here
+///    `alpha_hat = alpha_max alpha_c / (1 + (P / sigma^2 - 1)^2)` (eqs. 7 and 11), with
+///    `alpha_max = 0.96` and `sigma^2` the previous noise estimate. The correction `alpha_c`
+///    (eqs. 9 and 10) slows `alpha` when the frame's total power departs from the smoothed total.
+/// 2. `alpha_min = min(0.3, SNR^(-R / (0.064 f_s)))` (eq. 12) limits how fast `P` moves. `R / f_s`
+///    is the frame period, and SNR is total smoothed power over total noise estimate.
+/// 3. The variance of `P` comes from recursive means of `P` and `P^2` with
+///    `beta = min(alpha^2, 0.8)` (eqs. 20 to 22). Then `1/Q_eq = var(P) / (2 sigma^4)` (eq. 23),
+///    at most 0.5.
+/// 4. The bias of a minimum of `D` frames is `B_min = 1 + 2 (D - 1) / Q~`, with
+///    `Q~ = (Q_eq - 2 M(D)) / (1 - M(D))` (eqs. 17 and 16). `M(D)` is interpolated from Table III.
+///    `B_min_sub` is the same for `V` frames. `B_c = 1 + 2.12 sqrt(mean 1/Q_eq)` (Sec. V).
+/// 5. `P B_min B_c` goes to the running minimum of the current sub-window. Every `V` frames it is
+///    stored, and the overall minimum is that of the last `U` stored.
+/// 6. A local minimum of a sub-window (not at its first or last frame) replaces the stored minima
+///    when it is above the overall minimum but under `noise_slope_max` times it. That factor is 8,
+///    4, 2 or 1.2 as mean `1/Q_eq` is under 0.03, 0.05, 0.06 or above. The estimate is the smaller
+///    of the overall and sub-window minima.
+///
+/// # Where the paper is silent
+///
+/// - `1/Q_eq` is at least 0.001.
+/// - `M(D)` past `D = 160`, the table's end, stays at its last value.
+/// - The first frame is the estimate itself.
+/// - `B_min` uses `Q_eq` of the current frame.
+/// - The estimate for the frame that starts a sub-window is the one before it, as in Fig. 5.
 #[derive(Clone, Debug)]
 pub struct MinimumStatistics<F> {
     window: SearchWindow,
@@ -332,9 +342,12 @@ pub struct MinimumStatistics<F> {
 }
 
 impl<F: Real> MinimumStatistics<F> {
-    /// A tracker of frames of `bins` bins over `window`, whose frames are `frame_period` apart (the
-    /// hop of the transform, which sets how fast the smoothed power may fall: the `alpha_min` of
-    /// eq. 12, Sec. III-B). It allocates.
+    /// Creates a tracker for frames of `bins` bins, `frame_period` apart.
+    ///
+    /// The frame period is the hop of the transform in seconds. It sets how fast the smoothed power
+    /// may fall. It allocates.
+    ///
+    /// See [`MinimumStatistics`] for an example.
     #[must_use]
     pub fn new(bins: ColumnCount<Bin>, window: SearchWindow, frame_period: Seconds) -> Self {
         let n = bins.get();
@@ -362,7 +375,7 @@ impl<F: Real> MinimumStatistics<F> {
         }
     }
 
-    /// The search window.
+    /// Returns the search window.
     #[must_use]
     pub const fn window(&self) -> SearchWindow {
         self.window

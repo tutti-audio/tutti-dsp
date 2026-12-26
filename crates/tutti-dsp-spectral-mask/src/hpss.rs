@@ -15,7 +15,9 @@ use tutti_units::{Real, Unit};
 #[cfg(feature = "stft")]
 pub use runner::{Hpss, Part};
 
-/// The length of a median filter's window: an odd count of values, so the window has a middle.
+/// How many neighbouring values a median filter looks at: an odd number.
+///
+/// The count is odd so that there is a middle value.
 ///
 /// ```
 /// use tutti_dsp_spectral_mask::KernelLength;
@@ -26,53 +28,58 @@ pub use runner::{Hpss, Part};
 /// assert_eq!(KernelLength::new(17).unwrap().half(), 8);
 /// ```
 ///
-/// With the `serde` feature it saves as the number and is read back through [`new`](Self::new),
-/// which refuses an even one.
+/// With the `serde` feature it saves as the number, and loading refuses an even one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Unit)]
 #[unit(range(what = "an odd number of values", valid = |raw| raw % 2 == 1))]
 #[cfg_attr(feature = "serde", unit(Serde))]
 pub struct KernelLength(usize);
 
 impl KernelLength {
-    /// A window of one value: the median filter is the identity.
+    /// One value: the median filter changes nothing.
     pub const ONE: Self = Self(1);
 
-    /// The values either side of the middle one.
+    /// Returns how many values lie on each side of the middle one.
     #[must_use]
     pub const fn half(self) -> usize {
         self.0 / 2
     }
 }
 
-/// The separation factor `beta` of Driedger, Mueller and Disch, "Extending harmonic-percussive
-/// separation of audio signals", *ISMIR* 2014, Sec. 2, for a binary mask: a bin is
-/// harmonic when its harmonic-enhanced magnitude exceeds `beta` times the percussive one, and
-/// percussive when its percussive magnitude is at least `beta` times the harmonic one. At 1 every
-/// bin is one or the other; above 1 a bin that is neither is the residual.
+/// How much stronger one part must be before a binary mask assigns a bin to it, from 1 to 1000.
+///
+/// A bin is harmonic when its steady strength exceeds the margin times its broad strength, and
+/// percussive when the reverse holds at least. At 1 every bin is one or the other. Above 1 some
+/// bins are neither, and form the "residual".
+///
+/// This is the separation factor of Driedger, Mueller and Disch, "Extending harmonic-percussive
+/// separation of audio signals", ISMIR 2014, Sec. 2.
 #[derive(Clone, Copy, Debug, PartialEq, Unit)]
 #[unit(range(min = 1.0, max = 1000.0, neutral = 1.0))]
 #[cfg_attr(feature = "serde", unit(Serde))]
 pub struct Margin(f64);
 
 impl Margin {
-    /// No margin: the harmonic and percussive masks partition the bins.
+    /// No margin: every bin is harmonic or percussive.
     pub const NONE: Self = Self::NEUTRAL;
 }
 
-/// The power `p` of a soft (Wiener) mask `H^p / (H^p + P^p)`: 2 is the Wiener filter of the
-/// magnitudes, 1 the ratio of the magnitudes, and a larger power pushes a mask toward 0 or 1.
+/// How sharply a soft mask decides between harmonic and percussive, from 0.1 to 16.
+///
+/// The masks are `H^p / (H^p + P^p)` and its complement. 2 is the usual choice, 1 gives the plain
+/// ratio, and a larger value pushes each mask toward 0 or 1.
 #[derive(Clone, Copy, Debug, PartialEq, Unit)]
 #[unit(range(min = 0.1, max = 16.0, neutral = 2.0))]
 #[cfg_attr(feature = "serde", unit(Serde))]
 pub struct Power(f64);
 
 impl Power {
-    /// The Wiener filter of the magnitudes.
+    /// The power 2, the Wiener filter of the magnitudes.
     pub const WIENER: Self = Self::NEUTRAL;
 }
 
-/// Which [`MaskRule`] makes the masks, without its number: a switch a control can hold beside the
-/// margin of the binary mask and the power of the soft one.
+/// Which kind of mask to make, without its number.
+///
+/// A control can switch this and keep a margin and a power beside it.
 ///
 /// ```
 /// use tutti_dsp_spectral_mask::{Margin, MaskKind, MaskRule, Power};
@@ -93,8 +100,9 @@ pub enum MaskKind {
 }
 
 impl MaskKind {
-    /// The rule of this kind: the binary mask takes `margin`, the soft one `power`, and the other
-    /// number is not read.
+    /// Builds the rule of this kind: binary takes `margin`, soft takes `power`.
+    ///
+    /// See [`MaskKind`] for an example.
     #[must_use]
     pub const fn rule(self, margin: Margin, power: Power) -> MaskRule {
         match self {
@@ -104,20 +112,22 @@ impl MaskKind {
     }
 }
 
-/// How the harmonic-enhanced and percussive-enhanced magnitudes become masks.
+/// How the steady and broad strengths of a bin become two masks.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum MaskRule {
-    /// Each mask is 0 or 1 (FitzGerald, 2010; with a margin above 1, Driedger et al., 2014, Sec.
-    /// 2).
+    /// Each mask is 0 or 1.
+    ///
+    /// FitzGerald (2010), and with a margin above 1, Driedger et al. (2014), Sec. 2.
     Binary(Margin),
-    /// The masks are `H^p / (H^p + P^p)` and `P^p / (H^p + P^p)`: they sum to 1 at every bin. A
-    /// bin with no magnitude in either is split in half.
+    /// Each bin is shared between the two, and the shares sum to 1.
+    ///
+    /// A bin with no strength in either is split in half.
     Soft(Power),
 }
 
 impl MaskRule {
-    /// Which rule this is, without its number.
+    /// Returns which kind of rule this is.
     #[must_use]
     pub const fn kind(self) -> MaskKind {
         match self {
@@ -165,28 +175,38 @@ mod param {
     }
 }
 
-/// The settings of a separation: the two median windows and the mask rule.
+/// The settings of a harmonic/percussive separation.
 ///
 /// The default is the setting of FitzGerald's examples (Sec. 3): 17 frames along time, 17 bins
-/// along frequency, the Wiener mask with the power 2.
+/// along frequency, and a soft mask with power 2.
 ///
-/// With the `serde` feature the settings save as their three fields, each read back through its own
-/// check: a window that is even and a margin or power outside its range are refused.
+/// With the `serde` feature it saves its three fields, and loading checks each.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct HpssConfig {
-    /// The window of the median along time, which keeps the harmonic part. The longer it is, the
-    /// steadier a sound must be to count as harmonic, and the more lookahead and latency a
-    /// processor needs.
+    /// How many frames the median along time covers. It finds the steady part.
+    ///
+    /// A longer window asks a sound to be steadier to count as harmonic. A stream processor then
+    /// looks further ahead and is later.
     pub time: KernelLength,
-    /// The window of the median along frequency, which keeps the percussive part.
+    /// How many bins the median along frequency covers. It finds the broad part.
     pub frequency: KernelLength,
     /// How the two medians become masks.
     pub rule: MaskRule,
 }
 
 impl HpssConfig {
-    /// The settings with the given windows and rule.
+    /// Creates settings from two window lengths and a rule.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_spectral_mask::{HpssConfig, KernelLength, MaskRule, Power};
+    ///
+    /// let length = KernelLength::new(17).unwrap();
+    /// let config = HpssConfig::new(length, length, MaskRule::Soft(Power::WIENER));
+    /// assert_eq!(config, HpssConfig::default());
+    /// ```
     #[must_use]
     pub const fn new(time: KernelLength, frequency: KernelLength, rule: MaskRule) -> Self {
         Self {
@@ -207,14 +227,14 @@ impl Default for HpssConfig {
     }
 }
 
-/// What the mask functions refuse.
+/// Why a mask or gain function refused its input.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, thiserror::Error)]
 #[non_exhaustive]
 pub enum MaskError {
     /// Two grids or frames that must have the same shape do not.
     #[error(transparent)]
     Shape(#[from] GridError),
-    /// A magnitude is negative or not finite. Nothing is computed then.
+    /// A magnitude, a bin's size, is negative or not finite. Nothing is computed then.
     #[error("the magnitude at frame {frame}, bin {bin} is negative or not finite")]
     NotAMagnitude {
         /// The frame of the first such value.
@@ -224,7 +244,7 @@ pub enum MaskError {
     },
 }
 
-/// The masks of a separation: one value per bin of the spectrogram, 0 to 1.
+/// The two masks of a separation: one value from 0 to 1 per bin of each frame.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Masks<F> {
     /// The share of each bin that is harmonic.
@@ -234,8 +254,9 @@ pub struct Masks<F> {
 }
 
 impl<F: Real> Masks<F> {
-    /// The share of each bin that is neither: `1 - harmonic - percussive`, which is 0 (up to
-    /// rounding) under a soft rule and under a binary one with no [`Margin`].
+    /// Returns the share of each bin that is neither part.
+    ///
+    /// It is 0, up to rounding, under a soft rule or a binary rule with no [`Margin`].
     #[must_use]
     pub fn residual(&self) -> Grid<F, Bin> {
         let mut residual = self.harmonic.clone();
@@ -286,16 +307,37 @@ pub(crate) fn mask_pair(h: f64, p: f64, rule: MaskRule) -> (f64, f64) {
     }
 }
 
-/// The masks of one frame, written to `harmonic_mask` and `percussive_mask`. Allocates nothing.
+/// Makes the two masks of one frame. It allocates nothing.
 ///
-/// `harmonic` and `percussive` are the harmonic-enhanced and percussive-enhanced magnitudes of
-/// the frame ([`median_along_time`] and [`median_along_frequency`]).
+/// `harmonic` holds each bin's strength from [`median_along_time`], `percussive` from
+/// [`median_along_frequency`].
 ///
 /// # Errors
 ///
-/// [`MaskError::Shape`] when the four frames do not have the same bins, and
-/// [`MaskError::NotAMagnitude`] (frame 0) for a negative or non-finite magnitude. Nothing is
-/// written then.
+/// Returns [`MaskError::Shape`] when the four frames differ in bin count, and
+/// [`MaskError::NotAMagnitude`] (frame 0) for a negative or non-finite value. Nothing is written
+/// then.
+///
+/// # Examples
+///
+/// ```
+/// use tutti_dsp_spectral_mask::{MaskRule, mask_frame};
+/// use tutti_spectrum::{Spectrum, SpectrumMut};
+///
+/// let (mut harmonic, mut percussive) = ([0.0f64; 2], [0.0f64; 2]);
+/// mask_frame(
+///     Spectrum::new(&[3.0, 0.0]),
+///     Spectrum::new(&[1.0, 0.0]),
+///     MaskRule::default(),
+///     SpectrumMut::new(&mut harmonic),
+///     SpectrumMut::new(&mut percussive),
+/// )?;
+/// // Powers 9 against 1, and an empty bin split in half.
+/// assert!((harmonic[0] - 0.9).abs() < 1e-12);
+/// assert_eq!(harmonic[1], 0.5);
+/// assert!((percussive[0] - 0.1).abs() < 1e-12);
+/// # Ok::<(), tutti_dsp_spectral_mask::MaskError>(())
+/// ```
 pub fn mask_frame<F: Real>(
     harmonic: Spectrum<'_, F, Bin>,
     percussive: Spectrum<'_, F, Bin>,
@@ -466,17 +508,31 @@ pub(crate) fn median_across_frame<F: Real>(
     }
 }
 
-/// The median of each bin over the frames within `length.half()` of its frame, written to `out`:
-/// the harmonic-enhanced magnitudes (FitzGerald, 2010). Near the first and last frame the window
-/// is the frames there are.
+/// Replaces each bin by the median of the same bin in nearby frames, into `out`.
 ///
-/// It allocates the window's scratch, so it is for the control or offline side.
+/// This keeps what is steady, such as a long note, and drops a brief click. Near the first and last
+/// frame the window is the frames there are. It allocates, so call it outside the audio thread.
 ///
 /// # Errors
 ///
-/// [`MaskError::Shape`] when `out` is not the shape of `magnitudes`, and
-/// [`MaskError::NotAMagnitude`] for a negative or non-finite magnitude, which it names. Nothing is
-/// written then.
+/// Returns [`MaskError::Shape`] when `out` is not the shape of `magnitudes`, and
+/// [`MaskError::NotAMagnitude`] naming a negative or non-finite value. Nothing is written then.
+///
+/// # Examples
+///
+/// A one-frame click disappears:
+///
+/// ```
+/// use tutti_dsp_spectral_mask::{KernelLength, median_along_time};
+/// use tutti_spectrum::{Bin, ColumnCount, ColumnIndex, FrameIndex, Grid};
+///
+/// let one_bin = ColumnCount::<Bin>::new(1);
+/// let magnitudes = Grid::new(vec![1.0f64, 9.0, 1.0], one_bin)?;
+/// let mut steady = Grid::new(vec![0.0f64; 3], one_bin)?;
+/// median_along_time(magnitudes.as_view(), KernelLength::new(3).unwrap(), steady.as_view_mut())?;
+/// assert_eq!(steady[(FrameIndex::new(1), ColumnIndex::new(0))], 1.0);
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
 pub fn median_along_time<F: Real>(
     magnitudes: GridView<'_, F, Bin>,
     length: KernelLength,
@@ -519,15 +575,30 @@ pub(crate) fn median_across_bins<F: Real>(
     }
 }
 
-/// The median of each frame's bins within `length.half()` of each bin, written to `out`: the
-/// percussive-enhanced magnitudes (FitzGerald, 2010). Near the first and last bin the window is
-/// the bins there are.
+/// Replaces each bin by the median of the nearby bins of the same frame, into `out`.
 ///
-/// It allocates the window's scratch, so it is for the control or offline side.
+/// This keeps what is broad, such as a drum hit, and drops a narrow tone. Near the first and last
+/// bin the window is the bins there are. It allocates, so call it outside the audio thread.
 ///
 /// # Errors
 ///
 /// As [`median_along_time`].
+///
+/// # Examples
+///
+/// A one-bin peak disappears:
+///
+/// ```
+/// use tutti_dsp_spectral_mask::{KernelLength, median_along_frequency};
+/// use tutti_spectrum::{Bin, ColumnCount, ColumnIndex, FrameIndex, Grid};
+///
+/// let three_bins = ColumnCount::<Bin>::new(3);
+/// let magnitudes = Grid::new(vec![1.0f64, 9.0, 1.0], three_bins)?;
+/// let mut broad = Grid::new(vec![0.0f64; 3], three_bins)?;
+/// median_along_frequency(magnitudes.as_view(), KernelLength::new(3).unwrap(), broad.as_view_mut())?;
+/// assert_eq!(broad[(FrameIndex::new(0), ColumnIndex::new(1))], 1.0);
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
 pub fn median_along_frequency<F: Real>(
     magnitudes: GridView<'_, F, Bin>,
     length: KernelLength,
@@ -542,18 +613,44 @@ pub fn median_along_frequency<F: Real>(
     Ok(())
 }
 
-/// The harmonic and percussive masks of a magnitude spectrogram, by median filtering (FitzGerald,
-/// 2010), with the separation factor of Driedger, Mueller and Disch (2014): the median along time
-/// and along frequency, then `config.rule`. Harmonic plus percussive is the whole of a bin under a
-/// soft rule (see [`Masks::residual`] for a binary one with a margin).
+/// Splits a spectrogram into harmonic and percussive masks.
 ///
-/// A caller applies a mask by multiplying a complex spectrogram of the same shape by it.
+/// A spectrogram is a grid of bin sizes, one row per frame. A steady tone is a line along time and
+/// a click a line along frequency. A median along each direction keeps one of them, and
+/// `config.rule` turns the two results into masks. Multiply the complex spectrogram by a mask to
+/// keep that part.
 ///
-/// It allocates the masks and the filters' scratch, so it is for the control or offline side.
+/// The two masks sum to 1 under a soft rule. See [`Masks::residual`] for a binary rule with a
+/// margin. It allocates, so call it outside the audio thread.
 ///
 /// # Errors
 ///
-/// [`MaskError::NotAMagnitude`] for a negative or non-finite magnitude, which it names.
+/// Returns [`MaskError::NotAMagnitude`] naming a negative or non-finite value.
+///
+/// # Examples
+///
+/// A tone on bin 8 and a click in frame 16:
+///
+/// ```
+/// use tutti_dsp_spectral_mask::{HpssConfig, hpss_masks};
+/// use tutti_spectrum::{Bin, ColumnCount, ColumnIndex, FrameCount, FrameIndex, Grid};
+///
+/// let mut magnitudes = Grid::<f64, Bin>::filled(0.0, FrameCount::new(33), ColumnCount::new(33));
+/// for i in 0..33 {
+///     *magnitudes.get_mut(FrameIndex::new(i), ColumnIndex::new(8)).unwrap() += 1.0;
+///     *magnitudes.get_mut(FrameIndex::new(16), ColumnIndex::new(i)).unwrap() += 1.0;
+/// }
+/// let masks = hpss_masks(magnitudes.as_view(), HpssConfig::default())?;
+/// let cell = |frame, bin| (FrameIndex::new(frame), ColumnIndex::new(bin));
+/// assert!(masks.harmonic[cell(4, 8)] > 0.99);
+/// assert!(masks.percussive[cell(16, 20)] > 0.99);
+/// # Ok::<(), tutti_dsp_spectral_mask::MaskError>(())
+/// ```
+///
+/// # Background
+///
+/// D. FitzGerald, "Harmonic/percussive separation using median filtering", DAFx-10, 2010, with the
+/// separation factor of Driedger, Mueller and Disch (2014).
 pub fn hpss_masks<F: Real>(
     magnitudes: GridView<'_, F, Bin>,
     config: HpssConfig,

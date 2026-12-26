@@ -6,22 +6,24 @@ use tutti_units::Real;
 
 use crate::hpss::{MaskError, is_magnitude};
 
-/// The magnitude of the noise in each bin, the average over frames of noise: what a
-/// [`GainRule`](super::GainRule) takes the noisy frame's magnitude against.
+/// How loud the noise is in each bin: a fingerprint of the noise to remove.
 ///
-/// It is on the scale of the frames it is compared with: the magnitude of the bins of the same
-/// transform (the same window and length), so a profile captured with one geometry is not for
-/// another. A profile of zeros is no noise, and every gain is 1.
+/// Record a stretch where only the noise can be heard, and average it with a [`NoiseAverager`].
 ///
-/// With the `serde` feature a profile saves as the list of its magnitudes and is read back through
-/// [`from_magnitudes`](Self::from_magnitudes), which refuses a negative or non-finite one.
+/// The sizes are on the scale of the frames they are compared with, so use the same window and
+/// length for both. A profile of zeros means no noise, and every gain is then 1.
+///
+/// With the `serde` feature it saves as a list of numbers, and loading refuses a negative or
+/// non-finite one.
 #[derive(Clone, Debug, PartialEq)]
 pub struct NoiseProfile<F> {
     magnitudes: Vec<F>,
 }
 
 impl<F: Real> NoiseProfile<F> {
-    /// A profile of no noise over `bins` bins. It allocates.
+    /// Creates a profile of no noise over `bins` bins. It allocates.
+    ///
+    /// See [`from_magnitudes`](Self::from_magnitudes) for an example.
     #[must_use]
     pub fn silent(bins: ColumnCount<Bin>) -> Self {
         Self {
@@ -29,11 +31,25 @@ impl<F: Real> NoiseProfile<F> {
         }
     }
 
-    /// The profile with the magnitude `magnitudes` in each bin. It allocates.
+    /// Creates a profile with the given size in each bin. It allocates.
     ///
     /// # Errors
     ///
-    /// [`MaskError::NotAMagnitude`] (frame 0) for a negative or non-finite value.
+    /// Returns [`MaskError::NotAMagnitude`] (frame 0) for a negative or non-finite value.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_spectral_mask::NoiseProfile;
+    /// use tutti_spectrum::{Bin, ColumnCount, Spectrum};
+    ///
+    /// let measured = NoiseProfile::from_magnitudes(Spectrum::new(&[1.0f64, 2.0]))?;
+    /// let mut current = NoiseProfile::silent(ColumnCount::<Bin>::new(2));
+    /// current.copy_from(&measured)?;
+    /// assert_eq!(current.as_spectrum().as_slice(), [1.0, 2.0]);
+    /// assert!(NoiseProfile::from_magnitudes(Spectrum::new(&[-1.0f64])).is_err());
+    /// # Ok::<(), tutti_dsp_spectral_mask::MaskError>(())
+    /// ```
     pub fn from_magnitudes(magnitudes: Spectrum<'_, F, Bin>) -> Result<Self, MaskError> {
         if let Some(bin) = magnitudes.iter().position(|&v| !is_magnitude(v)) {
             return Err(MaskError::NotAMagnitude { frame: 0, bin });
@@ -43,13 +59,13 @@ impl<F: Real> NoiseProfile<F> {
         })
     }
 
-    /// The magnitude of each bin.
+    /// Returns the noise size in each bin.
     #[must_use]
     pub fn as_spectrum(&self) -> Spectrum<'_, F, Bin> {
         Spectrum::new(&self.magnitudes)
     }
 
-    /// The bins of the profile.
+    /// Returns the number of bins.
     #[must_use]
     pub fn bins(&self) -> ColumnCount<Bin> {
         ColumnCount::new(self.magnitudes.len())
@@ -60,11 +76,13 @@ impl<F: Real> NoiseProfile<F> {
         &mut self.magnitudes
     }
 
-    /// Copies `other` over this profile; it has the same bins. Allocates nothing.
+    /// Copies `other` into this profile. It allocates nothing.
     ///
     /// # Errors
     ///
-    /// [`MaskError::Shape`] when `other` has a different number of bins. Nothing is copied then.
+    /// Returns [`MaskError::Shape`] when the bin counts differ. Nothing is copied then.
+    ///
+    /// See [`from_magnitudes`](Self::from_magnitudes) for an example.
     pub fn copy_from(&mut self, other: &Self) -> Result<(), MaskError> {
         if other.magnitudes.len() != self.magnitudes.len() {
             return Err(GridError::Width {
@@ -94,8 +112,11 @@ impl<'de, F: Real + serde::Deserialize<'de>> serde::Deserialize<'de> for NoisePr
     }
 }
 
-/// The average magnitude of each bin over the frames of noise it is given: it collects a
-/// [`NoiseProfile`]. It allocates in [`new`](Self::new) and never after.
+/// Averages frames of noise into a [`NoiseProfile`].
+///
+/// It allocates in [`new`](Self::new) and never after.
+///
+/// # Examples
 ///
 /// ```
 /// use tutti_dsp_spectral_mask::NoiseAverager;
@@ -115,7 +136,9 @@ pub struct NoiseAverager<F> {
 }
 
 impl<F: Real> NoiseAverager<F> {
-    /// An averager of frames of `bins` bins, with no frames yet. It allocates.
+    /// Creates an averager for frames of `bins` bins. It allocates.
+    ///
+    /// See [`NoiseAverager`] for an example.
     #[must_use]
     pub fn new(bins: ColumnCount<Bin>) -> Self {
         Self {
@@ -125,7 +148,7 @@ impl<F: Real> NoiseAverager<F> {
         }
     }
 
-    /// The frames added so far.
+    /// Returns the number of frames added.
     #[must_use]
     pub fn frames(&self) -> FrameCount {
         FrameCount::new(self.frames)
@@ -137,13 +160,14 @@ impl<F: Real> NoiseAverager<F> {
         self.frames = 0;
     }
 
-    /// Adds a frame of noise magnitudes. Allocates nothing.
+    /// Adds one frame of noise sizes. It allocates nothing.
     ///
     /// # Errors
     ///
-    /// [`MaskError::Shape`] when the frame has a different number of bins, and
-    /// [`MaskError::NotAMagnitude`] (frame 0) for a negative or non-finite value. Nothing is added
-    /// then.
+    /// Returns [`MaskError::Shape`] when the bin count differs, and [`MaskError::NotAMagnitude`]
+    /// (frame 0) for a negative or non-finite value. Nothing is added then.
+    ///
+    /// See [`NoiseAverager`] for an example.
     pub fn add(&mut self, magnitudes: Spectrum<'_, F, Bin>) -> Result<(), MaskError> {
         if magnitudes.len().get() != self.sums.len() {
             return Err(GridError::Width {
@@ -163,12 +187,26 @@ impl<F: Real> NoiseAverager<F> {
         Ok(())
     }
 
-    /// Adds the magnitudes of a frame of a transform. Allocates nothing.
+    /// Adds one frame straight from a transform, taking the size of each complex bin.
+    ///
+    /// It allocates nothing.
     ///
     /// # Errors
     ///
-    /// [`MaskError::Shape`] when the frame has a different number of bins, and
-    /// [`MaskError::NotAMagnitude`] for a non-finite bin. Nothing is added then.
+    /// Returns [`MaskError::Shape`] when the bin count differs, and [`MaskError::NotAMagnitude`]
+    /// for a non-finite bin. Nothing is added then.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_spectral_mask::NoiseAverager;
+    /// use tutti_spectrum::{Bin, ColumnCount, Complex, Spectrum};
+    ///
+    /// let mut averager = NoiseAverager::<f64>::new(ColumnCount::<Bin>::new(1));
+    /// averager.add_spectrum(Spectrum::new(&[Complex::new(3.0, 4.0)]))?;
+    /// assert_eq!(averager.to_profile().as_spectrum().as_slice(), [5.0]);
+    /// # Ok::<(), tutti_dsp_spectral_mask::MaskError>(())
+    /// ```
     pub fn add_spectrum(&mut self, bins: Spectrum<'_, Complex<F>, Bin>) -> Result<(), MaskError> {
         if bins.len().get() != self.sums.len() {
             return Err(GridError::Width {
@@ -191,12 +229,28 @@ impl<F: Real> NoiseAverager<F> {
         Ok(())
     }
 
-    /// Writes the average to `profile`, which has the same bins; a profile of no frames is
-    /// silent. Allocates nothing.
+    /// Writes the average into `profile`. It allocates nothing.
+    ///
+    /// With no frames added, the profile is all zeros.
     ///
     /// # Errors
     ///
-    /// [`MaskError::Shape`] when `profile` has a different number of bins.
+    /// Returns [`MaskError::Shape`] when the bin counts differ.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_spectral_mask::{NoiseAverager, NoiseProfile};
+    /// use tutti_spectrum::{Bin, ColumnCount, Spectrum};
+    ///
+    /// let bins = ColumnCount::<Bin>::new(1);
+    /// let mut averager = NoiseAverager::<f64>::new(bins);
+    /// let mut profile = NoiseProfile::silent(bins);
+    /// averager.add(Spectrum::new(&[2.0]))?;
+    /// averager.write_profile(&mut profile)?;
+    /// assert_eq!(profile.as_spectrum().as_slice(), [2.0]);
+    /// # Ok::<(), tutti_dsp_spectral_mask::MaskError>(())
+    /// ```
     pub fn write_profile(&self, profile: &mut NoiseProfile<F>) -> Result<(), MaskError> {
         if profile.magnitudes.len() != self.sums.len() {
             return Err(GridError::Width {
@@ -213,7 +267,7 @@ impl<F: Real> NoiseAverager<F> {
         Ok(())
     }
 
-    /// The average as a new profile. It allocates.
+    /// Returns the average as a new profile. It allocates.
     #[must_use]
     pub fn to_profile(&self) -> NoiseProfile<F> {
         let mut profile = NoiseProfile::silent(ColumnCount::new(self.sums.len()));

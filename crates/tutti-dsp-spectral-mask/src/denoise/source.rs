@@ -4,31 +4,33 @@ use tutti_units::Real;
 use super::NoiseProfile;
 use crate::hpss::MaskError;
 
-/// The noise a [`GainRule`](super::GainRule) takes each noisy frame against.
+/// Where a gain rule learns how loud the noise is.
 ///
-/// A source is a kind of noise knowledge, so it is a type, as a gain rule is: a
-/// [`NoiseProfile`] is a source that never changes (the noise a caller captured), and
-/// [`MinimumStatistics`](super::MinimumStatistics) is one that follows the noise from the noisy
-/// frames themselves. A source owns its state, sized when it is built.
+/// A [`NoiseProfile`] is a fixed source: the noise you measured.
+/// [`MinimumStatistics`](super::MinimumStatistics) follows noise that changes. A source sizes its
+/// memory when built.
+///
+/// See [`MinimumStatistics`](super::MinimumStatistics) for an example.
 pub trait NoiseSource<F: Real> {
-    /// The bins of every frame the source takes and the profile it writes.
+    /// Returns the number of bins of the frames it takes.
     fn bins(&self) -> ColumnCount<Bin>;
 
-    /// Takes the magnitudes of the next noisy frame, which moves a tracking source's
-    /// [`profile`](Self::profile) to this frame. Allocates nothing.
+    /// Takes the next frame's sizes, updating [`profile`](Self::profile) if the source follows the
+    /// noise. It allocates nothing.
     ///
     /// # Errors
     ///
-    /// [`MaskError::Shape`] when the frame is not [`bins`](Self::bins) wide, and
-    /// [`MaskError::NotAMagnitude`] (frame 0) for a negative or non-finite value. A tracking
-    /// source forgets what it knew then; a fixed one is unchanged.
+    /// Returns [`MaskError::Shape`] when the frame is not [`bins`](Self::bins) wide, and
+    /// [`MaskError::NotAMagnitude`] (frame 0) for a negative or non-finite value. A following
+    /// source forgets what it knew then. A fixed one is unchanged.
+    ///
+    /// See [`MinimumStatistics`](super::MinimumStatistics) for an example.
     fn observe(&mut self, noisy: Spectrum<'_, F, Bin>) -> Result<(), MaskError>;
 
-    /// The noise magnitudes as of the last observed frame.
+    /// Returns the noise as of the last observed frame.
     fn profile(&self) -> &NoiseProfile<F>;
 
-    /// Forgets what the observed frames taught: a tracking source starts again, a fixed one is
-    /// unchanged.
+    /// Forgets what observed frames taught it. A fixed source is unchanged.
     fn reset(&mut self);
 }
 

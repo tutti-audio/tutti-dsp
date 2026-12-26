@@ -9,31 +9,12 @@ use tutti_units::{Latency, Samples, Tail};
 
 use super::{CrossSynthesisError, EnvelopeTransfer, Lifter};
 
-/// A spectral cross-synthesizer in the float `F`: the carrier's spectral envelope in each
-/// analysis frame is replaced by the modulator's, by the [`EnvelopeTransfer`] of the frame's
-/// magnitudes (J. O. Smith, *Spectral Audio Signal Processing*, "Cross-Synthesis").
+/// Gives one sound the tone colour of another, such as a voice shaping a synthesizer.
 ///
-/// It runs in the hook of an [`Stft`], as [`Denoiser`](crate::Denoiser) does, over a block of two
-/// channels: channel 0 is the carrier and channel 1 the modulator. The output is two channels
-/// too (the transform's width): channel 0 is the carrier with the modulator's envelope, and
-/// channel 1 is silence. The output is the input [`latency`](Self::latency) frames late, the
-/// transform's window.
+/// The **carrier** supplies the notes or noise. The **modulator** supplies the broad shape of its
+/// spectrum, called the envelope, which is what makes one vowel differ from another.
 ///
-/// The envelope's smoothness is the [`Lifter`]: under the period of a pitched modulator, so its
-/// harmonics do not reach the carrier, which keeps its own fine structure (its harmonics, or its
-/// noise). The output's level follows the modulator's envelope, so a quiet modulator gives a
-/// quiet output and a silent one silence.
-///
-/// **No analysis frame has more energy than the modulator's** ([`EnvelopeTransfer::gains`]). The
-/// bound is on each frame's spectrum, before the synthesis window and the overlap-add: from it,
-/// the energy of the whole output is at most a constant of the two windows times the
-/// modulator's. A single output sample is not bounded by the modulator's samples around it,
-/// since the gains move the carrier's sound within its window.
-///
-/// Built on the control side: the transforms and the scratch are sized there, and nothing after
-/// allocates. There is no state across frames, so nothing latches: a frame with a non-finite
-/// sample in either channel leaves the carrier as it is, and the frame after it that has none is
-/// as if the stream began there.
+/// # Examples
 ///
 /// ```
 /// use tutti_buffers::{ChannelCount, Planes, PlanesMut};
@@ -62,6 +43,35 @@ use super::{CrossSynthesisError, EnvelopeTransfer, Lifter};
 ///     .unwrap();
 /// assert_eq!(counts.produced.get(), 2_048);
 /// ```
+///
+/// # Which channel is which?
+///
+/// Input channel 0 is the carrier and channel 1 the modulator. Output channel 0 is the carrier with
+/// the modulator's envelope, and channel 1 is silence. The output is
+/// [`latency`](Self::latency) frames late: one window.
+///
+/// The [`Lifter`] sets how smooth the envelope is. Keep it under the period of a pitched modulator,
+/// so the modulator's harmonics do not reach the carrier. The carrier keeps its own fine detail.
+///
+/// # How loud is the output?
+///
+/// The level follows the modulator, so a silent modulator gives silence. **No frame has more energy
+/// than the modulator's frame** ([`EnvelopeTransfer::gains`]). The bound is on each frame's
+/// spectrum. So the energy of the whole output is at most a constant of the two windows times the
+/// modulator's. One output sample is not bounded by the modulator's samples near it.
+///
+/// # Bad input
+///
+/// There is no memory between frames. A frame with a non-finite sample in either channel leaves the
+/// carrier as it is, and [`passed`](Self::passed) counts it.
+///
+/// # Allocation
+///
+/// [`new`](Self::new) allocates everything. Nothing after that allocates.
+///
+/// # Background
+///
+/// J. O. Smith, *Spectral Audio Signal Processing*, "Cross-Synthesis".
 #[derive(Clone)]
 pub struct CrossSynthesizer<F: Float + FftFloat> {
     stft: Stft<F>,
@@ -78,12 +88,14 @@ impl<F: Float + FftFloat> fmt::Debug for CrossSynthesizer<F> {
 }
 
 impl<F: Float + FftFloat> CrossSynthesizer<F> {
-    /// A cross-synthesizer on `geometry` with the envelope cutoff `lifter`.
+    /// Creates a cross-synthesizer with the envelope cutoff `lifter`.
     ///
     /// # Errors
     ///
-    /// [`CrossSynthesisError::OddWindow`] for an odd window, and the errors of
+    /// Returns [`CrossSynthesisError::OddWindow`] for an odd window, and the errors of
     /// [`EnvelopeTransfer::new`].
+    ///
+    /// See [`CrossSynthesizer`] for an example.
     pub fn new(geometry: ColaGeometry, lifter: Lifter) -> Result<Self, CrossSynthesisError> {
         let length = geometry.geometry().length().get();
         if length % 2 == 1 {
@@ -104,86 +116,82 @@ impl<F: Float + FftFloat> CrossSynthesizer<F> {
         })
     }
 
-    /// The channels of every block the synthesizer takes and writes: 2.
+    /// Returns the number of channels in and out, which is 2.
     #[must_use]
     pub fn width(&self) -> ChannelCount {
         self.stft.width()
     }
 
-    /// The analysis frames whose carrier was passed on unscaled because a sample in the frame was
-    /// not finite or the transfer refused its magnitudes (the modulator's channel is cleared
-    /// either way). A cumulative count that saturates; neither [`reset`](Self::reset) nor
-    /// [`process`](Self::process) clears it.
+    /// Returns how many frames left the carrier unchanged because they were refused.
+    ///
+    /// That happens for a non-finite sample, or magnitudes the transfer cannot take. The
+    /// modulator's channel is cleared either way. The count saturates, and neither
+    /// [`reset`](Self::reset) nor [`process`](Self::process) clears it.
     #[must_use]
     pub fn passed(&self) -> u64 {
         self.state.passed
     }
 
-    /// The envelope transfer.
+    /// Returns the envelope transfer.
     #[must_use]
     pub fn transfer(&self) -> &EnvelopeTransfer<F> {
         &self.state.transfer
     }
 
-    /// Takes `lifter` as the envelope cutoff from the next analysis frame on
-    /// ([`EnvelopeTransfer::set_lifter`]). Allocates nothing.
+    /// Changes the envelope cutoff from the next frame on. It allocates nothing.
     ///
     /// # Errors
     ///
-    /// [`CrossSynthesisError::Lifter`] when the cutoff is not under half the window. Nothing
-    /// changes then.
+    /// Returns [`CrossSynthesisError::Lifter`] when the cutoff is not under half the window.
+    /// Nothing changes then.
+    ///
+    /// See [`EnvelopeTransfer::set_lifter`] for an example.
     pub fn set_lifter(&mut self, lifter: Lifter) -> Result<(), CrossSynthesisError> {
         self.state.transfer.set_lifter(lifter)
     }
 
-    /// The frames from an input impulse to its output: the transform's window.
+    /// Returns the delay from input to output: one window.
     #[must_use]
     pub fn latency(&self) -> Latency {
         self.stft.latency()
     }
 
-    /// The ring-out: the frames the output can still sound past the frame that the last input
-    /// frame comes out at, [`latency`](Self::latency) frames after it, and it is silent from then
-    /// on. It is the transform's ([`Stft::tail`]), a window less one frame.
+    /// Returns how long output can continue after the delayed input ends: a window less one frame.
     ///
-    /// The gains scale the bins of the carrier's frame and nothing else, so a frame of silence
-    /// comes out as silence whatever the modulator holds, and no state is kept across frames. A
-    /// gain that differs from bin to bin does spread the carrier's sound over its whole window,
-    /// which is what the figure covers.
+    /// The gains only scale the carrier's bins and nothing is remembered between frames. A gain
+    /// that differs between bins spreads a frame's sound over its window, which the figure covers.
     #[must_use]
     pub fn tail(&self) -> Tail {
         self.stft.tail()
     }
 
-    /// Back to silence: the stream starts again, with [`latency`](Self::latency) frames of
-    /// silence ahead of it.
+    /// Restarts the stream from silence.
     pub fn reset(&mut self) {
         self.stft.reset();
     }
 
-    /// The input frames the next `output` frames take, beyond the input already given. No
-    /// allocation.
+    /// Returns how many more input frames the next `output` frames take. It allocates nothing.
+    ///
+    /// See [`Stft::input_needed`](tutti_dsp_stft::Stft::input_needed) for an example.
     #[must_use]
     pub fn input_needed(&self, output: Samples) -> Samples {
         self.stft.input_needed(output)
     }
 
-    /// Fills `output` from `input`, as far as the input reaches: the carrier is channel 0 of
-    /// `input` and the modulator channel 1, and `output`'s channel 0 is the carrier under the
-    /// modulator's envelope and its channel 1 silence.
+    /// Fills `output` from `input`, as far as the input reaches.
     ///
-    /// Frames are taken from `input` as the output needs them; what the output does not need is
-    /// kept up to the ring's room (about three windows) and counted in
-    /// [`consumed`](StreamCounts::consumed), so the caller drops that many frames from the front
-    /// of the input and no more. When the input is short of what `output` needs, the output is
-    /// written as far as it reaches, the rest is silence, and [`produced`](StreamCounts::produced)
-    /// says how far. The last [`latency`](Self::latency) frames of the signal come out only as the
-    /// caller goes on feeding silence. Allocates nothing.
+    /// Input channel 0 is the carrier and channel 1 the modulator. Extra input is kept, up to about
+    /// three windows. [`consumed`](StreamCounts::consumed) says how many frames to drop from the
+    /// front of your input. If the input runs short, the rest of `output` is silence and
+    /// [`produced`](StreamCounts::produced) says where it begins. To get the last frames of a
+    /// signal, call [`finish`](Self::finish). It allocates nothing.
     ///
     /// # Errors
     ///
-    /// [`BlockMismatch::Input`] or [`BlockMismatch::Output`] when `input` or `output` is not
-    /// two channels. Nothing is processed then.
+    /// Returns [`BlockMismatch::Input`] or [`BlockMismatch::Output`] when a block does not have two
+    /// channels. Nothing is processed then.
+    ///
+    /// See [`CrossSynthesizer`] for an example.
     pub fn process(
         &mut self,
         input: Planes<'_, F>,
@@ -194,13 +202,16 @@ impl<F: Float + FftFloat> CrossSynthesizer<F> {
             .process(input, output, |_, spectra| state.step(spectra))
     }
 
-    /// Runs the stream `output` frames on as [`process`](Self::process) would, without the
-    /// synthesis. There is no state to keep, so it moves the cursors and the frames taken as
-    /// [`Stft::discard`] does, and the overlap-add is short as there. Allocates nothing.
+    /// Runs the stream on by `output` frames without producing them.
+    ///
+    /// The counts and the overlap behave as in [`Stft::discard`]. It allocates nothing.
     ///
     /// # Errors
     ///
-    /// [`BlockMismatch::Input`] when `input` is not two channels. Nothing is processed then.
+    /// Returns [`BlockMismatch::Input`] when `input` does not have two channels. Nothing is
+    /// processed then.
+    ///
+    /// See [`Stft::discard`](tutti_dsp_stft::Stft::discard) for an example.
     pub fn discard(
         &mut self,
         input: Planes<'_, F>,
@@ -211,20 +222,26 @@ impl<F: Float + FftFloat> CrossSynthesizer<F> {
             .discard(input, output, |_, spectra| state.step(spectra))
     }
 
-    /// The output frames [`finish`](Self::finish) gives now: `window + hop - n % hop` after `n`
-    /// input frames since the start or a [`reset`](Self::reset).
+    /// Returns how many frames [`finish`](Self::finish) would give now.
+    ///
+    /// After `n` input frames since the start or a [`reset`](Self::reset), it is
+    /// `window + hop - n % hop`.
     #[must_use]
     pub fn finish_len(&self) -> Samples {
         self.stft.finish_len()
     }
 
-    /// Feeds a window of silence after the last input frame and writes the output it completes
-    /// into `output`, as far as `output` reaches. Returns the frames written, at most
-    /// [`finish_len`](Self::finish_len); what follows them is silence. Allocates nothing.
+    /// Writes the end of the stream, by feeding a window of silence.
+    ///
+    /// It returns the frames written, at most [`finish_len`](Self::finish_len), and the rest is
+    /// silence. It allocates nothing.
     ///
     /// # Errors
     ///
-    /// [`BlockMismatch::Output`] when `output` is not two channels. Nothing is processed then.
+    /// Returns [`BlockMismatch::Output`] when `output` does not have two channels. Nothing is
+    /// processed then.
+    ///
+    /// See [`Stft::finish`](tutti_dsp_stft::Stft::finish) for an example.
     pub fn finish(&mut self, output: PlanesMut<'_, F>) -> Result<Samples, BlockMismatch> {
         let state = &mut self.state;
         self.stft.finish(output, |_, spectra| state.step(spectra))

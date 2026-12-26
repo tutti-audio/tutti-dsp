@@ -4,15 +4,18 @@ use alloc::vec::Vec;
 use tutti_spectrum::{Bin, ColumnCount};
 use tutti_units::{Real, Unit};
 
-/// The weight `alpha` of the decision-directed estimate of the a-priori SNR (Ephraim and Malah,
-/// 1984, Sec. V, Eqs. 51 and 53), shared by the rules that gain from it: [`Wiener`](crate::Wiener)
-/// and [`LogSpectralAmplitude`](crate::LogSpectralAmplitude).
+/// How much a rule relies on the previous frame's result, from 0 to 0.999.
 ///
-/// It is how much of a bin's a-priori SNR is the last frame's clean estimate rather than this
-/// frame's own. 0 uses this frame alone (the plain
-/// Wiener gain of a power subtraction); near 1 the estimate follows the signal slowly, which
-/// removes the isolated bursts of residual noise a frame-by-frame gain leaves, and slows the
-/// attack of a sound that starts.
+/// Judged one frame at a time, noise removal leaves random chirps behind. Carrying over part of the
+/// last frame's estimate removes them, and also makes new sounds start more softly. 0 uses the
+/// current frame only.
+///
+/// Used by [`Wiener`](crate::Wiener) and [`LogSpectralAmplitude`](crate::LogSpectralAmplitude).
+///
+/// # Background
+///
+/// This is the weight `alpha` of the "decision-directed" estimate of Ephraim and Malah (1984,
+/// Sec. V, Eqs. 51 and 53).
 #[derive(Clone, Copy, Debug, PartialEq, Unit)]
 #[unit(range(min = 0.0, max = 0.999, neutral = 0.0))]
 #[cfg_attr(feature = "serde", unit(Serde))]

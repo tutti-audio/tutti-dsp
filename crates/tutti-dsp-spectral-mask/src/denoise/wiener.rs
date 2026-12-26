@@ -8,21 +8,13 @@ use super::rule::{DecisionRule, GainLaw};
 use super::{GainRule, SpectralFloor};
 use crate::hpss::MaskError;
 
-/// The Wiener gain `xi / (1 + xi)` of each bin, from its a-priori SNR `xi`: the ratio of the
-/// signal's power to the noise's, which is estimated from the noisy magnitude `X` and the
-/// noise's `N` by the decision-directed rule of Y. Ephraim and D. Malah, "Speech enhancement
-/// using a minimum mean-square error short-time spectral amplitude estimator", IEEE Trans. ASSP
-/// 32(6), 1984, Sec. V, Eq. 53:
+/// Noise removal that judges each bin by its signal-to-noise ratio.
 ///
-/// `xi = alpha G'^2 gamma' + (1 - alpha) max(gamma - 1, 0)`
+/// The gain is `xi / (1 + xi)`, where `xi` is how many times stronger the wanted sound is than the
+/// noise, in power. It keeps the last frame's estimate for each bin, so it leaves fewer chirps than
+/// [`SpectralSubtraction`](crate::SpectralSubtraction).
 ///
-/// where `gamma = X^2 / N^2` is the a-posteriori SNR, and `G'^2 gamma'` is the clean-signal
-/// estimate of the frame before (its gain squared times its `gamma`). At [`Smoothing`] 0 the gain
-/// is that of the power subtraction `max(X^2 - N^2, 0) / X^2`: the Wiener gain of the ML SNR
-/// estimate. The gain is at least the floor and at most 1; a bin with no noise has gain 1.
-///
-/// The rule keeps the previous frame's estimate per bin: it is sized in [`new`](Self::new), and
-/// [`reset`](crate::GainRule::reset) clears it. A frame that is refused moves nothing.
+/// # Examples
 ///
 /// ```
 /// use tutti_dsp_spectral_mask::{GainRule, Smoothing, SpectralFloor, Wiener};
@@ -35,9 +27,23 @@ use crate::hpss::MaskError;
 /// assert_eq!(gain, [0.75]);
 /// ```
 ///
-/// With the `serde` feature the rule saves as its bins, [`Smoothing`] and floor, not the previous
-/// frame's estimate: a rule that is deserialized starts as if it had just been
-/// [`reset`](crate::GainRule::reset). A count of bins past 2^20 is refused.
+/// # How is the ratio estimated?
+///
+/// With the bin's size `X` and the noise's `N`, let `gamma = X^2 / N^2`. Then
+/// `xi = alpha * G'^2 * gamma' + (1 - alpha) * max(gamma - 1, 0)`. Here `alpha` is the
+/// [`Smoothing`], and `G'` and `gamma'` belong to the frame before. At smoothing 0 the gain is
+/// `max(X^2 - N^2, 0) / X^2`. The gain is at least the floor and at most 1.
+///
+/// A rejected frame changes no state.
+///
+/// # Background
+///
+/// Y. Ephraim and D. Malah, "Speech enhancement using a minimum mean-square error short-time
+/// spectral amplitude estimator", IEEE Trans. ASSP 32(6), 1984, Sec. V, Eq. 53.
+///
+/// With the `serde` feature it saves its bin count, smoothing and floor, not the last frame's
+/// estimate. A loaded rule starts as after [`reset`](crate::GainRule::reset), and a bin count past
+/// 2^20 is refused.
 #[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(
     feature = "serde",
@@ -49,7 +55,9 @@ pub struct Wiener {
 }
 
 impl Wiener {
-    /// The rule for frames of `bins` bins. It allocates its state.
+    /// Creates the rule for frames of `bins` bins. It allocates.
+    ///
+    /// See [`Wiener`] for an example.
     #[must_use]
     pub fn new(bins: ColumnCount<Bin>, smoothing: Smoothing, floor: SpectralFloor) -> Self {
         Self {
@@ -57,31 +65,45 @@ impl Wiener {
         }
     }
 
-    /// The weight `alpha` of the decision-directed estimate (see [`Smoothing`]).
+    /// Returns the weight given to the previous frame.
     #[must_use]
     pub const fn smoothing(&self) -> Smoothing {
         self.rule.smoothing()
     }
 
-    /// The spectral floor.
+    /// Returns the lowest gain.
     #[must_use]
     pub const fn floor(&self) -> SpectralFloor {
         self.rule.floor()
     }
 
-    /// Smooths the a-priori SNR by `smoothing` from the next frame on. What the rule keeps of the
-    /// frame before stays. Allocates nothing.
+    /// Changes the smoothing from the next frame on.
+    ///
+    /// The estimate kept from the last frame stays. It allocates nothing.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_spectral_mask::{Smoothing, SpectralFloor, Wiener};
+    /// use tutti_spectrum::{Bin, ColumnCount};
+    ///
+    /// let mut rule = Wiener::new(ColumnCount::<Bin>::new(513), Smoothing::new(0.9).unwrap(), SpectralFloor::new(0.0).unwrap());
+    /// rule.set_smoothing(Smoothing::new(0.98).unwrap());
+    /// rule.set_floor(SpectralFloor::new(0.1).unwrap());
+    /// assert_eq!((rule.smoothing().get(), rule.floor().get()), (0.98, 0.1));
+    /// ```
     pub const fn set_smoothing(&mut self, smoothing: Smoothing) {
         self.rule.set_smoothing(smoothing);
     }
 
-    /// Takes `floor` as the lowest gain from the next frame on. What the rule keeps of the frame
-    /// before stays. Allocates nothing.
+    /// Changes the lowest gain from the next frame on.
+    ///
+    /// See [`set_smoothing`](Self::set_smoothing) for an example.
     pub const fn set_floor(&mut self, floor: SpectralFloor) {
         self.rule.set_floor(floor);
     }
 
-    /// The bins the rule is for.
+    /// Returns the number of bins the rule was built for.
     #[must_use]
     pub fn bins(&self) -> ColumnCount<Bin> {
         self.rule.bins()

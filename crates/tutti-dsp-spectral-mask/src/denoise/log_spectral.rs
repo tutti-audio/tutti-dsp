@@ -9,27 +9,12 @@ use super::rule::{DecisionRule, GainLaw};
 use super::{GainRule, SpectralFloor};
 use crate::hpss::MaskError;
 
-/// The gain of each bin that minimises the mean-square error of the log of the spectral
-/// amplitude, Y. Ephraim and D. Malah, "Speech enhancement using a minimum mean-square error
-/// log-spectral amplitude estimator", IEEE Trans. ASSP 33(2), 1985, Eqs. 12, 20 and 21:
+/// Noise removal that is gentler on weak sounds than [`Wiener`](super::Wiener).
 ///
-/// `G = xi / (1 + xi) exp(1/2 E1(v))`, `v = xi gamma / (1 + xi)`
+/// It estimates the signal-to-noise ratio the same way. Its gain is higher where that ratio is low,
+/// so less of a quiet sound is cut, and the leftover noise sounds smoother.
 ///
-/// where `E1` is the exponential integral (`E1(v)` is the integral of `e^-t / t` from `v` on),
-/// `gamma = X^2 / N^2` is the a-posteriori SNR of the noisy magnitude `X` and the noise's `N`, and
-/// the a-priori SNR `xi` is the decision-directed estimate [`Wiener`](super::Wiener) takes, with
-/// the same [`Smoothing`]. The gain is the Wiener gain `xi / (1 + xi)` times a factor of at least
-/// 1 that is largest at a low `v`, where the Wiener gain would cut deepest, so less of a weak
-/// bin is removed than by the Wiener or the power-subtraction gains. The paper shows the gain is
-/// always below that of the MMSE amplitude estimator of the 1984 paper (Eq. 22), with a
-/// lower residual noise level (Sec. III). The gain is limited to 1 and to the floor, and it
-/// tends to 1 as `xi` grows.
-///
-/// With [`Smoothing`] near 1 the a-priori SNR follows the signal's own history and the isolated
-/// bursts of a frame-by-frame gain are removed as well.
-///
-/// The rule keeps the previous frame's estimate per bin, as [`Wiener`](super::Wiener) does. A
-/// frame that is refused moves nothing.
+/// # Examples
 ///
 /// ```
 /// use tutti_dsp_spectral_mask::{GainRule, LogSpectralAmplitude, Smoothing, SpectralFloor};
@@ -42,9 +27,26 @@ use crate::hpss::MaskError;
 /// assert!((gain[0] - 0.557_967_136_6).abs() < 1e-9);
 /// ```
 ///
-/// With the `serde` feature the rule saves as its bins, [`Smoothing`] and floor, not the previous
-/// frame's estimate: a rule that is deserialized starts as if it had just been
-/// [`reset`](crate::GainRule::reset). A count of bins past 2^20 is refused.
+/// # The gain
+///
+/// `G = xi / (1 + xi) * exp(E1(v) / 2)`, where `v = xi * gamma / (1 + xi)`. `E1` is the exponential
+/// integral, the integral of `e^-t / t` from `v` on. `gamma = X^2 / N^2` compares the bin's size
+/// `X` with the noise's `N`. `xi` is the estimate described at [`Wiener`](super::Wiener), with the
+/// same [`Smoothing`]. The gain is limited to 1 and to the floor, and tends to 1 as `xi` grows.
+///
+/// With smoothing near 1, the estimate follows the signal's own history, and the chirps of a
+/// frame-by-frame gain are removed too. A rejected frame changes no state.
+///
+/// # Background
+///
+/// Y. Ephraim and D. Malah, "Speech enhancement using a minimum mean-square error log-spectral
+/// amplitude estimator", IEEE Trans. ASSP 33(2), 1985, Eqs. 12, 20 and 21. It minimises the error
+/// of the logarithm of each bin's size. The paper shows its gain is always below that of the 1984
+/// amplitude estimator (Eq. 22), with less noise left (Sec. III).
+///
+/// With the `serde` feature it saves its bin count, smoothing and floor, not the last frame's
+/// estimate. A loaded rule starts as after [`reset`](crate::GainRule::reset), and a bin count past
+/// 2^20 is refused.
 #[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(
     feature = "serde",
@@ -56,7 +58,9 @@ pub struct LogSpectralAmplitude {
 }
 
 impl LogSpectralAmplitude {
-    /// The rule for frames of `bins` bins. It allocates its state.
+    /// Creates the rule for frames of `bins` bins. It allocates.
+    ///
+    /// See [`LogSpectralAmplitude`] for an example.
     #[must_use]
     pub fn new(bins: ColumnCount<Bin>, smoothing: Smoothing, floor: SpectralFloor) -> Self {
         Self {
@@ -64,31 +68,35 @@ impl LogSpectralAmplitude {
         }
     }
 
-    /// The weight `alpha` of the decision-directed estimate (see [`Smoothing`]).
+    /// Returns the weight given to the previous frame.
     #[must_use]
     pub const fn smoothing(&self) -> Smoothing {
         self.rule.smoothing()
     }
 
-    /// The spectral floor.
+    /// Returns the lowest gain.
     #[must_use]
     pub const fn floor(&self) -> SpectralFloor {
         self.rule.floor()
     }
 
-    /// Smooths the a-priori SNR by `smoothing` from the next frame on. What the rule keeps of the
-    /// frame before stays. Allocates nothing.
+    /// Changes the smoothing from the next frame on.
+    ///
+    /// The estimate kept from the last frame stays. It allocates nothing.
+    ///
+    /// See [`Wiener::set_smoothing`](super::Wiener::set_smoothing) for an example.
     pub const fn set_smoothing(&mut self, smoothing: Smoothing) {
         self.rule.set_smoothing(smoothing);
     }
 
-    /// Takes `floor` as the lowest gain from the next frame on. What the rule keeps of the frame
-    /// before stays. Allocates nothing.
+    /// Changes the lowest gain from the next frame on.
+    ///
+    /// See [`Wiener::set_smoothing`](super::Wiener::set_smoothing) for an example.
     pub const fn set_floor(&mut self, floor: SpectralFloor) {
         self.rule.set_floor(floor);
     }
 
-    /// The bins the rule is for.
+    /// Returns the number of bins the rule was built for.
     #[must_use]
     pub fn bins(&self) -> ColumnCount<Bin> {
         self.rule.bins()

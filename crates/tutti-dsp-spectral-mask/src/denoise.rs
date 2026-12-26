@@ -26,30 +26,28 @@ pub use subtraction::{OverSubtraction, SpectralFloor, SpectralSubtraction};
 pub use tracker::{MinimumStatistics, SearchWindow, SearchWindowError};
 pub use wiener::Wiener;
 
-/// A rule that gives the gain of each bin of a noisy frame from its magnitude and the noise's.
+/// Decides how much of each frequency to keep in a noisy frame.
 ///
-/// Spectral denoising is a noise source (a profile the caller captures, or a tracker that follows
-/// the noise), and a gain rule that turns a noisy magnitude and the noise into a gain per bin. A
-/// gain rule is a kind of denoiser, so it is a type, as `GainCurve` is in `tutti-dsp-dynamics`:
-/// [`SpectralSubtraction`] (Boll, 1979) is the first and [`Wiener`] (with the decision-directed
-/// estimate of Ephraim and Malah, 1984) the second, and [`LogSpectralAmplitude`] (Ephraim and
-/// Malah, 1985) the third, which shares the decision-directed estimate. The profile is a
-/// [`NoiseProfile`], the average magnitude per bin of frames of noise that a [`NoiseAverager`]
-/// collects. The profile is a [`NoiseSource`] that never changes; [`MinimumStatistics`] (Martin,
-/// 2001) is one that follows the noise.
+/// A rule reads the size of each bin in the frame and the size expected from noise alone. It writes
+/// a gain from 0 to 1 for each bin: near 1 where the bin stands well above the noise, lower where
+/// it does not. A bin with no noise gets gain 1.
 ///
-/// Every gain is from 0 to 1 and finite for a finite, non-negative input; a bin with no noise has
-/// gain 1. A rule that keeps state across frames (a smoothed estimate) owns it, sized when the rule
-/// is built, and clears it in [`reset`](Self::reset).
+/// The rules are [`SpectralSubtraction`], the simplest, then [`Wiener`] and
+/// [`LogSpectralAmplitude`]. The noise comes from a [`NoiseSource`].
+///
+/// A rule that remembers earlier frames sizes that memory when it is built, and clears it in
+/// [`reset`](Self::reset). See each rule for an example.
 pub trait GainRule {
-    /// Writes to `gains` the gain of each bin of the frame whose magnitudes are `noisy`, against
-    /// the noise magnitudes `noise` of the same bins. Allocates nothing.
+    /// Writes to `gains` the gain of each bin, from the frame's magnitudes `noisy` and the noise's
+    /// `noise`. It allocates nothing.
     ///
     /// # Errors
     ///
-    /// [`MaskError::Shape`] when the three frames, or the rule's own bins, are not the same
-    /// width, and [`MaskError::NotAMagnitude`] (frame 0) for a negative or non-finite magnitude.
-    /// Nothing is written and no state moves then.
+    /// Returns [`MaskError::Shape`] when the three frames, or the rule's own memory, differ in bin
+    /// count. Returns [`MaskError::NotAMagnitude`] (frame 0) for a negative or non-finite value.
+    /// Nothing is written and no state changes then.
+    ///
+    /// See [`SpectralSubtraction`] for an example.
     fn gains<F: Real>(
         &mut self,
         noisy: Spectrum<'_, F, Bin>,
@@ -57,7 +55,7 @@ pub trait GainRule {
         gains: SpectrumMut<'_, F, Bin>,
     ) -> Result<(), MaskError>;
 
-    /// Forgets the state of earlier frames.
+    /// Forgets earlier frames.
     fn reset(&mut self);
 }
 

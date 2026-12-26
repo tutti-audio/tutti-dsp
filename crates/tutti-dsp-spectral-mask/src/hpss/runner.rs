@@ -12,60 +12,29 @@ use super::{
     median_of_rows, residual_share,
 };
 
-/// Which part of the signal the processor writes: one part, on the channels of the input, or the
-/// harmonic and the percussive side by side.
+/// Which part of the signal an [`Hpss`] writes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Part {
-    /// The harmonic part: what is steady along time.
+    /// What is steady over time, such as long notes.
     Harmonic,
-    /// The percussive part: what is broad along frequency.
+    /// What is broad in frequency, such as drum hits.
     Percussive,
-    /// What a binary rule with a margin above 1 assigns to neither; silence under any other rule.
+    /// What belongs to neither under a binary rule with a margin above 1. Silence under any other
+    /// rule.
     Residual,
-    /// Both of the first two, from one analysis and one pass of the medians: the output has twice
-    /// the channels of the input, the harmonic part on the first half and the percussive part on
-    /// the second.
+    /// Both of the first two, for the cost of one analysis.
+    ///
+    /// The output has twice the input's channels: harmonic on the first half, percussive on the
+    /// second.
     HarmonicAndPercussive,
 }
 
-/// The harmonic/percussive separation of a stream, written as one [`Part`] of it.
-///
-/// It runs in the hook of an [`Stft`], as [`PhaseVocoder`](tutti_dsp_stft::PhaseVocoder) does.
-/// Each frame's magnitude (the sum over the channels, so one mask serves them all and a stereo
-/// image survives) goes into a ring of [`longest_time`](Self::longest_time) frames. The median
-/// along time runs over the [`HpssConfig::time`] frames of that ring centred on the frame
-/// `longest_time.half()` hops back, because the centre of a median needs the frames after it; the
-/// median along frequency runs over the centre frame's bins; the
-/// masks of [`HpssConfig::rule`] scale the centre frame's complex spectrum, and that goes to the
-/// synthesis. A run of the processor over the whole of a signal, with the first and last
-/// `time.half()` frames taken as silence, is the separation [`hpss_masks`](super::hpss_masks)
-/// makes with a median window that is never cut short.
-///
-/// The output is the input `latency` frames late: the transform's window, and the median's
-/// lookahead of `longest_time.half()` hops.
-///
-/// **Changing the time window.** [`set_time`](Self::set_time) changes the window of the median
-/// along time on a live processor, up to the [`longest_time`](Self::longest_time) fixed at
-/// construction ([`with_longest_time`](Self::with_longest_time); the window it is built with,
-/// unless a longer one is asked for). The centre frame and so the latency stay where they are,
-/// whatever the window: a node is told the latency once. The change is the mask's alone and takes
-/// effect at the next analysis frame, so the overlap-add fades from the old window's frames to the
-/// new one's by the synthesis window: within one [window](tutti_dsp_stft::StftGeometry::length) of
-/// output after the frames already made, the output is, bit for bit, that of a processor which had
-/// the new window all along. A short window on a long ring costs the ring's latency; a processor
-/// that will never change it keeps the ring as long as its window. Harmonic plus percussive (under
-/// a soft rule) is the input, so the two halves of [`Part::HarmonicAndPercussive`], or two
-/// processors on one geometry, one for each part, sum to the delayed input.
-///
-/// Built on the control side: the rings and the scratch are sized there and nothing after
-/// allocates.
-///
-/// A non-finite input sample reaches the output for the frames whose windows hold it, and the
-/// ring of past frames is cleared after the frame that read it: nothing latches and no reset is
-/// needed.
+/// Splits a stream into its harmonic and percussive parts.
 ///
 /// # Examples
+///
+/// Both parts at once. With a soft rule they add up to the input, delayed:
 ///
 /// ```
 /// use tutti_buffers::{ChannelCount, Planes, PlanesMut};
@@ -78,17 +47,57 @@ pub enum Part {
 ///     WindowLength::new(Samples::new(512)).unwrap(),
 ///     HopSize::new(Samples::new(128)).unwrap(),
 /// );
-/// let mut hpss = Hpss::<f32>::new(
+/// let mut hpss = Hpss::<f64>::new(
 ///     ChannelCount::MONO,
-///     ColaGeometry::try_from(geometry).unwrap(),
+///     ColaGeometry::try_from(geometry)?,
 ///     HpssConfig::default(),
-///     Part::Percussive,
+///     Part::HarmonicAndPercussive,
 /// );
-/// let input = vec![0.0f32; 4_096];
-/// let mut output = vec![0.0f32; 4_096];
-/// let counts = hpss.process(Planes::mono(&input), PlanesMut::mono(&mut output)).unwrap();
-/// assert_eq!(counts.produced.get(), 4_096);
+/// // One window, plus 8 frames of look-ahead for the 17-frame median.
+/// let latency = hpss.latency().get().get();
+/// assert_eq!(latency, 512 + 8 * 128);
+///
+/// let input: Vec<f64> = (0..4_096).map(|n| (n as f64 * 0.1).sin()).collect();
+/// let mut output = vec![0.0; 2 * 4_096];
+/// hpss.process(Planes::mono(&input), PlanesMut::new(&mut output, ChannelCount::STEREO)?)?;
+///
+/// let (harmonic, percussive) = output.split_at(4_096);
+/// for n in latency..4_096 {
+///     assert!((harmonic[n] + percussive[n] - input[n - latency]).abs() < 1e-9);
+/// }
+/// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
+///
+/// # Why is it later than the other processors?
+///
+/// A median along time needs frames on both sides of the one it masks. So the output is one window
+/// plus `longest_time.half()` hops late. All channels share one mask, made from the sum of their
+/// sizes, so a stereo image survives.
+///
+/// # Can the time window change while running?
+///
+/// Yes. [`set_time`](Self::set_time) takes any window up to [`longest_time`](Self::longest_time),
+/// fixed by [`with_longest_time`](Self::with_longest_time). The latency stays that of the longest,
+/// so it is stated once. The new mask starts at the next frame and fades in over the overlap. After
+/// one [window](tutti_dsp_stft::StftGeometry::length) past the frames already made, the output is
+/// bit for bit that of a processor built with the new window.
+///
+/// A short window on a long limit still pays the long latency.
+///
+/// # Bad input
+///
+/// A NaN or infinity reaches the output only for the frames that contain it. The stored frames are
+/// then cleared, so nothing sticks.
+///
+/// # Allocation
+///
+/// [`new`](Self::new) and [`with_longest_time`](Self::with_longest_time) allocate. Nothing after
+/// that does.
+///
+/// # Background
+///
+/// Over a whole signal, with silence assumed before and after, the result is that of
+/// [`hpss_masks`](super::hpss_masks) with a median window that is never cut short.
 #[derive(Clone)]
 pub struct Hpss<F: Float + FftFloat> {
     stft: Stft<F>,
@@ -106,12 +115,14 @@ impl<F: Float + FftFloat> fmt::Debug for Hpss<F> {
 }
 
 impl<F: Float + FftFloat> Hpss<F> {
-    /// A processor of `width` channels on `geometry` that writes `part` of the signal.
+    /// Creates a processor of `width` channels that writes `part`.
     ///
     /// # Panics
     ///
-    /// If `part` is [`Part::HarmonicAndPercussive`] and twice `width` is past what a
+    /// Panics if `part` is [`Part::HarmonicAndPercussive`] and twice `width` is more than a
     /// [`ChannelCount`] holds.
+    ///
+    /// See [`Hpss`] for an example.
     #[must_use]
     pub fn new(
         width: ChannelCount,
@@ -131,10 +142,10 @@ impl<F: Float + FftFloat> Hpss<F> {
         }
     }
 
-    /// The processor with room for a window along time of up to `longest` frames, for
-    /// [`set_time`](Self::set_time): its latency is that of `longest`, whatever window is in force.
-    /// A `longest` shorter than the window in force is that window. Allocates, and the stream
-    /// starts again: call it when building.
+    /// Makes room for time windows up to `longest`, and sets the latency for it.
+    ///
+    /// A `longest` shorter than the current window counts as the current one. It allocates and
+    /// restarts the stream, so call it while building.
     ///
     /// # Examples
     ///
@@ -175,66 +186,92 @@ impl<F: Float + FftFloat> Hpss<F> {
         self
     }
 
-    /// The longest window along time [`set_time`](Self::set_time) takes, which sets the
-    /// [`latency`](Self::latency).
+    /// Returns the longest time window allowed, which sets the [`latency`](Self::latency).
     #[must_use]
     pub fn longest_time(&self) -> KernelLength {
         self.state.longest
     }
 
-    /// Takes `length` as the window of the median along time from the next analysis frame on, or
-    /// the [`longest_time`](Self::longest_time) if it is longer. The ring of past frames and the
-    /// latency stay. Allocates nothing.
+    /// Changes the time window from the next frame on, up to [`longest_time`](Self::longest_time).
+    ///
+    /// The latency stays. It allocates nothing.
+    ///
+    /// See [`with_longest_time`](Self::with_longest_time) for an example.
     pub fn set_time(&mut self, length: KernelLength) {
         self.state.config.time = length.min(self.state.longest);
     }
 
-    /// The channels of every block the processor takes, and of every part it writes.
+    /// Returns the number of input channels, which is also the channels of each part written.
     #[must_use]
     pub fn width(&self) -> ChannelCount {
         self.stft.width()
     }
 
-    /// The channels of every block the processor writes: [`width`](Self::width), or twice it for
-    /// [`Part::HarmonicAndPercussive`].
+    /// Returns the number of output channels.
+    ///
+    /// It is [`width`](Self::width), or twice it for [`Part::HarmonicAndPercussive`].
     #[must_use]
     pub fn output_width(&self) -> ChannelCount {
         self.stft.output_width()
     }
 
-    /// The settings in force: those the processor was built with, as
-    /// [`set_rule`](Self::set_rule), [`set_frequency`](Self::set_frequency) and
-    /// [`set_time`](Self::set_time) have changed them.
+    /// Returns the settings in use.
     #[must_use]
     pub fn config(&self) -> HpssConfig {
         self.state.config
     }
 
-    /// Takes `rule` as the mask rule from the next analysis frame on. The ring of past frames
-    /// stays. Allocates nothing.
+    /// Changes the mask rule from the next frame on. It allocates nothing.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_buffers::ChannelCount;
+    /// use tutti_dsp_spectral_mask::{Hpss, HpssConfig, KernelLength, Margin, MaskRule, Part};
+    /// use tutti_dsp_stft::{ColaGeometry, HopSize, StftGeometry, WindowLength};
+    /// use tutti_units::{SampleRate, Samples};
+    ///
+    /// let geometry = StftGeometry::new(
+    ///     SampleRate::HZ_48000,
+    ///     WindowLength::new(Samples::new(512)).unwrap(),
+    ///     HopSize::new(Samples::new(128)).unwrap(),
+    /// );
+    /// let mut hpss = Hpss::<f32>::new(
+    ///     ChannelCount::MONO,
+    ///     ColaGeometry::try_from(geometry)?,
+    ///     HpssConfig::default(),
+    ///     Part::Residual,
+    /// );
+    /// hpss.set_rule(MaskRule::Binary(Margin::new(2.0).unwrap()));
+    /// hpss.set_frequency(KernelLength::new(31).unwrap());
+    /// assert_eq!(hpss.config().rule, MaskRule::Binary(Margin::new(2.0).unwrap()));
+    /// assert_eq!(hpss.config().frequency.get(), 31);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
     pub fn set_rule(&mut self, rule: MaskRule) {
         self.state.config.rule = rule;
     }
 
-    /// Takes `length` as the window of the median along frequency from the next analysis frame
-    /// on. The ring of past frames stays. Allocates nothing.
+    /// Changes the frequency window from the next frame on. It allocates nothing.
+    ///
+    /// See [`set_rule`](Self::set_rule) for an example.
     pub fn set_frequency(&mut self, length: KernelLength) {
         self.state.config.frequency = length;
     }
 
-    /// The part of the signal the processor writes.
+    /// Returns the part being written.
     #[must_use]
     pub fn part(&self) -> Part {
         self.state.part
     }
 
-    /// The frames from an input impulse to its output: the transform's window plus the median
-    /// along time's lookahead, `longest_time.half()` hops. No setter changes it.
+    /// Returns the delay from input to output: one window plus `longest_time.half()` hops.
+    ///
+    /// No setter changes it.
     ///
     /// # Panics
     ///
-    /// If the window and the lookahead are longer than a [`Latency`] holds, `2^32 - 1` frames, a
-    /// length whose transform no memory fits.
+    /// Panics if that is longer than `u32::MAX` samples, far past what an FFT can allocate.
     #[must_use]
     pub fn latency(&self) -> Latency {
         let hop = self.stft.geometry().hop().get();
@@ -243,49 +280,43 @@ impl<F: Float + FftFloat> Hpss<F> {
             .expect("a window and the median's lookahead are far under 2^32 frames, as the transform's memory holds them")
     }
 
-    /// The ring-out: the frames the output can still sound past the frame that the last input
-    /// frame comes out at, [`latency`](Self::latency) frames after it, and it is silent from then
-    /// on. It is the transform's ([`Stft::tail`]), a window less one frame.
+    /// Returns how long output can continue after the delayed input ends: a window less one frame.
     ///
-    /// The median along time reads the frames around the centre frame to choose its mask, and the
-    /// centre frame's own spectrum is what is written, `longest_time.half()` hops late, which the
-    /// latency counts. So a centre frame of silence comes out as silence whatever the ring holds,
-    /// and the medians add no length. A mask that differs from bin to bin does spread the centre
-    /// frame's sound over its whole window, which is what the figure covers.
+    /// The medians only choose the mask of the frame written, so they add no length. A mask that
+    /// differs between bins spreads a frame's sound over its window, which the figure covers.
     #[must_use]
     pub fn tail(&self) -> Tail {
         self.stft.tail()
     }
 
-    /// Back to silence: the stream starts again, with [`latency`](Self::latency) frames of
-    /// silence ahead of it.
+    /// Restarts the stream from silence and clears the stored frames.
     pub fn reset(&mut self) {
         self.stft.reset();
         self.state.reset();
     }
 
-    /// The input frames the next `output` frames take, beyond the input already given. No
-    /// allocation.
+    /// Returns how many more input frames the next `output` frames take. It allocates nothing.
+    ///
+    /// See [`Stft::input_needed`](tutti_dsp_stft::Stft::input_needed) for an example.
     #[must_use]
     pub fn input_needed(&self, output: Samples) -> Samples {
         self.stft.input_needed(output)
     }
 
-    /// Fills `output` from `input`, as far as the input reaches.
+    /// Fills `output` with the chosen part of `input`, as far as the input reaches.
     ///
-    /// Frames are taken from `input` as the output needs them; what the output does not need is
-    /// kept up to the ring's room (about three windows) and counted in
-    /// [`consumed`](StreamCounts::consumed), so the caller drops that many frames from the front
-    /// of the input and no more. When the input is short of what `output` needs, the output is
-    /// written as far as it reaches, the rest is silence, and [`produced`](StreamCounts::produced)
-    /// says how far. The last [`latency`](Self::latency) frames of the signal come out only as the
-    /// caller goes on feeding silence. Allocates nothing.
+    /// Extra input is kept, up to about three windows. [`consumed`](StreamCounts::consumed) says
+    /// how many frames to drop from the front of your input. If the input runs short, the rest of
+    /// `output` is silence and [`produced`](StreamCounts::produced) says where it begins. To get
+    /// the last frames of a signal, call [`finish`](Self::finish). It allocates nothing.
     ///
     /// # Errors
     ///
-    /// [`BlockMismatch::Input`] when `input` is not [`width`](Self::width) channels and
-    /// [`BlockMismatch::Output`] when `output` is not [`output_width`](Self::output_width).
-    /// Nothing is processed then.
+    /// Returns [`BlockMismatch::Input`] when `input` does not have [`width`](Self::width) channels,
+    /// or [`BlockMismatch::Output`] when `output` does not have
+    /// [`output_width`](Self::output_width). Nothing is processed then.
+    ///
+    /// See [`Hpss`] for an example.
     pub fn process(
         &mut self,
         input: Planes<'_, F>,
@@ -296,22 +327,18 @@ impl<F: Float + FftFloat> Hpss<F> {
             .process(input, output, |_, spectra| state.step(spectra))
     }
 
-    /// Runs the stream `output` frames on as [`process`](Self::process) would, without the
-    /// synthesis: each frame is analysed and stored in the ring of past frames, and nothing is
-    /// masked, inverse-transformed, windowed, overlap-added or read out.
+    /// Runs the stream on by `output` frames without producing them.
     ///
-    /// After `discard` the cursors, the ring and the frames taken are those `process` over the
-    /// same input and the same `output` leaves, wherever in a stream it is called: the ring is as
-    /// if the frames had been synthesised. What differs is the overlap-add: the frames run here
-    /// added nothing to it, and the hops they would have finished are cleared (so nothing from
-    /// earlier frames wraps into a later hop), so the output of the next window of frames is
-    /// short of the frames that would have overlapped it, and from there on it is `process`'s.
-    /// The counts are `process`'s: `produced` is the output frames discarded. Allocates nothing.
+    /// Each frame is still stored, so the medians are in step afterwards. The counts are those
+    /// [`process`](Self::process) would return. The next window of output is missing the skipped
+    /// frames' share of the overlap. It allocates nothing.
     ///
     /// # Errors
     ///
-    /// [`BlockMismatch::Input`] when `input` is not [`width`](Self::width) channels. Nothing is
-    /// processed then.
+    /// Returns [`BlockMismatch::Input`] when `input` does not have [`width`](Self::width) channels.
+    /// Nothing is processed then.
+    ///
+    /// See [`Stft::discard`](tutti_dsp_stft::Stft::discard) for an example.
     pub fn discard(
         &mut self,
         input: Planes<'_, F>,
@@ -323,32 +350,29 @@ impl<F: Float + FftFloat> Hpss<F> {
         })
     }
 
-    /// The output frames [`finish`](Self::finish) gives now: the frames a window of silence
-    /// completes, and the `longest_time.half()` hops of the median's lookahead after them. After
-    /// `n` input frames since the start or a [`reset`](Self::reset) that is
-    /// `window + hop - n % hop + longest_time.half() * hop`: at least [`latency`](Self::latency),
-    /// the window and the lookahead.
+    /// Returns how many frames [`finish`](Self::finish) would give now.
+    ///
+    /// It covers the window and the median's look-ahead. After `n` input frames since the start or
+    /// a [`reset`](Self::reset), it is `window + hop - n % hop + longest_time.half() * hop`.
     #[must_use]
     pub fn finish_len(&self) -> Samples {
         let hop = self.stft.geometry().hop().get();
         Samples::new(self.stft.finish_len().get() + self.state.longest.half() * hop)
     }
 
-    /// Feeds silence after the last input frame and writes the output it completes into `output`,
-    /// as far as `output` reaches: the last window of the input comes out, and the last
-    /// `longest_time.half()` frames of the ring go through the median with the frames after them
-    /// read as silence, as the frames before the stream's start are.
+    /// Writes the end of the stream, by feeding silence.
     ///
-    /// Call it once the last input frame has been taken ([`consumed`](StreamCounts::consumed) has
-    /// counted every frame the caller has), with `output` of at least
-    /// [`finish_len`](Self::finish_len) frames. Returns the frames written, at most
-    /// `finish_len`; what follows them is silence. The frames written are those of a stream fed
-    /// that much silence. Allocates nothing.
+    /// The stored frames go through the medians with silence after them. Call it after the last
+    /// input frame has been taken, with `output` at least [`finish_len`](Self::finish_len) long. It
+    /// returns the frames written, the same as if that much silence were fed, and the rest of
+    /// `output` is silence. It allocates nothing.
     ///
     /// # Errors
     ///
-    /// [`BlockMismatch::Output`] when `output` is not [`output_width`](Self::output_width)
-    /// channels. Nothing is processed then.
+    /// Returns [`BlockMismatch::Output`] when `output` does not have
+    /// [`output_width`](Self::output_width) channels. Nothing is processed then.
+    ///
+    /// See [`Stft::finish`](tutti_dsp_stft::Stft::finish) for an example.
     pub fn finish(&mut self, mut output: PlanesMut<'_, F>) -> Result<Samples, BlockMismatch> {
         let wanted = self.finish_len().get().min(output.frames().get());
         let state = &mut self.state;

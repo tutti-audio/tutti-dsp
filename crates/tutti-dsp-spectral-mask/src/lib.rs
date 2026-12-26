@@ -1,69 +1,148 @@
-//! Masks over a magnitude spectrogram.
+//! Change a sound frequency by frequency: remove noise, or split tones from drum hits.
 //!
-//! - **Harmonic/percussive separation** (D. FitzGerald, "Harmonic/percussive separation using
-//!   median filtering", DAFx-10, 2010): a stationary partial is a ridge along time and a click is
-//!   a ridge along frequency, so a median filter along time keeps the harmonic part of a
-//!   magnitude spectrogram and a median filter along frequency keeps the percussive part
-//!   ([`median_along_time`], [`median_along_frequency`]). The two are turned into masks by a
-//!   [`MaskRule`]: a binary mask (FitzGerald, Sec. 3, Eqs. 8 and 9), with the separation factor
-//!   [`Margin`] of Driedger, Mueller and Disch, "Extending harmonic-percussive separation of audio
-//!   signals", *ISMIR* 2014, Sec. 2, which leaves a residual between the two (Sec. 3.1); or a soft
-//!   (Wiener) mask `H^p / (H^p + P^p)` of a [`Power`], whose two masks sum to 1. [`hpss_masks`]
-//!   does the whole separation of a [`Grid`](tutti_spectrum::Grid) and [`mask_frame`] is the mask
-//!   of one frame, which allocates nothing.
-//! - **Spectral denoising**: a [`NoiseSource`], either a [`NoiseProfile`] (the average magnitude of
-//!   each bin over frames of noise a caller captures with a [`NoiseAverager`]) or the tracker
-//!   [`MinimumStatistics`] (Martin, 2001), which follows the noise, and a [`GainRule`] that gives
-//!   each bin of a noisy frame a gain from its magnitude and the profile's. [`SpectralSubtraction`]
-//!   (Boll, 1979) is the first rule, with an [`OverSubtraction`] factor and a [`SpectralFloor`];
-//!   [`Wiener`] is the second, the gain `xi / (1 + xi)` of the a-priori SNR with its [`Smoothing`]
-//!   (Ephraim and Malah, 1984); [`LogSpectralAmplitude`] is the third, the log-spectral amplitude
-//!   estimator of Ephraim and Malah, 1985, over the same a-priori SNR.
-//! - **Spectral cross-synthesis**: `EnvelopeTransfer` gives the bins of a carrier frame the gain
-//!   that replaces the carrier's spectral envelope by a modulator's, both envelopes cepstrally
-//!   smoothed by a `Lifter` (Smith, *Spectral Audio Signal Processing*, "Cross-Synthesis" and
-//!   "Spectral Envelope by the Cepstral Windowing Method"), and `CrossSynthesizer` runs it on
-//!   audio. It needs the `stft` feature, because the envelope runs a transform.
+//! # What is a mask?
 //!
-//! The masks and rules are `no_std` and need only `alloc`, for the owned grids of the offline
-//! functions. With the `stft` feature the crate is `std` and has two processors that run inside an
-//! `Stft` of `tutti-dsp-stft`, `Hpss` (the separation, delayed by the median's lookahead) and
-//! `Denoiser` (a gain rule against a profile).
+//! Audio is processed in short overlapping pieces. Take a 1.5 kHz sine sampled at 48 kHz.
+//!
+//! - A **frame** is a run of samples measured together, here 1024 of them.
+//! - The **hop** is how much later the next frame starts, here 256 samples.
+//! - A **bin** is one of the frequencies a frame is measured at. Bin `k` is at `k * 48000 / 1024`
+//!   Hz, so the sine is on bin 32.
+//! - A **mask** is one gain from 0 to 1 per bin, multiplied into a frame. 1 keeps a bin and 0
+//!   removes it.
+//!
+//! This crate works out good masks. It reads only bin sizes, so it needs no FFT of its own. With
+//! the `stft` feature it also runs them on audio.
+//!
+//! # Quick start
+//!
+//! A hum is recorded on its own, then removed from under a tone:
+//!
+#![cfg_attr(feature = "stft", doc = "```")]
+#![cfg_attr(not(feature = "stft"), doc = "```ignore")]
+//! use std::f64::consts::TAU;
+//! use tutti_buffers::{ChannelCount, Planes, PlanesMut};
+//! use tutti_dsp_spectral_mask::{
+//!     Denoiser, NoiseAverager, OverSubtraction, SpectralFloor, SpectralSubtraction,
+//! };
+//! use tutti_dsp_stft::{ColaGeometry, HopSize, StftGeometry, WindowLength, analyze};
+//! use tutti_units::{SampleRate, Samples};
+//!
+//! let geometry = StftGeometry::new(
+//!     SampleRate::new(48_000.0).unwrap(),
+//!     WindowLength::new(Samples::new(1_024)).unwrap(),
+//!     HopSize::new(Samples::new(256)).unwrap(),
+//! );
+//! let wave = |hz: f64, n: usize| (TAU * hz * n as f64 / 48_000.0).sin();
+//!
+//! // The noise profile: the average size of each bin of the hum alone.
+//! let hum: Vec<f64> = (0..4_096).map(|n| wave(6_000.0, n)).collect();
+//! let mut averager = NoiseAverager::new(geometry.bins());
+//! for frame in analyze(geometry, &hum).as_view().rows() {
+//!     averager.add_spectrum(frame)?;
+//! }
+//!
+//! let rule = SpectralSubtraction::new(
+//!     OverSubtraction::new(1.0).unwrap(),
+//!     SpectralFloor::new(0.0).unwrap(),
+//! );
+//! let mut denoiser = Denoiser::new(
+//!     ChannelCount::MONO,
+//!     ColaGeometry::try_from(geometry)?,
+//!     rule,
+//!     averager.to_profile(),
+//! )?;
+//! let noisy: Vec<f64> = (0..4_096).map(|n| wave(1_500.0, n) + wave(6_000.0, n)).collect();
+//! let mut clean = vec![0.0; 4_096];
+//! denoiser.process(Planes::mono(&noisy), PlanesMut::mono(&mut clean))?;
+//!
+//! // Past the start, only the tone is left, one window late.
+//! for n in 2_048..4_096 {
+//!     assert!((clean[n] - wave(1_500.0, n - 1_024)).abs() < 1e-9);
+//! }
+//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! ```
+//!
+//! # What can you do?
+//!
+//! | You want to | Masks and rules | On audio (`stft`) |
+//! |---|---|---|
+//! | remove noise | [`SpectralSubtraction`], [`Wiener`], [`LogSpectralAmplitude`] | [`Denoiser`] |
+//! | split tones from drum hits | [`hpss_masks`], [`mask_frame`] | [`Hpss`] |
+//! | give one sound another's colour | [`EnvelopeTransfer`] (`stft`) | [`CrossSynthesizer`] |
+//!
+//! Audio graph nodes built on this crate are in `tutti-nodes-spectral`.
+//!
+//! # How does noise removal work?
+//!
+//! Two parts. A [`NoiseSource`] says how loud the noise is in each bin. It is either a
+//! [`NoiseProfile`] you measured with a [`NoiseAverager`], or [`MinimumStatistics`], which follows
+//! the noise while the sound plays. A [`GainRule`] turns that into a gain per bin.
+//!
+//! Where one bin holds a tone far above the noise, the gain is near 1. Where a bin holds noise
+//! only, it is near 0:
+//!
+//! ```
+//! use tutti_dsp_spectral_mask::{GainRule, OverSubtraction, SpectralFloor, SpectralSubtraction};
+//! use tutti_spectrum::{Spectrum, SpectrumMut};
+//!
+//! // Hiss of size 1 in every bin, and the sine on bin 32 at size 101.
+//! let noise = [1.0f64; 513];
+//! let mut noisy = noise;
+//! noisy[32] = 101.0;
+//! let mut rule = SpectralSubtraction::new(
+//!     OverSubtraction::new(1.0).unwrap(),
+//!     SpectralFloor::new(0.0).unwrap(),
+//! );
+//! let mut mask = [0.0f64; 513];
+//! rule.gains(Spectrum::new(&noisy), Spectrum::new(&noise), SpectrumMut::new(&mut mask))?;
+//! assert_eq!(mask[33], 0.0);
+//! assert!((mask[32] - 100.0 / 101.0).abs() < 1e-12);
+//! # Ok::<(), tutti_dsp_spectral_mask::MaskError>(())
+//! ```
+//!
+//! # How does separation work?
+//!
+//! A long note is a line along time in a spectrogram, and a drum hit a line along frequency. A
+//! median along time keeps the first, and a median along frequency keeps the second. [`MaskRule`]
+//! turns the two into masks. [`hpss_masks`] does this for a whole recording.
+//!
+//! # What happens to bad input?
+//!
+//! A negative or non-finite bin size is a [`MaskError`], and nothing is written. A processor on
+//! audio passes a bad frame on and forgets its memory, so nothing sticks.
+//!
+//! # Background
+//!
+//! - Spectral subtraction: Boll, IEEE Trans. ASSP 27(2), 1979.
+//! - Wiener and log-spectral amplitude gains: Ephraim and Malah, 1984 and 1985.
+//! - Noise tracking: Martin, IEEE Trans. Speech and Audio Processing 9(5), 2001.
+//! - Separation: FitzGerald, DAFx-10, 2010, and Driedger, Mueller and Disch, ISMIR 2014.
+//! - Cross-synthesis: Julius O. Smith, *Spectral Audio Signal Processing*, "Cross-Synthesis".
 //!
 //! # Features
 //!
-//! - `stft` (off by default): `Hpss`, `Denoiser` and `CrossSynthesizer`, which run the masks, the
-//!   gain rules and the cross-synthesis on audio inside an `Stft` of `tutti-dsp-stft`. It turns on
-//!   the `fft` feature of `tutti-dsp-stft` and of `tutti-dsp-analysis`. The STFT needs `std`, so
-//!   the feature makes the crate `std`.
-//! - `serde` (off by default): `Serialize` and `Deserialize` of the mask and gain-rule settings,
-//!   the noise profile, the search window, the range-checked values and, with `stft`, the `Part` an
-//!   `Hpss` writes. It enables no `std` and no `stft`.
+//! - `stft` (off by default): [`Hpss`], [`Denoiser`] and [`CrossSynthesizer`], which run on audio,
+//!   and [`EnvelopeTransfer`]. It turns on the `fft` feature of `tutti-dsp-stft` and
+//!   `tutti-dsp-analysis`. The FFT needs `std`, so the feature makes the crate `std`. Without it the
+//!   crate is `no_std` with `alloc`.
+//! - `serde` (off by default): `Serialize` and `Deserialize` of the mask and gain-rule settings, the
+//!   noise profile, the search window, the range-checked values and, with `stft`, [`Part`]. It does
+//!   not need `std`.
 //! - `param` (off by default): `Margin`, `Power`, `OverSubtraction`, `SpectralFloor`, `Smoothing`,
-//!   `KernelLength`, `MaskKind` and, with `stft`, `Lifter` are each a `tutti_param::ParamValue`, so
-//!   each can be a `tutti_param::Param`. It enables no `std` and no `stft`.
+//!   `KernelLength`, `MaskKind` and, with `stft`, `Lifter` become `tutti_param::ParamValue`s, so
+//!   another thread can set each through a `Param`. It does not need `std`.
 //!
-//! # Examples
-//!
-//! A ridge along time is harmonic, a ridge along frequency percussive:
-//!
-//! ```
-//! use tutti_dsp_spectral_mask::{HpssConfig, hpss_masks};
-//! use tutti_spectrum::{Bin, ColumnCount, ColumnIndex, FrameCount, FrameIndex, Grid};
-//!
-//! let (frames, bins) = (33, 33);
-//! let mut magnitudes = Grid::<f64, Bin>::filled(0.0, FrameCount::new(frames), ColumnCount::new(bins));
-//! for frame in 0..frames {
-//!     *magnitudes.get_mut(FrameIndex::new(frame), ColumnIndex::new(8)).unwrap() = 1.0; // a partial
-//! }
-//! for bin in 0..bins {
-//!     *magnitudes.get_mut(FrameIndex::new(16), ColumnIndex::new(bin)).unwrap() += 1.0; // a click
-//! }
-//! let masks = hpss_masks(magnitudes.as_view(), HpssConfig::default()).unwrap();
-//! let cell = |frame, bin| (FrameIndex::new(frame), ColumnIndex::new(bin));
-//! assert!(masks.harmonic[cell(4, 8)] > 0.99);
-//! assert!(masks.percussive[cell(16, 20)] > 0.99);
-//! ```
+#![cfg_attr(feature = "stft", doc = "[`Denoiser`]: Denoiser")]
+#![cfg_attr(not(feature = "stft"), doc = "[`Denoiser`]: #features")]
+#![cfg_attr(feature = "stft", doc = "[`Hpss`]: Hpss")]
+#![cfg_attr(not(feature = "stft"), doc = "[`Hpss`]: #features")]
+#![cfg_attr(feature = "stft", doc = "[`CrossSynthesizer`]: CrossSynthesizer")]
+#![cfg_attr(not(feature = "stft"), doc = "[`CrossSynthesizer`]: #features")]
+#![cfg_attr(feature = "stft", doc = "[`EnvelopeTransfer`]: EnvelopeTransfer")]
+#![cfg_attr(not(feature = "stft"), doc = "[`EnvelopeTransfer`]: #features")]
+#![cfg_attr(feature = "stft", doc = "[`Part`]: Part")]
+#![cfg_attr(not(feature = "stft"), doc = "[`Part`]: #features")]
 #![forbid(unsafe_code)]
 #![cfg_attr(not(any(test, feature = "stft")), no_std)]
 #![deny(missing_docs)]
