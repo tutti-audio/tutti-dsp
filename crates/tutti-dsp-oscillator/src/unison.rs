@@ -152,6 +152,8 @@ impl Unison {
     }
 
     /// Returns how many copies there are.
+    ///
+    /// See [`supersaw`](Self::supersaw) for an example.
     #[must_use]
     pub const fn copies(self) -> UnisonCopies {
         match self.0 {

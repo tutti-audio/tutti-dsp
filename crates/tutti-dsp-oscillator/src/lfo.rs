@@ -120,6 +120,8 @@ impl PulseWidth {
     }
 
     /// Returns the width as a part of a cycle.
+    ///
+    /// See [`PulseWidth`] for an example.
     #[must_use]
     pub fn get(self) -> Normalized {
         Normalized::clamped(self.0 as f64 / CYCLE_COUNTS)
