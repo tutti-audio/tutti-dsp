@@ -32,8 +32,9 @@ mod sealed {
     }
 }
 
-/// A stored format a page of a [`Window`](crate::Window) comes in: `i16`,
-/// [`I24`], `i32` or `f32`.
+/// A format a [`Window`](crate::Window) page comes in: `i16`, [`I24`], `i32` or `f32`.
+///
+/// You do not implement this trait.
 pub trait PageSample: Sample + sealed::Sealed {}
 
 use sealed::Data;
@@ -63,8 +64,23 @@ macro_rules! page_samples {
 
 page_samples!(i16 => I16, I24 => I24, i32 => I32, f32 => F32);
 
-/// One page's memory, [`AnyPage::BYTES`] of one stored format, for any sample of that format: a
-/// [`WindowPlanner`](crate::WindowPlanner) says which frames of which sample go into it.
+/// The memory for one page that any sample of its format can use.
+///
+/// It holds [`AnyPage::BYTES`] of one stored format. A
+/// [`WindowPlanner`](crate::WindowPlanner) says which frames of which sample go into it. Make pages
+/// once, on the loading side, and reuse them.
+///
+/// # Examples
+///
+/// ```
+/// use tutti_buffers::SampleFormat;
+/// use tutti_dsp_paging::AnyPage;
+///
+/// let page = AnyPage::new(SampleFormat::I16).unwrap();
+/// assert_eq!(page.format(), SampleFormat::I16);
+/// // 8-bit samples are not a page format.
+/// assert!(AnyPage::new(SampleFormat::U8).is_none());
+/// ```
 pub struct AnyPage {
     data: Data,
     sample: SampleId,
@@ -80,8 +96,11 @@ impl AnyPage {
     /// The most memory a page's values take.
     pub const BYTES: usize = 64 * 1024;
 
-    /// Room for one page of `format`, with no frames in it, or `None` for a format that is not a
-    /// [`PageSample`]. Allocates.
+    /// Creates room for one page of `format`, with no frames in it.
+    ///
+    /// Returns `None` for a format that is not a [`PageSample`]. This allocates.
+    ///
+    /// See [`AnyPage`] for an example.
     #[must_use]
     pub fn new(format: SampleFormat) -> Option<Box<Self>> {
         fn room<S: PageSample>() -> Box<[S]> {
@@ -104,7 +123,7 @@ impl AnyPage {
         }))
     }
 
-    /// The format of the values.
+    /// Returns the format of the values.
     #[must_use]
     pub fn format(&self) -> SampleFormat {
         match self.data {
@@ -115,14 +134,32 @@ impl AnyPage {
         }
     }
 
-    /// The pages of a sample of `frames` frames and `channels` channels stored as `format`: of
-    /// the largest power of two of frames that fits [`BYTES`](Self::BYTES).
+    /// Returns how a sample stored as `format` is cut into pages that fit an [`AnyPage`].
+    ///
+    /// The page size is the largest power of two of frames that fits [`BYTES`](Self::BYTES).
     ///
     /// # Errors
     ///
-    /// [`ShapeError::NoChannels`], and [`ShapeError::TooLarge`] for a format that is not a
-    /// [`PageSample`], more channels than one frame of fits a page, or more pages than the tables
-    /// count.
+    /// Returns [`ShapeError::NoChannels`] for a sample of no channels. Returns
+    /// [`ShapeError::TooLarge`] for a format that is not a [`PageSample`], for more channels than a
+    /// page holds one frame of, or for more pages than can be counted.
+    ///
+    /// # Examples
+    ///
+    /// A mono `f32` page holds 16384 frames, and a stereo one half as many:
+    ///
+    /// ```
+    /// use tutti_buffers::{ChannelCount, SampleFormat};
+    /// use tutti_dsp_paging::AnyPage;
+    /// use tutti_units::Samples;
+    ///
+    /// let frames = Samples::new(1_000_000);
+    /// let mono = AnyPage::shape(SampleFormat::F32, frames, ChannelCount::MONO)?;
+    /// let stereo = AnyPage::shape(SampleFormat::F32, frames, ChannelCount::STEREO)?;
+    /// assert_eq!(mono.page_frames(), Samples::new(16_384));
+    /// assert_eq!(stereo.page_frames(), Samples::new(8_192));
+    /// # Ok::<(), tutti_dsp_paging::ShapeError>(())
+    /// ```
     pub fn shape(
         format: SampleFormat,
         frames: Samples,
@@ -146,13 +183,13 @@ impl AnyPage {
         PageShape::new(frames, channels, page)
     }
 
-    /// The sample the frames here are of.
+    /// Returns which sample the frames here are of.
     #[must_use]
     pub fn sample(&self) -> SampleId {
         self.sample
     }
 
-    /// The frames of the sample in this page: none until it has been filled.
+    /// Returns the frames of the sample in this page: none until it has been filled.
     #[must_use]
     pub fn frames(&self) -> Range<Samples> {
         Samples::new(self.start as usize)..Samples::new(self.start as usize + self.len as usize)

@@ -9,11 +9,33 @@ use tutti_units::Samples;
 use crate::page::NONE;
 use crate::{Page, PageShape};
 
-/// A change to one slot, or the answer to it.
+/// A change to one slot, going from the loading side to the reading side, or the answer coming
+/// back.
 ///
 /// A [`Planner`](crate::Planner) makes a swap with the page to put in the slot, or with none to
-/// empty it. [`Slots::install`] answers with the same slot and the page the slot had before, or
-/// none.
+/// empty it. [`Slots::install`] answers with the same slot and the page it had before, or none.
+/// Send the answer back to the loading side: dropping it where it is frees its page on that thread.
+///
+/// # Examples
+///
+/// ```
+/// # use core::num::NonZeroUsize;
+/// # use tutti_buffers::ChannelCount;
+/// # use tutti_dsp_paging::{Page, PageShape, Step, paging};
+/// # use tutti_units::Samples;
+/// # let shape = PageShape::new(Samples::new(100), ChannelCount::MONO, NonZeroUsize::new(16).unwrap())?;
+/// # let (mut planner, mut slots) = paging::<f32>(shape, NonZeroUsize::new(2).unwrap(), 0);
+/// let mut plan = planner.plan();
+/// plan.ahead(&[Samples::new(0)..Samples::new(1)])?;
+/// let Step::Load(loading) = plan.step() else { unreachable!() };
+/// let swap = loading.fill(Page::new(shape)).unwrap().send();
+/// assert_eq!(swap.slot(), 0);
+/// assert_eq!(swap.page().unwrap().frames(), Samples::ZERO..Samples::new(16));
+///
+/// // The slot was empty, so the answer has no page.
+/// assert!(slots.install(swap).page().is_none());
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
 #[derive(Debug)]
 pub struct Swap<S> {
     pub(crate) slot: u32,
@@ -21,23 +43,26 @@ pub struct Swap<S> {
 }
 
 impl<S> Swap<S> {
-    /// The slot, below the number of slots.
+    /// Returns the slot, below the number of slots.
     #[must_use]
     pub fn slot(&self) -> usize {
         self.slot as usize
     }
 
-    /// The page it carries.
+    /// Returns the page it carries.
     #[must_use]
     pub fn page(&self) -> Option<&Page<S>> {
         self.page.as_deref()
     }
 }
 
-/// The slots of one sample's pages, read through [`FrameAccess`].
+/// The reading side of one sample's pages: read it as a sample that may lack frames.
 ///
-/// A frame is there when a page with it is in a slot; finding it takes one look in a table of the
-/// sample's pages, whatever the number of slots.
+/// A frame is there when a page with it is in a slot. Finding it takes one look in a table of the
+/// sample's pages, whatever the number of slots. Use it on the audio thread, through
+/// [`FrameAccess`].
+///
+/// See [`paging`](crate::paging) and the [crate page](crate#examples) for how it is made and used.
 #[derive(Debug)]
 pub struct Slots<S> {
     shape: PageShape,
@@ -58,17 +83,19 @@ impl<S: Sample> Slots<S> {
         }
     }
 
-    /// The number of slots.
+    /// Returns the number of slots.
     #[must_use]
     pub fn slots(&self) -> usize {
         self.slots.len()
     }
 
-    /// Puts `swap`'s page into its slot, or empties the slot, and returns the answer: the slot and
-    /// what it had. Allocates and frees nothing.
+    /// Puts `swap`'s page into its slot, or empties the slot, and returns the answer.
     ///
-    /// A swap that is not of these slots, its slot out of range or its page of another shape,
-    /// changes nothing and is returned as it came.
+    /// The answer has the slot and the page it had before. This allocates and frees nothing. A swap
+    /// that is not for these slots, its slot out of range or its page of another shape, changes
+    /// nothing and is returned as it came.
+    ///
+    /// See [`Swap`] for an example.
     #[must_use = "the answer goes back to the planner, with the page"]
     pub fn install(&mut self, swap: Swap<S>) -> Swap<S> {
         let Swap { slot, page } = swap;

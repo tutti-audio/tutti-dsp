@@ -9,8 +9,9 @@ use tutti_units::Samples;
 
 use crate::{AnyPage, PageSample};
 
-/// Which sample a page is of: an instrument, told from every other the voice may play by a number
-/// its owner gives it, and a sample of it.
+/// Which sample a page is of: an instrument and a sample of it, as numbers you choose.
+///
+/// Give each instrument a voice may play its own number.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct SampleId {
     /// The instrument.
@@ -19,11 +20,13 @@ pub struct SampleId {
     pub sample: u32,
 }
 
-/// A change to one slot of a [`Window`], or the answer to it.
+/// A change to one slot of a [`Window`], going to the reading side, or the answer coming back.
 ///
-/// A [`WindowPlanner`](crate::WindowPlanner) makes a swap with the page to put in the slot, or
-/// with none to empty it. [`Window::install`] answers with the same slot and the page the slot had
-/// before, or none.
+/// A [`WindowPlanner`](crate::WindowPlanner) makes a swap with the page to put in the slot, or with
+/// none to empty it. [`Window::install`] answers with the same slot and the page it had before, or
+/// none. Send the answer back: dropping it where it is frees its page on that thread.
+///
+/// See [`WindowPlanner`](crate::WindowPlanner) for an example.
 #[derive(Debug)]
 pub struct WindowSwap {
     pub(crate) slot: u8,
@@ -31,13 +34,13 @@ pub struct WindowSwap {
 }
 
 impl WindowSwap {
-    /// The slot, below [`Window::SLOTS`].
+    /// Returns the slot, below [`Window::SLOTS`].
     #[must_use]
     pub fn slot(&self) -> usize {
         usize::from(self.slot)
     }
 
-    /// The page it carries.
+    /// Returns the page it carries.
     #[must_use]
     pub fn page(&self) -> Option<&AnyPage> {
         self.page.as_deref()
@@ -52,13 +55,16 @@ struct Tag {
     len: u32,
 }
 
-/// The pages one voice has, in [`SLOTS`](Self::SLOTS) slots, of whatever samples: the side that
-/// reads of a [`WindowPlanner`](crate::WindowPlanner).
+/// The pages one voice has in memory, of whatever samples: the reading side of a
+/// [`WindowPlanner`](crate::WindowPlanner).
 ///
-/// It is made once and plays any sample: nothing in it is sized from one, and each page says
-/// which sample and which frames it has. [`view`](Self::view) reads one sample through it.
+/// A *window of pages* is the part of the samples that a voice has in memory right now. It has
+/// [`SLOTS`](Self::SLOTS) slots, made once, which take pages of any sample: each page says which
+/// sample and which frames it has. [`view`](Self::view) reads one sample through them.
 ///
-/// Nothing here allocates, frees, locks or waits.
+/// Use it on the audio thread: nothing here allocates, frees, locks or waits.
+///
+/// See [`WindowPlanner`](crate::WindowPlanner) for an example.
 #[derive(Debug, Default)]
 pub struct Window {
     tags: [Tag; Window::SLOTS],
@@ -66,17 +72,19 @@ pub struct Window {
 }
 
 impl Window {
-    /// The slots of a window.
+    /// The number of slots of a window.
     pub const SLOTS: usize = 32;
 
-    /// A window with nothing in it.
+    /// Creates a window with nothing in it.
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// Puts `swap`'s page into its slot, or empties the slot, and returns the answer: the slot
-    /// and what it had.
+    /// Puts `swap`'s page into its slot, or empties the slot, and returns the answer: the slot and
+    /// what it had.
+    ///
+    /// See [`WindowPlanner`](crate::WindowPlanner) for an example.
     #[must_use = "the answer goes back to the planner, with the page"]
     pub fn install(&mut self, swap: WindowSwap) -> WindowSwap {
         let WindowSwap { slot, page } = swap;
@@ -90,11 +98,13 @@ impl Window {
         WindowSwap { slot, page: old }
     }
 
-    /// The sample `sample` as a [`FrameAccess`]: each frame from `resident`, the part of it that
-    /// stays in memory, or else from the pages here.
+    /// Returns the sample `sample` as a [`FrameAccess`], over `resident` and the pages here.
     ///
-    /// `resident` gives the sample's length and width and answers `None` for the frames it does
-    /// not have. A page of another format than `resident`'s is not read.
+    /// Each frame comes from `resident`, the part of the sample that stays in memory, or else from
+    /// a page. `resident` gives the sample's length and width, and returns `None` for the frames it
+    /// does not have. A page of another format than `resident`'s is not read.
+    ///
+    /// See [`WindowPlanner`](crate::WindowPlanner) for an example.
     #[must_use]
     pub fn view<'a, R: FrameAccess + ?Sized>(
         &'a self,
@@ -121,9 +131,14 @@ struct Stretch {
 
 /// One sample read through a [`Window`], from [`Window::view`].
 ///
+/// Read it with [`SampleReader::read_from`](tutti_dsp_sample::SampleReader::read_from), which
+/// reports the frames that are not there.
+///
+/// # Current implementation
+///
 /// Finding a frame outside `resident` takes one comparison while it is in the same stretch of the
-/// sample as the last one: a page, or all that lies between two pages the window has of it. Going
-/// to another stretch takes a look at every slot, two where no slot has the frame.
+/// sample as the last one: a page, or all that lies between two pages the window has. Going to
+/// another stretch takes a look at every slot, two where no slot has the frame.
 #[derive(Debug)]
 pub struct WindowView<'a, R: ?Sized> {
     window: &'a Window,
@@ -154,9 +169,9 @@ where
         page.frames_from(channel, frame - start)
     }
 
-    /// Finds the stretch `frame` is in, keeps it, and gives its start and slot: the page of the first slot that has it, or
-    /// else as far round it as no slot has a frame of this sample. Out of line, so that reading on
-    /// within a stretch stays as small as it can be.
+    /// Finds the stretch `frame` is in, keeps it, and gives its start and slot: the page of the
+    /// first slot that has it, or else as far round it as no slot has a frame of this sample. Out
+    /// of line, so that reading on within a stretch stays as small as it can be.
     #[inline(never)]
     fn seek(&self, frame: u32) -> (u32, u32) {
         let has = |tag: &Tag| frame.wrapping_sub(tag.start) < tag.len && tag.sample == self.sample;

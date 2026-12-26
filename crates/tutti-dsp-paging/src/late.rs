@@ -17,12 +17,32 @@ enum State {
     FadingIn(u8),
 }
 
-/// A voice's rule for a frame that read one that is not there, for the `CHANNELS` of its sample:
-/// the last value given slides to zero over [`FRAMES`](Self::FRAMES), and the sample fades back
-/// in over as many, so that a late page neither clicks nor ends the voice.
+/// What a voice plays when the frames it needs are not in memory yet, without a click.
 ///
-/// It steps frame by frame, so what it gives for the same frames present does not depend on how
-/// they are cut into blocks. Nothing here allocates, frees, locks or waits.
+/// When a page is late, the last value slides to silence over 64 frames. When the sound returns it
+/// fades back in over 64 frames. So a late page neither clicks nor ends the voice. It keeps one
+/// value per channel, for a sample of `CHANNELS` channels.
+///
+/// # Examples
+///
+/// A sound at a steady 1.0, then two absent frames:
+///
+/// ```
+/// use tutti_dsp_paging::LateFade;
+///
+/// let mut late = LateFade::<1>::default();
+/// let mut audio = [1.0f32, 0.0, 0.0];
+/// let replaced = late.apply([&mut audio], &[false, true, true]);
+/// // The first absent frames are a slide down from the last value.
+/// assert_eq!(audio, [1.0, 63.0 / 64.0, 62.0 / 64.0]);
+/// assert_eq!(replaced, 2);
+/// assert!(late.is_sliding());
+/// ```
+///
+/// # Details
+///
+/// It steps frame by frame, so the result does not depend on how the audio is cut into blocks.
+/// Nothing here allocates, frees, locks or waits.
 #[derive(Debug, Clone, Copy)]
 pub struct LateFade<const CHANNELS: usize> {
     state: State,
@@ -43,17 +63,23 @@ impl<const CHANNELS: usize> LateFade<CHANNELS> {
     /// The frames of a slide to silence, and of the fade back.
     pub const FRAMES: usize = FADE as usize;
 
-    /// Whether a slide is still to be finished: a voice whose sample has ended gives its blocks
-    /// to [`apply`](Self::apply) until it is not.
+    /// Returns `true` while a slide to silence is unfinished.
+    ///
+    /// A voice whose sample has ended should keep giving its blocks to [`apply`](Self::apply) until
+    /// this is `false`.
+    ///
+    /// See [`LateFade`] for an example.
     #[must_use]
     pub fn is_sliding(&self) -> bool {
         matches!(self.state, State::Sliding(_))
     }
 
-    /// Makes `planes`, a block read with the frames marked in `missing` absent, into what the
-    /// voice gives. Returns how many of them are a slide's or silence in place of the sample.
+    /// Changes a block, read with the frames marked in `missing` absent, into what the voice plays.
     ///
-    /// As many frames are taken as `missing` and each plane all have.
+    /// `planes` is one slice for each channel, and as many frames are taken as `missing` and every
+    /// plane have. Returns how many frames were replaced by the slide or by silence.
+    ///
+    /// See [`LateFade`] for an example.
     #[inline]
     pub fn apply<F: Float>(&mut self, mut planes: [&mut [F]; CHANNELS], missing: &[bool]) -> usize {
         let frames = planes

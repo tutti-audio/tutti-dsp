@@ -1,11 +1,67 @@
 # tutti-dsp-paging
 
-Playing samples too long to keep in memory: pages of their frames kept in a fixed number of slots, and a planner that says which page to load into which slot.
+[![license](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
+[![rust 1.100+](https://img.shields.io/badge/rust-1.100%2B-orange.svg)](https://github.com/tutti-audio/tutti-dsp/blob/main/Cargo.toml)
 
-`paging` makes the two ends for one sample, cut as a `PageShape` says. `Slots`, for the side that reads, takes a `Swap` that puts a page into a slot or empties it, answers with what the slot had, and is the `FrameAccess` that `tutti-dsp-sample`'s reader reads; a frame in no slot is absent. `Planner`, for the side that loads, is told the spans of frames wanted, those about to sound first and then each target to keep loaded, and gives one step at a time: a page to fill and send, or a slot to empty. A slot has at most one unanswered swap.
+Play recordings too long to keep in memory, loading them from disk a piece at a time.
 
-For a voice that plays one sample after another, `Window` is 32 slots made once that take pages of any sample, and `WindowPlanner` plans them. A page (`AnyPage`) is up to 64 KiB of `i16`, `I24`, `i32` or `f32`, and says which sample and which frames it has. `Window::view` reads one sample through the window, over the part of it that stays in memory, so that `SampleReader::read_from` reads the whole.
+- Keeps only the part about to be heard, in a fixed amount of memory.
+- Says what to load next, and in what order. Reading the file is up to you.
+- The audio thread never allocates, locks or waits.
+- A piece that arrives late fades out and back in, with no click.
 
-An instrument says with `StreamSettings` how much of each sample stays in memory (its `Lead`) and how many files stay open, and a voice gives a late frame by `LateFade`: a slide to silence over 64 frames and a fade back over 64. Behind the `serde` feature the settings are saved and read.
+## Example
 
-Nothing is shared between threads: swaps and answers are moved by any queue that keeps their order. The crate does no I/O, starts no thread and knows no transport. Only `paging`, `Page::new` and `AnyPage::new` allocate. It is `no_std` with `alloc`.
+```toml
+[dependencies]
+tutti-dsp-paging = { git = "https://github.com/tutti-audio/tutti-dsp" }
+tutti-dsp-sample = { git = "https://github.com/tutti-audio/tutti-dsp" }
+tutti-buffers = { git = "https://github.com/tutti-audio/tutti-buffers", rev = "c7a169b9d93cc75959d4bd389025eefb3ce7f18a" }
+tutti-units = { git = "https://github.com/tutti-audio/tutti-units", rev = "3c1b1b05e59207b4966eac702d26c956ed9b8d39" }
+```
+
+Each `rev` must be the one in tutti-dsp's [`Cargo.toml`](https://github.com/tutti-audio/tutti-dsp/blob/main/Cargo.toml), or Cargo builds two copies of a crate whose types do not match.
+
+One page of a sample is loaded on one side and read on the other (in one thread here):
+
+```rust
+use core::num::NonZeroUsize;
+use tutti_buffers::ChannelCount;
+use tutti_dsp_paging::{Page, PageShape, Step, paging};
+use tutti_dsp_sample::FrameAccess;
+use tutti_units::Samples;
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // A mono sample of 100 frames in pages of 16, with two slots.
+    let page = NonZeroUsize::new(16).ok_or("a page has frames")?;
+    let shape = PageShape::new(Samples::new(100), ChannelCount::MONO, page)?;
+    let ahead = NonZeroUsize::new(2).ok_or("two slots")?;
+    let (mut planner, mut slots) = paging::<f32>(shape, ahead, 0);
+
+    // Loading side: say which frames are about to sound, and load the page.
+    let mut plan = planner.plan();
+    plan.ahead(&[Samples::new(40)..Samples::new(50)])?;
+    let Step::Load(loading) = plan.step() else { return Err("no page wanted".into()) };
+    let mut filling = loading.fill(Page::new(shape)).map_err(|_| "wrong shape")?;
+    filling.plane_mut(0).ok_or("no channel")?.fill(0.5);
+    let swap = filling.send();
+
+    // Audio side: install it and answer.
+    let answer = slots.install(swap);
+    assert_eq!(slots.get(0, 40), Some(0.5));
+
+    // Loading side: take the answer.
+    planner.answered(answer).map_err(|_| "not this planner's")?;
+    Ok(())
+}
+```
+
+The [documentation of the crate](https://github.com/tutti-audio/tutti-dsp/blob/main/crates/tutti-dsp-paging/src/lib.rs) says which type to use for what. Build it with `cargo doc --open -p tutti-dsp-paging`.
+
+The crate is `no_std` (with `alloc`). The optional `serde` feature saves and loads streaming settings. It needs Rust 1.100 or later; that minimum is raised only in a minor release.
+
+## License
+
+Licensed under either of [Apache License, Version 2.0](https://github.com/tutti-audio/tutti-dsp/blob/main/LICENSE-APACHE) or [MIT license](https://github.com/tutti-audio/tutti-dsp/blob/main/LICENSE-MIT) at your option.
+
+Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in these crates by you, as defined in the Apache-2.0 license, shall be dual licensed as above, without any additional terms or conditions.

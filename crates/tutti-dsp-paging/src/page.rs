@@ -10,10 +10,30 @@ use tutti_units::Samples;
 /// Stands for no page and no slot in the tables of both ends.
 pub(crate) const NONE: u32 = u32::MAX;
 
-/// A sample as its pages cut it: its length, its width and the frames of a page.
+/// How a sample is cut into pages: its length, its channels and the frames of a page.
 ///
-/// Every page starts at a multiple of the page's frames, a power of two; the last one ends where
+/// A *page* is a run of consecutive frames of a sample, one plane (a slice) for each channel. Every
+/// page starts at a multiple of the page's frames, which is a power of two. The last one ends where
 /// the sample does.
+///
+/// # Examples
+///
+/// ```
+/// use core::num::NonZeroUsize;
+/// use tutti_buffers::ChannelCount;
+/// use tutti_dsp_paging::{PageShape, ShapeError};
+/// use tutti_units::Samples;
+///
+/// let frames = Samples::new(100);
+/// let page = |n| NonZeroUsize::new(n).unwrap();
+/// let shape = PageShape::new(frames, ChannelCount::STEREO, page(16))?;
+/// assert_eq!(shape.page_frames(), Samples::new(16));
+/// assert_eq!(
+///     PageShape::new(frames, ChannelCount::STEREO, page(10)),
+///     Err(ShapeError::PageFrames(10))
+/// );
+/// # Ok::<(), ShapeError>(())
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PageShape {
     frames: usize,
@@ -33,19 +53,22 @@ pub enum ShapeError {
     /// The sample has no channels.
     #[error("a sample of no channels has no pages")]
     NoChannels,
-    /// The sample has more pages than the tables count, or a page more values than memory
-    /// addresses.
+    /// The sample has more pages than can be counted, or a page holds more values than memory can
+    /// address.
     #[error("the sample does not fit pages of this size")]
     TooLarge,
 }
 
 impl PageShape {
-    /// A sample of `frames` frames and `channels` channels, in pages of `page` frames.
+    /// Creates the shape of a sample of `frames` frames and `channels` channels in pages of `page`
+    /// frames.
     ///
     /// # Errors
     ///
-    /// [`ShapeError`] when `page` is not a power of two, there are no channels, the pages number
-    /// `u32::MAX` or more, or a page's values do not fit a `usize`.
+    /// Returns a [`ShapeError`] when `page` is not a power of two, there are no channels, the pages
+    /// number `u32::MAX` or more, or a page's values do not fit a `usize`.
+    ///
+    /// See [`PageShape`] for an example.
     pub fn new(
         frames: Samples,
         channels: ChannelCount,
@@ -73,19 +96,19 @@ impl PageShape {
         })
     }
 
-    /// The sample's length.
+    /// Returns the length of the sample.
     #[must_use]
     pub fn frames(&self) -> Samples {
         Samples::new(self.frames)
     }
 
-    /// The sample's width.
+    /// Returns the number of channels.
     #[must_use]
     pub fn channels(&self) -> ChannelCount {
         self.channels
     }
 
-    /// The frames of a page.
+    /// Returns the frames of a page.
     #[must_use]
     pub fn page_frames(&self) -> Samples {
         Samples::new(1 << self.shift)
@@ -113,11 +136,24 @@ impl PageShape {
     }
 }
 
-/// One page's memory: room for a page of a [`PageShape`], and, once a [`Filling`](crate::Filling)
-/// has written it, which frames of the sample it has.
+/// The memory for one page of a sample, and which frames it has.
 ///
-/// A caller makes pages, hands them to the planner to be filled, and gets them back in the answers
-/// to its swaps.
+/// You make a page, the [`Planner`](crate::Planner) has you fill it, and it comes back to you in
+/// the answer to a swap. A page belongs to one [`PageShape`].
+///
+/// # Examples
+///
+/// ```
+/// # use core::num::NonZeroUsize;
+/// # use tutti_buffers::ChannelCount;
+/// # use tutti_dsp_paging::{Page, PageShape};
+/// # use tutti_units::Samples;
+/// # let shape = PageShape::new(Samples::new(100), ChannelCount::MONO, NonZeroUsize::new(16).unwrap())?;
+/// let page = Page::<f32>::new(shape);
+/// // Not filled yet: it has no frames.
+/// assert_eq!(page.frames(), Samples::ZERO..Samples::ZERO);
+/// # Ok::<(), tutti_dsp_paging::ShapeError>(())
+/// ```
 #[derive(Clone)]
 pub struct Page<S> {
     shape: PageShape,
@@ -129,7 +165,7 @@ pub struct Page<S> {
 }
 
 impl<S> Page<S> {
-    /// The frames of the sample in this page: none until it has been filled.
+    /// Returns the frames of the sample in this page: none until it has been filled.
     #[must_use]
     pub fn frames(&self) -> Range<Samples> {
         let start = (self.number as usize) << self.shape.shift;
@@ -150,7 +186,9 @@ impl<S> Page<S> {
 }
 
 impl<S: Sample> Page<S> {
-    /// Room for one page of `shape`, with no frames in it. Allocates.
+    /// Creates room for one page of `shape`, with no frames in it. This allocates.
+    ///
+    /// See [`Page`] for an example.
     #[must_use]
     pub fn new(shape: PageShape) -> Box<Self> {
         Box::new(Self {
