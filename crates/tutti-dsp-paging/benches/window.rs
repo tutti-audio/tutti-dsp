@@ -1,6 +1,6 @@
 //! The cost of a block of 80 stereo `i16` voices over 92 MB of samples, each at its own place:
 //! `read` from planes, `read_from` from planes, and `read_from` through a window of pages with
-//! nothing resident.
+//! nothing resident, both with every voice's frames there and with every voice past them.
 
 use std::hint::black_box;
 
@@ -184,6 +184,33 @@ fn bench(c: &mut Criterion) {
                             .unwrap();
                     });
                     assert!(!missing[0]);
+                    black_box((&mut out, &mut missing));
+                }
+            });
+        });
+        // Each voice where its window has pages of its sample, none of them of these frames.
+        group.bench_function(format!("{case}/read_from_window_late"), |b| {
+            b.iter(|| {
+                let mut out = [0.0f32; 2 * BLOCK];
+                let mut missing = [false; BLOCK];
+                for voice in &mut voices {
+                    let view = voice.window.view(voice.id, &Nothing);
+                    let mut reader = voice.reader.clone();
+                    reader.locate(ReadPosition::from_span(SampleSpan::clamped(
+                        (FRAMES - 8_000) as f64 + 0.3,
+                    )));
+                    let mut to = PlanesMut::new(&mut out, ChannelCount::STEREO).unwrap();
+                    reader
+                        .read_from(
+                            &view,
+                            interpolation,
+                            rate,
+                            modulation(),
+                            &mut to,
+                            &mut missing,
+                        )
+                        .unwrap();
+                    assert!(missing[0]);
                     black_box((&mut out, &mut missing));
                 }
             });

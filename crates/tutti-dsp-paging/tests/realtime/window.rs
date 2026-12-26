@@ -167,3 +167,115 @@ fn a_voice_through_a_window_reads_the_whole_sample() {
         }
     }
 }
+
+/// Frame `frame` of channel 0 of the sample numbered `sample`, told from its neighbours and from
+/// the same frame of another sample.
+fn value(sample: u32, frame: usize) -> i16 {
+    (frame * 7 + sample as usize * 10_007) as i16
+}
+
+/// A sample of which nothing is in memory beside its window.
+struct Nothing;
+
+impl FrameAccess for Nothing {
+    type Sample = i16;
+
+    fn frames(&self) -> Samples {
+        Samples::new(FRAMES)
+    }
+
+    fn channels(&self) -> ChannelCount {
+        ChannelCount::MONO
+    }
+
+    fn get(&self, _: usize, _: usize) -> Option<i16> {
+        None
+    }
+}
+
+/// A window with pages of 128 frames of two samples, those of `wanted`, each a sample and a page
+/// number, in slots in that order.
+fn window_of(wanted: &[(u32, usize)]) -> Window {
+    let shape = PageShape::new(
+        Samples::new(FRAMES),
+        ChannelCount::MONO,
+        NonZeroUsize::new(128).unwrap(),
+    )
+    .unwrap();
+    let mut planner = WindowPlanner::new();
+    let mut window = Window::new();
+    loop {
+        let mut plan = planner.plan();
+        for &(sample, page) in wanted {
+            let paged = PagedSample {
+                sample: SampleId {
+                    instrument: 1,
+                    sample,
+                },
+                shape,
+                resident: &[],
+            };
+            let span = Samples::new(page * 128)..Samples::new(page * 128 + 128);
+            plan.want(&paged, &[span]).unwrap();
+        }
+        let WindowStep::Load(loading) = plan.step() else {
+            return window;
+        };
+        let frames = loading.frames();
+        let sample = loading.sample().sample;
+        let page = AnyPage::new(SampleFormat::I16).unwrap();
+        let mut filling = loading.fill(page).unwrap();
+        for (into, frame) in filling
+            .plane_mut::<i16>(0)
+            .unwrap()
+            .iter_mut()
+            .zip(frames.start.get()..)
+        {
+            *into = value(sample, frame);
+        }
+        let answer = window.install(filling.send());
+        assert!(planner.answered(answer).is_ok());
+    }
+}
+
+/// One view gives each frame a slot has, and no other, in whatever order they are asked: a frame
+/// no slot has, then one in a page of another slot, above it or below, and pages of another
+/// sample round and between them.
+#[test]
+fn a_view_finds_what_each_slot_has_after_what_none_has() {
+    // Out of order, side by side and apart.
+    let wanted = [(2, 9), (2, 2), (3, 4), (2, 3), (3, 2), (2, 20), (2, 6)];
+    let window = window_of(&wanted);
+    let has = |sample: u32, frame: usize| wanted.contains(&(sample, frame / 128));
+    for sample in [2, 3, 4] {
+        let id = SampleId {
+            instrument: 1,
+            sample,
+        };
+        let view = window.view(id, &Nothing);
+        let check = |frame: usize| {
+            let want = has(sample, frame).then(|| value(sample, frame));
+            assert_eq!(view.get(0, frame), want, "sample {sample} frame {frame}");
+            let room = view.frames_from(0, frame).map(<[i16]>::len);
+            assert_eq!(room, want.map(|_| 128 - frame % 128), "frame {frame}");
+        };
+        // An absent frame, then a present one in another slot, above and below it.
+        for frame in [
+            0, 1_200, 700, 300, 3_999, 2_600, 1_000, 800, 1_279, 383, 530, 511,
+        ] {
+            check(frame);
+        }
+        // Every boundary from both sides, and a fixed sequence of jumps.
+        for page in 0..31 {
+            for frame in [page * 128, page * 128 + 127, page * 128 + 128] {
+                check(frame);
+            }
+        }
+        let mut at = 1_usize;
+        for _ in 0..4_000 {
+            at = (at * 1_103 + 12_289) % FRAMES;
+            check(at);
+            check(at.saturating_sub(128));
+        }
+    }
+}

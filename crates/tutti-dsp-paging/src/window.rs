@@ -105,22 +105,33 @@ impl Window {
             window: self,
             sample,
             resident,
-            last: Cell::new(0),
+            here: Cell::new(Stretch::default()),
         }
     }
 }
 
+/// A stretch of one sample as a window has it: the frames of the page in `slot`, or, with `slot`
+/// past the last, frames none of which any slot has. The default has no frames.
+#[derive(Clone, Copy, Debug, Default)]
+struct Stretch {
+    start: u32,
+    len: u32,
+    slot: u32,
+}
+
 /// One sample read through a [`Window`], from [`Window::view`].
 ///
-/// Finding a frame outside `resident` takes one comparison while it is in the page the last one
-/// was in, and one for each slot otherwise.
+/// Finding a frame outside `resident` takes one comparison while it is in the same stretch of the
+/// sample as the last one: a page, or all that lies between two pages the window has of it. Going
+/// to another stretch takes a look at every slot, two where no slot has the frame.
 #[derive(Debug)]
 pub struct WindowView<'a, R: ?Sized> {
     window: &'a Window,
     sample: SampleId,
     resident: &'a R,
-    /// The slot the last frame was found in.
-    last: Cell<usize>,
+    /// The stretch the last frame looked for is in. It stays true while the view lives, since the
+    /// view borrows the window.
+    here: Cell<Stretch>,
 }
 
 impl<R: FrameAccess + ?Sized> WindowView<'_, R>
@@ -131,14 +142,54 @@ where
     #[inline]
     fn paged(&self, channel: usize, frame: usize) -> Option<&[R::Sample]> {
         let frame = u32::try_from(frame).ok()?;
-        let has = |tag: &Tag| frame.wrapping_sub(tag.start) < tag.len && tag.sample == self.sample;
-        let mut slot = self.last.get();
-        if !has(&self.window.tags[slot]) {
-            slot = self.window.tags.iter().position(has)?;
-            self.last.set(slot);
+        let Stretch {
+            mut start,
+            len,
+            mut slot,
+        } = self.here.get();
+        if frame.wrapping_sub(start) >= len {
+            (start, slot) = self.seek(frame);
         }
-        let page = self.window.pages[slot].as_ref()?;
-        page.frames_from(channel, frame - page.start())
+        let page = self.window.pages.get(slot as usize)?.as_ref()?;
+        page.frames_from(channel, frame - start)
+    }
+
+    /// Finds the stretch `frame` is in, keeps it, and gives its start and slot: the page of the first slot that has it, or
+    /// else as far round it as no slot has a frame of this sample. Out of line, so that reading on
+    /// within a stretch stays as small as it can be.
+    #[inline(never)]
+    fn seek(&self, frame: u32) -> (u32, u32) {
+        let has = |tag: &Tag| frame.wrapping_sub(tag.start) < tag.len && tag.sample == self.sample;
+        let found = self.window.tags.iter().position(has);
+        let stretch = match found {
+            Some(slot) => Stretch {
+                start: self.window.tags[slot].start,
+                len: self.window.tags[slot].len,
+                slot: slot as u32,
+            },
+            None => self.gap_round(frame),
+        };
+        self.here.set(stretch);
+        (stretch.start, stretch.slot)
+    }
+
+    /// The widest stretch round `frame`, which no slot has, that no slot has a frame of.
+    fn gap_round(&self, frame: u32) -> Stretch {
+        let (mut from, mut to) = (0, u32::MAX);
+        let ours = |tag: &&Tag| tag.len > 0 && tag.sample == self.sample;
+        for tag in self.window.tags.iter().filter(ours) {
+            // A page that starts no later than `frame` and has not got it ends before it.
+            if tag.start > frame {
+                to = to.min(tag.start);
+            } else {
+                from = from.max(tag.start + tag.len);
+            }
+        }
+        Stretch {
+            start: from,
+            len: to - from,
+            slot: Window::SLOTS as u32,
+        }
     }
 }
 
