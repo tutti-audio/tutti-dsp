@@ -17,10 +17,10 @@ use crate::Sos;
 use crate::stage::{Parts, Stage};
 use tutti_dsp_section::{cutoff_range, prewarp, prewarp_clamped};
 
-/// The most frames between two solutions of a moving split's coefficients: 64.
+/// The most frames between two updates of a moving split's coefficients: 64.
 pub const MAX_INTERVAL: usize = 64;
 
-/// The most splits a crossover has: five, which make six bands.
+/// The most split frequencies a crossover has: five, which make six bands.
 pub const MAX_SPLITS: usize = 5;
 
 /// The damping `k` of every section: `1 / Q` of a Butterworth section, `Q = 1 / sqrt(2)`.
@@ -29,20 +29,21 @@ const DAMPING: f64 = SQRT_2;
 /// The frames of a stride of a driven [`Crossover`].
 const STRIDE: u64 = Crossover::<f64>::STRIDE.get() as u64;
 
-/// The per-frame offsets a [`Crossover`] adds to its splits, lowest first, in the audio's float.
-/// Every split of the design takes one: a split that nothing drives takes a signal of zeros, which
-/// leaves it as it is, bit for bit. The entries past the splits are not read and may be of any
-/// length. A signal of a split is at least as long as the frames a call renders:
-/// [`process`](Crossover::process) refuses a shorter one and renders nothing.
+/// Offsets that move a [`Crossover`]'s split frequencies frame by frame, such as from an LFO.
 ///
-/// Each offset is added by its law to the ramped split in Hz
-/// ([`Octaves`](tutti_dsp_interpolation::Offset::Octaves) for a split in octaves) and is never
-/// smoothed. A frame that is not finite, or whose result is not finite, is an offset of 0. The
-/// splits of a driven stride are then those [`CrossoverDesign::clamped`] makes of the sums: each
-/// inside [`cutoff_range`] and above the one below it by
-/// [`MIN_SPLIT_RATIO`](CrossoverDesign::MIN_SPLIT_RATIO) or more. The lower split comes first: one
-/// driven up past the next pushes it up, and one driven down past the one below it stops just
-/// above that one.
+/// There is one signal for each split, lowest first. A split that nothing drives takes a signal of
+/// zeros, which leaves it exactly as it is. Entries past the splits are not read. A signal used
+/// must be at least as long as the block; [`process`](Crossover::process) refuses a shorter one.
+///
+/// Each offset is added by its law ([`Octaves`](tutti_dsp_interpolation::Offset::Octaves) for
+/// octaves) to the split in hertz, and is not smoothed. A value that is not finite counts as 0.
+///
+/// The driven splits are then ordered as [`CrossoverDesign::clamped`] does it: each inside
+/// [`cutoff_range`] and above the one below by at least
+/// [`MIN_SPLIT_RATIO`](CrossoverDesign::MIN_SPLIT_RATIO). The lower split has priority: one driven
+/// past the next pushes it up, and one driven below the one under it stops just above it.
+///
+/// See [`Crossover`] for an example.
 #[derive(Clone, Copy, Debug)]
 pub struct CrossoverSignals<'a, F> {
     /// The offset of each split, lowest first.
@@ -68,22 +69,23 @@ impl Offsets {
     }
 }
 
-/// What a [`CrossoverDesign`] or a [`Crossover`] refuses.
+/// The error returned by [`CrossoverDesign`] and [`Crossover`].
 #[derive(Clone, Copy, Debug, PartialEq, thiserror::Error)]
 #[non_exhaustive]
 pub enum CrossoverError {
-    /// A set of splits that does not make two to six bands.
+    /// The splits do not make two to six bands.
     #[error("{bands} bands: {min} to {max} are supported")]
     Bands {
-        /// The count asked for.
+        /// The number of bands asked for.
         bands: usize,
         /// The fewest supported.
         min: usize,
         /// The most supported.
         max: usize,
     },
-    /// A design of another band count than the crossover it retargets: a crossover's output width
-    /// is fixed when it is built, so a change of band count is a rebuild.
+    /// A design with another number of bands than the crossover it should retarget.
+    ///
+    /// A crossover's number of outputs is fixed when it is built.
     #[error(
         "a crossover of {built} bands cannot take a design of {requested}: a change of band count is a rebuild"
     )]
@@ -93,33 +95,32 @@ pub enum CrossoverError {
         /// The bands of the design given.
         requested: usize,
     },
-    /// A frequency that is not finite and above 0 Hz, or not below Nyquist.
+    /// A split frequency that is not finite and above 0 Hz, or not below Nyquist.
     #[error("split {index} is {frequency:?}: it must be above 0 Hz and below {nyquist:?}")]
     Frequency {
         /// Which split.
         index: usize,
         /// The value given.
         frequency: Hz,
-        /// Nyquist at the rate given.
+        /// Half the sample rate given.
         nyquist: Hz,
-        /// The design's refusal of the frequency.
+        /// Why the design refused the frequency.
         #[source]
         cause: DesignError,
     },
-    /// A frequency that is not above the one before it.
+    /// A split that is not above the one before it.
     #[error("split {index} is not above split {}: they must strictly increase", index.saturating_sub(1))]
     Order {
         /// Which split.
         index: usize,
     },
-    /// An interval of 0 frames or of more than [`MAX_INTERVAL`]: the coefficients of a moving split
-    /// are solved every `interval` frames.
+    /// An interval of 0 frames or of more than [`MAX_INTERVAL`].
     #[error("an interval of {interval:?} is not from 1 to {MAX_INTERVAL} frames")]
     Interval {
         /// The interval given.
         interval: Samples,
     },
-    /// A width whose bands are more channels than a block counts (65 535).
+    /// The crossover would output more channels than a block can count (65535).
     #[error("{width:?} channels of {bands} bands make more channels than a block counts")]
     Channels {
         /// The width of the crossover.
@@ -129,21 +130,10 @@ pub enum CrossoverError {
     },
 }
 
-/// The design of a Linkwitz-Riley crossover, a band tree of up to six bands: the integrator gain of
-/// each split at a rate, a value without state (after Linkwitz and Riley, "Active Crossover
-/// Networks for Noncoincident Drivers", JAES, 1976; Zavalishin, *The Art of VA Filter Design*,
-/// section 10.8, "Crossovers").
+/// Where a crossover splits a signal into bands: two to six bands, at a sample rate.
 ///
-/// Each split is a lowpass and a highpass of two cascaded second-order Butterworth sections
-/// (`k = sqrt 2`) at the split frequency, `-6.02 dB` and in phase at it, so they sum to unit
-/// magnitude (the sum is the second-order Butterworth allpass). `N` bands are `N - 1` splits in a
-/// tree: split 0 divides the input into band 0 and the rest, split 1 divides the rest into band 1
-/// and the rest, and so on. A band split off before the last split has not been through the later
-/// allpasses its siblings share, so it runs through the allpass of each later split: every band
-/// then has one phase response, and the bands sum to a flat magnitude.
-///
-/// It is an [`Lti`] with one input and one output for each band, lowest first. The sections of a
-/// band are its [`band`](Self::band), a [`Sos`].
+/// A *crossover* divides a sound into low, middle and high parts that add back to the original
+/// level. This type holds only the split frequencies; [`Crossover`] runs them.
 ///
 /// # Examples
 ///
@@ -151,18 +141,31 @@ pub enum CrossoverError {
 /// use tutti_dsp_recursive_design::CrossoverDesign;
 /// use tutti_units::{Hz, SampleRate};
 ///
-/// // Three bands: below 300 Hz, from 300 Hz to 3 kHz and above.
+/// // Three bands: below 300 Hz, 300 Hz to 3 kHz, and above.
 /// let design = CrossoverDesign::new(&[Hz::new(300.0), Hz::new(3_000.0)], SampleRate::HZ_48000)
 ///     .unwrap();
 /// assert_eq!(design.bands(), 3);
 /// ```
 ///
-/// With the `serde` feature the design saves as its sample rate and the frequencies of its splits,
-/// and is read back through [`new`](Self::new), which refuses a count of bands outside
-/// `MIN_BANDS..=MAX_BANDS`, a frequency outside `(0, Nyquist)` and splits that do not strictly
-/// increase. The prewarped gains are derived again from the frequencies, so a design read back
-/// has the frequencies of the one saved to within the rounding of `atan` and `tan`, and a second
-/// round trip changes nothing.
+/// # How the bands add up
+///
+/// Each split is an LR4 pair: a low-pass and a high-pass, each two Butterworth sections, 6 dB down
+/// at the split and in phase there. `N` bands are `N − 1` splits in a chain: split 0 takes off band
+/// 0, split 1 takes band 1 from the rest, and so on.
+///
+/// A band split off early also passes through an *all-pass* (it changes timing, not level) for each
+/// later split. So every band has one phase response, and the bands add to a flat level.
+///
+/// See Linkwitz and Riley, "Active Crossover Networks for Noncoincident Drivers", JAES, 1976, and
+/// Zavalishin, *The Art of VA Filter Design*, section 10.8, "Crossovers".
+///
+/// It is an [`Lti`] with one input and one output per band, lowest first.
+///
+/// # Serde
+///
+/// With the `serde` feature it saves as its sample rate and split frequencies. Reading goes through
+/// [`new`](Self::new). The frequencies come back within rounding, and a second round trip changes
+/// nothing.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(
     feature = "serde",
@@ -183,13 +186,15 @@ impl CrossoverDesign {
     /// The most bands.
     pub const MAX_BANDS: usize = MAX_SPLITS + 1;
 
-    /// The crossover with a split at each of `frequencies`, one more band than splits, at `rate`.
+    /// Creates a crossover with a split at each of `frequencies`, so one more band than splits.
     ///
     /// # Errors
     ///
-    /// [`CrossoverError::Bands`] for no split or more than five,
+    /// Returns [`CrossoverError::Bands`] for no split or more than five,
     /// [`CrossoverError::Frequency`] for a split that is not above 0 Hz and below Nyquist, and
-    /// [`CrossoverError::Order`] for a split not above the one before it.
+    /// [`CrossoverError::Order`] for a split that is not above the one before it.
+    ///
+    /// See [`CrossoverDesign`] for an example.
     pub fn new(frequencies: &[Hz], rate: SampleRate) -> Result<Self, CrossoverError> {
         let bands = frequencies.len() + 1;
         if !(Self::MIN_BANDS..=Self::MAX_BANDS).contains(&bands) {
@@ -214,17 +219,17 @@ impl CrossoverDesign {
         Ok(Self { rate, bands, gains })
     }
 
-    /// The least ratio between a split and the one below it that [`clamped`](Self::clamped) keeps:
-    /// 1.001, about 1.7 cents, so the splits it makes are always strictly increasing.
+    /// The smallest ratio between a split and the one below it that [`clamped`](Self::clamped)
+    /// keeps: 1.001, about 1.7 cents.
     pub const MIN_SPLIT_RATIO: f64 = 1.001;
 
-    /// The crossover with a split at `first` and at each of `rest`, at `rate`, whatever they are:
-    /// no design is refused. Splits past [`MAX_SPLITS`] are not read. Each split is moved into
-    /// [`cutoff_range`] (a NaN gives the lowest it may be) and above
-    /// the one before it by at least [`MIN_SPLIT_RATIO`](Self::MIN_SPLIT_RATIO), and under the top of
-    /// the band by that ratio for each split above it; at a rate so low that the band is narrower
-    /// than five of those ratios the ratio is the narrower band's. Splits that [`new`](Self::new)
-    /// takes and that are that far apart come out as they went in, bit for bit.
+    /// Creates a crossover from any splits, moving them into order instead of failing.
+    ///
+    /// Splits past [`MAX_SPLITS`] are not read. Each is moved into [`cutoff_range`] (a NaN gives
+    /// the lowest it may be), above the one before by [`MIN_SPLIT_RATIO`](Self::MIN_SPLIT_RATIO)
+    /// and low enough to leave room for those above. At a rate so low that five such steps do not
+    /// fit, the steps shrink. Splits that [`new`](Self::new) accepts and that are that far apart
+    /// come out bit for bit.
     ///
     /// # Examples
     ///
@@ -233,7 +238,7 @@ impl CrossoverDesign {
     /// use tutti_units::{Hz, SampleRate};
     ///
     /// let rate = SampleRate::HZ_48000;
-    /// // Three splits, out of order and one past Nyquist: still three splits, increasing.
+    /// // Out of order and past Nyquist: still three splits, rising.
     /// let design = CrossoverDesign::clamped(Hz::new(9_000.0), &[Hz::new(300.0), Hz::new(1e9)], rate);
     /// assert_eq!(design.bands(), 4);
     /// assert!(design.frequency(0).unwrap() < design.frequency(1).unwrap());
@@ -259,9 +264,9 @@ impl CrossoverDesign {
         }
     }
 
-    /// The frequencies `asked` of the first `splits` splits, each moved into [`cutoff_range`] (a NaN
-    /// gives the lowest it may be), above the one before it by the least ratio and under the top of
-    /// the band by that ratio for each split above it. The entries past the splits are 0.
+    /// The frequencies `asked` of the first `splits` splits, each moved into [`cutoff_range`] (a
+    /// NaN gives the lowest it may be), above the one before it by the least ratio and under the
+    /// top of the band by that ratio for each split above it. The entries past the splits are 0.
     fn ordered(asked: [f64; MAX_SPLITS], splits: usize, rate: SampleRate) -> [f64; MAX_SPLITS] {
         let band = cutoff_range(rate);
         let (low, high) = (band.start().get(), band.end().get());
@@ -311,13 +316,13 @@ impl CrossoverDesign {
         Some(out)
     }
 
-    /// The number of bands.
+    /// Returns the number of bands.
     #[must_use]
     pub const fn bands(&self) -> usize {
         self.bands
     }
 
-    /// The sample rate the design is for.
+    /// Returns the sample rate the design is for.
     #[must_use]
     pub const fn sample_rate(&self) -> SampleRate {
         self.rate
@@ -327,16 +332,37 @@ impl CrossoverDesign {
         self.bands - 1
     }
 
-    /// The frequency of split `index`, `None` past the last.
+    /// Returns the frequency of split `index`, or `None` past the last.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_recursive_design::CrossoverDesign;
+    /// use tutti_units::{Hz, SampleRate};
+    ///
+    /// let design = CrossoverDesign::new(&[Hz::new(1_000.0)], SampleRate::HZ_48000).unwrap();
+    /// assert!((design.frequency(0).unwrap().get() - 1_000.0).abs() < 1e-9);
+    /// assert_eq!(design.frequency(1), None);
+    /// ```
     #[must_use]
     pub fn frequency(&self, index: usize) -> Option<Hz> {
         (index < self.splits())
             .then(|| Hz::new(<f64 as Real>::atan(self.gains[index]) * self.rate.get() / PI))
     }
 
-    /// The sections that make band `index` from the input, lowest band first: the highpass of
-    /// every earlier split twice, the lowpass of its own twice, and the allpass of every later
-    /// one. `None` past the last band.
+    /// Returns the filter of band `index`, lowest first, or `None` past the last.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_recursive_design::CrossoverDesign;
+    /// use tutti_units::{Hz, SampleRate};
+    ///
+    /// let design = CrossoverDesign::new(&[Hz::new(1_000.0)], SampleRate::HZ_48000).unwrap();
+    /// // The low band of an LR4 split is two sections.
+    /// assert_eq!(design.band(0).unwrap().len(), 2);
+    /// assert!(design.band(2).is_none());
+    /// ```
     #[must_use]
     pub fn band(&self, index: usize) -> Option<Sos> {
         if index >= self.bands {
@@ -428,14 +454,10 @@ impl Lti for CrossoverDesign {
         Latency::ZERO
     }
 
-    /// The longest tail of a band: each band's cascade of sections is bounded in closed form from its
-    /// poles and residues ([`Sos::tail`](Lti::tail)), and the longest is the figure. It runs no
-    /// filter and does not allocate.
+    /// Returns the longest tail of any band: how long the bands still sound after the input stops.
     ///
-    /// # Real-time
-    ///
-    /// About 1.3 microseconds a section of each band in a release build; a design of 6 bands costs
-    /// under 100 microseconds. Call it when the design changes, not for every block.
+    /// Each band's figure is that of its sections ([`Sos::tail`](Lti::tail)). It runs no filter and
+    /// does not allocate, but it is not free: call it when the design changes, not on every block.
     fn tail(&self, floor: Db) -> Tail {
         (0..self.bands)
             .filter_map(|band| self.band(band))
@@ -618,52 +640,15 @@ impl<F: Real> ChannelState<F> {
     }
 }
 
-/// A crossover applied to the channels of a block: one band tree for each channel, every channel
-/// at one [`Ramp`] of [`CrossoverDesign`]. A block of `width` channels in makes `bands * width`
-/// channels out, band-major: plane `band * width + channel` is the channel's band.
+/// Splits each channel of a signal into bands as it plays, with splits that can move.
 ///
-/// A split that moves ramps its integrator gain linearly, and the coefficients are solved from it
-/// once every `interval` frames, shared by every channel and kept for the frames between:
-/// each interval runs at the coefficients of a split at some frequency in between, so the bands are
-/// a Linkwitz-Riley set at every frame (the same `g` in every section of every band) and their sum
-/// is the allpass of that `g`. A ramp's gain changes by at most `interval` steps between two
-/// solutions, so the coefficients are within one interval of the exact ramp's. The
-/// sections are trapezoidal state-variable sections (after Zavalishin, section 3.6), whose states
-/// stay bounded for any motion of the gain. The filters are IIR: the response is not
-/// linear-phase, the sum of the bands is an allpass and not a delayed copy of the input, and there
-/// is no latency.
-///
-/// **Offsets of the splits.** [`process`](Self::process) takes a per-frame offset of each split
-/// ([`CrossoverSignals`]). The offsets are read every [`STRIDE`](Self::STRIDE) frames: at the
-/// frames that are a multiple of it, counted from [`new`](Self::new) over everything
-/// [`process`](Self::process) renders and [`advance`](Self::advance) skips, so the output does not
-/// depend on where the stream is cut into blocks. The offsets of that frame apply up to the next
-/// one, and those of the frames between are not read. A stride whose offsets move a split runs one
-/// design, made at its first frame from the ramped splits plus the offsets (and made again after a
-/// [`retarget`](Self::retarget) to another design or a [`jump_to_target`](Self::jump_to_target) in
-/// the stride). A design costs far more than a frame of the filters, which is why it is not made at
-/// every frame; one that repeats the last one costs a compare. A stride whose offsets move nothing
-/// runs what the crossover runs without offsets, so signals of zeros change no bit.
-///
-/// **What sums flat.** In each stride every section of every band has one set of splits, so the
-/// sum of the bands of that set is an allpass. That is a statement about each design standing still:
-/// while the coefficients change, from a ramp or from offsets that move, the bands are filters that
-/// vary in time, each with its own state, and their sum is not exactly the output of any one
-/// allpass. Once the splits stop, the difference rings out with the filters.
-///
-/// A NaN or an infinity that reaches a channel's state resets that channel after the block, so
-/// every frame from the first bad one to the end of that block can be not finite. An `f32`
-/// crossover left without flush-to-zero ends in a subnormal limit cycle, and relies on the
-/// caller's flush-to-zero (the `flush_denormals` crate's `with_no_denormals`), as the filters of
-/// `tutti-dsp-section` do; under it the ring ends at exactly 0.
-///
-/// # Stability
-///
-/// With `V(s) = s' P s` for a symmetric positive definite `P`, `V(s') - V(s) = 4 g v' P u` at
-/// each frame for its own `g`; the state's coordinates do not depend on `g`, and with no input
-/// `P = I` gives `|s'|^2 = |s|^2 - 4 g k bp^2`, so the state's norm never grows.
+/// It has `bands × width` outputs: plane `band × width + channel` holds that band of that channel.
+/// The sum of the bands is an all-pass of the input, so its level is flat. It adds no latency, and
+/// it is not linear-phase.
 ///
 /// # Examples
+///
+/// Split a mono signal at 1 kHz, and move the split an octave up:
 ///
 /// ```
 /// use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
@@ -672,14 +657,14 @@ impl<F: Real> ChannelState<F> {
 /// use tutti_units::{Hz, SampleRate, Samples};
 ///
 /// let design = CrossoverDesign::new(&[Hz::new(1_000.0)], SampleRate::HZ_48000).unwrap();
-/// let mut crossover = Crossover::<f32>::new(ChannelCount::MONO, design, Samples::new(16), Samples::new(16)).unwrap();
-/// // The split an octave up.
+/// let mut crossover =
+///     Crossover::<f32>::new(ChannelCount::MONO, design, Samples::new(16), Samples::new(16)).unwrap();
 /// let octaves = [1.0f32; 64];
 /// let signals = CrossoverSignals {
 ///     splits: [Modulation { law: Offset::Octaves, frames: &octaves }; MAX_SPLITS],
 /// };
 /// let input = [0.5f32; 64];
-/// let mut output = [0.0f32; 2 * 64]; // a low and a high band
+/// let mut output = [0.0f32; 2 * 64]; // the low band, then the high band
 /// let mut block = Block::new(
 ///     Planes::mono(&input),
 ///     PlanesMut::new(&mut output, ChannelCount::STEREO).unwrap(),
@@ -687,6 +672,32 @@ impl<F: Real> ChannelState<F> {
 /// .unwrap();
 /// crossover.process(signals, &mut block).unwrap();
 /// ```
+///
+/// # Moving a split
+///
+/// [`retarget`](Self::retarget) moves the splits to a new design over the steps given to
+/// [`new`](Self::new). The coefficients are solved every `interval` frames, and every frame in
+/// between is still a matched set, so the bands keep adding to a flat level.
+///
+/// Offsets given to [`process`](Self::process) are read every [`STRIDE`](Self::STRIDE) frames,
+/// counted from [`new`](Self::new), and hold until the next reading. So the output does not depend
+/// on how the stream is cut into blocks. Signals of zeros change nothing, not one bit.
+///
+/// While the splits are changing, the bands are filters that vary in time, and their sum is not
+/// exactly an all-pass. Once the splits stop, the difference rings out.
+///
+/// # Bad input and denormals
+///
+/// A NaN or an infinity that reaches a channel resets that channel after the block, so the rest of
+/// that block may not be finite.
+///
+/// With `f32`, turn on flush-to-zero in the audio thread (`flush_denormals::with_no_denormals`), as
+/// for the filters of `tutti-dsp-section`. Without it the tail never reaches exactly 0.
+///
+/// # Stability
+///
+/// The sections are trapezoidal state-variable filters (Zavalishin, section 3.6), whose state stays
+/// bounded however the split moves.
 #[derive(Clone, Debug)]
 pub struct Crossover<F: Real> {
     width: ChannelCount,
@@ -717,23 +728,25 @@ pub struct Crossover<F: Real> {
 }
 
 impl<F: Real> Crossover<F> {
-    /// The frames between two designs of driven splits, those of a [`ModulatedSvf`].
+    /// The frames between two readings of the offsets.
     pub const STRIDE: Samples = ModulatedSvf::<f32>::STRIDE;
 
-    /// Creates a crossover for `width` channels at `initial` with a zero state, which a later
-    /// design reaches over `steps` frames. A moving split's coefficients are solved every `interval`
-    /// frames (a smaller value follows the ramp more closely and costs more; 16 is a good figure,
-    /// and 1 solves every frame). The intervals count from the ramp's start, so a stream renders
-    /// the same at any cut.
+    /// Creates a silent crossover of `width` channels at `initial`.
     ///
-    /// # Real-time
+    /// A later design is reached over `steps` frames. A moving split's coefficients are solved
+    /// every `interval` frames: a smaller one follows more closely and costs more. 16 is a good
+    /// value and 1 solves every frame.
     ///
-    /// Allocates the states. Call it during setup, not from a real-time audio callback.
+    /// This allocates, so call it while setting up.
     ///
     /// # Errors
     ///
-    /// [`CrossoverError::Channels`] when `width * bands` is more channels than a block counts and
-    /// [`CrossoverError::Interval`] for an interval of 0 or over [`MAX_INTERVAL`] frames.
+    /// Returns [`CrossoverError::Channels`] if `width × bands` is more channels than a block
+    /// counts, and [`CrossoverError::Interval`] if `interval` is 0 or over [`MAX_INTERVAL`].
+    ///
+    /// The intervals count from the start of a ramp, so a stream sounds the same however it is cut.
+    ///
+    /// See [`Crossover`] for an example.
     pub fn new(
         width: ChannelCount,
         initial: CrossoverDesign,
@@ -765,32 +778,35 @@ impl<F: Real> Crossover<F> {
         })
     }
 
-    /// Returns the number of input channels, which is also the number of channels in each band.
+    /// Returns the number of input channels, which is also the channels of each band.
     #[must_use]
     pub const fn width(&self) -> ChannelCount {
         self.width
     }
 
-    /// The design the splits are moving to.
+    /// Returns the design the splits are moving to.
     #[must_use]
     pub fn target(&self) -> CrossoverDesign {
         self.design.target()
     }
 
-    /// The channels out: `bands * width`.
+    /// Returns the number of output channels: `bands × width`.
     #[must_use]
     pub fn outputs(&self) -> ChannelCount {
         ChannelCount::clamped(self.width.count() * self.design.target().bands())
     }
 
-    /// Moves the splits to `to` over the steps the crossover was built with. A design equal to the
-    /// target leaves the ramp as it is, so one sent every block does not stretch it, and a design
-    /// whose splits are not finite is ignored.
+    /// Moves the splits to `to` over the steps given at construction.
+    ///
+    /// Sending the same design again does not stretch the ramp, so you can send it every block. A
+    /// design whose splits are not finite is ignored.
     ///
     /// # Errors
     ///
-    /// [`CrossoverError::BandCount`] for a design of another band count than the crossover's: its
-    /// output width is fixed when it is built, so a change of band count is a new crossover.
+    /// Returns [`CrossoverError::BandCount`] if `to` has another number of bands. Changing the
+    /// number of bands means building a new crossover.
+    ///
+    /// See [`tail_at`](Self::tail_at) for an example.
     pub fn retarget(&mut self, to: CrossoverDesign) -> Result<(), CrossoverError> {
         let bands = self.design.target().bands();
         if to.bands() != bands {
@@ -810,33 +826,50 @@ impl<F: Real> Crossover<F> {
         Ok(())
     }
 
-    /// Whether the splits are still ramping toward the target design, so that a frame moves them.
+    /// Returns whether the splits are still moving toward the target.
     ///
-    /// [`jump_to_target`](Self::jump_to_target) ends the ramp at once; [`reset`](Self::reset) leaves
-    /// it as it is.
+    /// [`jump_to_target`](Self::jump_to_target) ends the move at once, and [`reset`](Self::reset)
+    /// leaves it as it is.
     #[must_use]
     pub fn is_ramping(&self) -> bool {
         self.design.is_moving()
     }
 
-    /// Moves the splits to the target design at once, skipping the ramp.
+    /// Moves the splits to the target at once.
     pub fn jump_to_target(&mut self) {
         self.design.jump_to_target();
         self.interval_left = 0;
         self.stale = true;
     }
 
-    /// Returns every channel to the zero state, as if the input had always been silent; the ramp
-    /// keeps its target and the count of frames its value.
+    /// Silences every channel, as if the input had always been silent. The target of the ramp
+    /// stays.
     pub fn reset(&mut self) {
         self.states.fill(ChannelState::default());
         self.carried.forget();
         self.modulated = false;
     }
 
-    /// Moves the ramp and the count of frames on as running `frames` frames of silence with offsets
-    /// of 0 would, without touching the state, in a time that does not depend on `frames`. Call it
-    /// for the frames a node skips, on a crossover that [is at rest](Self::is_at_rest).
+    /// Moves on by `frames` frames of silence, without touching the filters' state.
+    ///
+    /// Call it for frames that are skipped, on a crossover that [is at rest](Self::is_at_rest). Its
+    /// cost does not depend on `frames`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_buffers::ChannelCount;
+    /// use tutti_dsp_recursive_design::{Crossover, CrossoverDesign};
+    /// use tutti_units::{Hz, SampleRate, Samples};
+    ///
+    /// let design = CrossoverDesign::new(&[Hz::new(1_000.0)], SampleRate::HZ_48000).unwrap();
+    /// let mut crossover =
+    ///     Crossover::<f32>::new(ChannelCount::MONO, design, Samples::new(16), Samples::new(16)).unwrap();
+    /// if crossover.is_at_rest() {
+    ///     crossover.advance(Samples::new(48_000));
+    /// }
+    /// assert!(crossover.is_at_rest());
+    /// ```
     pub fn advance(&mut self, frames: Samples) {
         let n = frames.get();
         if n == 0 {
@@ -875,8 +908,8 @@ impl<F: Real> Crossover<F> {
         self.modulated = self.offsets.is_some();
     }
 
-    /// Whether the last call rendered with an offset that was not 0 (or with the design of one, up
-    /// to the end of its stride), after which [`tail`](Self::tail) is [`Tail::Unknown`].
+    /// Returns whether the last call ran with an offset that was not 0, after which
+    /// [`tail`](Self::tail) is [`Tail::Unknown`].
     #[must_use]
     pub fn is_modulated(&self) -> bool {
         self.modulated
@@ -897,14 +930,12 @@ impl<F: Real> Crossover<F> {
         }
     }
 
-    /// Whether the crossover has come to rest on silence: the splits are not moving and every
-    /// section's state is 0, so that a stretch of silence changes nothing a signal can show. The
-    /// ring of a section ends at exactly 0 under the renderer's flush-to-zero (see
-    /// [`SvfCoefficients::tick`](tutti_dsp_section::SvfCoefficients::tick)), and a frame of silence
-    /// leaves the zero state as it is. Costs a pass over the states and allocates nothing. The
-    /// intervals of a moving split count only while it moves, which it does not here; the stride of
-    /// driven splits counts every frame, so a caller that skips silence calls
-    /// [`advance`](Self::advance) for it.
+    /// Returns whether the splits are still and every filter's state is 0, so that silence changes
+    /// nothing.
+    ///
+    /// With flush-to-zero on, a tail ends at exactly 0. It costs a pass over the states and does
+    /// not allocate. A caller that skips silence calls [`advance`](Self::advance) to keep the count
+    /// of frames right.
     ///
     /// # Examples
     ///
@@ -914,8 +945,8 @@ impl<F: Real> Crossover<F> {
     /// use tutti_units::{Hz, SampleRate, Samples};
     ///
     /// let design = CrossoverDesign::new(&[Hz::new(1_000.0)], SampleRate::HZ_48000).unwrap();
-    /// let crossover = Crossover::<f32>::new(ChannelCount::MONO, design, Samples::new(16), Samples::new(16)).unwrap();
-    /// // A crossover that has seen only silence, at its design, is at rest.
+    /// let crossover =
+    ///     Crossover::<f32>::new(ChannelCount::MONO, design, Samples::new(16), Samples::new(16)).unwrap();
     /// assert!(crossover.is_at_rest());
     /// ```
     #[must_use]
@@ -923,36 +954,30 @@ impl<F: Real> Crossover<F> {
         !self.design.is_moving() && self.states.iter().all(ChannelState::is_zero)
     }
 
-    /// Returns the processing delay, which is zero: the crossover is a recursive (IIR) filter.
+    /// Returns 0: the crossover is recursive and adds no delay.
     #[must_use]
     pub fn latency(&self) -> Latency {
         Latency::ZERO
     }
 
-    /// How long the crossover rings after its input stops: the frame past which every band stays
-    /// under `floor` of the input's peak for every input of that peak, the longest
-    /// ring-out of any band of the design it is aimed at ([`CrossoverDesign`]'s [`Lti::tail`]).
-    /// [`TAIL_FLOOR`](tutti_dsp_lti::TAIL_FLOOR) is the usual `floor`.
+    /// Returns how long the bands still sound after the input stops, down to `floor` of the input's
+    /// peak.
     ///
-    /// While the splits are moving to the target the answer is [`Tail::Unknown`]: a section whose
-    /// coefficients change from frame to frame is a different system at each frame, and the bound
-    /// of a frozen design does not cover the response between two of them. Once the ramp has
-    /// arrived it is the target's figure. It is [`Tail::Unknown`] too after a call in which an
-    /// offset was not 0 ([`is_modulated`](Self::is_modulated)), until a call of offsets of zero or
-    /// a [`reset`](Self::reset).
+    /// It is the longest ring-out of any band of the target design, and never short.
+    /// [`TAIL_FLOOR`](tutti_dsp_lti::TAIL_FLOOR) is the usual floor.
     ///
-    /// After the coefficients have changed, and until every state is 0 or the crossover is reset,
-    /// the figure is the longer of the design's and of the one the states give, both at half the
-    /// floor, as [`Filter::tail`](tutti_dsp_section::Filter::tail) says: it is worked out at the
-    /// first ask after a change, some 100 microseconds a channel for the widest design, and counted
-    /// down as frames run.
+    /// It is [`Tail::Unknown`] while the splits are moving, and after a call with a non-zero offset
+    /// (until a call with zero offsets, or a [`reset`](Self::reset)). No bound holds for a filter
+    /// that changes as it runs.
     ///
-    /// # Real-time
+    /// After the splits have changed, and until the state is 0 or reset, it is the longer of the
+    /// design's figure and the one from the current state, as for
+    /// [`Filter::tail`](tutti_dsp_section::Filter::tail).
     ///
-    /// Does not allocate and runs no filter. A design's tail costs about 1.3 microseconds a
-    /// section in a release build and under 100 microseconds for the widest design, so the
-    /// crossover keeps the last answer until the target or the floor changes: asking once a block
-    /// is a comparison. The kept answer makes the crossover `!Sync`.
+    /// # Real-time use
+    ///
+    /// It does not allocate. The last answer is kept until the target or the floor changes, so
+    /// asking once a block costs a comparison. Because of that the crossover is not `Sync`.
     ///
     /// # Examples
     ///
@@ -964,7 +989,9 @@ impl<F: Real> Crossover<F> {
     ///
     /// let rate = SampleRate::HZ_48000;
     /// let design = |f: f64| CrossoverDesign::new(&[Hz::new(f)], rate).unwrap();
-    /// let mut crossover = Crossover::<f32>::new(ChannelCount::MONO, design(4_000.0), Samples::new(16), Samples::new(16)).unwrap();
+    /// let mut crossover =
+    ///     Crossover::<f32>::new(ChannelCount::MONO, design(4_000.0), Samples::new(16), Samples::new(16))
+    ///         .unwrap();
     /// let asked = crossover.tail_at(&design(200.0), TAIL_FLOOR);
     /// crossover.retarget(design(200.0)).unwrap();
     /// // The splits are moving: the answer is not known yet.
@@ -985,15 +1012,13 @@ impl<F: Real> Crossover<F> {
         )
     }
 
-    /// Returns the tail [`tail`](Self::tail) reports once the crossover has taken `design` and its
-    /// splits have arrived, without changing the crossover. A design of another band count has the
-    /// tail of its own bands; a crossover is rebuilt to take it. As [`tail`](Self::tail), it is
-    /// [`Tail::Unknown`] after a call with an offset.
+    /// Returns the [`tail`](Self::tail) the crossover will report once it has moved to `design`.
     ///
-    /// # Real-time
+    /// The crossover is not changed. A design with another number of bands gives the tail of its
+    /// own bands. Like [`tail`](Self::tail), it is [`Tail::Unknown`] after a call with an offset.
+    /// Only the answer for the current target is kept; others are worked out on each call.
     ///
-    /// As [`tail`](Self::tail) for the design the crossover is aimed at; any other design is
-    /// worked out on every call.
+    /// See [`tail`](Self::tail) for an example.
     #[must_use]
     pub fn tail_at(&self, design: &CrossoverDesign, floor: Db) -> Tail {
         if self.modulated {
@@ -1057,20 +1082,26 @@ impl<F: Real> Crossover<F> {
 }
 
 impl<F: Float> Crossover<F> {
-    /// Splits each input channel into bands: plane `band * width + c` of the output holds band
-    /// `band` of input channel `c`. `signals` offset the splits, frame `i` of a signal at frame `i`
-    /// of the block ([`CrossoverSignals`]). Allocates nothing.
+    /// Splits each input channel into bands, and writes them to the block's output.
+    ///
+    /// `signals` move the splits, frame `i` of a signal at frame `i` of the block. It does not
+    /// allocate.
     ///
     /// # Errors
     ///
-    /// [`BlockMismatch`] when the block's input is not `width` channels, its output is not `width`
-    /// times the bands, or the signal of a split is shorter than the block. Nothing is processed
-    /// then.
+    /// Returns [`BlockMismatch`] if the input is not `width` channels, the output is not
+    /// `width × bands`, or a split's signal is shorter than the block. Nothing is processed then.
+    ///
+    /// See [`Crossover`] for an example.
     pub fn process(
         &mut self,
         signals: CrossoverSignals<'_, F>,
         block: &mut Block<'_, F>,
     ) -> Result<(), BlockMismatch> {
+        // The state's norm never grows, so a moving split cannot blow up. With `V(s) = s' P s` for a
+        // symmetric positive definite `P`, `V(s') - V(s) = 4 g v' P u` at each frame for its own
+        // `g`; the state's coordinates do not depend on `g`, and with no input `P = I` gives
+        // `|s'|^2 = |s|^2 - 4 g k bp^2`.
         let width = self.width.count();
         block.check_channels(self.width, self.outputs())?;
         let bands = self.design.target().bands();

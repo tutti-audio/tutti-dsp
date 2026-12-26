@@ -1,75 +1,106 @@
-//! Designs recursive (IIR) filters from a specification: given a filter type (low-pass or
-//! high-pass), an order and a cutoff, [`Butterworth`], [`ChebyshevI`], [`ChebyshevII`],
-//! [`Elliptic`] and [`LinkwitzRiley`] return the coefficients as a [`Sos`], a cascade of
-//! second-order sections. After Julius O. Smith, *Introduction to Digital Filters* ("Recursive
-//! Digital Filter Design") and Vadim Zavalishin, *The Art of VA Filter Design* (chapters 8 to 10).
-//! A design processes no audio: `tutti-dsp-section` runs the sections it computes. [`Crossover`]
-//! is the one runner here, built from this crate's designs; [`PhaseSplitter`] is a pair of
-//! chains of sections that a `Filter` runs.
+//! Recursive (IIR) filter design: turn "cut everything below 80 Hz" into the numbers a filter runs
+//! with.
 //!
-//! A design starts from an analog prototype in zero-pole-gain form (the poles of a
-//! [`Butterworth`] filter on the unit circle, the Chebyshev and elliptic poles from `sinh`, `cosh`
-//! and the Jacobi functions), maps it through the bilinear transform with prewarping at the cutoff
-//! ([`prewarp()`](tutti_dsp_section::prewarp())), and pairs the poles into second-order sections: a [`Sos`].
-//!
-//! - [`Butterworth`], [`ChebyshevI`], [`ChebyshevII`], [`Elliptic`] and [`LinkwitzRiley`]: lowpass
-//!   and highpass filters ([`FilterType`]) of an [`Order`] (a [`LinkwitzRiley`] one of a
-//!   [`LinkwitzRileyOrder`], LR4 being 4).
-//! - [`Bessel`]: lowpass and highpass filters of a [`BesselOrder`] with the flattest delay, the
-//!   edge at the delay or at -3 dB ([`NormalizedBy`]).
-//! - [`AnalogFilter`] and [`AnalogFilter::matched_z`]: an analog filter in zero-pole-gain form,
-//!   and its digital image by the pole-zero mapping `z = e^{sT}`.
-//! - [`PolyphaseHalfBand`]: the two all-pass branches of an elliptic IIR half-band filter, for a
-//!   [`HalfBandOrder`] and a [`TransitionWidth`] or a stopband attenuation.
-//! - [`IirOversampling`] and [`IirOversampler`]: the runner of a [`PolyphaseHalfBand`], a cascade of
-//!   2x stages that oversamples by 2, 4 or 8.
-//! - [`MatchedBell`], [`Tilt`] and [`GraphicBands`]: the equalizer designs the sections of
-//!   `tutti-dsp-section` do not make (its Cookbook filters, [`SecondOrder`](tutti_dsp_section::SecondOrder)
-//!   and [`Svf`](tutti_dsp_section::Svf), are not repeated here).
-//! - [`Crossover`] and [`CrossoverDesign`]: a Linkwitz-Riley band tree of up to six bands.
-//! - [`PhaseSplitter`]: a pair of allpass chains whose outputs are 90 degrees apart, the named
-//!   sections [`InPhase`] and [`Quadrature`].
-//! - [`CutDesign`]: the family and order of a lowpass or a highpass, as a value.
-//!
-//! A [`Sos`] holds each section in direct form and in state-variable form, and hands a filter the
-//! [`Series`](tutti_dsp_section::Series) it runs ([`Sos::to_second_order`], [`Sos::to_svf`]); it is an
-//! [`Lti`](tutti_dsp_lti::Lti), so its response, poles, norms and tail are asked of the design. The
-//! [`Tail`](tutti_units::Tail) is how long the filter keeps producing output after its input has
-//! gone silent; it may be longer than the true ring-out but never shorter. A
-//! cascade is not a type of its own: it is `SeriesFilter` of `tutti-dsp-section` over a `Series`.
-//!
-//! The crate is `no_std`; a design allocates nothing.
-//!
-//! # Features
-//!
-//! - `serde` (off by default): `Serialize` and `Deserialize` of the filter designs (as the arguments that make them, remade on read), of a `Sos` (its coefficients, checked on read), and of the range-checked values and vocabularies. It enables no `std`.
+//! A *recursive* filter feeds its output back into itself, so a few numbers give a steep cut. This
+//! crate designs those numbers from a frequency in hertz. The `tutti-dsp-section` crate runs them.
 //!
 //! # Examples
 //!
-//! A fourth-order Butterworth lowpass over a stereo block, run as state-variable sections:
+//! Cut everything below 80 Hz, as for the rumble on a microphone:
 //!
 //! ```
+//! use core::f64::consts::TAU;
 //! use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
-//! use tutti_dsp_recursive_design::{Butterworth, Order, FilterType};
+//! use tutti_dsp_recursive_design::{Butterworth, FilterType, Order};
 //! use tutti_dsp_section::SeriesFilter;
 //! use tutti_units::{Hz, SampleRate, Samples};
 //!
-//! let rate = SampleRate::HZ_48000;
-//! let design = Butterworth::new(FilterType::LowPass, Order::new(4).unwrap())
-//!     .design(Hz::new(2_000.0), rate)
+//! // A fourth-order high-pass: 24 dB down for each halving of the frequency.
+//! let high_pass = Butterworth::new(FilterType::HighPass, Order::new(4).unwrap())
+//!     .design(Hz::new(80.0), SampleRate::HZ_48000)
 //!     .unwrap();
-//! let sections = design.to_svf::<f32>();
-//! let mut filter = SeriesFilter::new(ChannelCount::STEREO, &sections, Samples::new(16));
+//! let sections = high_pass.to_svf::<f64>();
+//! let mut filter = SeriesFilter::new(ChannelCount::MONO, &sections, Samples::new(16));
 //!
-//! let input = [0.5f32; 2 * 64];
-//! let mut output = [0.0f32; 2 * 64];
-//! let mut block = Block::new(
-//!     Planes::new(&input, ChannelCount::STEREO).unwrap(),
-//!     PlanesMut::new(&mut output, ChannelCount::STEREO).unwrap(),
-//! )
-//! .unwrap();
+//! // Half a second of a 20 Hz rumble under a 1 kHz tone.
+//! let tone = |hz: f64, n: usize| (TAU * hz * n as f64 / 48_000.0).sin();
+//! let input: Vec<f64> = (0..24_000).map(|n| tone(20.0, n) + tone(1_000.0, n)).collect();
+//! let mut output = vec![0.0; input.len()];
+//! let mut block = Block::new(Planes::mono(&input), PlanesMut::mono(&mut output)).unwrap();
 //! filter.process(&mut block).unwrap();
+//!
+//! // Once the filter has started up, the rumble is gone and the tone is as loud as before.
+//! let peak = output[12_000..].iter().fold(0.0f64, |p, x| p.max(x.abs()));
+//! assert!((peak - 1.0).abs() < 0.01);
 //! ```
+//!
+//! # Recursive or FIR?
+//!
+//! A *finite impulse response* (FIR) filter, from the `tutti-dsp-fir` crate, is a weighted sum of
+//! the latest inputs.
+//!
+//! Choose a recursive filter, from this crate, when:
+//!
+//! - cost matters, above all for low cutoffs (the filter above is two sections);
+//! - delay matters: it adds no block delay;
+//! - the cutoff moves while the sound plays.
+//!
+//! Choose an FIR filter when the wave must keep its shape. A recursive filter delays some
+//! frequencies more than others (it has no *linear phase*), which smears sharp attacks.
+//!
+//! # Which filter should you use?
+//!
+//! Every design takes a [`FilterType`] (low-pass or high-pass), an [`Order`] (how steep) and a
+//! cutoff.
+//!
+//! - [`Butterworth`]: the usual choice. Flat in the passed band, no ripple.
+//! - [`ChebyshevI`], [`ChebyshevII`]: steeper, with a ripple in the passed or the removed band.
+//! - [`Elliptic`]: the steepest for its order, with ripple in both.
+//! - [`Bessel`]: keeps the shape of a transient best, and is the least steep.
+//! - [`LinkwitzRiley`]: two Butterworth filters, for splitting a signal into bands.
+//! - [`CutDesign`]: any of these families as one value, to store a user's choice.
+//!
+//! For other jobs:
+//!
+//! - To split into up to six bands that add back together, use [`Crossover`].
+//! - To boost or cut around a frequency, use [`MatchedBell`]; to tilt, [`Tilt`]; for a graphic
+//!   equalizer, [`GraphicBands`].
+//! - To run part of your processing at 2, 4 or 8 times the rate, use [`IirOversampling`].
+//! - For two copies of a signal 90 degrees apart, as frequency shifting needs, use
+//!   [`PhaseSplitter`].
+//! - To turn an analog filter into a digital one, use [`AnalogFilter::matched_z`].
+//!
+//! In an audio graph, `tutti-nodes-filter` wraps these as ready nodes.
+//!
+//! # What a design returns
+//!
+//! A design gives a [`Sos`]: a chain of *second-order sections*, each a small filter of two poles.
+//! Ask it for its sections ([`Sos::to_svf`], [`Sos::to_second_order`]) and run them with
+//! `SeriesFilter` from `tutti-dsp-section`.
+//!
+//! A `Sos` is also an [`Lti`](tutti_dsp_lti::Lti), so you can ask it for its gain at any frequency,
+//! its stability and its tail (how long it sounds after the input stops). The
+//! [`Tail`](tutti_units::Tail) it gives may be longer than the real one, never shorter.
+//!
+//! The equalizer designs here are those that `tutti-dsp-section` does not have; it has the Audio EQ
+//! Cookbook filters.
+//!
+//! # Background
+//!
+//! Julius O. Smith, *Introduction to Digital Filters*, "Recursive Digital Filter Design", and Vadim
+//! Zavalishin, *The Art of VA Filter Design*, chapters 8 to 10.
+//!
+//! A design starts from an analog prototype, maps it with the bilinear transform *prewarped* so the
+//! cutoff lands exactly ([`prewarp()`](tutti_dsp_section::prewarp())), and pairs the poles into
+//! sections.
+//!
+//! # Crate features
+//!
+//! - `serde` (off by default): `Serialize` and `Deserialize` for the designs, saved as the
+//!   arguments that make them; for a [`Sos`], saved as its coefficients; and for the range-checked
+//!   values. It does not turn on `std`.
+//!
+//! The crate is `no_std` with `alloc`, and has no `unsafe` code.
 #![forbid(unsafe_code)]
 #![cfg_attr(not(test), no_std)]
 #![deny(missing_docs)]

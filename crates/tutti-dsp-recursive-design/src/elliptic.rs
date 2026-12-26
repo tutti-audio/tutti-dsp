@@ -11,8 +11,12 @@ use crate::tolerance::epsilon;
 use crate::{FilterType, Order, PassbandRipple, Sos, StopbandAttenuation};
 use tutti_dsp_section::prewarp;
 
-/// The two tolerances of an elliptic filter: a passband ripple and a stopband attenuation that is
-/// above it, so a transition lies between the bands.
+/// The two figures of an elliptic filter: the ripple in the passed band and the attenuation of the
+/// removed one.
+///
+/// The attenuation must be above the ripple, so that there is a slope between the bands.
+///
+/// # Examples
 ///
 /// ```
 /// use tutti_dsp_recursive_design::{EllipticTolerances, PassbandRipple, StopbandAttenuation};
@@ -21,13 +25,11 @@ use tutti_dsp_section::prewarp;
 /// let ripple = PassbandRipple::new(Db::new(1.0)).unwrap();
 /// let attenuation = StopbandAttenuation::new(Db::new(60.0)).unwrap();
 /// assert!(EllipticTolerances::new(ripple, attenuation).is_ok());
-/// // An attenuation under the ripple leaves no transition.
 /// let shallow = StopbandAttenuation::new(Db::new(0.5)).unwrap();
 /// assert!(EllipticTolerances::new(ripple, shallow).is_err());
 /// ```
 ///
-/// With the `serde` feature the tolerances save as their two fields and are read back through
-/// [`new`](Self::new), which refuses an attenuation that is not above the ripple.
+/// With the `serde` feature they save as two fields, and reading refuses the same values.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(
     feature = "serde",
@@ -40,11 +42,13 @@ pub struct EllipticTolerances {
 }
 
 impl EllipticTolerances {
-    /// Creates the tolerances `ripple` and `attenuation`.
+    /// Creates the tolerances.
     ///
     /// # Errors
     ///
-    /// [`DesignError::Tolerances`] when the attenuation is not above the ripple.
+    /// Returns [`DesignError::Tolerances`] if the attenuation is not above the ripple.
+    ///
+    /// See [`EllipticTolerances`] for an example.
     pub fn new(
         ripple: PassbandRipple,
         attenuation: StopbandAttenuation,
@@ -62,13 +66,13 @@ impl EllipticTolerances {
         }
     }
 
-    /// The passband ripple.
+    /// Returns the ripple of the passed band.
     #[must_use]
     pub const fn ripple(self) -> PassbandRipple {
         self.ripple
     }
 
-    /// The stopband attenuation, above the ripple.
+    /// Returns the attenuation of the removed band.
     #[must_use]
     pub const fn attenuation(self) -> StopbandAttenuation {
         self.attenuation
@@ -124,21 +128,19 @@ impl EdgePoles {
     }
 }
 
-/// An elliptic (Cauer) filter, described without a sample rate: equiripple in the passband and in
-/// the stopband, the steepest transition of any order-`N` filter with those ripples (after
-/// Zavalishin, *The Art of VA Filter Design*, section 9.13, "Elliptic filters"). The cutoff is the
-/// passband edge, where the gain is exactly `-ripple` dB; the stopband edge follows from the order, the ripple and the attenuation (the degree equation,
-/// [`selectivity`](Self::selectivity)), and from there on the gain stays under `-attenuation` dB.
+/// The steepest cut for its order, with a ripple in both bands.
 ///
-/// DC is 0 dB for an odd order and `-ripple` dB for an even one. The zeros and poles come from the
-/// Jacobi functions of the selectivity, after Orfanidis, "Lecture Notes on Elliptic Filter
-/// Design".
+/// Choose it for a sharp slope from few sections, and where ripple does not matter. The `cutoff` is
+/// the *edge of the passed band*. The removed band starts where
+/// [`stopband_edge`](Self::stopband_edge) says.
 ///
 /// # Examples
 ///
+/// A steep low-pass, with half a decibel of ripple and 60 dB removed:
+///
 /// ```
 /// use tutti_dsp_recursive_design::{
-///     Elliptic, EllipticTolerances, Order, PassbandRipple, FilterType, StopbandAttenuation,
+///     Elliptic, EllipticTolerances, FilterType, Order, PassbandRipple, StopbandAttenuation,
 /// };
 /// use tutti_units::{Db, Hz, SampleRate};
 ///
@@ -150,14 +152,19 @@ impl EdgePoles {
 /// let filter = Elliptic::new(FilterType::LowPass, Order::new(5).unwrap(), tolerances).unwrap();
 /// assert_eq!(filter.order(), Order::new(5).unwrap());
 /// let rate = SampleRate::HZ_48000;
-/// // The stopband begins above the 1 kHz passband edge.
+/// // Above 1 kHz comes the slope, and past it everything is 60 dB down.
 /// assert!(filter.stopband_edge(Hz::new(1_000.0), rate).unwrap() > Hz::new(1_000.0));
 /// assert_eq!(filter.design(Hz::new(1_000.0), rate).unwrap().len(), 3);
 /// ```
 ///
-/// With the `serde` feature the filter saves as its type, order and tolerances, and is read back
-/// through [`new`](Self::new): the selectivity and discrimination are derived again, and a
-/// combination `new` refuses is refused.
+/// # The response
+///
+/// The level at 0 Hz is full for an odd order and the ripple below for an even one. The zeros and
+/// poles come from the Jacobi elliptic functions (Zavalishin, *The Art of VA Filter Design*,
+/// section 9.13; Orfanidis, "Lecture Notes on Elliptic Filter Design").
+///
+/// With the `serde` feature the filter saves as its type, order and tolerances. Reading goes
+/// through [`new`](Self::new), so a combination it refuses is refused.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(
     feature = "serde",
@@ -173,8 +180,9 @@ pub struct Elliptic {
 }
 
 impl Elliptic {
-    /// The largest [`selectivity`](Self::selectivity) a design accepts, `1 - 1e-10`: past it the
-    /// stopband edge is too close to the passband edge for `f64` to place the poles accurately.
+    /// The largest [`selectivity`](Self::selectivity) a design accepts, `1 - 1e-10`.
+    ///
+    /// Past it the two edges are too close for `f64` to place the poles.
     // A stopband edge within a part in 1e10 of the passband's puts the poles within 1e-10 of the
     // unit circle, where the design in `f64` is off by 1e-5 dB at the edges and, three decades
     // narrower, no longer inside the circle.
@@ -184,10 +192,10 @@ impl Elliptic {
     ///
     /// # Errors
     ///
-    /// [`DesignError::Selectivity`] when the transition the order leaves between the bands is
-    /// narrower than `f64` can place ([`selectivity`](Self::selectivity) above
-    /// [`MAX_SELECTIVITY`](Self::MAX_SELECTIVITY): a high order with a ripple close to the
-    /// attenuation).
+    /// Returns [`DesignError::Selectivity`] if the slope the order leaves is too narrow to place: a
+    /// high order with a ripple close to the attenuation.
+    ///
+    /// See [`Elliptic`] for an example.
     pub fn new(
         filter_type: FilterType,
         order: Order,
@@ -218,41 +226,62 @@ impl Elliptic {
         }
     }
 
-    /// Whether the filter is a low-pass or a high-pass.
+    /// Returns whether it is a low-pass or a high-pass.
     #[must_use]
     pub const fn filter_type(&self) -> FilterType {
         self.filter_type
     }
 
-    /// The order.
+    /// Returns the order.
     #[must_use]
     pub const fn order(&self) -> Order {
         self.order
     }
 
-    /// The passband ripple and the stopband attenuation.
+    /// Returns the ripple and the attenuation.
     #[must_use]
     pub const fn tolerances(&self) -> EllipticTolerances {
         self.tolerances
     }
 
-    /// The selectivity `k = w_passband / w_stopband` the order gives: `0 < k < 1`, nearer 1 the
-    /// steeper the transition. The solution of the degree equation `N = K(k) K'(k1) / (K'(k)
-    /// K(k1))` with the discrimination `k1 = e_ripple / e_attenuation` (`K` the complete elliptic
-    /// integral of the first kind, `K'` that of the complementary modulus).
+    /// Returns how sharp the slope is: the ratio `k = w_passband / w_stopband`, between 0 and 1.
+    ///
+    /// The nearer to 1, the narrower the slope. It solves the degree equation
+    /// `N = K(k) K'(k1) / (K'(k) K(k1))`, where `k1` is the ratio of the two ripple factors, `K`
+    /// the complete elliptic integral of the first kind and `K'` that of the complementary modulus.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_recursive_design::{
+    ///     Elliptic, EllipticTolerances, FilterType, Order, PassbandRipple, StopbandAttenuation,
+    /// };
+    /// use tutti_units::Db;
+    ///
+    /// let tolerances = EllipticTolerances::new(
+    ///     PassbandRipple::new(Db::new(0.5)).unwrap(),
+    ///     StopbandAttenuation::new(Db::new(60.0)).unwrap(),
+    /// )
+    /// .unwrap();
+    /// let at = |n| Elliptic::new(FilterType::LowPass, Order::new(n).unwrap(), tolerances).unwrap();
+    /// // A higher order leaves a narrower slope.
+    /// assert!(at(8).selectivity().get() > at(4).selectivity().get());
+    /// ```
     #[must_use]
     pub fn selectivity(&self) -> Normalized {
         // `k` is under `MAX_SELECTIVITY` and above 0, so it is in `0..=1`.
         Normalized::clamped(self.selectivity.k())
     }
 
-    /// The stopband edge of the design at the passband edge `cutoff`: the frequency from which the
-    /// gain stays under `-attenuation` dB, above `cutoff` for a lowpass and below it for a
-    /// highpass.
+    /// Returns where the removed band starts, for a passed band ending at `cutoff`.
+    ///
+    /// It is above `cutoff` for a low-pass and below it for a high-pass.
     ///
     /// # Errors
     ///
-    /// [`DesignError::Cutoff`] for a cutoff outside `(0, Nyquist)`.
+    /// Returns [`DesignError::Cutoff`] if `cutoff` is not above 0 and below the Nyquist frequency.
+    ///
+    /// See [`Elliptic`] for an example.
     pub fn stopband_edge(&self, cutoff: Hz, rate: SampleRate) -> Result<Hz, DesignError> {
         let g = prewarp(cutoff, rate)?;
         let k = self.selectivity().get();
@@ -263,19 +292,23 @@ impl Elliptic {
         Ok(Hz::new(<f64 as Real>::atan(edge) * rate.get() / PI))
     }
 
-    /// Designs the filter at the passband edge `cutoff` and `rate`: `ceil(order / 2)` sections, a
-    /// first-order one first for an odd order, the poles nearest the unit circle last.
+    /// Designs the filter with the edge of its passed band at `cutoff`, for signals at `rate`.
     ///
     /// # Errors
     ///
-    /// [`DesignError::Cutoff`] for a cutoff outside `(0, Nyquist)`.
+    /// Returns [`DesignError::Cutoff`] if `cutoff` is not above 0 and below the Nyquist frequency.
+    ///
+    /// See [`Elliptic`] for an example.
     pub fn design(&self, cutoff: Hz, rate: SampleRate) -> Result<Sos, DesignError> {
         self.design_at(Edge::Checked, cutoff, rate)
     }
 
-    /// As [`design`](Self::design) with `cutoff` moved into [`cutoff_range`](tutti_dsp_section::cutoff_range)
-    /// (a NaN gives the lower edge), so no cutoff is refused. Inside the range it is the cascade
-    /// `design` returns, bit for bit.
+    /// Designs the filter, moving a `cutoff` out of range to the nearest usable one.
+    ///
+    /// A NaN gives the lower end of [`cutoff_range`](tutti_dsp_section::cutoff_range). Inside the
+    /// range the result is bit for bit that of [`design`](Self::design).
+    ///
+    /// See [`Butterworth::design_clamped`](crate::Butterworth::design_clamped) for an example.
     #[must_use]
     pub fn design_clamped(&self, cutoff: Hz, rate: SampleRate) -> Sos {
         or_empty(self.design_at(Edge::Clamped, cutoff, rate), rate)

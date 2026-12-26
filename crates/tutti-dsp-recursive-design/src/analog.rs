@@ -17,10 +17,10 @@ pub(crate) enum Poles {
     Pair(Complex64),
 }
 
-/// One stage of an analog lowpass prototype in zero-pole-gain form, normalized to the cutoff 1 rad/s
-/// (Smith, *Introduction to Digital Filters*, "Recursive Digital Filter Design"): its poles, the
-/// frequency of its zero pair on the imaginary axis (`None` for zeros at infinity) and its gain at
-/// DC.
+/// One stage of an analog lowpass prototype in zero-pole-gain form, normalized to the cutoff 1
+/// rad/s (Smith, *Introduction to Digital Filters*, "Recursive Digital Filter Design"): its poles,
+/// the frequency of its zero pair on the imaginary axis (`None` for zeros at infinity) and its gain
+/// at DC.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Prototype {
     pub(crate) poles: Poles,
@@ -29,8 +29,9 @@ pub(crate) struct Prototype {
 }
 
 impl Prototype {
-    /// The stage of this prototype stage at the prewarped edge `g` (see [`prewarp()`](tutti_dsp_section::prewarp())),
-    /// as a lowpass (`s = g p`) or as a highpass (`s = g / p`), in the two forms a filter runs.
+    /// The stage of this prototype stage at the prewarped edge `g` (see
+    /// [`prewarp()`](tutti_dsp_section::prewarp())), as a lowpass (`s = g p`) or as a highpass
+    /// (`s = g / p`), in the two forms a filter runs.
     ///
     /// The map `z = (1 + s) / (1 - s)` takes the stage's poles and zeros to the unit disc, and
     /// the numerator is scaled to the stage's DC gain at `z = 1` (lowpass) or to its gain at

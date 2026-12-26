@@ -9,15 +9,16 @@ use tutti_units::{Db, Latency, Real, SampleRate, SampleSpan, Samples, Unit};
 use crate::{HalfBandError, PolyphaseHalfBand, StopbandAttenuation, TransitionWidth};
 
 /// The attenuation of an [`IirOversampling`] until
-/// [`with_attenuation`](IirOversampling::with_attenuation) sets it: 80 dB puts the images of a tone 80 dB
-/// below it, past what a 12-bit signal resolves.
+/// [`with_attenuation`](IirOversampling::with_attenuation) sets it: 80 dB puts the images of a tone
+/// 80 dB below it, past what a 12-bit signal resolves.
 const DEFAULT_ATTENUATION: StopbandAttenuation = StopbandAttenuation::new(Db::new(80.0)).unwrap();
 
-/// The top of the band the oversampler keeps flat, as a fraction of the base rate's Nyquist
-/// frequency: above 0 and below 1.
+/// How much of the band an [`IirOversampler`] keeps flat, as a share of half the base sample rate.
 ///
-/// [`new`](Self::new) refuses anything else and never clamps. The first stage's transition is
-/// `1 - p` of the base rate wide, so a value near 1 asks for a high order.
+/// It is above 0 and below 1. A value near 1 keeps more of the top and needs a higher-order first
+/// filter.
+///
+/// # Examples
 ///
 /// ```
 /// use tutti_dsp_recursive_design::IirPassband;
@@ -34,7 +35,7 @@ const DEFAULT_ATTENUATION: StopbandAttenuation = StopbandAttenuation::new(Db::ne
 pub struct IirPassband(f64);
 
 impl IirPassband {
-    /// The default edge, 0.9 of the base Nyquist frequency.
+    /// The default, 0.9.
     pub const DEFAULT: Self = Self(0.9);
 }
 
@@ -44,56 +45,65 @@ impl Default for IirPassband {
     }
 }
 
-/// A block longer than the oversampler's prepared maximum.
+/// The block is longer than the oversampler was built for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, thiserror::Error)]
 #[error("a block of {frames} frames is longer than the prepared maximum of {max}")]
 pub struct IirBlockTooLong {
     /// The frames asked for.
     pub frames: Samples,
-    /// The `max_block` the state was built for.
+    /// The longest block it takes.
     pub max: Samples,
 }
 
-/// A block to down-sample that is not the length of the block that was opened.
+/// The output block is not as long as the block that went in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, thiserror::Error)]
 #[error("the output is {found} frames; the block in flight is {expected}")]
 pub struct IirBlockLengthMismatch {
-    /// The frames [`upsample`](IirOversampler::upsample) or [`open`](IirOversampler::open) opened.
+    /// The frames that [`upsample`](IirOversampler::upsample) or [`open`](IirOversampler::open)
+    /// started with.
     pub expected: Samples,
     /// The frames of the output.
     pub found: Samples,
 }
 
-/// What [`IirOversampler`] refuses a block for.
+/// The error returned when an [`IirOversampler`] refuses a block.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, thiserror::Error)]
 #[non_exhaustive]
 pub enum IirOversamplerError {
-    /// The block is longer than the prepared maximum.
+    /// The block is longer than the oversampler was built for.
     #[error(transparent)]
     TooLong(#[from] IirBlockTooLong),
-    /// The block is not the width the oversampler was built for.
+    /// The block has another number of channels.
     #[error(transparent)]
     Width(#[from] BlockMismatch),
-    /// The output is not the length of the block in flight.
+    /// The output is not the length of the block that went in.
     #[error(transparent)]
     Length(#[from] IirBlockLengthMismatch),
 }
 
-/// How many times the base rate an [`IirOversampler`] runs at.
+/// How many times the base sample rate an [`IirOversampler`] runs at.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub enum IirOversamplingFactor {
-    /// Twice the base rate: one stage.
+    /// Twice the base rate.
     X2,
-    /// Four times: two stages.
+    /// Four times.
     X4,
-    /// Eight times: three stages.
+    /// Eight times.
     X8,
 }
 
 impl IirOversamplingFactor {
-    /// The factor as a number: 2, 4 or 8.
+    /// Returns the factor as a number: 2, 4 or 8.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_recursive_design::IirOversamplingFactor;
+    ///
+    /// assert_eq!(IirOversamplingFactor::X4.get(), 4);
+    /// ```
     #[must_use]
     pub const fn get(self) -> usize {
         1 << self.stages()
@@ -109,55 +119,22 @@ impl IirOversamplingFactor {
     }
 }
 
-/// A polyphase IIR oversampler, described without a sample rate: a cascade of 2x stages of
-/// [`PolyphaseHalfBand`] filters that takes a block up by 2, 4 or 8, lets the caller process it at
-/// the higher rate, and brings it back down.
+/// A description of a cheap oversampler, which runs part of your processing at 2, 4 or 8 times the
+/// sample rate.
 ///
-/// It has the shape of `tutti-dsp-fir`'s half-band `Oversampler` (a planner, a plan, a state of a
-/// width, `upsample`, `oversampled`, `downsample`, `open` and `reset`), with all-pass branches in
-/// place of linear-phase taps: far fewer multiplications for the same stopband, at the price of a
-/// phase that is not linear.
+/// Distortion makes new frequencies, and those above half the sample rate fold back as harsh tones
+/// (*aliasing*). Run it at a higher rate to avoid most of that.
 ///
-/// Built as `IirOversampling::new(factor)` and the options
-/// [`with_attenuation`](Self::with_attenuation) and [`with_passband`](Self::with_passband);
-/// [`plan`](Self::plan) binds the rate.
+/// This one uses recursive half-band filters. It costs far fewer multiplications than
+/// `tutti-dsp-fir`'s `Oversampling`, but it bends the phase. Choose that one when the shape of the
+/// wave matters.
 ///
-/// # The stages
-///
-/// A 2x stage is the half-band `H(z) = (A0(z^2) + z^-1 A1(z^2)) / 2` of its [`PolyphaseHalfBand`]
-/// run in its polyphase form. Up, zero-stuffing the input and filtering by `2H` reduces to feeding
-/// each input frame `x[n]` to both branches at the lower rate: `y[2n] = A0{x}[n]` and
-/// `y[2n + 1] = A1{x}[n]`. Down, keeping every second frame of `H v` reduces to
-/// `w[n] = (A0{v[2m]}[n] + A1{v[2m - 1]}[n]) / 2`: the branch `A0` sees the even frames and `A1`
-/// the odd frames one frame earlier. Each section of a branch is the first-order all-pass
-/// `(a + z^-1) / (1 + a z^-1)`, one multiplication and one state, so a stage costs
-/// `(order - 1) / 2` multiplications per output frame pair.
-///
-/// Stage `j` (counted from the base rate) runs at `base * 2^(j + 1)`. Its transition is centred on
-/// the previous stage's Nyquist frequency, from the passband edge `p * base / 2` to its mirror, so
-/// it is `(2^j - p) / 2^(j + 1)` of the stage's rate wide, and the filter is the lowest order whose
-/// stopband attenuation reaches the one asked for ([`PolyphaseHalfBand::for_attenuation`]). Every
-/// stage has unity gain at DC.
-///
-/// # Latency
-///
-/// A half-band has no exact delay: its group delay varies across the band. The DC group delay of
-/// stage `j`, `g_j` frames of the stage's rate ([`PolyphaseHalfBand::group_delay_at_dc`]), is how
-/// far the centre of mass of its impulse response lies, and the round trip's centre of mass lies
-///
-/// ```text
-/// T = sum over j of g_j / 2^j        base frames
-/// ```
-///
-/// after the input's. [`IirOversamplingPlan::latency`] is `T` rounded up to a whole number of
-/// frames. It is nominal: the phase is not linear and the delay is larger near the passband edge.
-///
-/// # Non-finite input
-///
-/// A recursive state keeps a NaN or an infinity for ever, so a block that puts a non-finite value
-/// into a stage, or takes one out of it, is passed on and the channel's state is cleared after it.
+/// [`plan`](Self::plan) designs the filters for a rate, and
+/// [`IirOversamplingPlan::oversampler`] makes the [`IirOversampler`] that runs them.
 ///
 /// # Examples
+///
+/// One block up to twice the rate and back:
 ///
 /// ```
 /// use tutti_buffers::{ChannelCount, MaxBlock, Planes, PlanesMut};
@@ -171,13 +148,34 @@ impl IirOversamplingFactor {
 ///
 /// let input = [0.0f32; 64];
 /// os.upsample(&Planes::mono(&input)).unwrap();
-/// // The block is twice as long at the higher rate; a pass-through copies it back.
+/// // The block is twice as long at the higher rate. This one is passed through unchanged.
 /// let (up, mut processed) = os.oversampled();
 /// assert_eq!(up.frames(), Samples::new(128));
 /// processed.plane_mut(0).copy_from_slice(up.plane(0));
 /// let mut output = [0.0f32; 64];
 /// os.downsample(&mut PlanesMut::mono(&mut output)).unwrap();
 /// ```
+///
+/// # The stages
+///
+/// Each 2 times stage is a [`PolyphaseHalfBand`], run so that it works at the lower rate on the way
+/// up and on the way down. A stage costs `(order − 1) / 2` multiplications per pair of output
+/// frames.
+///
+/// Stage `j` (from 0 at the base rate) runs at `base × 2^(j+1)`. It is flat up to `p × base / 2`,
+/// for a [`IirPassband`] of `p`, so its transition is `(2^j − p) / 2^(j+1)` of its rate wide. The
+/// filter is the lowest order that reaches the attenuation. Every stage has a gain of 1 at 0 Hz.
+///
+/// # Latency
+///
+/// A half-band has no exact delay: it varies across the band. The figure,
+/// [`IirOversamplingPlan::latency`], is the delay at 0 Hz rounded up to a whole frame. It is larger
+/// near the top of the passed band.
+///
+/// # Bad input
+///
+/// A recursive filter keeps a NaN or an infinity for ever. So a block that puts one in, or takes
+/// one out, is passed on and that channel's filters are cleared afterwards.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct IirOversampling {
@@ -187,7 +185,10 @@ pub struct IirOversampling {
 }
 
 impl IirOversampling {
-    /// An oversampler by `factor`, at 80 dB of attenuation with a [`IirPassband`] of 0.9.
+    /// Creates an oversampler of `factor` times, at 80 dB of attenuation with a [`IirPassband`] of
+    /// 0.9.
+    ///
+    /// See [`IirOversampling`] for an example.
     #[must_use]
     pub const fn new(factor: IirOversamplingFactor) -> Self {
         Self {
@@ -197,40 +198,55 @@ impl IirOversampling {
         }
     }
 
-    /// The stopband attenuation of each half-band: what an image of a tone below the passband is
-    /// attenuated by.
+    /// Sets how far down, in decibels, the unwanted copies (*images*) of a tone are.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_recursive_design::{IirOversampling, IirOversamplingFactor, IirPassband, StopbandAttenuation};
+    /// use tutti_units::{Db, SampleRate};
+    ///
+    /// let looser = IirOversampling::new(IirOversamplingFactor::X2)
+    ///     .with_attenuation(StopbandAttenuation::new(Db::new(60.0)).unwrap())
+    ///     .with_passband(IirPassband::new(0.8).unwrap());
+    /// assert!(looser.plan(SampleRate::HZ_48000).is_ok());
+    /// ```
     #[must_use]
     pub const fn with_attenuation(mut self, attenuation: StopbandAttenuation) -> Self {
         self.attenuation = attenuation;
         self
     }
 
-    /// The edge of the flat band.
+    /// Sets how much of the band stays flat.
+    ///
+    /// See [`with_attenuation`](Self::with_attenuation) for an example.
     #[must_use]
     pub const fn with_passband(mut self, passband: IirPassband) -> Self {
         self.passband = passband;
         self
     }
 
-    /// The factor.
+    /// Returns the factor.
     #[must_use]
     pub const fn factor(&self) -> IirOversamplingFactor {
         self.factor
     }
 
-    /// Designs the cascade for signals at `rate`. This allocates; call it while setting up, not
-    /// from the audio callback.
+    /// Designs the filters for audio at `rate`.
+    ///
+    /// This allocates, so call it while setting up.
     ///
     /// # Errors
     ///
-    /// The [`HalfBandError`] of the stage that cannot be designed: a [`HalfBandError::Unreachable`]
-    /// when no order up to 15 reaches the attenuation at a stage's transition (a passband near 1
-    /// makes the first stage's transition narrow), and [`HalfBandError::TooNarrow`] when a
-    /// transition is too narrow to place.
+    /// Returns [`HalfBandError::Unreachable`] if no order up to 15 reaches the attenuation at a
+    /// stage's transition, and [`HalfBandError::TooNarrow`] if a transition is too narrow. A
+    /// [`IirPassband`] near 1 makes the first transition narrow.
     ///
     /// # Panics
     ///
     /// Never: the widths of the stages are inside the range of a [`TransitionWidth`].
+    ///
+    /// See [`IirOversampling`] for an example.
     pub fn plan(&self, rate: SampleRate) -> Result<IirOversamplingPlan, HalfBandError> {
         let stages = self.factor.stages();
         let passband = self.passband.get();
@@ -269,43 +285,54 @@ struct Plan {
     nominal: f64,
 }
 
-/// The designed cascade of an [`IirOversampling`] at one rate: immutable, shared by every clone and
-/// by every [`IirOversampler`] made from it.
+/// The designed filters of an [`IirOversampling`] at one sample rate.
+///
+/// It never changes, and clones and every [`IirOversampler`] made from it share it.
 #[derive(Clone, Debug)]
 pub struct IirOversamplingPlan {
     shared: Arc<Plan>,
 }
 
 impl IirOversamplingPlan {
-    /// The factor.
+    /// Returns the factor.
     #[must_use]
     pub fn factor(&self) -> IirOversamplingFactor {
         self.shared.factor
     }
 
-    /// The rate of the oversampled signal: the base rate times the factor.
+    /// Returns the higher sample rate: the base rate times the factor.
     #[must_use]
     pub fn high_rate(&self) -> SampleRate {
         self.shared.high
     }
 
-    /// The half-band design of stage `j`, counted from the base rate (stage 0 runs at twice it):
-    /// its order, its stopband attenuation and its ripple. `None` past the last stage.
+    /// Returns the filter of stage `j`, from 0 at the base rate, or `None` past the last.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_recursive_design::{IirOversampling, IirOversamplingFactor};
+    /// use tutti_units::SampleRate;
+    ///
+    /// let plan = IirOversampling::new(IirOversamplingFactor::X4)
+    ///     .plan(SampleRate::HZ_48000)
+    ///     .unwrap();
+    /// assert!(plan.stage(0).unwrap().stopband_attenuation().get() >= 80.0);
+    /// assert!(plan.stage(2).is_none());
+    /// ```
     #[must_use]
     pub fn stage(&self, j: usize) -> Option<&PolyphaseHalfBand> {
         self.shared.designs.get(j)
     }
 
-    /// The delay of one round trip through the oversampler, in base frames: the group delay at DC
-    /// (where the centre of mass of the impulse response lies) rounded up to a whole frame.
+    /// Returns the delay of the round trip in base frames: the delay at 0 Hz, rounded up.
     ///
-    /// The figure is nominal. The phase is not linear, so the delay of a frequency differs from it
-    /// and is larger near the passband edge; [`delay`](Self::delay) is the figure before rounding.
+    /// It is nominal, since the delay varies with frequency; [`delay`](Self::delay) is the figure
+    /// before rounding.
     ///
     /// # Panics
     ///
-    /// If the delay is longer than a [`Latency`] holds, `2^32 - 1` frames, which no half-band
-    /// design reaches.
+    /// Panics if the delay is over `2^32 − 1` frames, which no half-band design reaches.
     #[must_use]
     pub fn latency(&self) -> Latency {
         Latency::new(Samples::new(
@@ -314,16 +341,18 @@ impl IirOversamplingPlan {
         .expect("the delay of at most three half-band IIR stages is far under 2^32 frames")
     }
 
-    /// The round trip's group delay at DC in base frames, before [`latency`](Self::latency) rounds
-    /// it up.
+    /// Returns the delay at 0 Hz in base frames, before rounding.
     #[must_use]
     pub fn delay(&self) -> SampleSpan {
         SampleSpan::clamped(self.shared.nominal)
     }
 
-    /// The oversampler of `width` channels for blocks of at most `max_block` base frames, its
-    /// sections and oversampled signal in `F`. This allocates; call it while setting up, not from
-    /// the audio callback.
+    /// Creates an [`IirOversampler`] of `width` channels for blocks of up to `max_block` base
+    /// frames.
+    ///
+    /// This allocates, so call it while setting up.
+    ///
+    /// See [`IirOversampling`] for an example.
     #[must_use]
     pub fn oversampler<F: Float>(
         &self,
@@ -459,14 +488,13 @@ fn all_finite<F: Float>(x: &[F]) -> bool {
     x.iter().all(|v| v.is_finite())
 }
 
-/// The oversampler of a width: the sections of every stage and the buffers of the oversampled
-/// signal, for blocks of at most the `max_block` of [`IirOversamplingPlan::oversampler`]. `F` is the
-/// format the sections and the oversampled signal run in.
+/// Runs blocks of audio at a higher sample rate, as an [`IirOversamplingPlan`] designed it.
 ///
-/// A block goes through [`upsample`](Self::upsample), is processed at the higher rate in
-/// [`oversampled`](Self::oversampled) (read from the first view, written to the second), and
-/// comes back through [`downsample`](Self::downsample). The two views hold `factor` times the
-/// frames of the block, planar, one plane per channel.
+/// A block goes through [`upsample`](Self::upsample), your processing in
+/// [`oversampled`](Self::oversampled), and [`downsample`](Self::downsample). The higher-rate blocks
+/// are `factor` times as long, one plane per channel.
+///
+/// See [`IirOversampling`] for an example.
 #[derive(Clone, Debug)]
 pub struct IirOversampler<F: Float = f32> {
     plan: IirOversamplingPlan,
@@ -486,26 +514,25 @@ pub struct IirOversampler<F: Float = f32> {
 }
 
 impl<F: Float> IirOversampler<F> {
-    /// The plan this state runs.
+    /// Returns the plan it runs.
     #[must_use]
     pub fn plan(&self) -> &IirOversamplingPlan {
         &self.plan
     }
 
-    /// The number of channels.
+    /// Returns the number of channels.
     #[must_use]
     pub fn width(&self) -> ChannelCount {
         self.width
     }
 
-    /// The round trip's delay in base frames; see [`IirOversamplingPlan::latency`].
+    /// Returns the delay in base frames; see [`IirOversamplingPlan::latency`].
     #[must_use]
     pub fn latency(&self) -> Latency {
         self.plan.latency()
     }
 
-    /// Clears the sections, so the next block starts from silence. This does not allocate, so it
-    /// is safe to call from the audio callback.
+    /// Silences the filters, so the next block starts from silence. It does not allocate.
     pub fn reset(&mut self) {
         for stage in self.up_stages.iter_mut().chain(&mut self.down) {
             stage.reset();
@@ -513,16 +540,18 @@ impl<F: Float> IirOversampler<F> {
         self.frames = 0;
     }
 
-    /// Up-samples `input` into [`oversampled`](Self::oversampled)'s first view, which is then
-    /// `input.frames() * factor` frames. A block that carries a NaN or an infinity is passed on
-    /// and the state of its channel is cleared after it.
-    /// This does not allocate, so it is safe to call from the audio callback.
+    /// Raises `input` to the higher rate, for [`oversampled`](Self::oversampled) to show.
+    ///
+    /// It does not allocate. A block with a NaN or an infinity is passed on, and that channel is
+    /// cleared after it.
     ///
     /// # Errors
     ///
-    /// [`IirOversamplerError::Width`] when `input` is not the oversampler's width and
-    /// [`IirOversamplerError::TooLong`] when it is longer than the prepared maximum; the state is
-    /// unchanged.
+    /// Returns [`IirOversamplerError::Width`] if `input` has another number of channels, and
+    /// [`IirOversamplerError::TooLong`] if it is longer than the prepared maximum. Nothing changes
+    /// then.
+    ///
+    /// See [`IirOversampling`] for an example.
     pub fn upsample<S: Float>(&mut self, input: &Planes<'_, S>) -> Result<(), IirOversamplerError> {
         if input.channels() != self.width {
             return Err(BlockMismatch::Input {
@@ -578,22 +607,40 @@ impl<F: Float> IirOversampler<F> {
         Ok(frames.get())
     }
 
-    /// Opens a block of `frames` base frames for a generator that has no input to up-sample:
-    /// returns the higher-rate view (`frames * factor` frames) to write, which
-    /// [`downsample`](Self::downsample) then reads.
-    /// This does not allocate, so it is safe to call from the audio callback.
+    /// Starts a block of `frames` base frames at the higher rate, with nothing to raise.
+    ///
+    /// Write `frames × factor` frames into the returned block, then call
+    /// [`downsample`](Self::downsample). It does not allocate.
     ///
     /// # Errors
     ///
-    /// [`IirBlockTooLong`] when `frames` is past the prepared maximum; the state is unchanged.
+    /// Returns [`IirBlockTooLong`] if `frames` is past the prepared maximum. Nothing changes then.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_buffers::{ChannelCount, MaxBlock};
+    /// use tutti_dsp_recursive_design::{IirOversampling, IirOversamplingFactor};
+    /// use tutti_units::{SampleRate, Samples};
+    ///
+    /// let plan = IirOversampling::new(IirOversamplingFactor::X2)
+    ///     .plan(SampleRate::HZ_48000)
+    ///     .unwrap();
+    /// let mut os = plan.oversampler::<f32>(ChannelCount::MONO, MaxBlock::new(Samples::new(64)).unwrap());
+    /// assert_eq!(os.open(Samples::new(32)).unwrap().frames(), Samples::new(64));
+    /// assert!(os.open(Samples::new(65)).is_err());
+    /// ```
     pub fn open(&mut self, frames: Samples) -> Result<PlanesMut<'_, F>, IirBlockTooLong> {
         self.frames = self.check(frames)?;
         Ok(self.oversampled().1)
     }
 
-    /// The block [`upsample`](Self::upsample) took, at the higher rate, and where its processed
-    /// form is written: `frames * factor` frames each. The second view is what
-    /// [`downsample`](Self::downsample) reads, so a pass-through copies the first into it.
+    /// Returns the higher-rate block to read and the one to write.
+    ///
+    /// [`downsample`](Self::downsample) reads the second, so copy the first into it to pass the
+    /// sound through.
+    ///
+    /// See [`IirOversampling`] for an example.
     #[expect(
         clippy::missing_panics_doc,
         reason = "both views are whole planes of the width, so the checked constructors cannot refuse"
@@ -607,18 +654,20 @@ impl<F: Float> IirOversampler<F> {
         )
     }
 
-    /// Down-samples what was written to [`oversampled`](Self::oversampled)'s second view into
-    /// `output`, the same number of base frames as the block that was up-sampled. A block that
-    /// carries a NaN or an infinity, or makes one, is passed on and the state of its channel is
-    /// cleared after it.
-    /// This does not allocate, so it is safe to call from the audio callback.
+    /// Lowers what you wrote back to the base rate, into `output`.
+    ///
+    /// `output` is as long as the block that was raised or opened. It does not allocate. A block
+    /// with a NaN or an infinity, or that makes one, is passed on and that channel is cleared after
+    /// it.
     ///
     /// # Errors
     ///
-    /// [`IirOversamplerError::Width`] when `output` is not the oversampler's width,
-    /// [`IirOversamplerError::TooLong`] when it is longer than the prepared maximum and
-    /// [`IirOversamplerError::Length`] when it is not the frames of the block that was up-sampled
-    /// or opened; nothing is written and the state is unchanged.
+    /// Returns [`IirOversamplerError::Width`], [`IirOversamplerError::TooLong`] or
+    /// [`IirOversamplerError::Length`] if `output` has another number of channels, is longer than
+    /// the maximum, or differs in length from the block that went in. Nothing is written or changed
+    /// then.
+    ///
+    /// See [`IirOversampling`] for an example.
     pub fn downsample<S: Float>(
         &mut self,
         output: &mut PlanesMut<'_, S>,

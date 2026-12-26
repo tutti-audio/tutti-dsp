@@ -9,9 +9,14 @@ use crate::jacobi::{Modulus, complete_k, sn_cn_dn};
 /// The most all-pass coefficients a [`PolyphaseHalfBand`] holds: those of the order-15 filter.
 const MAX_COEFFICIENTS: usize = 7;
 
-/// The order of a polyphase IIR half-band filter: odd, from 1 to 15. The filter has one pole at
-/// the origin and `(order - 1) / 2` pairs on the imaginary axis, so it has `(order - 1) / 2`
-/// all-pass coefficients. [`new`](Self::new) refuses what is not an order and never clamps.
+/// The order of a [`PolyphaseHalfBand`]: odd, from 1 to 15.
+///
+/// A higher order cuts deeper for the same transition. It has `(order - 1) / 2` coefficients, the
+/// numbers the filter runs with.
+///
+/// # Examples
+///
+/// [`new`](Self::new) refuses what is not an order, and never clamps:
 ///
 /// ```
 /// use tutti_dsp_recursive_design::HalfBandOrder;
@@ -29,23 +34,33 @@ const MAX_COEFFICIENTS: usize = 7;
 pub struct HalfBandOrder(u8);
 
 impl HalfBandOrder {
-    /// The number of all-pass coefficients: `(order - 1) / 2`.
+    /// Returns the number of coefficients: `(order - 1) / 2`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_recursive_design::HalfBandOrder;
+    ///
+    /// assert_eq!(HalfBandOrder::new(5).unwrap().coefficients(), 2);
+    /// ```
     #[must_use]
     pub const fn coefficients(self) -> usize {
         (self.0 as usize - 1) / 2
     }
 }
 
-/// The width of the transition band of a half-band filter as a fraction of its sampling rate: the
-/// gap from the passband edge to the stopband edge, `0 < width < 1/2`. The edges sit symmetrically
-/// about a quarter of the rate (`fp + fs = fn / 2`), so the passband edge is `1/4 - width / 2` of
-/// the rate and the stopband edge `1/4 + width / 2`. [`new`](Self::new) refuses what is not a
-/// width and never clamps.
+/// How wide the slope of a half-band filter is, as a fraction of the sample rate: above 0 and below
+/// 1/2.
+///
+/// It runs from the end of the passed band to the start of the removed one. The two sit either side
+/// of a quarter of the rate, at `1/4 - width / 2` and `1/4 + width / 2`.
+///
+/// # Examples
 ///
 /// ```
 /// use tutti_dsp_recursive_design::TransitionWidth;
 ///
-/// // A 2 kHz transition at a 96 kHz rate.
+/// // A 2 kHz slope at a 96 kHz rate.
 /// assert!(TransitionWidth::new(2_000.0 / 96_000.0).is_some());
 /// assert!(TransitionWidth::new(0.0).is_none());
 /// assert!(TransitionWidth::new(0.5).is_none());
@@ -59,20 +74,22 @@ impl HalfBandOrder {
 #[cfg_attr(feature = "serde", unit(Serde))]
 pub struct TransitionWidth(f64);
 
-/// Why a [`PolyphaseHalfBand`] could not be designed.
+/// The error returned when a [`PolyphaseHalfBand`] cannot be designed.
 #[derive(Clone, Copy, Debug, PartialEq, thiserror::Error)]
 #[non_exhaustive]
 pub enum HalfBandError {
-    /// The transition is narrower than can be placed at this order: the selectivity is above
-    /// `max`, or a coefficient rounds to 1 in `f32`, where its all-pass would not be stable.
+    /// The transition is too narrow to place at this order.
+    ///
+    /// The selectivity is above `max`, or a coefficient rounds to 1 in `f32`, where it would not be
+    /// stable.
     #[error("the selectivity {selectivity} is too near 1 (the limit is {max})")]
     TooNarrow {
-        /// The selectivity the width gives, `tan^2` of the passband edge.
+        /// The selectivity the width gives, `tan²` of the edge of the passed band.
         selectivity: f64,
         /// The largest the design takes.
         max: f64,
     },
-    /// No order up to 15 reaches the stopband attenuation at this width.
+    /// No order up to 15 reaches the attenuation at this width.
     #[error("the best attenuation at this width is {best:?}, under the {wanted:?} asked for")]
     Unreachable {
         /// The attenuation of the order-15 filter.
@@ -82,59 +99,55 @@ pub enum HalfBandError {
     },
 }
 
-/// Which of the two all-pass branches of a [`PolyphaseHalfBand`]: `A0` is applied to the even
-/// samples, `A1` to the odd.
+/// One of the two chains of all-pass filters in a [`PolyphaseHalfBand`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Branch {
-    /// The branch of the even polyphase component.
+    /// The one applied to the even samples.
     A0,
-    /// The branch of the odd polyphase component, after one sample of delay.
+    /// The one applied to the odd samples, after one sample of delay.
     A1,
 }
 
-/// A polyphase IIR half-band low-pass filter: two all-pass branches whose sum is a low-pass with
-/// the cutoff at a quarter of the sampling rate, `H(z) = (A0(z^2) + z^-1 A1(z^2)) / 2` with each
-/// branch a cascade of first-order all-pass sections in `z^2`, `(a + z^-2) / (1 + a z^-2)`.
+/// A cheap, steep low-pass at a quarter of the sample rate, for halving or doubling the rate.
 ///
-/// The filter is the elliptic half-band filter of odd order `n`: its poles are `0` and
-/// `+/- j sqrt(a_i)` for the `(n - 1) / 2` coefficients `a_i` in `0..1`, taken in ascending order
-/// and dealt to `A0` (`i` even) and `A1` (`i` odd) alternately (Göckler, "Most Efficient Digital
-/// Filter Structures: The Potential of Halfband Filters in Digital Signal Processing", eqs. 16 and
-/// 17). Such a filter is power complementary, `|H(w)|^2 + |H(pi - w)|^2 = 1`, with passband
-/// deviation `delta_p` and stopband deviation `delta_s` related by `(1 - delta_p)^2 + delta_s^2 =
-/// 1`, so that the transition width and the order fix the filter and with them its stopband
-/// attenuation (eqs. 13 and 14 of the same text, which describes the design outline).
+/// It splits into two chains of *all-pass* filters, which change timing but not level, and adds
+/// them. Each chain runs at half the rate. So it needs far fewer multiplications than a
+/// linear-phase filter, but it bends the phase: it delays some frequencies more than others.
 ///
-/// The coefficients come from the elliptic prototype. The bilinear image of the half-band
-/// filter's edges `fp` and `fs = 1/2 - fp` is the analog edge pair `w` and `1/w` with
-/// `w = tan(pi fp)`, a selectivity `k = w^2`; the condition on the deviations makes the
-/// discrimination `k1 = e^2` for the ripple factor `e`, and the degree equation gives the `k1` of
-/// the order. The analog poles `p` scaled by `sqrt(k)` then all lie on the unit circle, and the
-/// bilinear map `z = (1 + p) / (1 - p)` puts them on the imaginary axis at `+/- j sqrt(a)`,
-/// `a = |z|^2 = (1 - sigma) / (1 + sigma)` for `p = -sigma + j omega`. Jacobi functions are the
-/// crate's own (`Elliptic` uses the same).
-///
-/// The filter has no exact latency: the group delay varies across the band and is
-/// [`group_delay_at_dc`](Self::group_delay_at_dc) at DC; the phase is not linear.
+/// [`IirOversampling`](crate::IirOversampling) runs stages of these.
 ///
 /// # Examples
 ///
 /// ```
-/// use tutti_dsp_recursive_design::{HalfBandOrder, PolyphaseHalfBand, TransitionWidth};
+/// use tutti_dsp_recursive_design::{Branch, HalfBandOrder, PolyphaseHalfBand, TransitionWidth};
 ///
-/// // Order 5 with a transition of 0.1 of the rate: two coefficients, one to each branch.
-/// let filter = PolyphaseHalfBand::new(
-///     HalfBandOrder::new(5).unwrap(),
-///     TransitionWidth::new(0.1).unwrap(),
-/// )
-/// .unwrap();
-/// assert_eq!(filter.branch(tutti_dsp_recursive_design::Branch::A0).count(), 1);
+/// // Order 5 with a transition of 0.1 of the rate: one coefficient in each chain.
+/// let filter =
+///     PolyphaseHalfBand::new(HalfBandOrder::new(5).unwrap(), TransitionWidth::new(0.1).unwrap())
+///         .unwrap();
+/// assert_eq!(filter.branch(Branch::A0).count(), 1);
 /// assert!(filter.stopband_attenuation().get() > 36.0);
 /// ```
 ///
-/// With the `serde` feature the filter saves as its order and transition width and is read back
-/// through [`new`](Self::new): the coefficients are designed again, and a width too narrow for the
-/// design is refused.
+/// # Structure
+///
+/// `H(z) = (A0(z²) + z⁻¹ A1(z²)) / 2`, each chain a cascade of sections `(a + z⁻²) / (1 + a z⁻²)`.
+///
+/// It is the elliptic half-band filter of odd order `n`. Its poles are `0` and `±j√aᵢ` for the
+/// `(n − 1) / 2` coefficients `aᵢ` between 0 and 1, dealt in ascending order to `A0` and `A1` in
+/// turn.
+///
+/// It is *power complementary*: `|H(w)|² + |H(π − w)|² = 1`. So the ripple of the passed band `δp`
+/// and of the removed band `δs` are tied by `(1 − δp)² + δs² = 1`, and the width and order fix the
+/// filter.
+///
+/// See Göckler, "Most Efficient Digital Filter Structures: The Potential of Halfband Filters in
+/// Digital Signal Processing", equations 13 to 17.
+///
+/// # Serde
+///
+/// With the `serde` feature it saves as its order and width. Reading designs it again, and refuses
+/// a width too narrow.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(
     feature = "serde",
@@ -154,9 +167,18 @@ impl PolyphaseHalfBand {
     ///
     /// # Errors
     ///
-    /// [`HalfBandError::TooNarrow`] for a transition too narrow for the poles to be placed at
-    /// this order inside the unit circle, in `f64` and `f32`.
+    /// Returns [`HalfBandError::TooNarrow`] if the width is too narrow for the poles to be placed
+    /// at this order, in `f64` and `f32`.
+    ///
+    /// See [`PolyphaseHalfBand`] for an example.
     pub fn new(order: HalfBandOrder, width: TransitionWidth) -> Result<Self, HalfBandError> {
+        // The coefficients come from the elliptic prototype. The bilinear image of the half-band
+        // filter's edges `fp` and `fs = 1/2 - fp` is the analog edge pair `w` and `1/w` with
+        // `w = tan(pi fp)`, a selectivity `k = w^2`; the condition on the deviations makes the
+        // discrimination `k1 = e^2` for the ripple factor `e`, and the degree equation gives the
+        // `k1` of the order. The analog poles `p` scaled by `sqrt(k)` then all lie on the unit
+        // circle, and the bilinear map `z = (1 + p) / (1 - p)` puts them on the imaginary axis at
+        // `+/- j sqrt(a)`, `a = |z|^2 = (1 - sigma) / (1 + sigma)` for `p = -sigma + j omega`.
         let n = usize::from(order.get());
         let passband = PI * (0.25 - 0.5 * width.get());
         let edge = <f64 as Real>::tan(passband);
@@ -202,13 +224,26 @@ impl PolyphaseHalfBand {
         })
     }
 
-    /// Designs the filter of the lowest order whose stopband attenuation is at least
-    /// `attenuation` for a transition of `width`.
+    /// Designs the lowest-order filter that takes at least `attenuation` off the removed band.
     ///
     /// # Errors
     ///
-    /// [`HalfBandError::Unreachable`] when the order-15 filter does not reach it, and
-    /// [`HalfBandError::TooNarrow`] when the width is too narrow for the order tried.
+    /// Returns [`HalfBandError::Unreachable`] if order 15 is not enough, and
+    /// [`HalfBandError::TooNarrow`] if the width is too narrow for the order tried.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_recursive_design::{PolyphaseHalfBand, StopbandAttenuation, TransitionWidth};
+    /// use tutti_units::Db;
+    ///
+    /// let filter = PolyphaseHalfBand::for_attenuation(
+    ///     StopbandAttenuation::new(Db::new(80.0)).unwrap(),
+    ///     TransitionWidth::new(0.1).unwrap(),
+    /// )
+    /// .unwrap();
+    /// assert!(filter.stopband_attenuation().get() >= 80.0);
+    /// ```
     pub fn for_attenuation(
         attenuation: StopbandAttenuation,
         width: TransitionWidth,
@@ -228,65 +263,67 @@ impl PolyphaseHalfBand {
         Err(HalfBandError::Unreachable { best, wanted })
     }
 
-    /// The order.
+    /// Returns the order.
     #[must_use]
     pub const fn order(&self) -> HalfBandOrder {
         self.order
     }
 
-    /// The transition width.
+    /// Returns the transition width.
     #[must_use]
     pub const fn width(&self) -> TransitionWidth {
         self.width
     }
 
-    /// The all-pass coefficients `a_i`, ascending, each in `0..1`: `(order - 1) / 2` of them.
+    /// Returns the all-pass coefficients, ascending, each between 0 and 1.
     #[must_use]
     pub fn coefficients(&self) -> &[f64] {
         &self.coefficients[..self.order.coefficients()]
     }
 
-    /// The coefficients of one branch, ascending: `A0` has those at even positions of
-    /// [`coefficients`](Self::coefficients), `A1` those at odd positions. A section with the
-    /// coefficient `a` is `(a + z^-2) / (1 + a z^-2)`, which is `(a + z^-1) / (1 + a z^-1)` at the
-    /// half rate the polyphase components run at.
+    /// Returns the coefficients of one chain, ascending.
+    ///
+    /// `A0` has those at even positions of [`coefficients`](Self::coefficients) and `A1` those at
+    /// odd ones. A section of coefficient `a` is `(a + z⁻¹) / (1 + a z⁻¹)` at the half rate the
+    /// chain runs at.
+    ///
+    /// See [`PolyphaseHalfBand`] for an example.
     pub fn branch(&self, branch: Branch) -> impl ExactSizeIterator<Item = f64> + '_ {
         let skip = usize::from(branch == Branch::A1);
         self.coefficients().iter().copied().skip(skip).step_by(2)
     }
 
-    /// The stopband attenuation: the gain over the stopband stays under `-attenuation` dB,
-    /// `10 log10(1 + 1/e^2)` with `e^2 = k1` the discrimination of the order. It is the exact
-    /// peak of the equiripple stopband.
+    /// Returns how far down the removed band stays, in decibels. It is the exact peak of the ripple
+    /// there.
     #[must_use]
     pub fn stopband_attenuation(&self) -> Db {
         Db::from_power(1.0 + 1.0 / self.discrimination)
     }
 
-    /// The passband ripple: the gain over the passband stays above `-ripple` dB, `10 log10(1 +
-    /// e^2)`. A half-band filter's ripple is tied to its attenuation by `(1 - delta_p)^2 +
-    /// delta_s^2 = 1`, and far smaller.
+    /// Returns the ripple of the passed band: the level stays above this many decibels below full.
+    ///
+    /// It is far smaller than the attenuation.
     #[must_use]
     pub fn passband_ripple(&self) -> Db {
         Db::from_power(1.0 + self.discrimination)
     }
 
-    /// The passband edge as a fraction of the sampling rate, `1/4 - width / 2`.
+    /// Returns where the passed band ends, as a fraction of the sample rate: `1/4 - width / 2`.
     #[must_use]
     pub fn passband_edge(&self) -> f64 {
         0.25 - 0.5 * self.width.get()
     }
 
-    /// The stopband edge as a fraction of the sampling rate, `1/4 + width / 2`.
+    /// Returns where the removed band starts, as a fraction of the sample rate: `1/4 + width / 2`.
     #[must_use]
     pub fn stopband_edge(&self) -> f64 {
         0.25 + 0.5 * self.width.get()
     }
 
-    /// The group delay at DC, in samples of the filter's rate: `(d0 + d1 + 1) / 2` for the DC
-    /// delays `d0` and `d1` of the branches, `2 (1 - a) / (1 + a)` for each section. The delay
-    /// varies with the frequency and is largest near the passband edge; this is the nominal
-    /// figure.
+    /// Returns the delay at 0 Hz, in samples.
+    ///
+    /// The delay varies with frequency and is largest near the edge of the passed band, so this is
+    /// only the nominal figure.
     #[must_use]
     pub fn group_delay_at_dc(&self) -> f64 {
         let branch = |b: Branch| {
@@ -297,8 +334,22 @@ impl PolyphaseHalfBand {
         0.5 * (branch(Branch::A0) + branch(Branch::A1) + 1.0)
     }
 
-    /// The response of one branch, `A(e^{j 2 w})`, at `frequency` of a filter running at `rate`:
-    /// a unit-magnitude value.
+    /// Returns the response of one chain at `frequency`, for a filter running at `rate`.
+    ///
+    /// It has a level of 1 at every frequency.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_recursive_design::{Branch, HalfBandOrder, PolyphaseHalfBand, TransitionWidth};
+    /// use tutti_units::{Hz, SampleRate};
+    ///
+    /// let filter =
+    ///     PolyphaseHalfBand::new(HalfBandOrder::new(5).unwrap(), TransitionWidth::new(0.1).unwrap())
+    ///         .unwrap();
+    /// let all_pass = filter.branch_response(Branch::A0, Hz::new(5_000.0), SampleRate::HZ_48000);
+    /// assert!((all_pass.norm() - 1.0).abs() < 1e-12);
+    /// ```
     #[must_use]
     pub fn branch_response(&self, branch: Branch, frequency: Hz, rate: SampleRate) -> Complex64 {
         let w = delay(frequency, rate, 2.0);
@@ -307,8 +358,21 @@ impl PolyphaseHalfBand {
         })
     }
 
-    /// The response of the filter, `(A0(z^2) + z^-1 A1(z^2)) / 2`, at `frequency` of a filter
-    /// running at `rate`.
+    /// Returns the response of the whole filter at `frequency`, for a filter running at `rate`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_recursive_design::{HalfBandOrder, PolyphaseHalfBand, TransitionWidth};
+    /// use tutti_units::{Hz, SampleRate};
+    ///
+    /// let filter =
+    ///     PolyphaseHalfBand::new(HalfBandOrder::new(5).unwrap(), TransitionWidth::new(0.1).unwrap())
+    ///         .unwrap();
+    /// // At a quarter of the rate the level is half power.
+    /// let middle = filter.response(Hz::new(12_000.0), SampleRate::HZ_48000);
+    /// assert!((middle.norm_sqr() - 0.5).abs() < 1e-9);
+    /// ```
     #[must_use]
     pub fn response(&self, frequency: Hz, rate: SampleRate) -> Complex64 {
         let z1 = delay(frequency, rate, 1.0);

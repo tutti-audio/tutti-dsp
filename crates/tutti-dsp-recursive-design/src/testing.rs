@@ -106,9 +106,9 @@ pub(crate) fn measured(h: &[f64], floor: f64) -> usize {
 }
 
 /// The tail `sos` states at `floor`, checked against the worst input of peak 1 (the response
-/// reversed in sign, then silence) and against the measured ring-out of the sum of the response: the
-/// figure covers the first and is at most `within` times the second and 8 frames. Returns the stated
-/// and measured frames.
+/// reversed in sign, then silence) and against the measured ring-out of the sum of the response:
+/// the figure covers the first and is at most `within` times the second and 8 frames. Returns the
+/// stated and measured frames.
 pub(crate) fn check(name: &str, sos: &Sos, floor: Db, within: f64) -> (usize, usize) {
     let stated = match sos.tail(floor) {
         Tail::Finite(stated) => stated.get(),

@@ -12,11 +12,15 @@ use crate::{FilterType, Order, Sos};
 /// the orders here.
 const ROOT_ITERATIONS: usize = 500;
 
-/// The order of a [`Bessel`] filter: the number of its poles, `1..=12`. The roots of the reverse
-/// Bessel polynomial are ill-conditioned in `f64`: the poles of order 12 reproduce the polynomial's
-/// coefficients to about `3e-11` and each two orders more lose another digit, so the filter stops
-/// where the design is still exact to `1e-10`. [`new`](Self::new) refuses what is not an order
-/// and never clamps.
+/// The order of a [`Bessel`] filter, from 1 to 12.
+///
+/// It stops at 12 because the poles of higher orders lose too much precision in `f64`. At 12 they
+/// give back the polynomial's coefficients to about `3e-11`, and each two orders lose another
+/// digit.
+///
+/// # Examples
+///
+/// [`new`](Self::new) refuses what is not an order, and never clamps:
 ///
 /// ```
 /// use tutti_dsp_recursive_design::BesselOrder;
@@ -31,7 +35,7 @@ const ROOT_ITERATIONS: usize = 500;
 pub struct BesselOrder(u8);
 
 impl BesselOrder {
-    /// The same order as an [`Order`].
+    /// Returns the same number as an [`Order`].
     #[must_use]
     pub fn order(self) -> Order {
         // 1 to 12 is within the `Order` range of 1 to 16.
@@ -39,42 +43,31 @@ impl BesselOrder {
     }
 }
 
-/// The frequency a [`Bessel`] filter's cutoff of `1` rad/s is placed at.
+/// What the cutoff of a [`Bessel`] filter means.
 ///
-/// The analog prototype is `H(s) = theta_n(0) / theta_n(s)` with `theta_n` the reverse Bessel
-/// polynomial, scaled in frequency: `Delay` leaves it as it is, so the group delay at DC is
-/// exactly 1 and the cutoff is the frequency `1 / delay`; `Magnitude3Db` scales it so that
-/// `|H(j)|^2 = 1/2`, the cutoff is the -3 dB point. The two differ by the factor of the -3 dB
-/// frequency of the delay-normalised filter (1.756 for order 3, growing with the order).
+/// A Bessel filter delays all frequencies nearly alike. So its cutoff can name either that delay or
+/// the usual 3 dB point.
+///
+/// The two differ by a factor, 1.756 at order 3 and more at higher orders.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub enum NormalizedBy {
-    /// The group delay at DC is `1 / cutoff`; the gain at the cutoff is `|theta_n(0) /
-    /// theta_n(j)|`: exactly -3.0103 dB at order 1 (`1 / (1 + s)` at `s = j` has `|H|^2 = 1/2`)
-    /// and above -3 dB from order 2.
+    /// The delay at 0 Hz is `1 / cutoff` (in radians per second).
+    ///
+    /// The level at the cutoff is -3.01 dB at order 1 and higher than -3 dB from order 2 on.
     Delay,
-    /// The gain at the cutoff is -3.0103 dB.
+    /// The level at the cutoff is -3.01 dB.
     Magnitude3Db,
 }
 
-/// A Bessel (Thomson) filter, described without a sample rate: the analog low-pass prototype
-/// with the flattest group delay at DC of any all-pole filter of its order, `H(s) = theta_n(0) /
-/// theta_n(s)` with `theta_n` the reverse Bessel polynomial (Wikipedia, "Bessel polynomials" and
-/// "Bessel filter"). The first `2n - 1` derivatives of its group delay vanish at DC.
+/// The filter that keeps the shape of a transient best.
 ///
-/// The polynomials follow `theta_0 = 1`, `theta_1 = s + 1`, `theta_n = (2n - 1) theta_{n-1} + s^2
-/// theta_{n-2}`; the coefficient of `s^k` in `theta_n` is `(2n - k)! / (2^(n - k) k! (n - k)!)`.
-/// The poles are the roots of `theta_n`, found at design time by the Aberth iteration over the
-/// recurrence, and paired into sections with the lowest `Q` first.
+/// It delays frequencies alike, so a sharp attack stays sharp. In exchange it cuts less steeply
+/// than a [`Butterworth`](crate::Butterworth) filter of the same order.
 ///
-/// [`design`](Self::design) takes the poles through the bilinear transform with prewarping at the
-/// cutoff, like the [`Butterworth`](crate::Butterworth) design. The bilinear map does not keep the
-/// flat delay: the analog group delay is flat, the digital one is flat only well below the cutoff
-/// and below about a tenth of the sampling rate, so the digital filter is Bessel-like. The gain at
-/// the cutoff is exact: the prewarp puts the prototype's cutoff on the cutoff. A highpass is the
-/// prototype under `s -> 1 / s`, so its gain at the cutoff is the lowpass's at the cutoff, and its
-/// group delay is not flat.
+/// The delay is only flat well below the cutoff, and below about a tenth of the sample rate. So
+/// this is Bessel-like, not exact.
 ///
 /// # Examples
 ///
@@ -83,11 +76,26 @@ pub enum NormalizedBy {
 /// use tutti_units::{Hz, SampleRate};
 ///
 /// let filter = Bessel::new(FilterType::LowPass, BesselOrder::new(3).unwrap(), NormalizedBy::Delay);
-/// // The third-order delay-normalised poles: -2.3222 and -1.8389 +/- 1.7544 j.
+/// assert_eq!(filter.design(Hz::new(1_000.0), SampleRate::HZ_48000).unwrap().len(), 2);
+/// // The analog poles of order 3: -2.3222 and -1.8389 ± 1.7544j.
 /// let poles: Vec<_> = filter.analog().poles().collect();
 /// assert!((poles[0].re + 2.3222).abs() < 1e-4);
-/// assert_eq!(filter.design(Hz::new(1_000.0), SampleRate::HZ_48000).unwrap().len(), 2);
 /// ```
+///
+/// # High-pass
+///
+/// The high-pass is the low-pass with `s` replaced by `1 / s`. Its level at the cutoff is the
+/// low-pass's, and its delay is not flat.
+///
+/// # Algorithm
+///
+/// The analog filter is `H(s) = θₙ(0) / θₙ(s)` with `θₙ` the reverse Bessel polynomial. It has the
+/// flattest delay at 0 Hz of any all-pole filter of its order: the first `2n − 1` derivatives of
+/// its group delay vanish there.
+///
+/// The polynomials follow `θ₀ = 1`, `θ₁ = s + 1`, `θₙ = (2n − 1) θₙ₋₁ + s² θₙ₋₂`, and the poles are
+/// found by the Aberth iteration. They go through the bilinear transform, prewarped at the cutoff.
+/// See Wikipedia, "Bessel polynomials" and "Bessel filter".
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Bessel {
@@ -97,7 +105,9 @@ pub struct Bessel {
 }
 
 impl Bessel {
-    /// A Bessel filter of `order` with its edge at `normalized_by`.
+    /// Creates a Bessel filter of `order` whose cutoff means `normalized_by`.
+    ///
+    /// See [`Bessel`] for an example.
     #[must_use]
     pub const fn new(
         filter_type: FilterType,
@@ -111,28 +121,28 @@ impl Bessel {
         }
     }
 
-    /// Whether the filter is a low-pass or a high-pass.
+    /// Returns whether it is a low-pass or a high-pass.
     #[must_use]
     pub const fn filter_type(&self) -> FilterType {
         self.filter_type
     }
 
-    /// The order.
+    /// Returns the order.
     #[must_use]
     pub const fn order(&self) -> BesselOrder {
         self.order
     }
 
-    /// The frequency the cutoff is.
+    /// Returns what the cutoff means.
     #[must_use]
     pub const fn normalized_by(&self) -> NormalizedBy {
         self.normalized_by
     }
 
-    /// The analog low-pass prototype with its edge at 1 rad/s, as a zero-pole-gain filter: the
-    /// poles are the roots of the reverse Bessel polynomial, scaled by [`NormalizedBy`], and the
-    /// gain makes the DC gain 1. The other filters this crate designs from poles take their roots
-    /// from here, and [`AnalogFilter::matched_z`] maps it to a digital one.
+    /// Returns the analog low-pass the design starts from, with its edge at 1 radian per second.
+    ///
+    /// Its gain at 0 Hz is 1. [`AnalogFilter::matched_z`] turns it into a digital filter another
+    /// way. See [`Bessel`] for an example.
     #[must_use]
     pub fn analog(&self) -> AnalogFilter {
         let roots = poles(self.order.order(), self.normalized_by);
@@ -143,19 +153,26 @@ impl Bessel {
         })
     }
 
-    /// Designs the filter at `cutoff` and `rate`: `ceil(order / 2)` sections, a first-order one
-    /// first for an odd order, the sections of higher `Q` last.
+    /// Designs the filter with its cutoff at `cutoff`, for signals at `rate`.
+    ///
+    /// The result has `ceil(order / 2)` sections, a first-order one first for an odd order and the
+    /// sharpest (highest `Q`) last.
     ///
     /// # Errors
     ///
-    /// [`DesignError::Cutoff`] for a cutoff outside `(0, Nyquist)`.
+    /// Returns [`DesignError::Cutoff`] if `cutoff` is not above 0 and below the Nyquist frequency.
+    ///
+    /// See [`Bessel`] for an example.
     pub fn design(&self, cutoff: Hz, rate: SampleRate) -> Result<Sos, DesignError> {
         self.design_at(Edge::Checked, cutoff, rate)
     }
 
-    /// As [`design`](Self::design) with `cutoff` moved into [`cutoff_range`](tutti_dsp_section::cutoff_range)
-    /// (a NaN gives the lower edge), so no cutoff is refused. Inside the range it is the cascade
-    /// `design` returns, bit for bit.
+    /// Designs the filter, moving a `cutoff` out of range to the nearest usable one.
+    ///
+    /// A NaN gives the lower end of [`cutoff_range`](tutti_dsp_section::cutoff_range). Inside the
+    /// range the result is bit for bit that of [`design`](Self::design).
+    ///
+    /// See [`Butterworth::design_clamped`](crate::Butterworth::design_clamped) for an example.
     #[must_use]
     pub fn design_clamped(&self, cutoff: Hz, rate: SampleRate) -> Sos {
         or_empty(self.design_at(Edge::Clamped, cutoff, rate), rate)

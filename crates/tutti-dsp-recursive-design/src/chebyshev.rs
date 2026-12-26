@@ -8,21 +8,16 @@ use crate::analog::{Edge, Poles, Prototype, Prototypes, design, or_empty};
 use crate::tolerance::epsilon;
 use crate::{FilterType, Order, PassbandRipple, Sos, StopbandAttenuation};
 
-/// A Chebyshev type I filter, described without a sample rate: equiripple in the passband,
-/// monotone in the stopband, `|H|^2 = 1 / (1 + e^2 T_N(w / wc)^2)` for the Chebyshev polynomial
-/// `T_N` of the order `N` and `e^2 = 10^(ripple / 10) - 1`, with the cutoff the passband edge,
-/// where the gain is exactly `-ripple` dB (after Zavalishin, *The Art of VA Filter Design*,
-/// section 9.7, "Chebyshev type I filters").
+/// A steeper cut than Butterworth, paid for with a ripple in the passed band.
 ///
-/// The passband holds `N` extrema alternating between 0 dB and `-ripple` dB; DC is 0 dB for an odd
-/// order and `-ripple` dB for an even one. The poles are `-sinh(a) sin(t) + j cosh(a) cos(t)` for
-/// `a = asinh(1 / e) / N` and `t = (2k - 1) pi / 2N`, with no finite zeros.
+/// The `cutoff` of [`design`](Self::design) is the *edge of the passed band*. There the level is
+/// exactly the ripple below full, and up to there it wavers between full and that.
 ///
 /// # Examples
 ///
 /// ```
 /// use tutti_dsp_lti::Lti;
-/// use tutti_dsp_recursive_design::{ChebyshevI, Order, PassbandRipple, FilterType};
+/// use tutti_dsp_recursive_design::{ChebyshevI, FilterType, Order, PassbandRipple};
 /// use tutti_units::{Db, Hz, SampleRate};
 ///
 /// let ripple = PassbandRipple::new(Db::new(1.0)).unwrap();
@@ -32,6 +27,15 @@ use crate::{FilterType, Order, PassbandRipple, Sos, StopbandAttenuation};
 /// assert_eq!(filter.len(), 3);
 /// assert!(filter.is_stable());
 /// ```
+///
+/// # The response
+///
+/// `|H|² = 1 / (1 + e² T_N(w / wc)²)` with the Chebyshev polynomial `T_N` and
+/// `e² = 10^(ripple / 10) − 1`. The passed band has `N` peaks and dips. The level at 0 Hz is full
+/// for an odd order and the ripple below for an even one.
+///
+/// The poles are `−sinh(a) sin(t) + j cosh(a) cos(t)` for `a = asinh(1 / e) / N` and
+/// `t = (2k − 1)π / 2N`. See Zavalishin, *The Art of VA Filter Design*, section 9.7.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct ChebyshevI {
@@ -41,7 +45,9 @@ pub struct ChebyshevI {
 }
 
 impl ChebyshevI {
-    /// A Chebyshev I filter of `order` with `ripple` in its passband.
+    /// Creates a filter of `order` whose passed band ripples by `ripple`.
+    ///
+    /// See [`ChebyshevI`] for an example.
     #[must_use]
     pub const fn new(filter_type: FilterType, order: Order, ripple: PassbandRipple) -> Self {
         Self {
@@ -51,37 +57,41 @@ impl ChebyshevI {
         }
     }
 
-    /// Whether the filter is a low-pass or a high-pass.
+    /// Returns whether it is a low-pass or a high-pass.
     #[must_use]
     pub const fn filter_type(&self) -> FilterType {
         self.filter_type
     }
 
-    /// The order.
+    /// Returns the order.
     #[must_use]
     pub const fn order(&self) -> Order {
         self.order
     }
 
-    /// The ripple of the passband.
+    /// Returns the ripple of the passed band.
     #[must_use]
     pub const fn ripple(&self) -> PassbandRipple {
         self.ripple
     }
 
-    /// Designs the filter at the passband edge `cutoff` and `rate`: `ceil(order / 2)` sections, a
-    /// first-order one first for an odd order, the poles nearest the unit circle last.
+    /// Designs the filter with the edge of its passed band at `cutoff`, for signals at `rate`.
     ///
     /// # Errors
     ///
-    /// [`DesignError::Cutoff`] for a cutoff outside `(0, Nyquist)`.
+    /// Returns [`DesignError::Cutoff`] if `cutoff` is not above 0 and below the Nyquist frequency.
+    ///
+    /// See [`ChebyshevI`] for an example.
     pub fn design(&self, cutoff: Hz, rate: SampleRate) -> Result<Sos, DesignError> {
         self.design_at(Edge::Checked, cutoff, rate)
     }
 
-    /// As [`design`](Self::design) with `cutoff` moved into [`cutoff_range`](tutti_dsp_section::cutoff_range)
-    /// (a NaN gives the lower edge), so no cutoff is refused. Inside the range it is the cascade
-    /// `design` returns, bit for bit.
+    /// Designs the filter, moving a `cutoff` out of range to the nearest usable one.
+    ///
+    /// A NaN gives the lower end of [`cutoff_range`](tutti_dsp_section::cutoff_range). Inside the
+    /// range the result is bit for bit that of [`design`](Self::design).
+    ///
+    /// See [`Butterworth::design_clamped`](crate::Butterworth::design_clamped) for an example.
     #[must_use]
     pub fn design_clamped(&self, cutoff: Hz, rate: SampleRate) -> Sos {
         or_empty(self.design_at(Edge::Clamped, cutoff, rate), rate)
@@ -111,19 +121,17 @@ impl ChebyshevI {
     }
 }
 
-/// A Chebyshev type II (inverse Chebyshev) filter, described without a sample rate: monotone in
-/// the passband, equiripple in the stopband, `|H|^2 = 1 / (1 + 1 / (e^2 T_N(wc / w)^2))` for the
-/// order `N` and `e^2 = 1 / (10^(attenuation / 10) - 1)`, with the cutoff the stopband edge,
-/// where the gain is exactly `-attenuation` dB (after Zavalishin, section 9.8, "Chebyshev type II
-/// filters").
+/// A steeper cut than Butterworth, paid for with a ripple in the removed band.
 ///
-/// The zeros are on the imaginary axis at `wc / cos((2k - 1) pi / 2N)`, the secants mapped through
-/// the prewarp; DC is 0 dB, and the stopband peaks between the zeros are all `-attenuation` dB.
+/// The passed band is smooth. The `cutoff` of [`design`](Self::design) is the *edge of the removed
+/// band*: from there on, at least the attenuation is taken off.
 ///
 /// # Examples
 ///
+/// A high-pass that takes at least 60 dB off everything below 500 Hz:
+///
 /// ```
-/// use tutti_dsp_recursive_design::{ChebyshevII, Order, FilterType, StopbandAttenuation};
+/// use tutti_dsp_recursive_design::{ChebyshevII, FilterType, Order, StopbandAttenuation};
 /// use tutti_units::{Db, Hz, SampleRate};
 ///
 /// let attenuation = StopbandAttenuation::new(Db::new(60.0)).unwrap();
@@ -132,6 +140,15 @@ impl ChebyshevI {
 ///     .unwrap();
 /// assert_eq!(filter.len(), 3);
 /// ```
+///
+/// # The response
+///
+/// `|H|² = 1 / (1 + 1 / (e² T_N(wc / w)²))` with `e² = 1 / (10^(attenuation / 10) − 1)`. The level
+/// at 0 Hz is full (for a low-pass), and every peak in the removed band is exactly the attenuation
+/// down.
+///
+/// The zeros are on the imaginary axis at `wc / cos((2k − 1)π / 2N)`, prewarped. See Zavalishin,
+/// section 9.8.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct ChebyshevII {
@@ -141,7 +158,9 @@ pub struct ChebyshevII {
 }
 
 impl ChebyshevII {
-    /// A Chebyshev II filter of `order` whose stopband stays `attenuation` down.
+    /// Creates a filter of `order` whose removed band stays `attenuation` down.
+    ///
+    /// See [`ChebyshevII`] for an example.
     #[must_use]
     pub const fn new(
         filter_type: FilterType,
@@ -155,37 +174,41 @@ impl ChebyshevII {
         }
     }
 
-    /// Whether the filter is a low-pass or a high-pass.
+    /// Returns whether it is a low-pass or a high-pass.
     #[must_use]
     pub const fn filter_type(&self) -> FilterType {
         self.filter_type
     }
 
-    /// The order.
+    /// Returns the order.
     #[must_use]
     pub const fn order(&self) -> Order {
         self.order
     }
 
-    /// How far down the stopband stays.
+    /// Returns how far down the removed band stays.
     #[must_use]
     pub const fn attenuation(&self) -> StopbandAttenuation {
         self.attenuation
     }
 
-    /// Designs the filter at the stopband edge `cutoff` and `rate`: `ceil(order / 2)` sections, a
-    /// first-order one first for an odd order, the poles nearest the unit circle last.
+    /// Designs the filter with the edge of its removed band at `cutoff`, for signals at `rate`.
     ///
     /// # Errors
     ///
-    /// [`DesignError::Cutoff`] for a cutoff outside `(0, Nyquist)`.
+    /// Returns [`DesignError::Cutoff`] if `cutoff` is not above 0 and below the Nyquist frequency.
+    ///
+    /// See [`ChebyshevII`] for an example.
     pub fn design(&self, cutoff: Hz, rate: SampleRate) -> Result<Sos, DesignError> {
         self.design_at(Edge::Checked, cutoff, rate)
     }
 
-    /// As [`design`](Self::design) with `cutoff` moved into [`cutoff_range`](tutti_dsp_section::cutoff_range)
-    /// (a NaN gives the lower edge), so no cutoff is refused. Inside the range it is the cascade
-    /// `design` returns, bit for bit.
+    /// Designs the filter, moving a `cutoff` out of range to the nearest usable one.
+    ///
+    /// A NaN gives the lower end of [`cutoff_range`](tutti_dsp_section::cutoff_range). Inside the
+    /// range the result is bit for bit that of [`design`](Self::design).
+    ///
+    /// See [`Butterworth::design_clamped`](crate::Butterworth::design_clamped) for an example.
     #[must_use]
     pub fn design_clamped(&self, cutoff: Hz, rate: SampleRate) -> Sos {
         or_empty(self.design_at(Edge::Clamped, cutoff, rate), rate)

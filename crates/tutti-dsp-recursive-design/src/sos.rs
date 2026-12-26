@@ -10,25 +10,25 @@ use tutti_units::{Db, Hz, Latency, Real, SampleRate, Tail};
 use crate::stage::Parts;
 use crate::stage::{Stage, narrow};
 
-/// The most second-order sections a [`Sos`] holds: 32, enough for a 31-band third-octave graphic
-/// equalizer ([`GraphicBands`](crate::GraphicBands)) and for the 16 sections of the largest
-/// Linkwitz-Riley filter.
+/// The most second-order sections a [`Sos`] holds: 32.
+///
+/// That is enough for a third-octave graphic equalizer ([`GraphicBands`](crate::GraphicBands)) and
+/// for the largest Linkwitz-Riley filter.
 pub const MAX_SECTIONS: usize = 32;
 
-/// A filter of any order stored as a cascade of second-order sections (a first-order section is
-/// one with `b2 = a2 = 0`), at one sample rate. The transfer function is the product of the
-/// sections' (after Smith, *Introduction to Digital Filters*, "Series Second-Order Sections").
+/// A designed filter: a chain of second-order sections at one sample rate.
 ///
-/// A design ([`Butterworth`](crate::Butterworth), [`Elliptic`](crate::Elliptic), ...) makes one
-/// in `f64`, from the zeros, poles and gain of its analog prototype, and keeps each section in both
-/// forms a filter runs: direct form and the trapezoidal state-variable form (after Zavalishin,
-/// *The Art of VA Filter Design*, chapter 4), each derived from the analog stage and not from the
-/// other, so that the state-variable form keeps its precision at a cutoff far below the rate.
-/// Run it as the [`Series`] of [`to_second_order`](Self::to_second_order) for a filter whose
-/// coefficients do not move, and of [`to_svf`](Self::to_svf) for one that does, has a high `Q`, or has a
-/// cutoff far below the sample rate. A [`SeriesFilter`](tutti_dsp_section::SeriesFilter) runs either.
+/// Every design in this crate returns one. A first-order section is one with `b2 = a2 = 0`.
 ///
-/// A `Sos` is plain data and allocates nothing, so a design can be remade on every block.
+/// To run it, take its sections and hand them to a
+/// [`SeriesFilter`](tutti_dsp_section::SeriesFilter):
+///
+/// - [`to_svf`](Self::to_svf) for a cutoff that moves, a high `Q`, or a cutoff far below the sample
+///   rate.
+/// - [`to_second_order`](Self::to_second_order) for a filter that stays put.
+///
+/// It is also an [`Lti`], so you can ask it for its gain at any frequency, stability and tail. A
+/// `Sos` is plain data and allocates nothing, so you can design one again on every block.
 ///
 /// # Examples
 ///
@@ -44,13 +44,24 @@ pub const MAX_SECTIONS: usize = 32;
 /// assert!(sos.is_stable());
 /// ```
 ///
-/// With the `serde` feature a cascade saves as its sample rate and, for each section, the
-/// direct-form coefficients and the state-variable parameters it keeps beside them (the two are
-/// designed apart, so neither is derived from the other on read). A read refuses more than
-/// [`MAX_SECTIONS`] sections, a coefficient that is not finite, state-variable parameters that
-/// [`Svf::from_parts`](tutti_dsp_section::Svf::from_parts) refuses, and a section whose two forms disagree: their responses at five
-/// frequencies from 1/64 to 3/8 of the rate must be equal to within 1e-4, relative to the larger
-/// of 1 and the response.
+/// # The two forms
+///
+/// A design keeps each section in *direct form* and in *state-variable form* (Zavalishin, *The Art
+/// of VA Filter Design*, chapter 4). Each comes from the analog stage, not from the other, so the
+/// state-variable one keeps its precision at low cutoffs. The transfer function is the product of
+/// the sections' (Smith, *Introduction to Digital Filters*, "Series Second-Order Sections").
+///
+/// # Serde
+///
+/// With the `serde` feature it saves as its sample rate and, for each section, both forms. Reading
+/// refuses:
+///
+/// - more than [`MAX_SECTIONS`] sections;
+/// - a coefficient that is not finite;
+/// - state-variable parameters that [`Svf::from_parts`](tutti_dsp_section::Svf::from_parts)
+///   refuses;
+/// - a section whose two forms disagree at any of five frequencies, from 1/64 to 3/8 of the rate,
+///   by more than 1e-4 of the larger of 1 and the response.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(
     feature = "serde",
@@ -109,26 +120,25 @@ impl Sos {
         &self.stages[..self.len]
     }
 
-    /// The sample rate the coefficients are for.
+    /// Returns the sample rate the coefficients are for.
     #[must_use]
     pub const fn sample_rate(&self) -> SampleRate {
         self.rate
     }
 
-    /// The number of sections.
+    /// Returns the number of sections.
     #[must_use]
     pub const fn len(&self) -> usize {
         self.len
     }
 
-    /// Whether there is no section: the cascade is the identity.
+    /// Returns whether there is no section, so that the signal passes unchanged.
     #[must_use]
     pub const fn is_empty(&self) -> bool {
         self.len == 0
     }
 
-    /// Returns the sections in direct form, in order, in `f64`: the poles nearest the unit circle
-    /// last.
+    /// Returns the sections in direct form, in order, with the poles nearest the unit circle last.
     ///
     /// # Examples
     ///
@@ -147,22 +157,24 @@ impl Sos {
         self.stages().iter().map(|stage| stage.direct)
     }
 
-    /// Returns the cascade as the [`Series`] of direct-form sections a
-    /// [`SeriesFilter`](tutti_dsp_section::SeriesFilter) runs, with room for exactly these sections.
-    /// Their coefficients are `f64` whatever the audio is.
+    /// Returns the sections in direct form, ready for a
+    /// [`SeriesFilter`](tutti_dsp_section::SeriesFilter).
     ///
-    /// A filter retargeted between designs of different counts is built with the room of the
-    /// largest: make a series of that room and fill it with
+    /// The coefficients are `f64` whatever the audio is. The series has room for exactly these
+    /// sections.
+    ///
+    /// A filter that switches between designs of different sizes needs the room of the largest.
+    /// Make a series of that room and fill it with
     /// [`to_second_order_into`](Self::to_second_order_into). An order-16 filter has 8 sections, a
-    /// [`LinkwitzRiley`](crate::LinkwitzRiley) filter of order 32 has 16, and [`MAX_SECTIONS`] bounds
-    /// any cascade.
+    /// [`LinkwitzRiley`](crate::LinkwitzRiley) filter of order 32 has 16, and no cascade has more
+    /// than [`MAX_SECTIONS`].
     ///
-    /// Direct-form sections can diverge when their coefficients change every few frames; use
+    /// Direct-form sections can blow up when their coefficients change every few frames. Use
     /// [`to_svf`](Self::to_svf) for that.
     ///
-    /// # Real-time
+    /// # Real-time use
     ///
-    /// Allocates the series. A real-time caller refills one it has, with
+    /// This allocates. To refill one you have, use
     /// [`to_second_order_into`](Self::to_second_order_into).
     ///
     /// # Examples
@@ -184,13 +196,12 @@ impl Sos {
         series
     }
 
-    /// Replaces the sections of `series` with those of [`to_second_order`](Self::to_second_order).
-    /// Allocates nothing.
+    /// Fills `series` with the sections of [`to_second_order`](Self::to_second_order), without
+    /// allocating.
     ///
     /// # Errors
     ///
-    /// [`DesignError::Sections`] if the cascade has more sections than `series` has room for. The
-    /// series is left as it was.
+    /// Returns [`DesignError::Sections`] if `series` has no room for them. It is left as it was.
     ///
     /// # Examples
     ///
@@ -217,16 +228,17 @@ impl Sos {
         Ok(())
     }
 
-    /// Returns the cascade as the [`Series`] of state-variable sections a
-    /// [`SeriesFilter`](tutti_dsp_section::SeriesFilter) runs, each coefficient narrowed to `F` once
-    /// from the `f64` design, with room for exactly these sections. Its states stay bounded under a
-    /// coefficient set that moves every few frames and keep their precision at a low cutoff. See
-    /// [`to_second_order`](Self::to_second_order) for the room.
+    /// Returns the sections in state-variable form, ready for a
+    /// [`SeriesFilter`](tutti_dsp_section::SeriesFilter).
     ///
-    /// # Real-time
+    /// Use it for a cutoff that moves or is very low. Its states stay bounded while the
+    /// coefficients change every few frames, and it keeps its precision. The coefficients are
+    /// narrowed to `F` once, from the `f64` design. For the room, see
+    /// [`to_second_order`](Self::to_second_order).
     ///
-    /// Allocates the series. A real-time caller refills one it has, with
-    /// [`to_svf_into`](Self::to_svf_into).
+    /// # Real-time use
+    ///
+    /// This allocates. To refill one you have, use [`to_svf_into`](Self::to_svf_into).
     ///
     /// # Examples
     ///
@@ -246,13 +258,27 @@ impl Sos {
         series
     }
 
-    /// Replaces the sections of `series` with those of [`to_svf`](Self::to_svf). Allocates
-    /// nothing.
+    /// Fills `series` with the sections of [`to_svf`](Self::to_svf), without allocating.
     ///
     /// # Errors
     ///
-    /// [`DesignError::Sections`] if the cascade has more sections than `series` has room for. The
-    /// series is left as it was.
+    /// Returns [`DesignError::Sections`] if `series` has no room for them. It is left as it was.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_recursive_design::{Butterworth, FilterType, Order};
+    /// use tutti_dsp_section::Series;
+    /// use tutti_units::{Hz, SampleRate};
+    ///
+    /// let sos = Butterworth::new(FilterType::LowPass, Order::new(4).unwrap())
+    ///     .design(Hz::new(2_000.0), SampleRate::HZ_48000)
+    ///     .unwrap();
+    /// // Room for 8 sections, kept while the order changes.
+    /// let mut series = Series::with_capacity(8);
+    /// sos.to_svf_into::<f32>(&mut series).unwrap();
+    /// assert_eq!(series.len(), 2);
+    /// ```
     pub fn to_svf_into<F: Real>(
         &self,
         series: &mut Series<SvfCoefficients<F>>,
@@ -332,23 +358,39 @@ impl Lti for Sos {
         Latency::ZERO
     }
 
-    /// The frames after which the output of the cascade is under `floor` of the input's peak for
-    /// every input, one of a single sign included: the sum of the impulse response past the figure
-    /// is under `floor`, bounded in closed form from the sections' poles and residues
-    /// ([`cascade_tail`]). It is not the longest of the sections' tails, and not their sum: the
-    /// bound is of the product of the sections' weights, whose slack is about `ln(e n)` time
-    /// constants for `n` sections of one pole and under 3 times the true ring-out up to 32
-    /// Butterworth sections.
+    /// Returns how long the filter still sounds after the input stops, down to `floor` of the
+    /// input's peak.
     ///
-    /// [`Tail::Unbounded`] when a pole is not inside the unit circle and for a floor that is not a
-    /// finite level under 0 dB.
+    /// The figure is a bound: it is never short, for any input. It is worked out from the poles
+    /// without running the filter, and is under 3 times the true ring-out up to 32 Butterworth
+    /// sections. It is not the longest of the sections' tails, nor their sum.
     ///
-    /// # Real-time
+    /// [`Tail::Unbounded`] is returned if a pole is not inside the unit circle, or if `floor` is
+    /// not a finite level under 0 dB.
     ///
-    /// Does not allocate and runs no filter, but is not free: about 1.3 microseconds a section in a
-    /// release build (a 16-section cascade costs about 22 microseconds, the 31 sections of a graphic
-    /// equalizer about 41). Call it when the design changes, not for every block.
+    /// # Real-time use
+    ///
+    /// It does not allocate, but it is not free. Call it when the design changes, not on every
+    /// block.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_lti::Lti;
+    /// use tutti_dsp_recursive_design::{Butterworth, FilterType, Order};
+    /// use tutti_units::{Db, Hz, SampleRate, Tail};
+    ///
+    /// let sos = Butterworth::new(FilterType::LowPass, Order::new(2).unwrap())
+    ///     .design(Hz::new(1_000.0), SampleRate::HZ_48000)
+    ///     .unwrap();
+    /// let Tail::Finite(short) = sos.tail(Db::new(-40.0)) else { panic!() };
+    /// let Tail::Finite(long) = sos.tail(Db::new(-120.0)) else { panic!() };
+    /// assert!(long > short);
+    /// ```
     fn tail(&self, floor: Db) -> Tail {
+        // The bound is of the product of the sections' weights (`cascade_tail`), a Chernoff bound
+        // worked out in closed form: its slack is about `ln(e n)` time constants for `n` sections
+        // of one pole.
         self.proven_tail(floor)
     }
 

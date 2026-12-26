@@ -1,8 +1,11 @@
 use tutti_units::{Db, Real, Unit};
 
-/// The passband ripple of a Chebyshev I or an elliptic filter: above 0 dB and at most 20 dB, how
-/// far the gain may vary in the passband (the peak-to-peak deviation from its maximum).
-/// [`new`](Self::new) refuses what is not a ripple and never clamps.
+/// How much the passed band of a filter may waver, in decibels: above 0 and at most 20.
+///
+/// It is the gap between the highest and lowest level there. [`new`](Self::new) refuses other
+/// values and never clamps.
+///
+/// # Examples
 ///
 /// ```
 /// use tutti_dsp_recursive_design::PassbandRipple;
@@ -20,9 +23,11 @@ use tutti_units::{Db, Real, Unit};
 #[cfg_attr(feature = "serde", unit(Serde))]
 pub struct PassbandRipple(Db);
 
-/// The stopband attenuation of a Chebyshev II or an elliptic filter: above 0 dB and at most 150
-/// dB, the depth the stopband stays under. [`new`](Self::new) refuses what is not an attenuation
-/// and never clamps.
+/// How far down the removed band of a filter stays, in decibels: above 0 and at most 150.
+///
+/// [`new`](Self::new) refuses other values and never clamps.
+///
+/// # Examples
 ///
 /// ```
 /// use tutti_dsp_recursive_design::StopbandAttenuation;

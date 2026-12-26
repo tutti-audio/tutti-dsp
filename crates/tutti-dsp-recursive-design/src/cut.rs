@@ -6,63 +6,71 @@ use crate::{
     LinkwitzRileyOrder, Order, PassbandRipple, Sos, StopbandAttenuation,
 };
 
-/// The kind of low-pass or high-pass filter a [`CutDesign`] designs: a Butterworth, Linkwitz-Riley,
-/// Chebyshev or elliptic family, with its order and, where the family has them, its ripple and
-/// attenuation. "Alignment" is the filter-design textbooks' name for the choice of a filter's response family. The
-/// value can be stored in a preset.
+/// Which family a cut filter comes from, and how steep it is.
 ///
-/// The cutoff is `-3.01 dB` for a Butterworth filter, `-6.02 dB` for a Linkwitz-Riley one, the
-/// passband edge of a Chebyshev I or an elliptic one and the stopband edge of a Chebyshev II one.
+/// Filter books call this the *alignment*. Store it in a preset, and build a [`CutDesign`] from it.
+///
+/// The frequency you give means a different thing in each family:
+///
+/// | family | level at the cutoff | the cutoff is |
+/// |---|---|---|
+/// | Butterworth | -3.01 dB | the middle of the turn |
+/// | Linkwitz-Riley | -6.02 dB | the crossover point |
+/// | Chebyshev I, elliptic | the ripple below full | the edge of the passed band |
+/// | Chebyshev II | the attenuation below full | the edge of the removed band |
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub enum CutAlignment {
-    /// A [`Butterworth`] filter of this order: `20 N` dB a decade, `-3.01 dB` at the cutoff.
+    /// A [`Butterworth`] filter: `20 N` dB per decade, -3.01 dB at the cutoff.
     Butterworth(Order),
-    /// A [`LinkwitzRiley`] filter of this order (LR4 is 4): `20 N` dB a decade, `-6.02 dB` at the
-    /// cutoff.
+    /// A [`LinkwitzRiley`] filter (LR4 is 4): `20 N` dB per decade, -6.02 dB at the cutoff.
     LinkwitzRiley(LinkwitzRileyOrder),
-    /// A [`ChebyshevI`] filter: equiripple in the passband, `-ripple` dB at the cutoff.
+    /// A [`ChebyshevI`] filter: a ripple in the passed band, at the ripple below full at the
+    /// cutoff.
     ChebyshevI {
         /// The order.
         order: Order,
-        /// The passband ripple.
+        /// The ripple of the passed band.
         ripple: PassbandRipple,
     },
-    /// A [`ChebyshevII`] filter: equiripple in the stopband, `-attenuation` dB at the cutoff, the
-    /// stopband edge.
+    /// A [`ChebyshevII`] filter: a ripple in the removed band, and the cutoff is where it starts.
     ChebyshevII {
         /// The order.
         order: Order,
-        /// The stopband attenuation.
+        /// How far down the removed band stays.
         attenuation: StopbandAttenuation,
     },
-    /// An [`Elliptic`] filter: equiripple in both bands, `-ripple` dB at the cutoff, the passband
-    /// edge.
+    /// An [`Elliptic`] filter: ripple in both bands, at the ripple below full at the cutoff.
     Elliptic {
         /// The order.
         order: Order,
-        /// The passband ripple and the stopband attenuation.
+        /// The ripple of the passed band and the attenuation of the removed one.
         tolerances: EllipticTolerances,
     },
 }
 
-/// A high-pass or a low-pass of an [`alignment`](CutAlignment): the design a cutoff control drives.
+/// A low-pass or high-pass of any family, kept as one value.
+///
+/// Use it for a cutoff control where the user picks the family. It is built once, and then
+/// [`design`](Self::design) is called each time the cutoff moves.
 ///
 /// # Examples
 ///
+/// A high-pass that cuts everything below 80 Hz:
+///
 /// ```
-/// use tutti_dsp_recursive_design::{CutAlignment, CutDesign, Order, FilterType};
+/// use tutti_dsp_recursive_design::{CutAlignment, CutDesign, FilterType, Order};
 /// use tutti_units::{Hz, SampleRate};
 ///
-/// // A fourth-order Butterworth highpass, 24 dB an octave, at 80 Hz.
+/// // Fourth-order Butterworth: 24 dB down for each halving of the frequency.
 /// let alignment = CutAlignment::Butterworth(Order::new(4).unwrap());
 /// let cut = CutDesign::new(FilterType::HighPass, alignment).unwrap();
 /// assert_eq!(cut.alignment(), alignment);
 /// assert_eq!(cut.design(Hz::new(80.0), SampleRate::HZ_48000).unwrap().len(), 2);
 /// ```
 ///
-/// With the `serde` feature the design saves as its type and alignment and is read back through
+/// With the `serde` feature it saves as its type and alignment. Reading goes through
 /// [`new`](Self::new), which refuses an elliptic alignment that cannot be placed.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(
@@ -87,12 +95,14 @@ enum Family {
 }
 
 impl CutDesign {
-    /// Creates the `alignment` as a `filter_type`.
+    /// Creates a `filter_type` filter of the family and order of `alignment`.
     ///
     /// # Errors
     ///
-    /// The errors of [`Elliptic::new`], for an elliptic alignment whose transition is too narrow
-    /// for it to place.
+    /// Returns the errors of [`Elliptic::new`], for an elliptic alignment whose slope is too narrow
+    /// to place.
+    ///
+    /// See [`CutDesign`] for an example.
     pub fn new(filter_type: FilterType, alignment: CutAlignment) -> Result<Self, DesignError> {
         let family = match alignment {
             CutAlignment::Butterworth(order) => {
@@ -118,23 +128,25 @@ impl CutDesign {
         })
     }
 
-    /// Whether the filter is a low-pass or a high-pass.
+    /// Returns whether it is a low-pass or a high-pass.
     #[must_use]
     pub const fn filter_type(&self) -> FilterType {
         self.filter_type
     }
 
-    /// The family and order.
+    /// Returns the family and order.
     #[must_use]
     pub const fn alignment(&self) -> CutAlignment {
         self.alignment
     }
 
-    /// The design at `cutoff` and `rate`.
+    /// Designs the filter at `cutoff`, for signals at `rate`.
     ///
     /// # Errors
     ///
-    /// [`DesignError::Cutoff`] for a cutoff outside `(0, Nyquist)`.
+    /// Returns [`DesignError::Cutoff`] if `cutoff` is not above 0 and below the Nyquist frequency.
+    ///
+    /// See [`CutDesign`] for an example.
     pub fn design(&self, cutoff: Hz, rate: SampleRate) -> Result<Sos, DesignError> {
         match self.family {
             Family::Butterworth(design) => design.design(cutoff, rate),
@@ -145,9 +157,12 @@ impl CutDesign {
         }
     }
 
-    /// As [`design`](Self::design) with `cutoff` moved into
-    /// [`cutoff_range`](tutti_dsp_section::cutoff_range) (a NaN gives the lower edge), so no
-    /// cutoff is refused. Inside the range it is the cascade `design` returns, bit for bit.
+    /// Designs the filter, moving a `cutoff` out of range to the nearest usable one.
+    ///
+    /// A NaN gives the lower end of [`cutoff_range`](tutti_dsp_section::cutoff_range). Inside the
+    /// range the result is bit for bit that of [`design`](Self::design).
+    ///
+    /// See [`Butterworth::design_clamped`](crate::Butterworth::design_clamped) for an example.
     #[must_use]
     pub fn design_clamped(&self, cutoff: Hz, rate: SampleRate) -> Sos {
         match self.family {

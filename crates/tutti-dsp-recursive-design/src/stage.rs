@@ -100,8 +100,8 @@ impl Stage {
         })
     }
 
-    /// A stage from a direct-form section alone: its parts are [`Parts::from_section`] it. `None` unless the
-    /// section is finite and stable.
+    /// A stage from a direct-form section alone: its parts are [`Parts::from_section`] it. `None`
+    /// unless the section is finite and stable.
     pub(crate) fn from_direct(direct: SecondOrder) -> Option<Self> {
         Self::new(direct, Parts::from_section(&direct))
     }

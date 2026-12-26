@@ -23,12 +23,14 @@ const BAND_FLOOR: f64 = 0.002;
 /// The highest edge of the quadrature band, as a fraction of Nyquist: 0.998.
 const BAND_CEILING: f64 = 0.998;
 
-/// The most the phase difference of the two chains is from 90 degrees anywhere in
-/// [`quadrature_band`]: 0.7032 degrees, rounded up to 0.01228 radians.
+/// The most the phase difference of the two chains of a [`PhaseSplitter`] is away from 90 degrees,
+/// anywhere in [`quadrature_band`].
+///
+/// It is 0.7032 degrees, rounded up to 0.01228 radians.
 pub const QUADRATURE_ERROR: Radians = Radians::new(0.012_28);
 
-/// The band the chains hold [`QUADRATURE_ERROR`] over, at `rate`: 0.002 to 0.998 of the Nyquist
-/// frequency.
+/// Returns the frequencies over which the chains hold [`QUADRATURE_ERROR`], at `rate`: from 0.002
+/// to 0.998 of the Nyquist frequency.
 ///
 /// # Examples
 ///
@@ -47,39 +49,25 @@ pub fn quadrature_band(rate: SampleRate) -> (Hz, Hz) {
     )
 }
 
-/// The in-phase chain of a [`PhaseSplitter`]: one frame of delay followed by four all-pass
-/// sections in `z^-2`. Run it with a [`Filter`](tutti_dsp_section::Filter).
+/// The first chain of a [`PhaseSplitter`]: one frame of delay and four all-pass sections.
+///
+/// Run it with a [`Filter`](tutti_dsp_section::Filter).
 pub type InPhase = Cascade<SecondOrder, 5>;
 
-/// The quadrature chain of a [`PhaseSplitter`]: four all-pass sections in `z^-2`. Run it with a
-/// [`Filter`](tutti_dsp_section::Filter).
+/// The second chain of a [`PhaseSplitter`]: four all-pass sections.
+///
+/// Run it with a [`Filter`](tutti_dsp_section::Filter).
 pub type Quadrature = Cascade<SecondOrder, 4>;
 
-/// A pair of all-pass filter chains whose outputs differ in phase by 90 degrees.
+/// Makes two copies of a signal that are 90 degrees apart, as a frequency shifter needs.
 ///
-/// Both chains have unit gain at every frequency; over [`quadrature_band`] their phase difference
-/// is within [`QUADRATURE_ERROR`] of a quarter turn. Together they produce the analytic signal of
-/// the input (a signal and its Hilbert transform), which is what a frequency shifter or a
-/// single-sideband modulator needs. Each chain is first-order all-pass sections in `z^-2`,
-/// `H(z) = (z^-2 - a^2) / (1 - a^2 z^-2)`. The design is a polyphase IIR Hilbert
-/// transformer, the structure of Olli Niemitalo's 2003 note "90 degree phase difference IIR allpass
-/// pair"; the coefficients are a fixed table, and the tests pin the unit gain and the phase
-/// difference above. The concept is after Zavalishin, *The Art of VA Filter Design*,
-/// section 10.11, "Phase splitter", which builds a different one.
-///
-/// # Sign
-///
-/// The [`quadrature`](Self::quadrature) chain leads the [`in_phase`](Self::in_phase) chain by 90
-/// degrees: for an input `sin(wt)` the pair `(I, Q)` is `(sin(wt - p), cos(wt - p))` for the phase
-/// `p` the in-phase chain adds. The pair is the analytic signal `I - jQ` of the input, so
-/// `I cos(Wt) + Q sin(Wt)` is the input shifted up by `W` and `I cos(Wt) - Q sin(Wt)` shifted down
-/// (the real part of `(I - jQ) e^(+jWt)` and of `(I - jQ) e^(-jWt)`), each to the quadrature error.
-///
-/// The in-phase chain runs on the input delayed by one frame, which is its first section. Each
-/// chain is a section a [`Filter`](tutti_dsp_section::Filter) runs over the same input. The network
-/// is a phase network, not a delay, so it has no latency; it rings for its slowest pole's decay.
+/// Both chains keep the level of every frequency, and only move its timing. Over
+/// [`quadrature_band`] the difference between them is within [`QUADRATURE_ERROR`] of a quarter
+/// turn. Together they give the *analytic signal*: a signal and its Hilbert transform.
 ///
 /// # Examples
+///
+/// Run both chains over the same input:
 ///
 /// ```
 /// use tutti_buffers::ChannelCount;
@@ -92,6 +80,24 @@ pub type Quadrature = Cascade<SecondOrder, 4>;
 /// let quadrature = Filter::new(ChannelCount::MONO, splitter.quadrature(), Samples::new(1));
 /// assert_eq!(in_phase.width(), quadrature.width());
 /// ```
+///
+/// # Which way it shifts
+///
+/// The [`quadrature`](Self::quadrature) chain leads the [`in_phase`](Self::in_phase) one by 90
+/// degrees. For an input `sin(wt)` the pair `(I, Q)` is `(sin(wt − p), cos(wt − p))`, where `p` is
+/// the phase the first chain adds.
+///
+/// So `I cos(Wt) + Q sin(Wt)` is the input moved up by `W`, and `I cos(Wt) − Q sin(Wt)` moved down,
+/// each within the quadrature error.
+///
+/// It adds no latency, but it does ring for a while after its input stops; see
+/// [`tail`](Self::tail).
+///
+/// # Design
+///
+/// Each chain is all-pass sections `H(z) = (z⁻² − a²) / (1 − a² z⁻²)`, after Olli Niemitalo, "90
+/// degree phase difference IIR allpass pair", 2003, with its fixed coefficients. The idea is in
+/// Zavalishin, *The Art of VA Filter Design*, section 10.11, "Phase splitter".
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PhaseSplitter {
     /// A frame of delay and four allpass sections.
@@ -101,7 +107,9 @@ pub struct PhaseSplitter {
 }
 
 impl PhaseSplitter {
-    /// The two chains.
+    /// Creates the pair of chains.
+    ///
+    /// See [`PhaseSplitter`] for an example.
     #[must_use]
     pub fn new() -> Self {
         let delay = SecondOrder {
@@ -120,37 +128,49 @@ impl PhaseSplitter {
         }
     }
 
-    /// The chain whose output lags the quadrature chain's by 90 degrees: the `I` of `I - jQ`. A
-    /// [`Filter`](tutti_dsp_section::Filter) runs it, and a consumer that steps both chains a frame
-    /// at a time ticks it with [`Section::tick`](tutti_dsp_section::Section::tick). The chain is
-    /// plain data: a consumer owns both beside its per-channel states.
+    /// Returns the chain that lags by 90 degrees: the `I` of `I − jQ`.
+    ///
+    /// A [`Filter`](tutti_dsp_section::Filter) runs it. To step both chains a frame at a time, use
+    /// [`Section::tick`](tutti_dsp_section::Section::tick).
     #[must_use]
     pub fn in_phase(&self) -> InPhase {
         self.in_phase
     }
 
-    /// The chain whose output leads the in-phase chain's by 90 degrees: the `Q` of `I - jQ`.
+    /// Returns the chain that leads by 90 degrees: the `Q` of `I − jQ`.
     #[must_use]
     pub fn quadrature(&self) -> Quadrature {
         self.quadrature
     }
 
-    /// How long the output of either chain rings after its input stops, until it is within `floor`
-    /// of the input's peak ([`TAIL_FLOOR`](tutti_dsp_lti::TAIL_FLOOR), -60 dB, is the usual
-    /// figure). The figure never falls short of the true ring-out and is within 1.5 times the
-    /// ring-out of the worst input a peak allows, over the whole table, at -60 and -120 dB.
+    /// Returns how long the chains still sound after the input stops, down to `floor` of the
+    /// input's peak.
     ///
-    /// A chain is `G(z^-2)` for the cascade `G(w)` of first-order all-passes `(w - c) / (1 - c w)`,
-    /// `c = a^2`, so it has an impulse response `h[2m + d] = g[m]` (`d` is 1 for the in-phase chain
-    /// and 0 for the other) with `g[m] = sum r_k c_k^m` for `m >= 1`. The residues are
-    /// `r_k = (1 / c_k - c_k) prod_{j != k} (1 - c_j c_k) / (c_k - c_j)`. An input of peak 1 leaves
-    /// at most `sum |h|` past the input's end, and the figure is the first frame past which that
-    /// sum, bounded by `sum_k |r_k| c_k^m / (1 - c_k)` over the sections, is under `floor / 4` for
-    /// each of the four sections.
+    /// The figure is never short, and within 1.5 times the real ring-out of the worst input, at -60
+    /// and -120 dB. -60 dB ([`TAIL_FLOOR`](tutti_dsp_lti::TAIL_FLOOR)) is the usual floor. A NaN
+    /// gives [`Tail::Unbounded`].
     ///
-    /// A NaN `floor` gives [`Tail::Unbounded`].
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_recursive_design::PhaseSplitter;
+    /// use tutti_units::{Db, Tail};
+    ///
+    /// let splitter = PhaseSplitter::new();
+    /// assert_eq!(splitter.tail(Db::new(f64::NAN)), Tail::Unbounded);
+    /// let Tail::Finite(short) = splitter.tail(Db::new(-60.0)) else { panic!() };
+    /// let Tail::Finite(long) = splitter.tail(Db::new(-120.0)) else { panic!() };
+    /// assert!(long > short);
+    /// ```
     #[must_use]
     pub fn tail(&self, floor: Db) -> Tail {
+        // A chain is `G(z^-2)` for the cascade `G(w)` of first-order all-passes `(w - c) / (1 - c w)`,
+        // `c = a^2`, so it has an impulse response `h[2m + d] = g[m]` (`d` is 1 for the in-phase
+        // chain and 0 for the other) with `g[m] = sum r_k c_k^m` for `m >= 1`. The residues are
+        // `r_k = (1 / c_k - c_k) prod_{j != k} (1 - c_j c_k) / (c_k - c_j)`. An input of peak 1
+        // leaves at most `sum |h|` past the input's end, and the figure is the first frame past
+        // which that sum, bounded by `sum_k |r_k| c_k^m / (1 - c_k)` over the sections, is under
+        // `floor / 4` for each of the four sections.
         let amplitude = floor.to_amplitude().get();
         if amplitude.is_nan() {
             return Tail::Unbounded;

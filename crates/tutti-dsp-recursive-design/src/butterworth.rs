@@ -7,34 +7,45 @@ use tutti_units::{Hz, Real, SampleRate, Unit};
 use crate::analog::{Edge, Poles, Prototype, Prototypes, design, or_empty};
 use crate::{FilterType, Order, Sos};
 
-/// A Butterworth filter, described without a sample rate: maximally flat in the passband,
-/// `|H|^2 = 1 / (1 + (tan(w / 2) / g)^(2N))` for the order `N` and `g = tan(pi fc / fs)` (the analog
-/// `1 / (1 + (Omega / Omega_c)^(2N))` at the prewarped frequency), `-3.0103 dB` at the cutoff and `20 N`
-/// dB a decade (after Smith, *Introduction to Digital Filters*, "Butterworth Lowpass Design";
-/// Zavalishin, *The Art of VA Filter Design*, "Butterworth filters").
+/// The all-round filter: as flat as it can be in the passed band, and no ripple.
 ///
-/// The analog poles are `exp(j pi (2m + N + 1) / 2N)` on the unit circle, with no finite zeros;
-/// [`design`](Self::design) takes them through the bilinear transform with prewarping at the
-/// cutoff, and pairs them into sections.
+/// Choose it unless you need a steeper cut, which [`ChebyshevI`](crate::ChebyshevI) or
+/// [`Elliptic`](crate::Elliptic) give. It is described without a sample rate, and
+/// [`design`](Self::design) takes a cutoff and a rate.
+///
+/// At the cutoff the level is 3 dB down, half the power. Past it, each doubling of the frequency
+/// takes off `6 N` dB, where `N` is the order.
 ///
 /// # Examples
 ///
-/// ```
-/// use tutti_dsp_lti::Lti;
-/// use tutti_dsp_recursive_design::{Butterworth, Order, FilterType};
-/// use tutti_buffers::ChannelIndex;
-/// use tutti_units::{Hz, SampleRate};
-/// use num_complex::Complex64;
+/// A low-pass at 1 kHz, checked where it promises half the power:
 ///
-/// let rate = SampleRate::HZ_48000;
+/// ```
+/// use num_complex::Complex64;
+/// use tutti_buffers::ChannelIndex;
+/// use tutti_dsp_lti::Lti;
+/// use tutti_dsp_recursive_design::{Butterworth, FilterType, Order};
+/// use tutti_units::{Hz, SampleRate};
+///
 /// let filter = Butterworth::new(FilterType::LowPass, Order::new(4).unwrap())
-///     .design(Hz::new(1_000.0), rate)
+///     .design(Hz::new(1_000.0), SampleRate::HZ_48000)
+///     .unwrap();
+/// let mut gain = [Complex64::new(0.0, 0.0)];
+/// filter
+///     .frequency_response(ChannelIndex::new(0).unwrap(), &[Hz::new(1_000.0)], &mut gain)
 ///     .unwrap();
 /// // Half the power at the cutoff: -3.01 dB.
-/// let mut gain = [Complex64::new(0.0, 0.0)];
-/// filter.frequency_response(ChannelIndex::new(0).unwrap(), &[Hz::new(1_000.0)], &mut gain).unwrap();
 /// assert!((gain[0].norm_sqr() - 0.5).abs() < 1e-12);
 /// ```
+///
+/// # The response
+///
+/// `|H|² = 1 / (1 + (tan(w / 2) / g)^(2N))` with `g = tan(π fc / fs)`, the analog
+/// `1 / (1 + (Ω / Ωc)^(2N))` at the prewarped frequency. The analog poles are
+/// `exp(jπ (2m + N + 1) / 2N)` on the unit circle, with no finite zeros.
+///
+/// See Smith, *Introduction to Digital Filters*, "Butterworth Lowpass Design", and Zavalishin,
+/// "Butterworth filters".
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Butterworth {
@@ -43,37 +54,67 @@ pub struct Butterworth {
 }
 
 impl Butterworth {
-    /// A Butterworth filter of `order`.
+    /// Creates a Butterworth filter of `order`.
+    ///
+    /// See [`Butterworth`] for an example.
     #[must_use]
     pub const fn new(filter_type: FilterType, order: Order) -> Self {
         Self { filter_type, order }
     }
 
-    /// Whether the filter is a low-pass or a high-pass.
+    /// Returns whether it is a low-pass or a high-pass.
     #[must_use]
     pub const fn filter_type(&self) -> FilterType {
         self.filter_type
     }
 
-    /// The order.
+    /// Returns the order.
     #[must_use]
     pub const fn order(&self) -> Order {
         self.order
     }
 
-    /// Designs the filter at `cutoff` and `rate`: `ceil(order / 2)` sections, a first-order one
-    /// first for an odd order, the poles nearest the unit circle last.
+    /// Designs the filter with its cutoff at `cutoff`, for signals at `rate`.
+    ///
+    /// The result has `ceil(order / 2)` sections, a first-order one first for an odd order.
     ///
     /// # Errors
     ///
-    /// [`DesignError::Cutoff`] for a cutoff outside `(0, Nyquist)`.
+    /// Returns [`DesignError::Cutoff`] if `cutoff` is not above 0 and below the Nyquist frequency
+    /// (half the rate).
+    ///
+    /// # Examples
+    ///
+    /// Cut everything below 80 Hz:
+    ///
+    /// ```
+    /// use tutti_dsp_recursive_design::{Butterworth, FilterType, Order};
+    /// use tutti_units::{Hz, SampleRate};
+    ///
+    /// let cut = Butterworth::new(FilterType::HighPass, Order::new(4).unwrap());
+    /// assert_eq!(cut.design(Hz::new(80.0), SampleRate::HZ_48000).unwrap().len(), 2);
+    /// assert!(cut.design(Hz::new(30_000.0), SampleRate::HZ_48000).is_err());
+    /// ```
     pub fn design(&self, cutoff: Hz, rate: SampleRate) -> Result<Sos, DesignError> {
         self.design_at(Edge::Checked, cutoff, rate)
     }
 
-    /// As [`design`](Self::design) with `cutoff` moved into [`cutoff_range`](tutti_dsp_section::cutoff_range)
-    /// (a NaN gives the lower edge), so no cutoff is refused. Inside the range it is the cascade
-    /// `design` returns, bit for bit.
+    /// Designs the filter, moving a `cutoff` out of range to the nearest usable one.
+    ///
+    /// Use it for a cutoff from a knob or an automation, which must not fail. The range is
+    /// [`cutoff_range`](tutti_dsp_section::cutoff_range), and a NaN gives its lower end. Inside the
+    /// range the result is bit for bit that of [`design`](Self::design).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_recursive_design::{Butterworth, FilterType, Order};
+    /// use tutti_units::{Hz, SampleRate};
+    ///
+    /// let cut = Butterworth::new(FilterType::LowPass, Order::new(2).unwrap());
+    /// assert!(cut.design(Hz::new(96_000.0), SampleRate::HZ_48000).is_err());
+    /// assert_eq!(cut.design_clamped(Hz::new(96_000.0), SampleRate::HZ_48000).len(), 1);
+    /// ```
     #[must_use]
     pub fn design_clamped(&self, cutoff: Hz, rate: SampleRate) -> Sos {
         or_empty(self.design_at(Edge::Clamped, cutoff, rate), rate)
@@ -85,14 +126,14 @@ impl Butterworth {
     }
 }
 
-/// The order of a Linkwitz-Riley filter as the filter-design textbooks and the crossover controls name it: LR4 is 4,
-/// the total number of poles, even and `2..=32`. [`new`](Self::new) refuses an odd order, 0 and
-/// anything past 32 and never clamps.
+/// The order of a Linkwitz-Riley filter: even, from 2 to 32. LR4 is 4.
 ///
-/// A Linkwitz-Riley filter of order `2N` is a Butterworth filter of order `N` squared;
-/// [`butterworth`](Self::butterworth) is that `N`.
+/// This is the total number of poles, the way filter books and crossover controls name it. It is
+/// twice the order of the Butterworth filter that [`butterworth`](Self::butterworth) returns.
 ///
 /// # Examples
+///
+/// [`new`](Self::new) refuses an odd order, 0 and anything past 32, and never clamps:
 ///
 /// ```
 /// use tutti_dsp_recursive_design::LinkwitzRileyOrder;
@@ -112,44 +153,58 @@ impl Butterworth {
 pub struct LinkwitzRileyOrder(u8);
 
 impl LinkwitzRileyOrder {
-    /// The order of the Butterworth filter this one squares: half of it, `1..=16`.
+    /// Returns the order of the Butterworth filter this one squares: half of it.
     #[must_use]
     pub fn butterworth(self) -> Order {
         // An even order of 2 to 32 halves to 1 to 16, which `Order` takes.
         Order::new(self.0 / 2).unwrap_or(Order::MAX)
     }
 
-    /// Returns the number of sections of a Linkwitz-Riley filter of this order: twice those of the
-    /// Butterworth filter of half the order.
+    /// Returns the number of sections: twice those of the Butterworth filter of half the order.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_recursive_design::LinkwitzRileyOrder;
+    ///
+    /// assert_eq!(LinkwitzRileyOrder::new(4).unwrap().sections(), 2);
+    /// ```
     #[must_use]
     pub fn sections(self) -> usize {
         2 * self.butterworth().sections()
     }
 }
 
-/// A Linkwitz-Riley filter, described without a sample rate: a Butterworth filter of half the
-/// order, cascaded with itself: a filter of order `N` (even) is two Butterworth filters of order
-/// `N / 2` in series, `-6.02 dB` at the cutoff and `20 N` dB a decade (after Linkwitz and Riley,
-/// "Active Crossover Networks for Noncoincident Drivers", JAES, 1976).
-/// `LinkwitzRiley::new(filter_type, LinkwitzRileyOrder::new(4).unwrap())` is LR4, 24 dB an octave,
-/// the Butterworth filter of order 2 squared.
+/// The filter for splitting a signal into a low part and a high part that add back up.
 ///
-/// A lowpass and a highpass of one order sum to a flat magnitude when the Butterworth order is even
-/// (an LR4 or LR8: the filters are in phase at every frequency and the sum is an allpass); when it
-/// is odd (an LR2 or LR6) they are in antiphase and their difference is the allpass.
+/// It is a Butterworth filter of half the order, twice in a row. So it is 6 dB down at the cutoff,
+/// and LR4, the usual choice, falls 24 dB for each doubling of the frequency.
+///
+/// For more than two bands, use [`Crossover`](crate::Crossover).
 ///
 /// # Examples
 ///
 /// ```
-/// use tutti_dsp_recursive_design::{LinkwitzRiley, LinkwitzRileyOrder, FilterType};
+/// use tutti_dsp_recursive_design::{FilterType, LinkwitzRiley, LinkwitzRileyOrder};
 /// use tutti_units::{Hz, SampleRate};
 ///
-/// // LR4: two second-order sections, the Butterworth one twice.
+/// // LR4: the same second-order section twice.
 /// let lr4 = LinkwitzRiley::new(FilterType::LowPass, LinkwitzRileyOrder::new(4).unwrap())
 ///     .design(Hz::new(2_000.0), SampleRate::HZ_48000)
 ///     .unwrap();
 /// assert_eq!(lr4.len(), 2);
 /// ```
+///
+/// # Adding the bands
+///
+/// A low-pass and a high-pass of one order add to a flat level. When the Butterworth order is even
+/// (LR4, LR8), just add them. When it is odd (LR2, LR6), subtract one from the other, since they
+/// are opposite in sign.
+///
+/// Either way the sum is an *allpass*: every level is kept, and only the timing of frequencies
+/// moves.
+///
+/// See Linkwitz and Riley, "Active Crossover Networks for Noncoincident Drivers", JAES, 1976.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct LinkwitzRiley {
@@ -158,37 +213,43 @@ pub struct LinkwitzRiley {
 }
 
 impl LinkwitzRiley {
-    /// A Linkwitz-Riley filter of `order`.
+    /// Creates a Linkwitz-Riley filter of `order`.
+    ///
+    /// See [`LinkwitzRiley`] for an example.
     #[must_use]
     pub const fn new(filter_type: FilterType, order: LinkwitzRileyOrder) -> Self {
         Self { filter_type, order }
     }
 
-    /// Whether the filter is a low-pass or a high-pass.
+    /// Returns whether it is a low-pass or a high-pass.
     #[must_use]
     pub const fn filter_type(&self) -> FilterType {
         self.filter_type
     }
 
-    /// The order.
+    /// Returns the order.
     #[must_use]
     pub const fn order(&self) -> LinkwitzRileyOrder {
         self.order
     }
 
-    /// Designs the filter at `cutoff` and `rate`: each section of the Butterworth filter of half
-    /// the order twice over.
+    /// Designs the filter with its cutoff at `cutoff`, for signals at `rate`.
     ///
     /// # Errors
     ///
-    /// [`DesignError::Cutoff`] for a cutoff outside `(0, Nyquist)`.
+    /// Returns [`DesignError::Cutoff`] if `cutoff` is not above 0 and below the Nyquist frequency.
+    ///
+    /// See [`LinkwitzRiley`] for an example.
     pub fn design(&self, cutoff: Hz, rate: SampleRate) -> Result<Sos, DesignError> {
         self.design_at(Edge::Checked, cutoff, rate)
     }
 
-    /// As [`design`](Self::design) with `cutoff` moved into [`cutoff_range`](tutti_dsp_section::cutoff_range)
-    /// (a NaN gives the lower edge), so no cutoff is refused. Inside the range it is the cascade
-    /// `design` returns, bit for bit.
+    /// Designs the filter, moving a `cutoff` out of range to the nearest usable one.
+    ///
+    /// A NaN gives the lower end of [`cutoff_range`](tutti_dsp_section::cutoff_range). Inside the
+    /// range the result is bit for bit that of [`design`](Self::design).
+    ///
+    /// See [`Butterworth::design_clamped`] for an example.
     #[must_use]
     pub fn design_clamped(&self, cutoff: Hz, rate: SampleRate) -> Sos {
         or_empty(self.design_at(Edge::Clamped, cutoff, rate), rate)

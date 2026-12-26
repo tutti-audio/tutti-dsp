@@ -95,15 +95,15 @@ impl Roots {
     }
 }
 
-/// Why [`AnalogFilter::new`] refused its arguments.
+/// The error returned by [`AnalogFilter::new`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, thiserror::Error)]
 #[non_exhaustive]
 pub enum AnalogFilterError {
-    /// More than [`MAX_POLES`] poles or zeros, a value that is not finite, or a complex one with
-    /// no conjugate in its list (the coefficients would not be real).
+    /// More than [`MAX_POLES`] poles or zeros, a value that is not finite, or a complex one without
+    /// its conjugate (the coefficients would not be real).
     #[error("the poles and zeros are not at most 16, finite and closed under conjugation")]
     Roots,
-    /// More zeros than poles: the filter is not proper, its gain grows without bound.
+    /// More zeros than poles, so the gain would grow without limit.
     #[error("{zeros} zeros and {poles} poles: the filter is not proper")]
     Improper {
         /// The zeros given.
@@ -111,7 +111,7 @@ pub enum AnalogFilterError {
         /// The poles given.
         poles: usize,
     },
-    /// A pole with a real part that is not below 0: the filter is not stable.
+    /// A pole whose real part is not below 0, so the filter would not be stable.
     #[error("a pole is not in the left half plane")]
     NotStable,
     /// The gain is not finite.
@@ -119,13 +119,13 @@ pub enum AnalogFilterError {
     Gain,
 }
 
-/// A real analog filter in zero-pole-gain form, `H(s) = K prod (s - z) / prod (s - p)`, with
-/// `s` in radians per second: the input of [`matched_z`](Self::matched_z), and what a design's
-/// analog prototype (`Bessel::analog` returns one) is returned as.
+/// An analog filter given by its poles, zeros and gain, to be turned into a digital one.
 ///
-/// The poles and zeros are those of a filter with real coefficients, so each complex one comes
-/// with its conjugate; the poles are in the left half plane and there are no more zeros than
-/// poles. A filter has at most 16 poles.
+/// It is `H(s) = K Π(s − z) / Π(s − p)`, with `s` in radians per second. Pass it to
+/// [`matched_z`](Self::matched_z). [`Bessel::analog`](crate::Bessel::analog) returns one.
+///
+/// Its coefficients are real, so each complex pole or zero comes with its conjugate. All poles are
+/// in the left half of the plane, there are no more zeros than poles, and at most 16 poles.
 ///
 /// # Examples
 ///
@@ -133,16 +133,15 @@ pub enum AnalogFilterError {
 /// use num_complex::Complex64;
 /// use tutti_dsp_recursive_design::AnalogFilter;
 ///
-/// // `1 / (s + 2)`.
+/// // `1 / (s + 2)`: at 0 Hz the gain is a half.
 /// let filter = AnalogFilter::new(&[Complex64::new(-2.0, 0.0)], &[], 1.0).unwrap();
 /// assert_eq!(filter.response(0.0), Complex64::new(0.5, 0.0));
 /// ```
 ///
-/// With the `serde` feature the filter saves as its poles and zeros, each as a pair `[re, im]`
-/// (the real ones, then the upper half plane's, then their conjugates), and its gain, and is read
-/// back through [`new`](Self::new), which refuses more than [`MAX_POLES`] roots, a root that is not
-/// finite or has no conjugate, a pole outside the left half plane, more zeros than poles and a gain
-/// that is not finite.
+/// # Serde
+///
+/// With the `serde` feature it saves as its poles and zeros, each a pair `[re, im]`, and its gain.
+/// Reading goes through [`new`](Self::new), which refuses what it refuses from code.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(
     feature = "serde",
@@ -156,16 +155,26 @@ pub struct AnalogFilter {
 }
 
 impl AnalogFilter {
-    /// The filter with `poles`, `zeros` and `gain` `K`.
+    /// Creates the filter with `poles`, `zeros` and gain `K`.
     ///
-    /// A root with an imaginary part under a billionth of its size is taken as real, and the
-    /// imaginary parts of a conjugate pair are made exactly opposite.
+    /// A root whose imaginary part is under a billionth of its size counts as real. The imaginary
+    /// parts of a conjugate pair are made exactly opposite.
     ///
     /// # Errors
     ///
-    /// [`AnalogFilterError`] for a list that is too long, not finite or not closed under
-    /// conjugation, for more zeros than poles, for a pole at or right of the imaginary axis and
-    /// for a gain that is not finite.
+    /// Returns [`AnalogFilterError`] if a list is too long, not finite or missing a conjugate, if
+    /// there are more zeros than poles, if a pole is on or right of the imaginary axis, or if the
+    /// gain is not finite.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use num_complex::Complex64;
+    /// use tutti_dsp_recursive_design::{AnalogFilter, AnalogFilterError};
+    ///
+    /// let unstable = AnalogFilter::new(&[Complex64::new(1.0, 0.0)], &[], 1.0);
+    /// assert_eq!(unstable, Err(AnalogFilterError::NotStable));
+    /// ```
     pub fn new(
         poles: &[Complex64],
         zeros: &[Complex64],
@@ -198,24 +207,25 @@ impl AnalogFilter {
         Ok(Self { poles, zeros, gain })
     }
 
-    /// The gain `K`.
+    /// Returns the gain `K`.
     #[must_use]
     pub const fn gain(&self) -> f64 {
         self.gain
     }
 
-    /// The number of poles: the order.
+    /// Returns the number of poles.
     #[must_use]
     pub fn order(&self) -> usize {
         self.poles.count()
     }
 
-    /// The poles: the real ones, then the conjugate pairs, the upper root of each pair first.
+    /// Returns the poles: the real ones, then the upper roots of the conjugate pairs, then the
+    /// lower ones.
     pub fn poles(&self) -> impl Iterator<Item = Complex64> + '_ {
         self.poles.iter()
     }
 
-    /// The zeros, in the order of [`poles`](Self::poles).
+    /// Returns the zeros, in the same order as [`poles`](Self::poles).
     pub fn zeros(&self) -> impl Iterator<Item = Complex64> + '_ {
         self.zeros.iter()
     }
@@ -228,7 +238,9 @@ impl AnalogFilter {
         &self.zeros
     }
 
-    /// `H(j omega)` at `omega` radians per second.
+    /// Returns `H(jω)`, the response at `omega` radians per second.
+    ///
+    /// See [`AnalogFilter`] for an example.
     #[must_use]
     pub fn response(&self, omega: f64) -> Complex64 {
         let s = Complex64::new(0.0, omega);

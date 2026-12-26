@@ -1,9 +1,9 @@
-/// Whether a filter passes the frequencies below its cutoff or those above it.
+/// Whether a filter keeps what is below its cutoff or what is above it.
 ///
-/// The high-pass is the low-pass under the substitution `s -> 1 / s` (after Zavalishin, *The Art
-/// of VA Filter Design*, section 2.10, "LP to HP substitution"). The gain at DC and at Nyquist
-/// belongs to each design, not to the type: a Butterworth or Chebyshev II low-pass has gain 1 at DC
-/// at every order, and a Chebyshev I or elliptic one has `-ripple` dB there for an even order.
+/// A low-pass takes the top off a sound, and a high-pass takes the bottom off. The *cutoff* is the
+/// frequency where one turns into the other.
+///
+/// The gain at the far ends depends on the design, not on this type.
 ///
 /// # Examples
 ///
@@ -18,12 +18,15 @@
 /// assert_ne!(low, high);
 /// assert!(high.design(Hz::new(1_000.0), SampleRate::HZ_48000).unwrap().is_stable());
 /// ```
+///
+/// A high-pass is the low-pass with `s` replaced by `1 / s` (Zavalishin, *The Art of VA Filter
+/// Design*, section 2.10).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub enum FilterType {
-    /// Passes frequencies below the cutoff.
+    /// Keeps the frequencies below the cutoff.
     LowPass,
-    /// Passes frequencies above the cutoff.
+    /// Keeps the frequencies above the cutoff.
     HighPass,
 }

@@ -8,70 +8,71 @@ use crate::Sos;
 use crate::analog_filter::{AnalogFilter, MAX_POLES};
 use crate::stage::Stage;
 
-/// Where the zeros of the analog filter at infinity go: a strictly proper analog filter has
-/// fewer finite zeros than poles, and the missing ones are at `s = infinity`, which `z = e^{sT}`
-/// does not map.
+/// Where to put the zeros that an analog filter has at infinity.
+///
+/// A filter with more poles than zeros has its missing zeros at `s = ∞`, which `z = e^{sT}` cannot
+/// map.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub enum InfiniteZeros {
-    /// At `z = -1`, the Nyquist frequency, where the analog response has already fallen to zero:
-    /// the digital response is zero at Nyquist and the filter has no delay of its own. The
-    /// numerator has as many zeros as the denominator has poles, like a bilinear design.
+    /// At `z = -1`, the Nyquist frequency, so the response is zero there.
+    ///
+    /// There is no added delay, and the numerator is as long as the denominator, as in a bilinear
+    /// design.
     Nyquist,
-    /// At `z = 0`, so the missing zeros are dropped: the numerator is shorter than the
-    /// denominator, the response at Nyquist is not zero (the aliasing of the analog tail shows
-    /// there), and the filter delays its input by the number of missing zeros.
+    /// At `z = 0`, which drops them.
+    ///
+    /// The response at Nyquist is then not zero, and the filter delays its input by the number of
+    /// zeros dropped.
     Origin,
 }
 
-/// The frequency at which the digital gain is made equal to the analog gain.
+/// The frequency at which the digital filter's level is made equal to the analog one.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub enum MatchAt {
-    /// DC: `s = 0` and `z = 1`. Not for a filter with a zero at DC.
+    /// 0 Hz. Not for a filter with a zero there.
     Dc,
-    /// A frequency in `(0, Nyquist)`.
+    /// A frequency above 0 and below the Nyquist frequency.
     Frequency(Hz),
 }
 
-/// Why [`AnalogFilter::matched_z`] refused.
+/// The error returned by [`AnalogFilter::matched_z`].
 #[derive(Clone, Copy, Debug, PartialEq, thiserror::Error)]
 #[non_exhaustive]
 pub enum MatchedZError {
-    /// The matching frequency is not above 0 Hz and below Nyquist.
+    /// The matching frequency is not above 0 Hz and below the Nyquist frequency.
     #[error(transparent)]
     Frequency(#[from] DesignError),
-    /// The analog or the digital response is zero or not finite at the matching frequency, so
-    /// there is no gain to match.
+    /// The analog or digital response is zero or not finite at the matching frequency, so there is
+    /// no level to match.
     #[error("the response at {0:?} is zero or not finite: there is no gain to match")]
     NoGain(Hz),
-    /// The sections are not finite or not stable: a pole maps outside the unit circle or a
-    /// coefficient is not a number.
+    /// A pole maps outside the unit circle, or a coefficient is not a number.
     #[error("the mapped sections are not finite and stable")]
     Unstable,
 }
 
 impl AnalogFilter {
-    /// The matched-Z (pole-zero mapping) digital filter at `rate`: each analog pole and zero `s` is
-    /// mapped to `z = e^{sT}`, `T = 1 / rate`, the zeros at infinity are placed by `infinite`, and
-    /// the gain is set so that the digital magnitude equals the analog one at `at` (the sign of
-    /// the analog gain is kept). After the method as Wikipedia, "Matched Z-transform method",
-    /// states it.
+    /// Returns the digital filter whose poles and zeros are those of this one, mapped by
+    /// `z = e^{sT}`.
     ///
-    /// A stable analog filter gives a stable digital one (`|e^{sT}| < 1` for `Re s < 0`), the
-    /// poles are exactly `e^{sT}`, and the response agrees with the analog one near DC and
-    /// differs near Nyquist, where the analog response is aliased. Frequencies above Nyquist
-    /// fold: the method needs poles and zeros well below the rate. The sections come from
-    /// the direct form, so a pole very near `z = 1` (a cutoff far below the rate) loses precision
-    /// as it does in any direct-form section.
+    /// `T` is `1 / rate`. The zeros at infinity go where `infinite` says, and the level is set to
+    /// match at `at`. The sign of the analog gain is kept.
+    ///
+    /// A stable analog filter gives a stable digital one. The response agrees with the analog one
+    /// near 0 Hz and differs near Nyquist, where the analog response folds back (*aliasing*). So
+    /// use it for poles and zeros well below the sample rate.
+    ///
+    /// A pole very close to `z = 1`, from a cutoff far below the rate, loses precision.
     ///
     /// # Errors
     ///
-    /// [`MatchedZError::Frequency`] for a frequency outside `(0, Nyquist)`,
-    /// [`MatchedZError::NoGain`] when either response is zero or not finite there, and
-    /// [`MatchedZError::Unstable`] for sections that are not finite and stable.
+    /// Returns [`MatchedZError`]: [`Frequency`](MatchedZError::Frequency) for a matching frequency
+    /// out of range, [`NoGain`](MatchedZError::NoGain) when there is no level to match, and
+    /// [`Unstable`](MatchedZError::Unstable) for sections that are not finite and stable.
     ///
     /// # Examples
     ///
@@ -80,7 +81,7 @@ impl AnalogFilter {
     /// use tutti_dsp_recursive_design::{AnalogFilter, InfiniteZeros, MatchAt};
     /// use tutti_units::SampleRate;
     ///
-    /// // `1 / (s + 1000)` at 48 kHz: one section with the pole `exp(-1000 / 48000)`.
+    /// // `1000 / (s + 1000)` at 48 kHz: one section with the pole `exp(-1000 / 48000)`.
     /// let analog = AnalogFilter::new(&[Complex64::new(-1000.0, 0.0)], &[], 1000.0).unwrap();
     /// let sos = analog
     ///     .matched_z(SampleRate::HZ_48000, InfiniteZeros::Origin, MatchAt::Dc)
@@ -88,6 +89,8 @@ impl AnalogFilter {
     /// let a1 = sos.sections().next().unwrap().a1;
     /// assert!((a1 + (-1000.0f64 / 48_000.0).exp()).abs() < 1e-15);
     /// ```
+    ///
+    /// See Wikipedia, "Matched Z-transform method".
     pub fn matched_z(
         &self,
         rate: SampleRate,

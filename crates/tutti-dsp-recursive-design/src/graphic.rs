@@ -55,20 +55,24 @@ const OCTAVE: [Hz; 10] = [
     Hz::new(16_000.0),
 ];
 
-/// The band spacing of a graphic equalizer: the ISO 266 octave or third-octave centres. A graphic
-/// equalizer is a cascade of peaking bells (the Audio EQ Cookbook's,
-/// [`SecondOrder::peaking`](tutti_dsp_section::SecondOrder::peaking)), one for each band, a gain
-/// each; the bank is designed whole so that its sections are one [`Sos`].
+/// The bands of a graphic equalizer: one gain per slider.
+///
+/// The centres are the standard ones of ISO 266, an octave or a third of an octave apart. Each band
+/// is a bell filter (the Audio EQ Cookbook's,
+/// [`SecondOrder::peaking`](tutti_dsp_section::SecondOrder::peaking)), and [`design`](Self::design)
+/// makes them all as one [`Sos`].
 ///
 /// # Examples
+///
+/// Ten sliders, with the 1 kHz one up 6 dB:
 ///
 /// ```
 /// use tutti_dsp_recursive_design::GraphicBands;
 /// use tutti_units::{Db, SampleRate};
 ///
-/// // Ten octave bands, the 1 kHz band up 6 dB.
 /// let mut gains = [Db::new(0.0); 10];
 /// gains[5] = Db::new(6.0);
+/// assert_eq!(GraphicBands::Octave.centres()[5].get(), 1_000.0);
 /// let bank = GraphicBands::Octave.design(&gains, SampleRate::HZ_48000).unwrap();
 /// assert_eq!(bank.len(), 10);
 /// // A gain for every band, and no more.
@@ -85,7 +89,7 @@ pub enum GraphicBands {
 }
 
 impl GraphicBands {
-    /// The nominal centre of each band, lowest first.
+    /// Returns the nominal centre of each band, lowest first. See [`GraphicBands`] for an example.
     #[must_use]
     pub const fn centres(self) -> &'static [Hz] {
         match self {
@@ -94,15 +98,15 @@ impl GraphicBands {
         }
     }
 
-    /// The number of bands.
+    /// Returns the number of bands.
     #[must_use]
     pub const fn count(self) -> usize {
         self.centres().len()
     }
 
-    /// The quality factor of every band: `Q = 1 / (2 sinh(ln(2) / 2 * BW))` of a bandwidth `BW` of
-    /// one band's spacing in octaves (1 or 1/3), the analog form of the Audio EQ Cookbook's
-    /// bandwidth-to-`Q` relation (without its `w0 / sin w0` factor).
+    /// Returns the quality factor of every band, as wide as the spacing.
+    ///
+    /// It is `Q = 1 / (2 sinh(ln 2 × BW / 2))` for a bandwidth `BW` of 1 or 1/3 octaves.
     #[must_use]
     pub fn q(self) -> Q {
         let octaves = match self {
@@ -112,16 +116,19 @@ impl GraphicBands {
         Q::clamped(1.0 / (2.0 * Real::sinh(LN_2 / 2.0 * octaves)))
     }
 
-    /// Designs the bank at `rate`: one peaking bell per band, band `i` with `gains[i]`, lowest
-    /// band first. A band whose centre is not below Nyquist is the identity, so the section count
-    /// is the band count at every rate.
+    /// Designs one bell per band at `rate`, band `i` with `gains[i]`, lowest first.
+    ///
+    /// A band centred at or above the Nyquist frequency changes nothing, so the number of sections
+    /// is the number of bands at every rate.
     ///
     /// # Errors
     ///
-    /// [`DesignError::Count`] if `gains` is not [`count`](Self::count) long,
-    /// [`DesignError::Gain`] for a gain that is not finite or is beyond
-    /// [`MAX_GAIN`](tutti_dsp_section::MAX_GAIN) either way, and [`DesignError::Unstable`] if a
-    /// band designs a section that is not stable.
+    /// Returns [`DesignError::Count`] if `gains` is not [`count`](Self::count) long,
+    /// [`DesignError::Gain`] for a gain that is not finite or beyond
+    /// [`MAX_GAIN`](tutti_dsp_section::MAX_GAIN) on a band below Nyquist, and
+    /// [`DesignError::Unstable`] if a band is not stable.
+    ///
+    /// See [`GraphicBands`] for an example.
     pub fn design(self, gains: &[Db], rate: SampleRate) -> Result<Sos, DesignError> {
         if gains.len() != self.count() {
             return Err(DesignError::Count {
@@ -143,12 +150,12 @@ impl GraphicBands {
         Ok(sos)
     }
 
-    /// As [`design`](Self::design) with every gain moved into
-    /// [`MAX_GAIN`](tutti_dsp_section::MAX_GAIN) either way (a NaN is 0 dB) and every centre below
-    /// Nyquist into [`cutoff_range`](tutti_dsp_section::cutoff_range), so no bank is refused. A
-    /// band without a gain in `gains` (a slice shorter than [`count`](Self::count)) is at 0 dB, and a
-    /// gain past the last band is not read. Inside the ranges it is the cascade `design` returns,
-    /// bit for bit.
+    /// Designs the bank, adjusting what is out of range instead of failing.
+    ///
+    /// Gains are moved into [`MAX_GAIN`](tutti_dsp_section::MAX_GAIN) (a NaN is 0 dB) and centres
+    /// into [`cutoff_range`](tutti_dsp_section::cutoff_range). A band without a gain is at 0 dB,
+    /// and gains past the last band are not read. Inside the ranges the result is bit for bit that
+    /// of [`design`](Self::design).
     ///
     /// # Examples
     ///
