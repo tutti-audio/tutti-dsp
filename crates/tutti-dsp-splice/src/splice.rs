@@ -4,72 +4,100 @@ use alloc::vec;
 use tutti_buffers::{BlockMismatch, ChannelCount, Float, Planes, PlanesMut};
 use tutti_units::Samples;
 
-/// The frames a tail takes to fade out, and so the frames of the old side a
-/// [`jump`](Splice::jump) takes.
+/// How long the old sound takes to fade out after a jump: 64 frames.
+///
+/// It is also the number of frames of the old sound that [`jump`](Splice::jump) takes. At 48 kHz
+/// (48,000 frames a second) it is 1.3 ms.
 pub const FADE_LENGTH: Samples = Samples::new(FRAMES);
 
 const FRAMES: usize = 64;
 
-/// How the new side of a jump comes in.
+/// How the new sound comes in after a jump.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Entry {
-    /// It takes what the tails leave of 1: at the jump's frame nothing, and all of it once they
-    /// have faded out. For a new side that starts in the middle of its material.
+    /// The new sound fades in as the old one fades out.
+    ///
+    /// Use it when the new sound starts in the middle of something, as after a seek.
     Faded,
-    /// It sounds at full from the jump's frame, and the tails sit on top of it. For a new side
-    /// that starts where its material starts, whose attack a fade would blunt.
+    /// The new sound plays at full level at once, with the old one fading out on top of it.
+    ///
+    /// Use it when the new sound starts at its own beginning, such as a drum hit, whose sharp start
+    /// a fade would soften.
     Full,
 }
 
-/// Joins the two sides of each jump in a signal of any width.
+/// Hides the jumps in a stream of audio with a short fade from the old sound to the new.
 ///
-/// **The model.** At a jump, what was playing runs on for [`FADE_LENGTH`] frames as a fading
-/// *tail*: from the gain it had at the jump, linearly to zero. With `c` that gain, the tail's
-/// gain `k` frames after the jump is `c (1 - k/64)`. Tails fade independently. The new side's gain
-/// is one minus the sum of the tails' gains, so it fades in as they fade out, and **the gains sum
-/// to 1 at every frame**, except after a [full entry](Entry::Full).
-///
-/// The gains are linear (equal amplitude): the two sides of a jump are very often the same or
-/// closely related material, which this joins exactly. Unrelated material dips up to 3 dB over
-/// the fade.
-///
-/// **Jumps at any spacing.** A jump during a fade takes `c` from the current side as it stands,
-/// and adds its tail to those already running. All tails add into one buffer of [`FADE_LENGTH`]
-/// frames, so there is no count of them, and none is ever cut short.
-///
-/// **No step.** With faded entries every gain is continuous. The new side's gain moves from one
-/// frame to the next by the sum of the starting gains of the running tails over 64. That sum stays
-/// small: a search over spacings found no gain moving more than 2.66/64 a frame (at a jump on
-/// every frame), and the tests pin 4/64.
-///
-/// **Full entry.** The new side's gain is 1 whatever was fading before: the running tails keep
-/// their audio and sit on top of it, and the next jump takes `c` as 1.
-///
-/// **One jump a frame.** Every cause of a discontinuity that falls on one frame is one jump, with
-/// one old side and one new side. A second [`jump`](Self::jump) before a frame is composed would
-/// take as its old side a signal that has not sounded: after a faded entry its gain is 0 and it
-/// adds nothing, and after a full one it adds a whole tail.
-///
-/// Nothing but [`new`](Self::new) allocates.
+/// At each jump the old sound carries on as a *tail*: it fades evenly to silence over
+/// [`FADE_LENGTH`] frames. The new sound gets what the tail leaves, so the two *gains* (the factors
+/// their samples are multiplied by) add up to 1 at every frame.
 ///
 /// # Examples
 ///
-/// A jump from a signal at 1 to one at -1, faded:
+/// A player cuts from one recording to another in the middle. Halfway through the fade each is at
+/// half level:
 ///
 /// ```
 /// use tutti_buffers::{ChannelCount, Planes, PlanesMut};
 /// use tutti_dsp_splice::{Entry, Splice};
 ///
 /// let mut splice = Splice::<f32>::new(ChannelCount::MONO);
-/// splice.jump(Planes::mono(&[1.0; 64]), Entry::Faded)?;
+/// splice.jump(Planes::mono(&[0.8; 64]), Entry::Faded)?;
 ///
 /// let mut out = [0.0f32; 96];
-/// splice.compose(Planes::mono(&[-1.0; 96]), &mut PlanesMut::mono(&mut out))?;
-/// assert_eq!(out[0], 1.0);
-/// assert_eq!(out[32], 0.0);
-/// assert_eq!(out[64], -1.0);
+/// splice.compose(Planes::mono(&[0.4; 96]), &mut PlanesMut::mono(&mut out))?;
+/// assert_eq!(out[0], 0.8); // still the old sound
+/// assert!((out[32] - 0.6).abs() < 1e-6); // half of each
+/// assert_eq!(out[64], 0.4); // only the new one
 /// # Ok::<(), tutti_buffers::BlockMismatch>(())
 /// ```
+///
+/// With [`Entry::Full`] the new sound is at full level from the first frame, and the old one is
+/// added on top:
+///
+/// ```
+/// use tutti_buffers::{ChannelCount, Planes, PlanesMut};
+/// use tutti_dsp_splice::{Entry, Splice};
+///
+/// let mut splice = Splice::<f32>::new(ChannelCount::MONO);
+/// splice.jump(Planes::mono(&[0.5; 64]), Entry::Full)?;
+///
+/// let mut out = [0.0f32; 96];
+/// splice.compose(Planes::mono(&[0.25; 96]), &mut PlanesMut::mono(&mut out))?;
+/// assert_eq!((out[0], out[64]), (0.75, 0.25));
+/// # Ok::<(), tutti_buffers::BlockMismatch>(())
+/// ```
+///
+/// # Jumps close together
+///
+/// A jump may come while an earlier one is still fading. The new tail starts from the level the
+/// current sound has reached, and earlier tails run to their end. There is no limit on how often
+/// you jump.
+///
+/// With [`Entry::Faded`] the level of every sound then changes without a step. The new sound's gain
+/// moves from one frame to the next by the sum of the running tails' starting gains over 64. That
+/// stays small: a search over jump spacings found at most 2.66/64 a frame (with a jump on every
+/// frame). The tests allow no more than 4/64.
+///
+/// After [`Entry::Full`] the new sound's gain is 1 whatever was fading before, and the next jump
+/// starts its tail from 1.
+///
+/// # One jump for each frame
+///
+/// If several things move playback at the same frame, report them as one jump, with one old sound
+/// and one new one. A second [`jump`](Self::jump) before any frame is composed takes as its old
+/// sound one that was never heard. After a faded entry it adds nothing. After a full one it adds a
+/// whole tail.
+///
+/// # Level during a fade
+///
+/// The fade is linear. When both sides are the same or closely related sound, as they usually are,
+/// they join exactly. Unrelated sounds dip by up to 3 dB in the middle of the fade (dB, decibels,
+/// measure a ratio of levels).
+///
+/// # Memory and real-time use
+///
+/// Only [`new`](Self::new) and cloning allocate.
 #[derive(Clone, Debug)]
 pub struct Splice<F> {
     channels: ChannelCount,
@@ -85,7 +113,19 @@ pub struct Splice<F> {
 }
 
 impl<F: Float> Splice<F> {
-    /// A splice of `channels` channels with no tail.
+    /// Creates a splice for `channels` channels, with nothing fading.
+    ///
+    /// This allocates, so call it while setting up.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_buffers::ChannelCount;
+    /// use tutti_dsp_splice::Splice;
+    ///
+    /// let splice = Splice::<f32>::new(ChannelCount::STEREO);
+    /// assert_eq!(splice.channels(), ChannelCount::STEREO);
+    /// ```
     #[must_use]
     pub fn new(channels: ChannelCount) -> Self {
         Self {
@@ -97,23 +137,38 @@ impl<F: Float> Splice<F> {
         }
     }
 
-    /// The channels this joins.
+    /// Returns the number of channels.
     #[must_use]
     pub fn channels(&self) -> ChannelCount {
         self.channels
     }
 
-    /// Makes the next frame to compose the first of a new side.
+    /// Records a jump: the next frame composed is the first of the new sound.
     ///
-    /// `old` is what was playing, run on: [`FADE_LENGTH`] frames whose first is the next frame to
-    /// compose. It fades out as a tail from the gain the current side has there. Where there is
-    /// no more audio, it is zeros.
+    /// `old` is the old sound as it would have continued: exactly [`FADE_LENGTH`] frames, the first
+    /// of them belonging to the next frame composed. Where the old sound has ended, fill with
+    /// zeros. `entry` says how the new sound comes in.
     ///
     /// # Errors
     ///
-    /// [`BlockMismatch::Input`] when `old` has another width than the splice, and
-    /// [`BlockMismatch::Frames`] when it is not [`FADE_LENGTH`] frames long. A refused jump
-    /// changes nothing.
+    /// - [`BlockMismatch::Input`] if `old` does not have the splice's number of channels.
+    /// - [`BlockMismatch::Frames`] if `old` is not [`FADE_LENGTH`] frames long.
+    ///
+    /// A refused jump changes nothing.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_buffers::{BlockMismatch, ChannelCount, Planes};
+    /// use tutti_dsp_splice::{Entry, Splice};
+    ///
+    /// let mut splice = Splice::<f32>::new(ChannelCount::MONO);
+    /// assert!(splice.jump(Planes::mono(&[1.0; 64]), Entry::Faded).is_ok());
+    ///
+    /// // Too short.
+    /// let refused = splice.jump(Planes::mono(&[1.0; 32]), Entry::Faded);
+    /// assert!(matches!(refused, Err(BlockMismatch::Frames { .. })));
+    /// ```
     pub fn jump(&mut self, old: Planes<'_, F>, entry: Entry) -> Result<(), BlockMismatch> {
         self.check_input(old)?;
         if old.frames() != FADE_LENGTH {
@@ -138,17 +193,38 @@ impl<F: Float> Splice<F> {
         Ok(())
     }
 
-    /// Writes the next frames to `out`: the tails, and `new`, the current side, at what the tails
-    /// leave of 1.
+    /// Writes the next frames of output: the current sound `new`, mixed with whatever is still
+    /// fading.
     ///
-    /// With no tail left, `out` is `new`. The frames composed are the same however they are cut
-    /// into blocks.
+    /// With nothing fading, `out` is a copy of `new`. The output does not depend on how you cut the
+    /// stream into blocks.
     ///
     /// # Errors
     ///
-    /// [`BlockMismatch::Input`] when `new` has another width than the splice,
-    /// [`BlockMismatch::Output`] when `out` has, and [`BlockMismatch::Frames`] when the two have
-    /// different lengths. A refused compose writes nothing and does not move.
+    /// - [`BlockMismatch::Input`] if `new` does not have the splice's number of channels.
+    /// - [`BlockMismatch::Output`] if `out` does not.
+    /// - [`BlockMismatch::Frames`] if `new` and `out` differ in length.
+    ///
+    /// On an error nothing is written and the fade does not move.
+    ///
+    /// # Examples
+    ///
+    /// The fade carries on from one block to the next:
+    ///
+    /// ```
+    /// use tutti_buffers::{ChannelCount, Planes, PlanesMut};
+    /// use tutti_dsp_splice::{Entry, Splice};
+    ///
+    /// let mut splice = Splice::<f32>::new(ChannelCount::MONO);
+    /// splice.jump(Planes::mono(&[1.0; 64]), Entry::Faded)?;
+    ///
+    /// let mut block = [0.0f32; 32];
+    /// splice.compose(Planes::mono(&[0.0; 32]), &mut PlanesMut::mono(&mut block))?;
+    /// assert_eq!(block[0], 1.0);
+    /// splice.compose(Planes::mono(&[0.0; 32]), &mut PlanesMut::mono(&mut block))?;
+    /// assert_eq!(block[0], 0.5);
+    /// # Ok::<(), tutti_buffers::BlockMismatch>(())
+    /// ```
     pub fn compose(
         &mut self,
         new: Planes<'_, F>,
@@ -187,11 +263,27 @@ impl<F: Float> Splice<F> {
         Ok(())
     }
 
-    /// Drops every tail: the next [`compose`](Self::compose) gives the new side as it is.
+    /// Stops all fades, so that the next [`compose`](Self::compose) gives the new sound as it is.
     ///
-    /// For a caller that has composed frames ahead and finds them wrong: it clears, hands the
-    /// first [`FADE_LENGTH`] of those frames, tails and all, to [`jump`](Self::jump) as the old
-    /// side, and composes again from the first of them.
+    /// It is also for a caller that composed frames ahead of time and must redo them. Call `clear`,
+    /// give the first [`FADE_LENGTH`] of those frames (fades included) to [`jump`](Self::jump) as
+    /// the old sound, and compose again from the first of them.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_buffers::{ChannelCount, Planes, PlanesMut};
+    /// use tutti_dsp_splice::{Entry, Splice};
+    ///
+    /// let mut splice = Splice::<f32>::new(ChannelCount::MONO);
+    /// splice.jump(Planes::mono(&[1.0; 64]), Entry::Faded)?;
+    /// splice.clear();
+    ///
+    /// let mut out = [0.0f32; 8];
+    /// splice.compose(Planes::mono(&[-1.0; 8]), &mut PlanesMut::mono(&mut out))?;
+    /// assert_eq!(out, [-1.0; 8]);
+    /// # Ok::<(), tutti_buffers::BlockMismatch>(())
+    /// ```
     pub fn clear(&mut self) {
         self.tails.fill(F::ZERO);
         self.taken = [0.0; FRAMES];

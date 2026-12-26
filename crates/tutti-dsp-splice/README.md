@@ -3,30 +3,45 @@
 [![license](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
 [![rust 1.100+](https://img.shields.io/badge/rust-1.100%2B-orange.svg)](https://github.com/tutti-audio/tutti-dsp/blob/main/Cargo.toml)
 
-Declicking a jump in a signal. Where what plays changes at once (a seek, a loop's wrap, an edit, a source that goes missing), the old signal runs on for 64 frames as a tail fading linearly to zero, and the new one takes what the tails leave of 1. So the gains sum to 1 at every frame, jumps may come at any spacing (tails add up and none is cut short), and sides that are the same material join exactly. A new side that starts where its material starts may enter at full instead, which keeps its attack.
+Remove the click when playback jumps from one place in a sound to another.
+
+- Hide seeks, loop wraps, edits and missing audio with a fade of 64 frames.
+- Keep a sharp start sharp, such as the hit of a drum.
+- Jump as often as you like, on any number of channels.
+- Safe to run in a real-time audio callback: composing and jumping never allocate.
+
+## Example
+
+```toml
+[dependencies]
+tutti-dsp-splice = { git = "https://github.com/tutti-audio/tutti-dsp" }
+tutti-buffers = { git = "https://github.com/tutti-audio/tutti-buffers", rev = "c7a169b9d93cc75959d4bd389025eefb3ce7f18a" }
+```
+
+The `rev` must be the one in tutti-dsp's [`Cargo.toml`](https://github.com/tutti-audio/tutti-dsp/blob/main/Cargo.toml), or Cargo builds two copies of `tutti-buffers` whose types do not match.
+
+Playback jumps from a signal at 1 to one at -1. Halfway through the fade the two cancel:
 
 ```rust
 use tutti_buffers::{ChannelCount, Planes, PlanesMut};
 use tutti_dsp_splice::{Entry, Splice};
 
-let mut splice = Splice::<f32>::new(ChannelCount::MONO);
-// What was playing, run on for 64 frames.
-splice.jump(Planes::mono(&[1.0; 64]), Entry::Faded)?;
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mut splice = Splice::<f32>::new(ChannelCount::MONO);
+    // The old sound, as it would have gone on for 64 more frames.
+    splice.jump(Planes::mono(&[1.0; 64]), Entry::Faded)?;
 
-let mut out = [0.0f32; 96];
-splice.compose(Planes::mono(&[-1.0; 96]), &mut PlanesMut::mono(&mut out))?;
-assert_eq!(out[0], 1.0);
-assert_eq!(out[64], -1.0);
-# Ok::<(), tutti_buffers::BlockMismatch>(())
+    // The new sound goes through `compose`, which mixes the fading old one into it.
+    let mut out = [0.0f32; 96];
+    splice.compose(Planes::mono(&[-1.0; 96]), &mut PlanesMut::mono(&mut out))?;
+    assert_eq!((out[0], out[32], out[64]), (1.0, 0.0, -1.0));
+    Ok(())
+}
 ```
 
-It is not a user's fade, an envelope or a loop's crossfade.
+Read more with `cargo doc --open -p tutti-dsp-splice`.
 
-The crate is `no_std` (with `alloc`), has no `unsafe`, builds for `wasm32-unknown-unknown`, and depends on [`tutti-units`](https://github.com/tutti-audio/tutti-units) and [`tutti-buffers`](https://github.com/tutti-audio/tutti-buffers). Both are git dependencies pinned by revision until they are on crates.io.
-
-## Minimum Rust version
-
-Requires Rust 1.100 or later. The minimum is raised only in a minor release.
+The crate is `no_std` (with `alloc`). It needs Rust 1.100 or later; that minimum is raised only in a minor release.
 
 ## License
 

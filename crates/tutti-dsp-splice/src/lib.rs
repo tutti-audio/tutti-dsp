@@ -1,16 +1,47 @@
-//! Declicking a jump in a signal. Where what plays changes at once (a seek, a loop's wrap, an edit,
-//! a source that goes missing), the old signal runs on for [`FADE_LENGTH`] frames as a fading tail
-//! and the new one takes what the tail leaves. A *frame* is one sample of every channel.
+//! Removes the click when playback jumps from one place in a sound to another.
 //!
-//! The one type is [`Splice`]. It knows nothing of what the signals are: a caller renders the old
-//! side on past the jump, hands it over with [`jump`](Splice::jump), and passes the new side
-//! through [`compose`](Splice::compose).
+//! A player that seeks, wraps round a loop or reaches an edit changes from one stretch of audio to
+//! another at once. The waveform then steps, and a step is heard as a click. [`Splice`] lets the
+//! old sound carry on for a moment and fade out while the new one fades in.
 //!
-//! It is not a user's fade, an envelope or a crossfade of a loop's seam.
+//! A *frame* is one time step of audio: one sample for each channel.
 //!
-//! [`Splice::new`] allocates. No other call allocates, locks or waits, and the work of a frame is
-//! fixed by the channel count. The crate is `no_std` (with `alloc`), has no `unsafe`, and depends
-//! on `tutti-units` and `tutti-buffers`.
+//! # Quick start
+//!
+//! Playback jumps from a signal at 1 to one at -1, the worst step there can be. Halfway through the
+//! fade the two cancel, and after 64 frames only the new one is left:
+//!
+//! ```
+//! use tutti_buffers::{ChannelCount, Planes, PlanesMut};
+//! use tutti_dsp_splice::{Entry, Splice};
+//!
+//! let mut splice = Splice::<f32>::new(ChannelCount::MONO);
+//! // The old sound, as it would have gone on for 64 more frames.
+//! splice.jump(Planes::mono(&[1.0; 64]), Entry::Faded)?;
+//!
+//! // The new sound goes through `compose`, which mixes the fading old one into it.
+//! let mut out = [0.0f32; 96];
+//! splice.compose(Planes::mono(&[-1.0; 96]), &mut PlanesMut::mono(&mut out))?;
+//! assert_eq!((out[0], out[32], out[64]), (1.0, 0.0, -1.0));
+//! # Ok::<(), tutti_buffers::BlockMismatch>(())
+//! ```
+//!
+//! # How to use it
+//!
+//! - Pass all audio you play through [`compose`](Splice::compose). With no jump going on, it comes
+//!   out unchanged.
+//! - At a jump, produce [`FADE_LENGTH`] more frames of the old sound and give them to
+//!   [`jump`](Splice::jump).
+//! - If the new sound starts with a drum hit or another sharp start, pass [`Entry::Full`] so the
+//!   fade does not soften it.
+//!
+//! This is only for hiding jumps. It is not a fade you control, a volume envelope or a loop's
+//! crossfade.
+//!
+//! [`Splice::new`] allocates. No other call allocates, locks or waits, so they can run in an audio
+//! callback. The work for each frame depends only on the number of channels.
+//!
+//! The crate is `no_std`, needs `alloc` and builds for `wasm32-unknown-unknown`.
 #![forbid(unsafe_code)]
 #![cfg_attr(not(test), no_std)]
 #![deny(missing_docs)]
