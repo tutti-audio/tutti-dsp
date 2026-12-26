@@ -468,3 +468,16 @@ fn a_constant_comes_through_the_widest_transitions() {
     assert_a_constant_comes_through::<f32>();
     assert_a_constant_comes_through::<f64>();
 }
+
+/// A rate whose double is not a sample rate has no plan, as with the FIR oversampling: it is never
+/// planned at the base rate.
+#[test]
+fn a_rate_that_cannot_be_scaled_is_refused() {
+    let huge = SampleRate::new(f64::MAX).unwrap();
+    assert_eq!(
+        IirOversampling::new(IirOversamplingFactor::X2)
+            .plan(huge)
+            .unwrap_err(),
+        HalfBandError::RateOverflow
+    );
+}

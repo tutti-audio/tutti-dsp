@@ -240,7 +240,8 @@ impl IirOversampling {
     ///
     /// Returns [`HalfBandError::Unreachable`] if no order up to 15 reaches the attenuation at a
     /// stage's transition, and [`HalfBandError::TooNarrow`] if a transition is too narrow. A
-    /// [`IirPassband`] near 1 makes the first transition narrow.
+    /// [`IirPassband`] near 1 makes the first transition narrow. Returns
+    /// [`HalfBandError::RateOverflow`] if the rate times the factor is not a sample rate.
     ///
     /// # Panics
     ///
@@ -262,7 +263,8 @@ impl IirOversampling {
             .enumerate()
             .map(|(j, d)| d.group_delay_at_dc() / f64::from(1u32 << j))
             .sum();
-        let high = SampleRate::new(rate.get() * self.factor.get() as f64).unwrap_or(rate);
+        let high = SampleRate::new(rate.get() * self.factor.get() as f64)
+            .ok_or(HalfBandError::RateOverflow)?;
         Ok(IirOversamplingPlan {
             shared: Arc::new(Plan {
                 factor: self.factor,

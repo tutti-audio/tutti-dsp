@@ -74,7 +74,8 @@ impl HalfBandOrder {
 #[cfg_attr(feature = "serde", unit(Serde))]
 pub struct TransitionWidth(f64);
 
-/// The error returned when a [`PolyphaseHalfBand`] cannot be designed.
+/// The error returned when a [`PolyphaseHalfBand`] cannot be designed, or an
+/// [`IirOversampling`](crate::IirOversampling) planned.
 #[derive(Clone, Copy, Debug, PartialEq, thiserror::Error)]
 #[non_exhaustive]
 pub enum HalfBandError {
@@ -97,6 +98,9 @@ pub enum HalfBandError {
         /// The attenuation asked for.
         wanted: Db,
     },
+    /// The rate times the oversampling factor is not a sample rate.
+    #[error("the oversampled rate is not a sample rate")]
+    RateOverflow,
 }
 
 /// One of the two chains of all-pass filters in a [`PolyphaseHalfBand`].
