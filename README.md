@@ -22,10 +22,12 @@ Ten milliseconds of pink noise at 48 kHz (7 is the random seed):
 ```rust
 use tutti_dsp_noise::{Noise, NoiseColour};
 
-let mut noise = Noise::<f32>::new(NoiseColour::Pink, 7);
-let mut audio = [0.0f32; 480];
-noise.process(&mut audio);
-assert!(audio.iter().any(|&sample| sample != 0.0));
+fn main() {
+    let mut noise = Noise::<f32>::new(NoiseColour::Pink, 7);
+    let mut audio = [0.0f32; 480];
+    noise.process(&mut audio);
+    assert!(audio.iter().any(|&sample| sample != 0.0));
+}
 ```
 
 ## The crates
