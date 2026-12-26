@@ -46,6 +46,8 @@ impl Lead {
     }
 
     /// Returns the lead in seconds.
+    ///
+    /// See [`Lead`] for an example.
     #[must_use]
     pub const fn get(self) -> Seconds {
         self.0
