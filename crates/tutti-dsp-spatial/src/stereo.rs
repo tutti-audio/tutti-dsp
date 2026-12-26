@@ -15,6 +15,11 @@ use tutti_units::{Latency, Samples, StereoWidth, Tail};
 /// ```
 /// use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
 /// use tutti_dsp_spatial::MidSide;
+/// use tutti_units::{Latency, Tail};
+///
+/// // Neither direction delays the sound or rings on.
+/// assert_eq!(MidSide::Encode.latency(), Latency::ZERO);
+/// assert_eq!(MidSide::Encode.tail(), Tail::None);
 ///
 /// let stereo = [0.75f32, 0.5, 0.25, 0.5]; // left = [0.75, 0.5], right = [0.25, 0.5]
 /// let mut mid_side = [0.0f32; 4];
@@ -46,12 +51,16 @@ pub enum MidSide {
 
 impl MidSide {
     /// Returns the processing delay, which is none.
+    ///
+    /// See [`MidSide`] for an example.
     #[must_use]
     pub const fn latency(self) -> Latency {
         Latency::ZERO
     }
 
     /// Returns how long the output keeps sounding after the input stops: not at all.
+    ///
+    /// See [`MidSide`] for an example.
     #[must_use]
     pub const fn tail(self) -> Tail {
         Tail::None
