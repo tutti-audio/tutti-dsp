@@ -21,9 +21,9 @@
 #![cfg_attr(feature = "fft", doc = "```")]
 #![cfg_attr(not(feature = "fft"), doc = "```ignore")]
 //! use std::f64::consts::TAU;
-//! use tutti_buffers::{ChannelCount, Planes, PlanesMut};
+//! use tutti_dsp_stft::tutti_buffers::{ChannelCount, Planes, PlanesMut};
+//! use tutti_dsp_stft::tutti_units::{SampleRate, Samples};
 //! use tutti_dsp_stft::{ColaGeometry, HopSize, Stft, StftGeometry, WindowLength};
-//! use tutti_units::{SampleRate, Samples};
 //!
 //! let geometry = StftGeometry::new(
 //!     SampleRate::new(48_000.0).unwrap(),
@@ -148,6 +148,9 @@
 //! - `serde` (off by default): `Serialize` and `Deserialize` for the geometry, its window, the pitch
 //!   shift and, with `fft`, `Transients`. It does not need `std`.
 //!
+//! The other crates whose types appear here are re-exported, such as [`tutti_units`], so your
+//! `Cargo.toml` does not have to list them.
+//!
 #![cfg_attr(feature = "fft", doc = "[`Stft`]: Stft")]
 #![cfg_attr(not(feature = "fft"), doc = "[`Stft`]: #features")]
 #![cfg_attr(feature = "fft", doc = "[`analyze`]: analyze()")]
@@ -201,6 +204,19 @@ pub use transient::{Scan, TransientDetector};
 pub use tutti_spectrum::FftFloat;
 #[cfg(feature = "fft")]
 pub use vocoder::PhaseVocoder;
+
+/// The channel counts and sample views this crate takes, re-exported.
+#[cfg(feature = "fft")]
+pub use tutti_buffers;
+
+/// The window shapes a transform takes, re-exported.
+pub use tutti_dsp_window;
+
+/// The spectrum grids and frame counts this crate reads and writes, re-exported.
+pub use tutti_spectrum;
+
+/// The units this crate's methods take and return, re-exported.
+pub use tutti_units;
 
 // The README's examples are compiled as tests.
 #[cfg(all(doctest, feature = "fft"))]

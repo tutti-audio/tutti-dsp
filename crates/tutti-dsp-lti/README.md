@@ -14,20 +14,15 @@ Ask a filter how much it boosts or cuts each frequency, its delay and how long i
 ```toml
 [dependencies]
 tutti-dsp-lti = { git = "https://github.com/tutti-audio/tutti-dsp" }
-tutti-buffers = { git = "https://github.com/tutti-audio/tutti-buffers", rev = "c7a169b9d93cc75959d4bd389025eefb3ce7f18a" }
-tutti-units = { git = "https://github.com/tutti-audio/tutti-units", rev = "3c1b1b05e59207b4966eac702d26c956ed9b8d39" }
-num-complex = "0.4"
 ```
-
-Each `rev` must be the one in tutti-dsp's [`Cargo.toml`](https://github.com/tutti-audio/tutti-dsp/blob/main/Cargo.toml), or the types do not match.
 
 A low-pass that averages neighbouring samples, and what it reports:
 
 ```rust
-use num_complex::Complex64;
-use tutti_buffers::ChannelIndex;
+use tutti_dsp_lti::num_complex::Complex64;
+use tutti_dsp_lti::tutti_buffers::ChannelIndex;
+use tutti_dsp_lti::tutti_units::{Db, Hz, Latency, Samples, Tail};
 use tutti_dsp_lti::{Lti, ResponseError};
-use tutti_units::{Db, Hz, Latency, Samples, Tail};
 
 struct Average {
     sample_rate: f64,

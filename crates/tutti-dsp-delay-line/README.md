@@ -16,17 +16,14 @@ Add echoes to audio, and build the effects that come from very short echoes.
 ```toml
 [dependencies]
 tutti-dsp-delay-line = { git = "https://github.com/tutti-audio/tutti-dsp" }
-tutti-units = { git = "https://github.com/tutti-audio/tutti-units", rev = "3c1b1b05e59207b4966eac702d26c956ed9b8d39" }
 ```
-
-The `rev` must be the one in tutti-dsp's [`Cargo.toml`](https://github.com/tutti-audio/tutti-dsp/blob/main/Cargo.toml), or Cargo builds two copies of `tutti-units` whose types do not match.
 
 One click in, and an echo every 4 samples, each half as loud as the last:
 
 ```rust
 use core::num::NonZeroUsize;
+use tutti_dsp_delay_line::tutti_units::Bipolar;
 use tutti_dsp_delay_line::{CombFilter, CombForm};
-use tutti_units::Bipolar;
 
 fn main() {
     let mut echo = CombFilter::<f32>::new(

@@ -15,18 +15,14 @@ Make audio play faster or slower without changing its pitch.
 ```toml
 [dependencies]
 tutti-dsp-wsola = { git = "https://github.com/tutti-audio/tutti-dsp" }
-tutti-buffers = { git = "https://github.com/tutti-audio/tutti-buffers", rev = "c7a169b9d93cc75959d4bd389025eefb3ce7f18a" }
-tutti-units = { git = "https://github.com/tutti-audio/tutti-units", rev = "3c1b1b05e59207b4966eac702d26c956ed9b8d39" }
 ```
-
-Each `rev` must be the one in tutti-dsp's [`Cargo.toml`](https://github.com/tutti-audio/tutti-dsp/blob/main/Cargo.toml), or Cargo builds two copies of a crate whose types do not match.
 
 A tone made twice as long:
 
 ```rust
-use tutti_buffers::{ChannelCount, Planes, PlanesMut};
+use tutti_dsp_wsola::tutti_buffers::{ChannelCount, Planes, PlanesMut};
+use tutti_dsp_wsola::tutti_units::{Samples, StretchFactor};
 use tutti_dsp_wsola::{GrainLength, Wsola, WsolaLayout};
-use tutti_units::{Samples, StretchFactor};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     // The stretcher works on pieces of 512 frames, and may shift each by 64 to make them fit.

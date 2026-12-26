@@ -13,9 +13,9 @@
 //!
 //! ```
 //! use core::f64::consts::TAU;
-//! use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
+//! use tutti_dsp_fir::tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
+//! use tutti_dsp_fir::tutti_units::{Hz, SampleRate};
 //! use tutti_dsp_fir::{FirDesign, FirFilter, FirResponse};
-//! use tutti_units::{Hz, SampleRate};
 //!
 //! // A low-pass that passes up to 10 kHz and removes everything from 12 kHz.
 //! let design = FirDesign::new(FirResponse::LowPass { cutoff: Hz::new(11_000.0) }, Hz::new(2_000.0));
@@ -87,6 +87,9 @@
 //! - `serde` (off by default): `Serialize` and `Deserialize` for the designs' settings, the
 //!   range-checked values and the designed taps. It does not turn on `std`.
 //!
+//! The other crates whose types appear here are re-exported, such as [`tutti_units`], so your
+//! `Cargo.toml` does not have to list them.
+//!
 //! Without `fft` the crate is `no_std` and needs `alloc`. It has no `unsafe` code.
 #![forbid(unsafe_code)]
 #![cfg_attr(not(any(test, feature = "fft")), no_std)]
@@ -145,6 +148,18 @@ pub use stopband::Stopband;
 pub use swap::{ConvolveError, ConvolverShape, ResponseRefused, Responses};
 #[cfg(feature = "fft")]
 pub use tutti_spectrum::FftFloat;
+
+/// The complex numbers this crate's frequency responses are given in, re-exported.
+pub use num_complex;
+
+/// The channel counts and sample views this crate takes, re-exported.
+pub use tutti_buffers;
+
+/// The frequency response and latency trait this crate's filters implement, re-exported.
+pub use tutti_dsp_lti;
+
+/// The units this crate's methods take and return, re-exported.
+pub use tutti_units;
 
 #[cfg(all(test, feature = "serde"))]
 mod serde_tests;

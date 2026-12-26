@@ -8,8 +8,8 @@
 //! One second of A4, the 440 Hz note, at 48 000 samples a second:
 //!
 //! ```
+//! use tutti_dsp_synthesis::tutti_units::{Amplitude, FrequencyRatio, SampleRate, Samples};
 //! use tutti_dsp_synthesis::{AdditiveBank, Partial, Partials};
-//! use tutti_units::{Amplitude, FrequencyRatio, SampleRate, Samples};
 //!
 //! // One sine wave. The bank plays at 440 Hz until you ask for something else.
 //! let sine = Partial::new(FrequencyRatio::UNISON, Amplitude::UNITY);
@@ -100,6 +100,9 @@
 //! - `serde` (off by default): `Serialize` and `Deserialize` for the settings of the synthesizers
 //!   and their range-checked values. It does not turn on `std`.
 //!
+//! The other crates whose types appear here are re-exported, such as [`tutti_units`], so your
+//! `Cargo.toml` does not have to list them.
+//!
 //! Without `fft` the crate is `no_std` (with `alloc`). It has no `unsafe` code and builds for
 //! `wasm32-unknown-unknown`.
 #![forbid(unsafe_code)]
@@ -148,6 +151,22 @@ pub use wavetable::{
     TableSize, Wavetable, WavetableError, WavetableInterpolation, WavetableOscillator,
     WavetablePhase, WavetableStep,
 };
+
+/// The channel counts and sample views this crate takes, re-exported.
+pub use tutti_buffers;
+
+/// The oversampling settings and errors this crate takes and returns, re-exported.
+pub use tutti_dsp_fir;
+
+/// [`Modulation`](tutti_dsp_interpolation::Modulation) and the laws of this crate's envelopes,
+/// re-exported.
+pub use tutti_dsp_interpolation;
+
+/// The window shapes a grain takes, re-exported.
+pub use tutti_dsp_window;
+
+/// The units this crate's methods take and return, re-exported.
+pub use tutti_units;
 
 // The README's examples are compiled as tests.
 #[cfg(doctest)]

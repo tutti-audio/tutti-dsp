@@ -10,7 +10,7 @@
 //!
 //! ```
 //! use tutti_dsp_interpolation::Ramp;
-//! use tutti_units::Samples;
+//! use tutti_dsp_interpolation::tutti_units::Samples;
 //!
 //! let mut gain = Ramp::new(0.0f32).with_steps(Samples::new(4));
 //! gain.retarget(1.0);
@@ -61,6 +61,9 @@
 //!   [`Offset`], [`FadeLaw`], [`BreakpointCurve`], [`Breakpoint`], [`Steps`] and [`WindowedSinc`].
 //!   It does not turn on `std`.
 //!
+//! The other crates whose types appear here are re-exported, such as [`tutti_units`], so your
+//! `Cargo.toml` does not have to list them.
+//!
 //! The crate is `no_std` (with `alloc`) and has no `unsafe` code.
 #![forbid(unsafe_code)]
 #![cfg_attr(not(test), no_std)]
@@ -95,6 +98,15 @@ pub use parameter::{Curvature, Decades, Exponent};
 pub use progress::FrameProgress;
 pub use ramp::{Ramp, RampBlock, Steps};
 pub use windowed_sinc::WindowedSinc;
+
+/// The channel counts and sample views this crate takes, re-exported.
+pub use tutti_buffers;
+
+/// The cosine windows this crate takes, re-exported.
+pub use tutti_dsp_window;
+
+/// The units this crate's methods take and return, re-exported.
+pub use tutti_units;
 
 #[cfg(all(test, feature = "serde"))]
 mod serde_tests;

@@ -17,18 +17,14 @@ Warmth and distortion for audio: waveshapers, a diode pedal, a tube stage and ta
 ```toml
 [dependencies]
 tutti-dsp-nonlinear = { git = "https://github.com/tutti-audio/tutti-dsp" }
-tutti-units = { git = "https://github.com/tutti-audio/tutti-units", rev = "3c1b1b05e59207b4966eac702d26c956ed9b8d39" }
-tutti-buffers = { git = "https://github.com/tutti-audio/tutti-buffers", rev = "c7a169b9d93cc75959d4bd389025eefb3ce7f18a" }
 ```
-
-Each `rev` must be the one in tutti-dsp's [`Cargo.toml`](https://github.com/tutti-audio/tutti-dsp/blob/main/Cargo.toml), or Cargo builds two copies of a crate whose types do not match.
 
 A `tanh` waveshaper leaves a quiet sample nearly alone and squashes a loud one:
 
 ```rust
-use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
+use tutti_dsp_nonlinear::tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
+use tutti_dsp_nonlinear::tutti_units::Samples;
 use tutti_dsp_nonlinear::{Curve, Waveshape, Waveshaper};
-use tutti_units::Samples;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let glide = Samples::new(240); // a new drive glides over 240 frames

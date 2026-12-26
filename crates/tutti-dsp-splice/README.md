@@ -15,15 +15,12 @@ Remove the click when playback jumps from one place in a sound to another.
 ```toml
 [dependencies]
 tutti-dsp-splice = { git = "https://github.com/tutti-audio/tutti-dsp" }
-tutti-buffers = { git = "https://github.com/tutti-audio/tutti-buffers", rev = "c7a169b9d93cc75959d4bd389025eefb3ce7f18a" }
 ```
-
-The `rev` must be the one in tutti-dsp's [`Cargo.toml`](https://github.com/tutti-audio/tutti-dsp/blob/main/Cargo.toml), or Cargo builds two copies of `tutti-buffers` whose types do not match.
 
 Playback jumps from a signal at 1 to one at -1. Halfway through the fade the two cancel:
 
 ```rust
-use tutti_buffers::{ChannelCount, Planes, PlanesMut};
+use tutti_dsp_splice::tutti_buffers::{ChannelCount, Planes, PlanesMut};
 use tutti_dsp_splice::{Entry, Splice};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {

@@ -18,20 +18,15 @@ Compressors, limiters, gates and loudness meters for audio.
 ```toml
 [dependencies]
 tutti-dsp-dynamics = { git = "https://github.com/tutti-audio/tutti-dsp" }
-tutti-dsp-interpolation = { git = "https://github.com/tutti-audio/tutti-dsp" }
-tutti-units = { git = "https://github.com/tutti-audio/tutti-units", rev = "3c1b1b05e59207b4966eac702d26c956ed9b8d39" }
-tutti-buffers = { git = "https://github.com/tutti-audio/tutti-buffers", rev = "c7a169b9d93cc75959d4bd389025eefb3ce7f18a" }
 ```
-
-Each `rev` must be the one in tutti-dsp's [`Cargo.toml`](https://github.com/tutti-audio/tutti-dsp/blob/main/Cargo.toml), or Cargo builds two copies of a crate whose types do not match.
 
 A compressor turns down what is louder than a *threshold*. Here a loud part is turned down by 15 dB and a quiet part passes (decibels; every -6 dB halves the size):
 
 ```rust
-use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
+use tutti_dsp_dynamics::tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
+use tutti_dsp_dynamics::tutti_dsp_interpolation::{Modulation, Offset};
+use tutti_dsp_dynamics::tutti_units::{CompressionRatio, Db, SampleRate};
 use tutti_dsp_dynamics::{CompressorCurve, Dynamics, DynamicsSignals, GAIN_RAMP};
-use tutti_dsp_interpolation::{Modulation, Offset};
-use tutti_units::{CompressionRatio, Db, SampleRate};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let rate = SampleRate::HZ_48000;

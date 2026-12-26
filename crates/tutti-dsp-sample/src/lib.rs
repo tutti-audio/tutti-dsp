@@ -10,10 +10,10 @@
 //! A four-frame sample, looped and played at twice its speed:
 //!
 //! ```
-//! use tutti_buffers::{Planes, PlanesMut};
-//! use tutti_dsp_interpolation::{Modulation, Offset};
+//! use tutti_dsp_sample::tutti_buffers::{Planes, PlanesMut};
+//! use tutti_dsp_sample::tutti_dsp_interpolation::{Modulation, Offset};
+//! use tutti_dsp_sample::tutti_units::Samples;
 //! use tutti_dsp_sample::{Interpolation, Loop, LoopMode, ReadRate, SampleLayout, SampleReader};
-//! use tutti_units::Samples;
 //!
 //! let sample = [0.0f32, 0.25, 0.5, 0.75];
 //! // Play all of it, going round and round.
@@ -109,6 +109,9 @@
 //!   [`LoopMode`], [`LoopType`], [`Crossfade`], [`Direction`] and [`ReadRate`]. It does not turn on
 //!   `std`.
 //!
+//! The other crates whose types appear here are re-exported, such as [`tutti_units`], so your
+//! `Cargo.toml` does not have to list them.
+//!
 //! The crate is `no_std` (with `alloc`) and has no `unsafe` code.
 //!
 //! [`tutti_dsp_paging`]: https://github.com/tutti-audio/tutti-dsp/tree/main/crates/tutti-dsp-paging
@@ -134,6 +137,18 @@ pub use reader::{
     Interpolation, PlaybackPosition, Read, ReadAlong, ReadError, ReaderState, SamplePoint,
     SampleReader, TouchedSpans,
 };
+
+/// bytemuck, whose [`Pod`](bytemuck::Pod) a reader's saved state implements, re-exported.
+pub use bytemuck;
+
+/// The channel counts and sample views this crate takes, re-exported.
+pub use tutti_buffers;
+
+/// The fade shapes and interpolators a reader takes, re-exported.
+pub use tutti_dsp_interpolation;
+
+/// The units this crate's methods take and return, re-exported.
+pub use tutti_units;
 
 #[cfg(all(test, feature = "serde"))]
 mod serde_tests;

@@ -33,6 +33,9 @@
 //! The frequency response follows Julius O. Smith, *Introduction to Digital Filters*. The norms
 //! follow Doyle, Francis and Tannenbaum, *Feedback Control Theory*.
 //!
+//! The other crates whose types appear here are re-exported, such as [`tutti_units`], so your
+//! `Cargo.toml` does not have to list them.
+//!
 //! The crate is `no_std`.
 #![forbid(unsafe_code)]
 #![cfg_attr(not(test), no_std)]
@@ -41,6 +44,15 @@
 mod lti;
 
 pub use lti::{Lti, OutputOutOfRange, ResponseError, TAIL_FLOOR};
+
+/// The complex numbers this crate's frequency responses are given in, re-exported.
+pub use num_complex;
+
+/// The channel counts and sample views this crate takes, re-exported.
+pub use tutti_buffers;
+
+/// The units this crate's methods take and return, re-exported.
+pub use tutti_units;
 
 // The README's examples are compiled as tests.
 #[cfg(doctest)]

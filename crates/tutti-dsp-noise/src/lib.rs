@@ -52,6 +52,9 @@
 //! - `serde` (off by default): `Serialize` and `Deserialize` of [`NoiseColour`]. It does not turn
 //!   on `std`.
 //!
+//! The other crates whose types appear here are re-exported, such as [`tutti_units`], so your
+//! `Cargo.toml` does not have to list them.
+//!
 //! The crate is `no_std`, has no `unsafe` code and builds for `wasm32-unknown-unknown`.
 #![forbid(unsafe_code)]
 #![cfg_attr(not(test), no_std)]
@@ -60,6 +63,9 @@
 mod noise;
 
 pub use noise::{Noise, NoiseColour};
+
+/// The units this crate's methods take and return, re-exported.
+pub use tutti_units;
 
 #[cfg(all(test, feature = "serde"))]
 mod serde_tests;

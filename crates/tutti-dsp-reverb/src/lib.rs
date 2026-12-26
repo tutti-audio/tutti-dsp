@@ -11,9 +11,9 @@
 //! One click in mono goes through [`Freeverb`], then is added back to the echoes in stereo:
 //!
 //! ```
-//! use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
 //! use tutti_dsp_reverb::Freeverb;
-//! use tutti_units::SampleRate;
+//! use tutti_dsp_reverb::tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
+//! use tutti_dsp_reverb::tutti_units::SampleRate;
 //!
 //! let mut room = Freeverb::<f32>::new(SampleRate::HZ_44100);
 //! let mut dry = [0.0f32; 4_410]; // a tenth of a second
@@ -106,6 +106,9 @@
 //!   reverbs' layouts and controls, the shoebox room, taps, all-passes and the range-checked
 //!   values.
 //!
+//! The other crates whose types appear here are re-exported, such as [`tutti_units`], so your
+//! `Cargo.toml` does not have to list them.
+//!
 //! The crate is `no_std` without `fft`, needs `alloc`, has no `unsafe` code and builds for
 //! `wasm32-unknown-unknown`.
 #![forbid(unsafe_code)]
@@ -154,6 +157,19 @@ pub use spring_reverb::{
     StageCount,
 };
 pub use velvet::{VelvetDensity, VelvetLength, VelvetNoise, VelvetNoiseError, VelvetPulse};
+
+/// The channel counts and sample views this crate takes, re-exported.
+pub use tutti_buffers;
+
+/// The poles of this crate's damping filters, re-exported.
+pub use tutti_dsp_section;
+
+/// The overlap settings and transform float the shimmer takes, re-exported.
+#[cfg(feature = "fft")]
+pub use tutti_dsp_stft;
+
+/// The units this crate's methods take and return, re-exported.
+pub use tutti_units;
 
 // The README's examples are compiled as tests.
 #[cfg(doctest)]

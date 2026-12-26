@@ -12,7 +12,7 @@
 //! fade the two cancel, and after 64 frames only the new one is left:
 //!
 //! ```
-//! use tutti_buffers::{ChannelCount, Planes, PlanesMut};
+//! use tutti_dsp_splice::tutti_buffers::{ChannelCount, Planes, PlanesMut};
 //! use tutti_dsp_splice::{Entry, Splice};
 //!
 //! let mut splice = Splice::<f32>::new(ChannelCount::MONO);
@@ -23,7 +23,7 @@
 //! let mut out = [0.0f32; 96];
 //! splice.compose(Planes::mono(&[-1.0; 96]), &mut PlanesMut::mono(&mut out))?;
 //! assert_eq!((out[0], out[32], out[64]), (1.0, 0.0, -1.0));
-//! # Ok::<(), tutti_buffers::BlockMismatch>(())
+//! # Ok::<(), tutti_dsp_splice::tutti_buffers::BlockMismatch>(())
 //! ```
 //!
 //! # How to use it
@@ -41,6 +41,9 @@
 //! [`Splice::new`] allocates. No other call allocates, locks or waits, so they can run in an audio
 //! callback. The work for each frame depends only on the number of channels.
 //!
+//! The other crates whose types appear here are re-exported, such as [`tutti_units`], so your
+//! `Cargo.toml` does not have to list them.
+//!
 //! The crate is `no_std`, needs `alloc` and builds for `wasm32-unknown-unknown`.
 #![forbid(unsafe_code)]
 #![cfg_attr(not(test), no_std)]
@@ -51,6 +54,12 @@ extern crate alloc;
 mod splice;
 
 pub use splice::{Entry, FADE_LENGTH, Splice};
+
+/// The channel counts and sample views this crate takes, re-exported.
+pub use tutti_buffers;
+
+/// The units this crate's methods take and return, re-exported.
+pub use tutti_units;
 
 // The README's examples are compiled as tests.
 #[cfg(doctest)]

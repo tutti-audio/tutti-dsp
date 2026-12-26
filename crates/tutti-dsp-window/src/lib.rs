@@ -65,6 +65,9 @@
 //!   [`GaussianWindow`], [`TukeyWindow`], [`KaiserWindow`] and their range-checked values. It does
 //!   not turn on `std`.
 //!
+//! The other crates whose types appear here are re-exported, such as [`tutti_units`], so your
+//! `Cargo.toml` does not have to list them.
+//!
 //! The crate is `no_std` with `alloc`, and has no `unsafe` code.
 #![forbid(unsafe_code)]
 #![cfg_attr(not(test), no_std)]
@@ -85,6 +88,9 @@ pub use gaussian::{GaussianSigma, GaussianWindow};
 pub use kaiser::{KaiserBeta, KaiserWindow, kaiser_beta};
 pub use tukey::TukeyWindow;
 pub use window::Window;
+
+/// The units this crate's methods take and return, re-exported.
+pub use tutti_units;
 
 #[cfg(all(test, feature = "serde"))]
 mod serde_tests;

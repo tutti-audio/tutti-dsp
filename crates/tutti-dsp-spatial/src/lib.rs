@@ -15,8 +15,8 @@
 //! sits half way to the right:
 //!
 //! ```
+//! use tutti_dsp_spatial::tutti_units::Pan;
 //! use tutti_dsp_spatial::{PanLaw, pan_gains};
-//! use tutti_units::Pan;
 //!
 //! let tone: Vec<f32> = (0..480)
 //!     .map(|n| (std::f32::consts::TAU * 440.0 * n as f32 / 48_000.0).sin())
@@ -131,6 +131,9 @@
 //! - `serde` (off by default): `Serialize` and `Deserialize` for the layouts, pan laws, folds,
 //!   settings and range-checked values. It does not turn on `std`.
 //!
+//! The other crates whose types appear here are re-exported, such as [`tutti_units`], so your
+//! `Cargo.toml` does not have to list them.
+//!
 //! Without `fft` the crate is `no_std` and needs `alloc`. It has no `unsafe` code and builds for
 //! `wasm32-unknown-unknown`.
 #![forbid(unsafe_code)]
@@ -179,6 +182,30 @@ pub use pan::{PanLaw, balance_gains_in, pan_gains};
 pub use polarity::{ChannelOutOfRange, Polarity};
 pub use speaker_layout::{LayoutError, RING, SpeakerLayout, SpreadAngle, VbapGains};
 pub use stereo::{MidSide, StereoWidening};
+
+/// The complex numbers this crate's frequency responses are given in, re-exported.
+pub use num_complex;
+
+/// The channel counts and sample views this crate takes, re-exported.
+pub use tutti_buffers;
+
+/// The convolver responses and errors this crate takes and returns, re-exported.
+#[cfg(feature = "fft")]
+pub use tutti_dsp_fir;
+
+/// The interpolation trait this crate's gains implement, re-exported.
+pub use tutti_dsp_interpolation;
+
+/// The analog filter designs this crate takes, re-exported.
+pub use tutti_dsp_recursive_design;
+
+/// [`Param`](tutti_param::Param) and the traits that let it hold this crate's settings,
+/// re-exported.
+#[cfg(feature = "param")]
+pub use tutti_param;
+
+/// The units this crate's methods take and return, re-exported.
+pub use tutti_units;
 
 // The README's examples are compiled as tests.
 #[cfg(doctest)]

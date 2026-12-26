@@ -15,16 +15,13 @@ Smooth changes and in-between values, for audio.
 ```toml
 [dependencies]
 tutti-dsp-interpolation = { git = "https://github.com/tutti-audio/tutti-dsp" }
-tutti-units = { git = "https://github.com/tutti-audio/tutti-units", rev = "3c1b1b05e59207b4966eac702d26c956ed9b8d39" }
 ```
-
-The `rev` must be the one in tutti-dsp's [`Cargo.toml`](https://github.com/tutti-audio/tutti-dsp/blob/main/Cargo.toml), or Cargo builds two copies of `tutti-units` whose types do not match.
 
 A gain that rises over four frames, so that switching a sound on does not click:
 
 ```rust
 use tutti_dsp_interpolation::Ramp;
-use tutti_units::Samples;
+use tutti_dsp_interpolation::tutti_units::Samples;
 
 fn main() {
     let mut gain = Ramp::new(0.0f32).with_steps(Samples::new(4));

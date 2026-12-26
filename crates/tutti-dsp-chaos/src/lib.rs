@@ -68,6 +68,9 @@
 //! - `param` (off by default): each parameter type can be a `tutti_param::Param`, a value another
 //!   thread may change. It does not turn on `std`.
 //!
+//! The other crates whose types appear here are re-exported, such as [`tutti_units`], so your
+//! `Cargo.toml` does not have to list them.
+//!
 //! The crate is `no_std`, has no `unsafe` code and builds for `wasm32-unknown-unknown`.
 //!
 //! # Examples
@@ -103,6 +106,14 @@ pub use params::{Coefficient, HenonA, HenonB, LogisticRate, StepSize};
 pub use rk4::rk4;
 pub use rossler::Rossler;
 pub use runner::{ChaosMap, Flow, Integrated, Iterated, StartOutsideBound};
+
+/// [`Param`](tutti_param::Param) and the traits that let it hold this crate's settings,
+/// re-exported.
+#[cfg(feature = "param")]
+pub use tutti_param;
+
+/// The units this crate's methods take and return, re-exported.
+pub use tutti_units;
 
 #[cfg(test)]
 mod tests;

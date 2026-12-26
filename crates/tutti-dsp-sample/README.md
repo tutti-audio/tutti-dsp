@@ -16,20 +16,15 @@ Play a recording at another speed or pitch, forward or backward, and loop part o
 ```toml
 [dependencies]
 tutti-dsp-sample = { git = "https://github.com/tutti-audio/tutti-dsp" }
-tutti-dsp-interpolation = { git = "https://github.com/tutti-audio/tutti-dsp" }
-tutti-buffers = { git = "https://github.com/tutti-audio/tutti-buffers", rev = "c7a169b9d93cc75959d4bd389025eefb3ce7f18a" }
-tutti-units = { git = "https://github.com/tutti-audio/tutti-units", rev = "3c1b1b05e59207b4966eac702d26c956ed9b8d39" }
 ```
-
-Each `rev` must be the one in tutti-dsp's [`Cargo.toml`](https://github.com/tutti-audio/tutti-dsp/blob/main/Cargo.toml), or Cargo builds two copies of a crate whose types do not match.
 
 A four-frame sample, looped and played at twice its speed:
 
 ```rust
-use tutti_buffers::{Planes, PlanesMut};
-use tutti_dsp_interpolation::{Modulation, Offset};
+use tutti_dsp_sample::tutti_buffers::{Planes, PlanesMut};
+use tutti_dsp_sample::tutti_dsp_interpolation::{Modulation, Offset};
+use tutti_dsp_sample::tutti_units::Samples;
 use tutti_dsp_sample::{Interpolation, Loop, LoopMode, ReadRate, SampleLayout, SampleReader};
-use tutti_units::Samples;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let sample = [0.0f32, 0.25, 0.5, 0.75];

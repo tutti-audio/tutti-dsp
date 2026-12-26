@@ -14,9 +14,9 @@
 //! A `tanh` waveshaper leaves a quiet sample nearly alone and squashes a loud one:
 //!
 //! ```
-//! use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
+//! use tutti_dsp_nonlinear::tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
+//! use tutti_dsp_nonlinear::tutti_units::Samples;
 //! use tutti_dsp_nonlinear::{Curve, Waveshape, Waveshaper};
-//! use tutti_units::Samples;
 //!
 //! let glide = Samples::new(240); // a new drive glides over 240 frames
 //! let mut shaper = Waveshaper::<f32>::new(ChannelCount::MONO, Waveshape::new(Curve::Tanh), glide);
@@ -109,6 +109,9 @@
 //! - `param` (off by default): `ClipperDrive`, `TubeDrive` and `HysteresisDrive` are each a
 //!   `tutti_param::ParamValue`, so each can be a `tutti_param::Param`.
 //!
+//! The other crates whose types appear here are re-exported, such as [`tutti_units`], so your
+//! `Cargo.toml` does not have to list them.
+//!
 //! The crate is `no_std`, and uses `alloc`.
 #![forbid(unsafe_code)]
 #![cfg_attr(not(test), no_std)]
@@ -147,6 +150,20 @@ pub use wavefolder::{FoldLoad, LockhartFold, Wavefolder};
 pub use waveshape::{Antialiasing, SecondOrderCurve, Waveshape};
 pub use waveshaper::{Waveshaper, WaveshaperControls};
 pub use wright::wright_omega;
+
+/// The channel counts and sample views this crate takes, re-exported.
+pub use tutti_buffers;
+
+/// The oversampling factors this crate takes, re-exported.
+pub use tutti_dsp_fir;
+
+/// [`Param`](tutti_param::Param) and the traits that let it hold this crate's settings,
+/// re-exported.
+#[cfg(feature = "param")]
+pub use tutti_param;
+
+/// The units this crate's methods take and return, re-exported.
+pub use tutti_units;
 
 // The README's examples are compiled as tests.
 #[cfg(doctest)]

@@ -16,18 +16,14 @@ Measure things about a sound: how loud it is, how bright, where the notes start 
 ```toml
 [dependencies]
 tutti-dsp-analysis = { git = "https://github.com/tutti-audio/tutti-dsp" }
-tutti-spectrum = { git = "https://github.com/tutti-audio/tutti-buffers", rev = "c7a169b9d93cc75959d4bd389025eefb3ce7f18a" }
-tutti-units = { git = "https://github.com/tutti-audio/tutti-units", rev = "3c1b1b05e59207b4966eac702d26c956ed9b8d39" }
 ```
-
-Each `rev` must be the one in tutti-dsp's [`Cargo.toml`](https://github.com/tutti-audio/tutti-dsp/blob/main/Cargo.toml), or Cargo builds two copies of a crate whose types do not match.
 
 The tempo of a sound with a hit every half second. The input is a *novelty curve*, one number per short frame that jumps where a note starts:
 
 ```rust
+use tutti_dsp_analysis::tutti_spectrum::Series;
+use tutti_dsp_analysis::tutti_units::SampleRate;
 use tutti_dsp_analysis::{TempoConfig, estimate_tempo};
-use tutti_spectrum::Series;
-use tutti_units::SampleRate;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     // 50 frames a second, and a hit every 25 frames.

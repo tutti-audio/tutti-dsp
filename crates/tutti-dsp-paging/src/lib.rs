@@ -26,10 +26,10 @@
 //!
 //! ```
 //! use core::num::NonZeroUsize;
-//! use tutti_buffers::ChannelCount;
+//! use tutti_dsp_paging::tutti_buffers::ChannelCount;
+//! use tutti_dsp_paging::tutti_dsp_sample::FrameAccess;
+//! use tutti_dsp_paging::tutti_units::Samples;
 //! use tutti_dsp_paging::{Page, PageShape, Step, paging};
-//! use tutti_dsp_sample::FrameAccess;
-//! use tutti_units::Samples;
 //!
 //! // A mono sample of 100 frames in pages of 16, with two slots.
 //! let shape = PageShape::new(Samples::new(100), ChannelCount::MONO, NonZeroUsize::new(16).unwrap())?;
@@ -90,6 +90,9 @@
 //! - `serde` (off by default): `Serialize` and `Deserialize` of [`Lead`] and [`StreamSettings`].
 //!   It does not turn on `std`.
 //!
+//! The other crates whose types appear here are re-exported, such as [`tutti_units`], so your
+//! `Cargo.toml` does not have to list them.
+//!
 //! The crate is `no_std` (with `alloc`) and has no `unsafe` code.
 #![forbid(unsafe_code)]
 #![cfg_attr(not(test), no_std)]
@@ -117,6 +120,15 @@ pub use window_planner::{
     PagedSample, WindowEmptying, WindowFilling, WindowLoading, WindowPlan, WindowPlanner,
     WindowStep,
 };
+
+/// The channel counts and sample views this crate takes, re-exported.
+pub use tutti_buffers;
+
+/// The sample reading traits and types pages are read with, re-exported.
+pub use tutti_dsp_sample;
+
+/// The units this crate's methods take and return, re-exported.
+pub use tutti_units;
 
 use core::num::NonZeroUsize;
 

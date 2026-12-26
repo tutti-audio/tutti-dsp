@@ -10,8 +10,8 @@
 //! One second of A4, the 440 Hz note, at 48 000 samples a second:
 //!
 //! ```
+//! use tutti_dsp_oscillator::tutti_units::{Hz, SampleRate};
 //! use tutti_dsp_oscillator::{Oscillator, OscillatorStep, OscillatorWave};
-//! use tutti_units::{Hz, SampleRate};
 //!
 //! let mut tone = Oscillator::new(OscillatorWave::Sine);
 //! let step = OscillatorStep::<f32>::new(Hz::new(440.0), SampleRate::HZ_48000);
@@ -90,6 +90,9 @@
 //! - `serde` (off by default): `Serialize` and `Deserialize` for the wave choices, [`Unison`] and
 //!   [`MinBlepTable`]. It does not turn on `std`.
 //!
+//! The other crates whose types appear here are re-exported, such as [`tutti_units`], so your
+//! `Cargo.toml` does not have to list them.
+//!
 //! The crate is `no_std` (with `alloc`), has no `unsafe` code and builds for
 //! `wasm32-unknown-unknown`.
 #![forbid(unsafe_code)]
@@ -117,6 +120,9 @@ pub use pulse::PulseOscillator;
 pub use sync::SyncedOscillator;
 pub use unison::{Unison, UnisonCopies, UnisonCopy};
 pub use unison_oscillator::{UnisonOscillator, UnisonTarget, UnisonWave};
+
+/// The units this crate's methods take and return, re-exported.
+pub use tutti_units;
 
 #[cfg(all(test, feature = "serde"))]
 mod serde_tests;

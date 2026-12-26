@@ -20,15 +20,13 @@ A mask is one gain per bin. At 48 kHz with 1024-sample frames, a 1.5 kHz tone is
 ```toml
 [dependencies]
 tutti-dsp-stft = { git = "https://github.com/tutti-audio/tutti-dsp", features = ["fft"] }
-tutti-buffers = { git = "https://github.com/tutti-audio/tutti-buffers", rev = "c7a169b9d93cc75959d4bd389025eefb3ce7f18a" }
-tutti-units = { git = "https://github.com/tutti-audio/tutti-units", rev = "3c1b1b05e59207b4966eac702d26c956ed9b8d39" }
 ```
 
 ```rust
 use std::f64::consts::TAU;
-use tutti_buffers::{ChannelCount, Planes, PlanesMut};
+use tutti_dsp_stft::tutti_buffers::{ChannelCount, Planes, PlanesMut};
+use tutti_dsp_stft::tutti_units::{SampleRate, Samples};
 use tutti_dsp_stft::{ColaGeometry, HopSize, Stft, StftGeometry, WindowLength};
-use tutti_units::{SampleRate, Samples};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Frames of 1024 samples, each starting 256 after the last.

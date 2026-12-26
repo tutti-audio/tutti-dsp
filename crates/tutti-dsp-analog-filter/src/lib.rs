@@ -11,9 +11,9 @@
 //! A Moog ladder that darkens a bright tone:
 //!
 //! ```
-//! use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
+//! use tutti_dsp_analog_filter::tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
+//! use tutti_dsp_analog_filter::tutti_units::{Drive, Hz, Resonance, SampleRate, Samples};
 //! use tutti_dsp_analog_filter::{Ladder, LadderControls, LadderSaturation, LadderType};
-//! use tutti_units::{Drive, Hz, Resonance, SampleRate, Samples};
 //!
 //! let controls = LadderControls {
 //!     ladder_type: LadderType::LP24, // low-pass, 24 dB per octave
@@ -100,6 +100,9 @@
 //! - `serde` (off by default): `Serialize` and `Deserialize` for the controls of the four filters
 //!   and the enums they name. It does not turn on `std`.
 //!
+//! The other crates whose types appear here are re-exported, such as [`tutti_units`], so your
+//! `Cargo.toml` does not have to list them.
+//!
 //! The crate is `no_std` and needs `alloc`.
 #![forbid(unsafe_code)]
 #![cfg_attr(not(test), no_std)]
@@ -143,6 +146,22 @@ pub use saturated_svf::{
     SaturatedSvfCoefficients, SaturatedSvfControls, SaturatedSvfDamping, SaturatedSvfOutput,
     SaturatedSvfState,
 };
+
+/// The complex numbers this crate's frequency responses are given in, re-exported.
+pub use num_complex;
+
+/// The channel counts and sample views this crate takes, re-exported.
+pub use tutti_buffers;
+
+/// The interpolation trait this crate's coefficients implement, re-exported.
+pub use tutti_dsp_interpolation;
+
+/// The filter section trait and the types this crate's filters share with other filters,
+/// re-exported.
+pub use tutti_dsp_section;
+
+/// The units this crate's methods take and return, re-exported.
+pub use tutti_units;
 
 // The README's examples are compiled as tests.
 #[cfg(doctest)]

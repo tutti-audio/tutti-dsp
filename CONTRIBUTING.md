@@ -60,7 +60,7 @@ tutti-dsp is a set of crates in levels. Dependencies go one way: a crate depends
 
 Every dependency is declared once, in the root `[workspace.dependencies]`. `tutti-units`, `tutti-buffers` and `tutti-spectrum` are git dependencies pinned by full revision until they are on crates.io, and crates.io refuses a crate with a git dependency, so these crates are published after them (release-plz publishes in dependency order).
 
-The install lines in the README files name git sources, and those of many crates also name the revision of `tutti-units`, `tutti-buffers` or `tutti-spectrum` (`grep -rn 'rev = ' crates/*/README.md` lists them): update them when the pin moves, and when the crates are published.
+The install lines in the README files name git sources: update them when the crates are published.
 
 ## Targets
 

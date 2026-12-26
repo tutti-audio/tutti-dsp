@@ -21,12 +21,14 @@
 #![cfg_attr(feature = "stft", doc = "```")]
 #![cfg_attr(not(feature = "stft"), doc = "```ignore")]
 //! use std::f64::consts::TAU;
-//! use tutti_buffers::{ChannelCount, Planes, PlanesMut};
+//! use tutti_dsp_spectral_mask::tutti_buffers::{ChannelCount, Planes, PlanesMut};
+//! use tutti_dsp_spectral_mask::tutti_dsp_stft::{
+//!     ColaGeometry, HopSize, StftGeometry, WindowLength, analyze,
+//! };
+//! use tutti_dsp_spectral_mask::tutti_units::{SampleRate, Samples};
 //! use tutti_dsp_spectral_mask::{
 //!     Denoiser, NoiseAverager, OverSubtraction, SpectralFloor, SpectralSubtraction,
 //! };
-//! use tutti_dsp_stft::{ColaGeometry, HopSize, StftGeometry, WindowLength, analyze};
-//! use tutti_units::{SampleRate, Samples};
 //!
 //! let geometry = StftGeometry::new(
 //!     SampleRate::new(48_000.0).unwrap(),
@@ -133,6 +135,9 @@
 //!   `KernelLength`, `MaskKind` and, with `stft`, `Lifter` become `tutti_param::ParamValue`s, so
 //!   another thread can set each through a `Param`. It does not need `std`.
 //!
+//! The other crates whose types appear here are re-exported, such as [`tutti_units`], so your
+//! `Cargo.toml` does not have to list them.
+//!
 #![cfg_attr(feature = "stft", doc = "[`Denoiser`]: Denoiser")]
 #![cfg_attr(not(feature = "stft"), doc = "[`Denoiser`]: #features")]
 #![cfg_attr(feature = "stft", doc = "[`Hpss`]: Hpss")]
@@ -171,6 +176,25 @@ pub use hpss::{
     HpssConfig, KernelLength, Margin, MaskError, MaskKind, MaskRule, Masks, Power, hpss_masks,
     mask_frame, median_along_frequency, median_along_time,
 };
+
+/// The channel counts and sample views this crate takes, re-exported.
+#[cfg(feature = "stft")]
+pub use tutti_buffers;
+
+/// The window and hop settings this crate takes, re-exported.
+#[cfg(feature = "stft")]
+pub use tutti_dsp_stft;
+
+/// [`Param`](tutti_param::Param) and the traits that let it hold this crate's settings,
+/// re-exported.
+#[cfg(feature = "param")]
+pub use tutti_param;
+
+/// The spectra and grids this crate reads and writes, re-exported.
+pub use tutti_spectrum;
+
+/// The units this crate's methods take and return, re-exported.
+pub use tutti_units;
 
 // The README's examples are compiled as tests.
 #[cfg(doctest)]

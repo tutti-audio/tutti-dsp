@@ -10,9 +10,9 @@
 //! wave every 100 frames:
 //!
 //! ```
-//! use tutti_buffers::{ChannelCount, Planes, PlanesMut};
+//! use tutti_dsp_wsola::tutti_buffers::{ChannelCount, Planes, PlanesMut};
+//! use tutti_dsp_wsola::tutti_units::{Samples, StretchFactor};
 //! use tutti_dsp_wsola::{GrainLength, Wsola, WsolaLayout};
-//! use tutti_units::{Samples, StretchFactor};
 //!
 //! // The stretcher works on pieces of 512 frames, and may shift each by 64 to make them fit.
 //! let layout = WsolaLayout::new(GrainLength::new(512).unwrap(), Samples::new(64)).unwrap();
@@ -60,6 +60,9 @@
 //! - `serde` (off by default): `Serialize` and `Deserialize` for [`WsolaLayout`] and
 //!   [`GrainLength`]. It does not turn on `std`.
 //!
+//! The other crates whose types appear here are re-exported, such as [`tutti_units`], so your
+//! `Cargo.toml` does not have to list them.
+//!
 //! The crate is `no_std`, needs `alloc` and no FFT, and builds for `wasm32-unknown-unknown`.
 #![forbid(unsafe_code)]
 #![cfg_attr(not(test), no_std)]
@@ -70,6 +73,12 @@ extern crate alloc;
 mod wsola;
 
 pub use wsola::{GrainLength, Wsola, WsolaError, WsolaLayout};
+
+/// The channel counts and sample views this crate takes, re-exported.
+pub use tutti_buffers;
+
+/// The units this crate's methods take and return, re-exported.
+pub use tutti_units;
 
 #[cfg(all(test, feature = "serde"))]
 mod serde_tests;

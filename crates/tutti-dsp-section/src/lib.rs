@@ -11,9 +11,9 @@
 //! A low-pass that dulls a bright tone:
 //!
 //! ```
-//! use tutti_buffers::{ChannelCount, PlanesMut};
+//! use tutti_dsp_section::tutti_buffers::{ChannelCount, PlanesMut};
+//! use tutti_dsp_section::tutti_units::{Hz, Q, SampleRate, Samples};
 //! use tutti_dsp_section::{Filter, SecondOrder};
-//! use tutti_units::{Hz, Q, SampleRate, Samples};
 //!
 //! let rate = SampleRate::HZ_48000;
 //! // `Q` says how sharp the corner is. `BUTTERWORTH` is the flattest one, with no bump.
@@ -119,6 +119,9 @@
 //! - `serde` (off by default): `Serialize` and `Deserialize` for the designs, [`IntegratorGain`],
 //!   [`Pole`], [`Series`] and [`Parallel`]. It does not turn on `std`.
 //!
+//! The other crates whose types appear here are re-exported, such as [`tutti_units`], so your
+//! `Cargo.toml` does not have to list them.
+//!
 //! The crate is `no_std` and needs `alloc`.
 // Without flush-to-zero an `f32` first-order direct-form section ends in a subnormal limit cycle:
 // a low-pass at 100 Hz still gives 3.9e-44 after 20 million frames of silence, and a 5 Hz DC
@@ -188,6 +191,19 @@ pub use series_filter::SeriesFilter;
 pub use states::SectionStates;
 pub use svf::{IntegratorGain, Svf, SvfCoefficients, SvfControls, SvfParts, SvfShape, SvfState};
 pub use tpt_first_order::{TptFirstOrder, TptFirstOrderState};
+
+/// The complex numbers this crate's frequency responses are given in, re-exported.
+pub use num_complex;
+
+/// The channel counts and sample views this crate takes, re-exported.
+pub use tutti_buffers;
+
+/// [`Modulation`](tutti_dsp_interpolation::Modulation), how a signal moves a setting of this crate,
+/// re-exported.
+pub use tutti_dsp_interpolation;
+
+/// The units this crate's methods take and return, re-exported.
+pub use tutti_units;
 
 // The README's examples are compiled as tests.
 #[cfg(doctest)]

@@ -12,8 +12,8 @@
 //! hold two waves of the lowest note searched:
 //!
 //! ```
+//! use tutti_dsp_pitch::tutti_units::SampleRate;
 //! use tutti_dsp_pitch::{PitchReading, Yin, YinConfig};
-//! use tutti_units::SampleRate;
 //!
 //! // 48,000 samples a second.
 //! let rate = SampleRate::new(48_000.0).unwrap();
@@ -63,6 +63,9 @@
 //! - `serde` (off by default): `Serialize` and `Deserialize` for the settings of the two detectors
 //!   and their range-checked values.
 //!
+//! The other crates whose types appear here are re-exported, such as [`tutti_units`], so your
+//! `Cargo.toml` does not have to list them.
+//!
 //! The crate needs `std`, with or without features, because it computes through an FFT (fast
 //! Fourier transform). It builds for `wasm32-unknown-unknown`.
 #![forbid(unsafe_code)]
@@ -82,6 +85,15 @@ pub use pyin::{
 };
 pub use reading::PitchReading;
 pub use yin::{MAX_PERIOD, Yin, YinConfig, YinError, YinThreshold};
+
+/// The errors of the analyses this crate builds on, re-exported.
+pub use tutti_dsp_analysis;
+
+/// The series and frame counts this crate reads and writes, re-exported.
+pub use tutti_spectrum;
+
+/// The units this crate's methods take and return, re-exported.
+pub use tutti_units;
 
 // The README's examples are compiled as tests.
 #[cfg(doctest)]

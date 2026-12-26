@@ -18,16 +18,13 @@ Place a sound to the left, to the right or around the listener.
 ```toml
 [dependencies]
 tutti-dsp-spatial = { git = "https://github.com/tutti-audio/tutti-dsp" }
-tutti-units = { git = "https://github.com/tutti-audio/tutti-units", rev = "3c1b1b05e59207b4966eac702d26c956ed9b8d39" }
 ```
-
-The `rev` must be the one in tutti-dsp's [`Cargo.toml`](https://github.com/tutti-audio/tutti-dsp/blob/main/Cargo.toml), or Cargo builds two copies of `tutti-units` whose types do not match.
 
 Place a mono 440 Hz tone half way to the right:
 
 ```rust
+use tutti_dsp_spatial::tutti_units::Pan;
 use tutti_dsp_spatial::{PanLaw, pan_gains};
-use tutti_units::Pan;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let tone: Vec<f32> = (0..480)

@@ -15,21 +15,16 @@ Play recordings too long to keep in memory, loading them from disk a piece at a 
 ```toml
 [dependencies]
 tutti-dsp-paging = { git = "https://github.com/tutti-audio/tutti-dsp" }
-tutti-dsp-sample = { git = "https://github.com/tutti-audio/tutti-dsp" }
-tutti-buffers = { git = "https://github.com/tutti-audio/tutti-buffers", rev = "c7a169b9d93cc75959d4bd389025eefb3ce7f18a" }
-tutti-units = { git = "https://github.com/tutti-audio/tutti-units", rev = "3c1b1b05e59207b4966eac702d26c956ed9b8d39" }
 ```
-
-Each `rev` must be the one in tutti-dsp's [`Cargo.toml`](https://github.com/tutti-audio/tutti-dsp/blob/main/Cargo.toml), or Cargo builds two copies of a crate whose types do not match.
 
 One page of a sample is loaded on one side and read on the other (in one thread here):
 
 ```rust
 use core::num::NonZeroUsize;
-use tutti_buffers::ChannelCount;
+use tutti_dsp_paging::tutti_buffers::ChannelCount;
+use tutti_dsp_paging::tutti_dsp_sample::FrameAccess;
+use tutti_dsp_paging::tutti_units::Samples;
 use tutti_dsp_paging::{Page, PageShape, Step, paging};
-use tutti_dsp_sample::FrameAccess;
-use tutti_units::Samples;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     // A mono sample of 100 frames in pages of 16, with two slots.

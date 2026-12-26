@@ -10,9 +10,9 @@
 //! each note from C, saying how strongly it sounds:
 //!
 //! ```
+//! use tutti_dsp_tonal::tutti_music::{Key, Mode, PitchClass};
+//! use tutti_dsp_tonal::tutti_spectrum::Spectrum;
 //! use tutti_dsp_tonal::{KeyProfile, estimate_key};
-//! use tutti_music::{Key, Mode, PitchClass};
-//! use tutti_spectrum::Spectrum;
 //!
 //! //           C    C#   D    D#   E    F    F#   G    G#   A    A#   B
 //! let scale = [1.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0f64];
@@ -50,6 +50,9 @@
 //! - `serde` (off by default): `Serialize` and `Deserialize` for the key profile, the chord table
 //!   and the two configs, with their range-checked values. It does not turn on `std`.
 //!
+//! The other crates whose types appear here are re-exported, such as [`tutti_units`], so your
+//! `Cargo.toml` does not have to list them.
+//!
 //! The crate is `no_std`, needs `alloc` and builds for `wasm32-unknown-unknown`.
 #![forbid(unsafe_code)]
 #![cfg_attr(not(test), no_std)]
@@ -71,6 +74,15 @@ pub use chroma::{
     TuningEstimate,
 };
 pub use key::{KeyError, KeyEstimate, KeyProfile, estimate_key, mean_chroma};
+
+/// The keys, chords and pitch class sets this crate returns, re-exported.
+pub use tutti_music;
+
+/// The spectra and grids this crate reads, re-exported.
+pub use tutti_spectrum;
+
+/// The units this crate's methods take and return, re-exported.
+pub use tutti_units;
 
 // The README's examples are compiled as tests.
 #[cfg(doctest)]

@@ -14,13 +14,13 @@
 //! A chorus on a 440 Hz tone, mixed half and half with the original:
 //!
 //! ```
-//! use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
-//! use tutti_dsp_delay_line::DelayTime;
-//! use tutti_dsp_interpolation::{Modulation, Offset};
+//! use tutti_dsp_time_varying_delay::tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
+//! use tutti_dsp_time_varying_delay::tutti_dsp_delay_line::DelayTime;
+//! use tutti_dsp_time_varying_delay::tutti_dsp_interpolation::{Modulation, Offset};
+//! use tutti_dsp_time_varying_delay::tutti_units::{SampleRate, Samples, Seconds};
 //! use tutti_dsp_time_varying_delay::{
 //!     ModulatedDelay, ModulatedDelayLayout, ModulatedDelaySignals, Sweep,
 //! };
-//! use tutti_units::{SampleRate, Samples, Seconds};
 //!
 //! // Mono at 48 kHz, delays of up to 50 ms. A new feedback takes 240 frames to arrive.
 //! let layout = ModulatedDelayLayout::new(
@@ -106,6 +106,9 @@
 //! - `serde` (off by default): `Serialize` and `Deserialize` for the sweep and phaser settings, the
 //!   sweep range and the two layouts.
 //!
+//! The other crates whose types appear here are re-exported, such as [`tutti_units`], so your
+//! `Cargo.toml` does not have to list them.
+//!
 //! The crate is `no_std`, needs `alloc`, has no `unsafe` code and builds for
 //! `wasm32-unknown-unknown`.
 #![forbid(unsafe_code)]
@@ -127,6 +130,19 @@ pub use modulated_delay::{ModulatedDelay, ModulatedDelaySignals};
 pub use phaser::{Phaser, PhaserControls, SweepRange, SweepRangeError};
 pub use sweep::{Sweep, VibratoError};
 pub use vibrato::{Vibrato, VibratoSignals};
+
+/// The channel counts and sample views this crate takes, re-exported.
+pub use tutti_buffers;
+
+/// The delay times and interpolation modes this crate takes, re-exported.
+pub use tutti_dsp_delay_line;
+
+/// [`Modulation`](tutti_dsp_interpolation::Modulation), how a signal moves a setting of this crate,
+/// re-exported.
+pub use tutti_dsp_interpolation;
+
+/// The units this crate's methods take and return, re-exported.
+pub use tutti_units;
 
 // The README's examples are compiled as tests.
 #[cfg(doctest)]

@@ -10,10 +10,10 @@
 //!
 //! ```
 //! use core::f64::consts::TAU;
-//! use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
+//! use tutti_dsp_recursive_design::tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
+//! use tutti_dsp_recursive_design::tutti_dsp_section::SeriesFilter;
+//! use tutti_dsp_recursive_design::tutti_units::{Hz, SampleRate, Samples};
 //! use tutti_dsp_recursive_design::{Butterworth, FilterType, Order};
-//! use tutti_dsp_section::SeriesFilter;
-//! use tutti_units::{Hz, SampleRate, Samples};
 //!
 //! // A fourth-order high-pass: 24 dB down for each halving of the frequency.
 //! let high_pass = Butterworth::new(FilterType::HighPass, Order::new(4).unwrap())
@@ -100,6 +100,9 @@
 //!   arguments that make them; for a [`Sos`], saved as its coefficients; and for the range-checked
 //!   values. It does not turn on `std`.
 //!
+//! The other crates whose types appear here are re-exported, such as [`tutti_units`], so your
+//! `Cargo.toml` does not have to list them.
+//!
 //! The crate is `no_std` with `alloc`, and has no `unsafe` code.
 #![forbid(unsafe_code)]
 #![cfg_attr(not(test), no_std)]
@@ -156,6 +159,25 @@ pub use phase_splitter::{InPhase, PhaseSplitter, QUADRATURE_ERROR, Quadrature, q
 pub use sos::{MAX_SECTIONS, Sos};
 pub use tilt::Tilt;
 pub use tolerance::{PassbandRipple, StopbandAttenuation};
+
+/// The complex numbers this crate's frequency responses are given in, re-exported.
+pub use num_complex;
+
+/// The channel counts and sample views this crate takes, re-exported.
+pub use tutti_buffers;
+
+/// [`Modulation`](tutti_dsp_interpolation::Modulation), how a signal moves a setting of this crate,
+/// re-exported.
+pub use tutti_dsp_interpolation;
+
+/// The frequency response and latency trait this crate's filters implement, re-exported.
+pub use tutti_dsp_lti;
+
+/// The filter sections this crate's designs produce, re-exported.
+pub use tutti_dsp_section;
+
+/// The units this crate's methods take and return, re-exported.
+pub use tutti_units;
 
 // The README's examples are compiled as tests.
 #[cfg(doctest)]

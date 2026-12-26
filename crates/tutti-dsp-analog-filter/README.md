@@ -15,18 +15,14 @@ Filters that sound like an analog synthesizer, such as the Moog ladder.
 ```toml
 [dependencies]
 tutti-dsp-analog-filter = { git = "https://github.com/tutti-audio/tutti-dsp" }
-tutti-buffers = { git = "https://github.com/tutti-audio/tutti-buffers", rev = "c7a169b9d93cc75959d4bd389025eefb3ce7f18a" }
-tutti-units = { git = "https://github.com/tutti-audio/tutti-units", rev = "3c1b1b05e59207b4966eac702d26c956ed9b8d39" }
 ```
-
-Each `rev` must be the one in tutti-dsp's [`Cargo.toml`](https://github.com/tutti-audio/tutti-dsp/blob/main/Cargo.toml), or the types do not match.
 
 A Moog ladder that darkens a bright tone:
 
 ```rust
-use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
+use tutti_dsp_analog_filter::tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
+use tutti_dsp_analog_filter::tutti_units::{Drive, Hz, Resonance, SampleRate, Samples};
 use tutti_dsp_analog_filter::{Ladder, LadderControls, LadderSaturation, LadderType};
-use tutti_units::{Drive, Hz, Resonance, SampleRate, Samples};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let controls = LadderControls {

@@ -15,8 +15,8 @@
 //!
 //! ```
 //! use core::num::NonZeroUsize;
+//! use tutti_dsp_delay_line::tutti_units::Bipolar;
 //! use tutti_dsp_delay_line::{CombFilter, CombForm};
-//! use tutti_units::Bipolar;
 //!
 //! let mut echo = CombFilter::<f32>::new(
 //!     CombForm::Feedback,
@@ -84,6 +84,9 @@
 //!   [`DelayLayout`] with its routing and times, and the crate's enums and range-checked values.
 //!   It does not turn on `std`.
 //!
+//! The other crates whose types appear here are re-exported, such as [`tutti_units`], so your
+//! `Cargo.toml` does not have to list them.
+//!
 //! The crate is `no_std` and needs `alloc`. It has no `unsafe` code and builds for
 //! `wasm32-unknown-unknown`.
 #![forbid(unsafe_code)]
@@ -134,6 +137,22 @@ pub use sync::DelaySync;
 pub use thiran::{ThiranAllPass, ThiranError, ThiranOrder};
 pub use times::{ChannelTimes, ChannelTimesError};
 pub use trip_gain::loop_gain;
+
+/// The channel counts and sample views this crate takes, re-exported.
+pub use tutti_buffers;
+
+/// [`Modulation`](tutti_dsp_interpolation::Modulation), how a signal moves a setting of this crate,
+/// re-exported.
+pub use tutti_dsp_interpolation;
+
+/// The one-pole filter of a delay's feedback path, re-exported.
+pub use tutti_dsp_section;
+
+/// The note lengths a delay time is synced to, re-exported.
+pub use tutti_music;
+
+/// The units this crate's methods take and return, re-exported.
+pub use tutti_units;
 
 // The README's examples are compiled as tests.
 #[cfg(doctest)]

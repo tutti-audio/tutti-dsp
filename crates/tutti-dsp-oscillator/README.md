@@ -17,16 +17,13 @@ Make tones and wobbles: sine, saw, square and triangle oscillators, and slow one
 ```toml
 [dependencies]
 tutti-dsp-oscillator = { git = "https://github.com/tutti-audio/tutti-dsp" }
-tutti-units = { git = "https://github.com/tutti-audio/tutti-units", rev = "3c1b1b05e59207b4966eac702d26c956ed9b8d39" }
 ```
-
-The `rev` must be the one in tutti-dsp's [`Cargo.toml`](https://github.com/tutti-audio/tutti-dsp/blob/main/Cargo.toml), or Cargo builds two copies of `tutti-units` whose types do not match.
 
 One second of A4 (440 Hz) at 48 000 samples a second:
 
 ```rust
+use tutti_dsp_oscillator::tutti_units::{Hz, SampleRate};
 use tutti_dsp_oscillator::{Oscillator, OscillatorStep, OscillatorWave};
-use tutti_units::{Hz, SampleRate};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut tone = Oscillator::new(OscillatorWave::Sine);

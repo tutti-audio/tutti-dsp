@@ -15,16 +15,13 @@ Tell what note a voice or an instrument is playing.
 ```toml
 [dependencies]
 tutti-dsp-pitch = { git = "https://github.com/tutti-audio/tutti-dsp" }
-tutti-units = { git = "https://github.com/tutti-audio/tutti-units", rev = "3c1b1b05e59207b4966eac702d26c956ed9b8d39" }
 ```
-
-The `rev` must be the one in tutti-dsp's [`Cargo.toml`](https://github.com/tutti-audio/tutti-dsp/blob/main/Cargo.toml), or Cargo builds two copies of `tutti-units` whose types do not match.
 
 The frequency of a 440 Hz tone (the A above middle C):
 
 ```rust
+use tutti_dsp_pitch::tutti_units::SampleRate;
 use tutti_dsp_pitch::{Yin, YinConfig};
-use tutti_units::SampleRate;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let rate = SampleRate::new(48_000.0).ok_or("not a sample rate")?;

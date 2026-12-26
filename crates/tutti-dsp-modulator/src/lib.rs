@@ -9,11 +9,13 @@
 //! five times a second:
 //!
 //! ```
-//! use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
-//! use tutti_dsp_interpolation::{Modulation, Offset};
+//! use tutti_dsp_modulator::tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
+//! use tutti_dsp_modulator::tutti_dsp_interpolation::{Modulation, Offset};
+//! use tutti_dsp_modulator::tutti_dsp_oscillator::{
+//!     LfoWave, Oscillator, OscillatorStep, OscillatorWave,
+//! };
+//! use tutti_dsp_modulator::tutti_units::{Hz, SampleRate, Samples};
 //! use tutti_dsp_modulator::{Tremolo, TremoloControls, TremoloSignals};
-//! use tutti_dsp_oscillator::{LfoWave, Oscillator, OscillatorStep, OscillatorWave};
-//! use tutti_units::{Hz, SampleRate, Samples};
 //!
 //! let rate = SampleRate::HZ_48000;
 //! let mut tone = Oscillator::new(OscillatorWave::Sine);
@@ -123,6 +125,9 @@
 //! - `serde` (off by default): `Serialize` and `Deserialize` of the four control types. It does
 //!   not turn on `std`.
 //!
+//! The other crates whose types appear here are re-exported, such as [`tutti_units`], so your
+//! `Cargo.toml` does not have to list them.
+//!
 //! The crate is `no_std` (with `alloc`), has no `unsafe` code and builds for
 //! `wasm32-unknown-unknown`.
 //!
@@ -149,6 +154,19 @@ pub use auto_pan::{AutoPan, AutoPanControls, AutoPanSignals};
 pub use frequency_shifter::{FrequencyShifter, FrequencyShifterControls, FrequencyShifterSignals};
 pub use ring_modulator::{RingModulator, RingModulatorControls, RingModulatorSignals};
 pub use tremolo::{Tremolo, TremoloControls, TremoloSignals};
+
+/// The channel counts and sample views this crate takes, re-exported.
+pub use tutti_buffers;
+
+/// [`Modulation`](tutti_dsp_interpolation::Modulation), how a signal moves a setting of this crate,
+/// re-exported.
+pub use tutti_dsp_interpolation;
+
+/// The LFO shapes this crate takes, re-exported.
+pub use tutti_dsp_oscillator;
+
+/// The units this crate's methods take and return, re-exported.
+pub use tutti_units;
 
 // The README's examples are compiled as tests.
 #[cfg(doctest)]

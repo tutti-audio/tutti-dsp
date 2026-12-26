@@ -17,20 +17,15 @@ Choose a recursive filter when cost or delay matters, and an FIR filter (`tutti-
 ```toml
 [dependencies]
 tutti-dsp-recursive-design = { git = "https://github.com/tutti-audio/tutti-dsp" }
-tutti-dsp-section = { git = "https://github.com/tutti-audio/tutti-dsp" }
-tutti-buffers = { git = "https://github.com/tutti-audio/tutti-buffers", rev = "c7a169b9d93cc75959d4bd389025eefb3ce7f18a" }
-tutti-units = { git = "https://github.com/tutti-audio/tutti-units", rev = "3c1b1b05e59207b4966eac702d26c956ed9b8d39" }
 ```
-
-The `rev` is the one this repository builds with, so that the types are the same.
 
 Cut everything above 2 kHz from a stereo signal:
 
 ```rust
-use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
+use tutti_dsp_recursive_design::tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
+use tutti_dsp_recursive_design::tutti_dsp_section::SeriesFilter;
+use tutti_dsp_recursive_design::tutti_units::{Hz, SampleRate, Samples};
 use tutti_dsp_recursive_design::{Butterworth, FilterType, Order};
-use tutti_dsp_section::SeriesFilter;
-use tutti_units::{Hz, SampleRate, Samples};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let design = Butterworth::new(FilterType::LowPass, Order::new(4).ok_or("order")?)

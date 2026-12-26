@@ -101,6 +101,9 @@
 //!   mel, constant-Q and alignment, the mel scale and norm, the range-checked orders and sizes, and
 //!   [`Waveform`]. It does not turn on `std`.
 //!
+//! The other crates whose types appear here are re-exported, such as [`tutti_units`], so your
+//! `Cargo.toml` does not have to list them.
+//!
 //! Without `fft` the crate is `no_std` and needs `alloc`. It builds for `wasm32-unknown-unknown`.
 #![forbid(unsafe_code)]
 #![cfg_attr(not(any(test, feature = "fft")), no_std)]
@@ -174,6 +177,15 @@ pub use viterbi::{
     ViterbiError, viterbi,
 };
 pub use waveform::{Waveform, WaveformBlock, WaveformBuilder};
+
+/// The window shapes this crate's analyses take, re-exported.
+pub use tutti_dsp_window;
+
+/// The spectra, series and frame counts this crate reads and writes, re-exported.
+pub use tutti_spectrum;
+
+/// The units this crate's methods take and return, re-exported.
+pub use tutti_units;
 
 #[cfg(all(test, feature = "serde"))]
 mod serde_tests;

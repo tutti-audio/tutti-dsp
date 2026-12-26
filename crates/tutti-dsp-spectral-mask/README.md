@@ -19,12 +19,11 @@ that bin and removes the hiss around it:
 ```toml
 [dependencies]
 tutti-dsp-spectral-mask = { git = "https://github.com/tutti-audio/tutti-dsp" }
-tutti-spectrum = { git = "https://github.com/tutti-audio/tutti-buffers", rev = "c7a169b9d93cc75959d4bd389025eefb3ce7f18a" }
 ```
 
 ```rust
+use tutti_dsp_spectral_mask::tutti_spectrum::{Spectrum, SpectrumMut};
 use tutti_dsp_spectral_mask::{GainRule, OverSubtraction, SpectralFloor, SpectralSubtraction};
-use tutti_spectrum::{Spectrum, SpectrumMut};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     // The size of each of 513 bins: hiss of 1, and a sine of 101 on bin 32.

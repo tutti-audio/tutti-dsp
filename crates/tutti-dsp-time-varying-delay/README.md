@@ -17,24 +17,18 @@ Add chorus, flanger, vibrato and phaser effects to audio.
 ```toml
 [dependencies]
 tutti-dsp-time-varying-delay = { git = "https://github.com/tutti-audio/tutti-dsp" }
-tutti-dsp-delay-line = { git = "https://github.com/tutti-audio/tutti-dsp" }
-tutti-dsp-interpolation = { git = "https://github.com/tutti-audio/tutti-dsp" }
-tutti-buffers = { git = "https://github.com/tutti-audio/tutti-buffers", rev = "c7a169b9d93cc75959d4bd389025eefb3ce7f18a" }
-tutti-units = { git = "https://github.com/tutti-audio/tutti-units", rev = "3c1b1b05e59207b4966eac702d26c956ed9b8d39" }
 ```
-
-Each `rev` must be the one in tutti-dsp's [`Cargo.toml`](https://github.com/tutti-audio/tutti-dsp/blob/main/Cargo.toml), or Cargo builds two copies of a crate whose types do not match.
 
 A chorus on a 440 Hz tone:
 
 ```rust
-use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
-use tutti_dsp_delay_line::DelayTime;
-use tutti_dsp_interpolation::{Modulation, Offset};
+use tutti_dsp_time_varying_delay::tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
+use tutti_dsp_time_varying_delay::tutti_dsp_delay_line::DelayTime;
+use tutti_dsp_time_varying_delay::tutti_dsp_interpolation::{Modulation, Offset};
+use tutti_dsp_time_varying_delay::tutti_units::{SampleRate, Samples, Seconds};
 use tutti_dsp_time_varying_delay::{
     ModulatedDelay, ModulatedDelayLayout, ModulatedDelaySignals, Sweep,
 };
-use tutti_units::{SampleRate, Samples, Seconds};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Mono at 48 kHz, delays of up to 50 ms. A new feedback takes 240 frames to arrive.

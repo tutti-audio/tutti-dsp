@@ -11,7 +11,7 @@
 //! Exporting a block of audio to 16-bit integers with dither:
 //!
 //! ```
-//! use tutti_buffers::{ChannelCount, Interleaved, InterleavedMut};
+//! use tutti_dsp_quantization::tutti_buffers::{ChannelCount, Interleaved, InterleavedMut};
 //! use tutti_dsp_quantization::{DitherShape, Quantizer};
 //!
 //! let mut quantizer = Quantizer::<f32>::new(ChannelCount::MONO, Some(DitherShape::Triangular), 1);
@@ -75,6 +75,9 @@
 //! - `serde` (off by default): `Serialize` and `Deserialize` of [`DitherShape`],
 //!   [`SigmaDeltaOrder`], [`NoiseShaping`] and [`BitCrusherControls`]. It does not turn on `std`.
 //!
+//! The other crates whose types appear here are re-exported, such as [`tutti_units`], so your
+//! `Cargo.toml` does not have to list them.
+//!
 //! The crate is `no_std` (with `alloc`) and has no `unsafe` code.
 #![forbid(unsafe_code)]
 #![cfg_attr(not(test), no_std)]
@@ -95,6 +98,12 @@ pub use dither::{DitherNoise, DitherShape};
 pub use noise_shaping::{NoiseShaping, NoiseShapingError, SigmaDeltaOrder};
 pub use quantizer::Quantizer;
 pub use uniform::{quantization_step, quantize};
+
+/// The channel counts and sample views this crate takes, re-exported.
+pub use tutti_buffers;
+
+/// The units this crate's methods take and return, re-exported.
+pub use tutti_units;
 
 #[cfg(all(test, feature = "serde"))]
 mod serde_tests;

@@ -15,18 +15,14 @@ Find the key and the chords of a piece of music.
 ```toml
 [dependencies]
 tutti-dsp-tonal = { git = "https://github.com/tutti-audio/tutti-dsp" }
-tutti-spectrum = { git = "https://github.com/tutti-audio/tutti-buffers", rev = "c7a169b9d93cc75959d4bd389025eefb3ce7f18a" }
-tutti-music = { git = "https://github.com/tutti-audio/tutti-units", rev = "3c1b1b05e59207b4966eac702d26c956ed9b8d39" }
 ```
-
-Each `rev` must be the one in tutti-dsp's [`Cargo.toml`](https://github.com/tutti-audio/tutti-dsp/blob/main/Cargo.toml), or Cargo builds two copies of a crate whose types do not match.
 
 The key of the notes of a C major scale, given as the strength of each note from C:
 
 ```rust
+use tutti_dsp_tonal::tutti_music::{Key, Mode, PitchClass};
+use tutti_dsp_tonal::tutti_spectrum::Spectrum;
 use tutti_dsp_tonal::{KeyProfile, estimate_key};
-use tutti_music::{Key, Mode, PitchClass};
-use tutti_spectrum::Spectrum;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     //           C    C#   D    D#   E    F    F#   G    G#   A    A#   B

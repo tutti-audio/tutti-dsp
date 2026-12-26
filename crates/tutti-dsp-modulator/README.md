@@ -17,22 +17,16 @@ Wobble and reshape a sound: tremolo, auto-pan, ring modulation and frequency shi
 ```toml
 [dependencies]
 tutti-dsp-modulator = { git = "https://github.com/tutti-audio/tutti-dsp" }
-tutti-dsp-interpolation = { git = "https://github.com/tutti-audio/tutti-dsp" }
-tutti-dsp-oscillator = { git = "https://github.com/tutti-audio/tutti-dsp" }
-tutti-buffers = { git = "https://github.com/tutti-audio/tutti-buffers", rev = "c7a169b9d93cc75959d4bd389025eefb3ce7f18a" }
-tutti-units = { git = "https://github.com/tutti-audio/tutti-units", rev = "3c1b1b05e59207b4966eac702d26c956ed9b8d39" }
 ```
-
-Each `rev` must be the one in tutti-dsp's [`Cargo.toml`](https://github.com/tutti-audio/tutti-dsp/blob/main/Cargo.toml), or Cargo builds two copies of a crate whose types do not match.
 
 A tremolo on a stereo block of 0.5:
 
 ```rust
-use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
-use tutti_dsp_interpolation::{Modulation, Offset};
+use tutti_dsp_modulator::tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
+use tutti_dsp_modulator::tutti_dsp_interpolation::{Modulation, Offset};
+use tutti_dsp_modulator::tutti_dsp_oscillator::LfoWave;
+use tutti_dsp_modulator::tutti_units::{SampleRate, Samples};
 use tutti_dsp_modulator::{Tremolo, TremoloControls, TremoloSignals};
-use tutti_dsp_oscillator::LfoWave;
-use tutti_units::{SampleRate, Samples};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut tremolo = Tremolo::new(

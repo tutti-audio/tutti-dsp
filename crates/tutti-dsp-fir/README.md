@@ -17,18 +17,14 @@ Choose FIR when the wave must keep its shape, and a recursive filter (`tutti-dsp
 ```toml
 [dependencies]
 tutti-dsp-fir = { git = "https://github.com/tutti-audio/tutti-dsp" }
-tutti-buffers = { git = "https://github.com/tutti-audio/tutti-buffers", rev = "c7a169b9d93cc75959d4bd389025eefb3ce7f18a" }
-tutti-units = { git = "https://github.com/tutti-audio/tutti-units", rev = "3c1b1b05e59207b4966eac702d26c956ed9b8d39" }
 ```
-
-The `rev` is the one this repository builds with, so that the types are the same.
 
 Cut everything above 4 kHz:
 
 ```rust
-use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
+use tutti_dsp_fir::tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
+use tutti_dsp_fir::tutti_units::{Hz, SampleRate};
 use tutti_dsp_fir::{FirDesign, FirFilter, FirResponse};
-use tutti_units::{Hz, SampleRate};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let low_pass = FirResponse::LowPass { cutoff: Hz::new(4_000.0) };

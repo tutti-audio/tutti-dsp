@@ -15,10 +15,10 @@
 //! starts, and the *ratio* how much it holds back. Here 4:1 over -20 dB:
 //!
 //! ```
-//! use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
+//! use tutti_dsp_dynamics::tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
+//! use tutti_dsp_dynamics::tutti_dsp_interpolation::{Modulation, Offset};
+//! use tutti_dsp_dynamics::tutti_units::{CompressionRatio, Db, SampleRate};
 //! use tutti_dsp_dynamics::{CompressorCurve, Dynamics, DynamicsSignals, GAIN_RAMP};
-//! use tutti_dsp_interpolation::{Modulation, Offset};
-//! use tutti_units::{CompressionRatio, Db, SampleRate};
 //!
 //! let rate = SampleRate::HZ_48000;
 //! let ratio = Some(CompressionRatio::new(4.0).unwrap());
@@ -113,6 +113,9 @@
 //!
 //! - `serde` (off by default): `Serialize` and `Deserialize` for the settings, curves and designs.
 //!
+//! The other crates whose types appear here are re-exported, such as [`tutti_units`], so your
+//! `Cargo.toml` does not have to list them.
+//!
 //! The crate is `no_std`, and uses `alloc`.
 #![forbid(unsafe_code)]
 #![cfg_attr(not(test), no_std)]
@@ -178,6 +181,28 @@ pub use transient_detector::{
 };
 pub use true_peak_meter::TruePeakMeter;
 pub use weights::{ChannelWeight, ChannelWeightError, ChannelWeights, channel_weights};
+
+/// The complex numbers this crate's frequency responses are given in, re-exported.
+pub use num_complex;
+
+/// The channel counts and sample views this crate takes, re-exported.
+pub use tutti_buffers;
+
+/// The errors of the FIR filters this crate builds, re-exported.
+pub use tutti_dsp_fir;
+
+/// [`Modulation`](tutti_dsp_interpolation::Modulation), how a signal moves a setting of this crate,
+/// re-exported.
+pub use tutti_dsp_interpolation;
+
+/// The crossover designs this crate's multiband processors take, re-exported.
+pub use tutti_dsp_recursive_design;
+
+/// The filters and filter errors this crate's side chains use, re-exported.
+pub use tutti_dsp_section;
+
+/// The units this crate's methods take and return, re-exported.
+pub use tutti_units;
 
 // The README's examples are compiled as tests.
 #[cfg(doctest)]
