@@ -9,17 +9,17 @@ use tutti_units::{Normalized, Real};
 /// reach is a level the wave keeps for ever.
 const END_TOLERANCE: f64 = 1e-9;
 
-/// What [`MinBlepTable::new`] refuses.
+/// Why [`MinBlepTable::new`] refused a step.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum MinBlepError {
-    /// A step of fewer than two entries has no span.
+    /// Fewer than two entries: there is nothing to step over.
     TooShort,
-    /// An entry that is NaN or infinite.
+    /// An entry is NaN or infinite.
     NotFinite,
-    /// A step whose first entry is not 0: the step has not begun at the discontinuity.
+    /// The first entry is not 0, so the step has not begun at the jump.
     DoesNotStartAtZero(f64),
-    /// A step whose last entry is not 1: it does not reach the level it steps to.
+    /// The last entry is not 1, so the step does not reach its level.
     DoesNotEndAtOne(f64),
 }
 
@@ -36,32 +36,32 @@ impl fmt::Display for MinBlepError {
 
 impl core::error::Error for MinBlepError {}
 
-/// A minimum-phase band-limited step, sampled `oversampling` times a sample: entry `j` is the
-/// step `j / oversampling` samples after the discontinuity.
+/// A smooth step from 0 to 1, stored as a table, that rounds off a wave's jumps.
 ///
-/// A [`MinBlep`] is the runner that adds this step at each discontinuity of a waveform. The method
-/// is E. Brandt, "Hard Sync Without Aliasing", ICMC 2001, section 6. The windowed-sinc table it
-/// integrates is T. Stilson and J. Smith, "Alias-Free Digital Synthesis of Classic Analog
-/// Waveforms", ICMC 1996, section 3.8 (the sum of windowed sincs), reapplied by Brandt to the step
-/// (his sections 4.2 and 6.1).
+/// A *minBLEP* is a minimum-phase band-limited step. Put in place of a sharp jump, it leaves out
+/// the frequencies that would come back as wrong pitches (aliasing). Entry `j` is the step
+/// `j / oversampling` samples after the jump.
 ///
-/// Brandt's minBLEP (section 6.3) is the integral of a minimum-phase band-limited impulse. A
-/// waveform's jump of height `h` is replaced by `h` times this step, so the sample that holds the
-/// jump is `h` times the table's value there instead of `h`; the runner adds the difference,
-/// `h (step - 1)` (see [`MinBlep`]). Because the impulse is minimum phase its energy is at the front: the
-/// step has reached most of its way within a sample or two of the jump and nothing of it comes
-/// before the jump, so the correction needs no look-ahead (section 6.2).
+/// Build a table once, while setting up, and share it in an [`Arc`]. Building allocates. A
+/// [`MinBlep`] adds it to a wave, and the minBLEP oscillators do that for you.
 ///
-/// The table starts at 0 and ends at 1, which [`new`](Self::new) checks. It is shared by
-/// [`Arc`] among every runner that uses it; a table is built once, at control time, and its
-/// build allocates.
+/// `min_blep_step` of `tutti-dsp-fir` (its `fft` feature, which needs `std`) designs the usual
+/// step. It takes seconds.
 ///
 /// # Serde
 ///
-/// With the `serde` feature a table saves as its `step` and `oversampling`, a design worth keeping
-/// because `tutti_dsp_fir::min_blep_step` takes seconds. It is read back through [`new`](Self::new), so a
-/// table that starts away from 0, ends away from 1, has a non-finite entry or is too short is
-/// refused with that error.
+/// With the `serde` feature a table is saved as its `step` and `oversampling`, worth keeping since
+/// the design is slow. It is read back through [`new`](Self::new), which refuses the same things.
+///
+/// # Background
+///
+/// The method is E. Brandt, "Hard Sync Without Aliasing", ICMC 2001, section 6. The windowed-sinc
+/// table it integrates is T. Stilson and J. Smith, "Alias-Free Digital Synthesis of Classic Analog
+/// Waveforms", ICMC 1996, section 3.8, applied by Brandt to the step (his sections 4.2 and 6.1).
+///
+/// A jump of height `h` becomes `h` times this step (section 6.3). Being minimum phase, the step is
+/// nearly complete within a sample or two and nothing of it comes before the jump, so no look-ahead
+/// is needed (section 6.2).
 #[derive(Clone, Debug, PartialEq)]
 pub struct MinBlepTable {
     step: Box<[f64]>,
@@ -69,10 +69,16 @@ pub struct MinBlepTable {
 }
 
 impl MinBlepTable {
-    /// A table from `step`, a band-limited step sampled `oversampling` times a sample from the
-    /// discontinuity on: any minimum-phase step will do, so long as it starts at 0 and ends at 1
-    /// (within `1e-9`). `min_blep_step` of `tutti-dsp-fir` (its `fft` feature) designs the
-    /// standard one.
+    /// Creates a table from `step`, sampled `oversampling` times a sample from the jump on.
+    ///
+    /// Any minimum-phase step that starts at 0 and ends at 1 (within `1e-9`) will do.
+    ///
+    /// # Errors
+    ///
+    /// - [`MinBlepError::TooShort`] for fewer than two entries.
+    /// - [`MinBlepError::NotFinite`] for a NaN or an infinity.
+    /// - [`MinBlepError::DoesNotStartAtZero`] if the first entry is not exactly 0.
+    /// - [`MinBlepError::DoesNotEndAtOne`] if the last is not within `1e-9` of 1.
     ///
     /// # Examples
     ///
@@ -86,13 +92,6 @@ impl MinBlepTable {
     /// let table = MinBlepTable::new(&step, oversampling).unwrap();
     /// assert_eq!(table.span(), 17);
     /// ```
-    ///
-    /// # Errors
-    ///
-    /// - [`MinBlepError::TooShort`] for fewer than two entries.
-    /// - [`MinBlepError::NotFinite`] for a NaN or an infinity.
-    /// - [`MinBlepError::DoesNotStartAtZero`] when the first entry is not exactly 0.
-    /// - [`MinBlepError::DoesNotEndAtOne`] when the last is not within `1e-9` of 1.
     pub fn new(step: &[f64], oversampling: NonZeroUsize) -> Result<Self, MinBlepError> {
         let (Some(&first), Some(&last)) = (step.first(), step.last()) else {
             return Err(MinBlepError::TooShort);
@@ -115,20 +114,21 @@ impl MinBlepTable {
         })
     }
 
-    /// The step's entries, `oversampling` to the sample.
+    /// Returns the entries of the step.
     #[must_use]
     pub fn step(&self) -> &[f64] {
         &self.step
     }
 
-    /// The entries to the sample.
+    /// Returns how many entries there are to each sample.
     #[must_use]
     pub const fn oversampling(&self) -> NonZeroUsize {
         self.oversampling
     }
 
-    /// The number of samples the step takes to reach its end: the number of samples after a
-    /// discontinuity that a [`MinBlep`] corrects.
+    /// Returns how many samples after a jump the step takes to reach 1.
+    ///
+    /// See [`MinBlepTable::new`] for an example.
     #[must_use]
     pub fn span(&self) -> usize {
         (self.step.len() - 1).div_ceil(self.oversampling.get())
@@ -178,26 +178,14 @@ impl<'de> serde::Deserialize<'de> for MinBlepTable {
     }
 }
 
-/// The runner of a [`MinBlepTable`]: it adds the table's correction at each step of a waveform
-/// to the samples that follow it (the method is described at [`MinBlepTable`]).
+/// Rounds off the jumps of a wave you compute yourself, using a [`MinBlepTable`].
 ///
-/// A waveform that jumps by `h` between two samples is computed naively, with the jump at the
-/// sample it falls on, and `add_step(age, h)` records it; [`tick`](Self::tick) returns the
-/// correction to add to each sample in turn. The sample `k` samples after the first that holds the jump,
-/// `k + age` samples after the jump itself, gets `h (step(k + age) - 1)`: the band-limited jump
-/// less the ideal one. Corrections of steps that overlap add (the runner is linear in the
-/// heights), and because the table is minimum phase the first corrected sample is the one the
-/// jump falls on, so the correction lags nothing.
-///
-/// The pending corrections are a ring of [`MinBlepTable::span`] values, allocated by
-/// [`new`](Self::new); nothing after that allocates and every loop is over the span. A step whose height
-/// is NaN or infinite is ignored, so the ring never holds one.
+/// Compute the wave with its sharp jumps. Tell this about each jump with
+/// [`add_step`](Self::add_step), then add [`tick`](Self::tick) to every sample.
 ///
 /// # Examples
 ///
-/// A step of height 1 that falls exactly on the next sample, with a hand-made table whose step
-/// rises linearly over two samples (entries 0, 1/2 and 1 at one entry to the sample): the
-/// samples are corrected by `-1`, `-1/2` and then not at all.
+/// A jump of height 1 right on the next sample, with a hand-made step that rises over two samples:
 ///
 /// ```
 /// use core::num::NonZeroUsize;
@@ -212,6 +200,15 @@ impl<'de> serde::Deserialize<'de> for MinBlepTable {
 /// assert_eq!(blep.tick(), -0.5);
 /// assert_eq!(blep.tick(), 0.0);
 /// ```
+///
+/// # What it adds
+///
+/// For a jump of height `h` that happened `age` samples before the first sample that has it, sample
+/// `k` from there gets `h (step(k + age) - 1)`: the smooth jump minus the sharp one. Corrections
+/// that overlap add up. The first corrected sample is the one the jump falls on, so nothing lags.
+///
+/// The pending corrections are [`MinBlepTable::span`] values, allocated by [`new`](Self::new).
+/// Nothing after that allocates, and every loop runs over that span.
 #[derive(Clone, Debug)]
 pub struct MinBlep {
     table: Arc<MinBlepTable>,
@@ -220,7 +217,9 @@ pub struct MinBlep {
 }
 
 impl MinBlep {
-    /// A runner of `table` with nothing pending.
+    /// Creates a corrector using `table`, with nothing pending. This allocates.
+    ///
+    /// See [`MinBlep`] for an example.
     #[must_use]
     pub fn new(table: Arc<MinBlepTable>) -> Self {
         let ring = alloc::vec![0.0; table.span()].into_boxed_slice();
@@ -231,20 +230,24 @@ impl MinBlep {
         }
     }
 
-    /// The table the runner adds.
+    /// Returns the table it uses.
     #[must_use]
     pub fn table(&self) -> &Arc<MinBlepTable> {
         &self.table
     }
 
-    /// Clears every pending correction.
+    /// Forgets every pending correction.
     pub fn reset(&mut self) {
         self.ring.fill(0.0);
     }
 
-    /// Records a jump of `height` that happened `age` samples before the sample the next
-    /// [`tick`](Self::tick) returns: 0 when the jump falls on that sample, just under 1 when it
-    /// fell just after the sample before. Allocates nothing; a height that is not finite is ignored.
+    /// Records a jump of `height` that happened `age` samples before the next
+    /// [`tick`](Self::tick)'s sample.
+    ///
+    /// `age` is 0 when the jump falls on that sample, and near 1 when it fell just after the one
+    /// before. A height that is not finite is ignored. This never allocates.
+    ///
+    /// See [`MinBlep`] for an example.
     pub fn add_step(&mut self, age: Normalized, height: f64) {
         if !height.is_finite() {
             return;
@@ -260,7 +263,9 @@ impl MinBlep {
         }
     }
 
-    /// The correction to add to the next sample, and moves on to the one after.
+    /// Returns the correction to add to the next sample, and moves on.
+    ///
+    /// See [`MinBlep`] for an example.
     #[inline]
     pub fn tick(&mut self) -> f64 {
         let value = core::mem::take(&mut self.ring[self.head]);

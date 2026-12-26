@@ -13,43 +13,43 @@ const COUNT: f32 = 1.0 / 4_294_967_296.0;
 /// The phase count of the half cycle.
 const HALF: u32 = 1 << 31;
 
-/// The wave a [`UnisonOscillator`] is read as, as a function of each copy's phase `p` in cycles.
+/// The shape a [`UnisonOscillator`] is read as.
 ///
-/// The waves are read from the same phases, so a change of wave keeps them. More waves may be
-/// added, so a `match` on it needs a wildcard arm.
+/// All shapes read the same phases, so changing the shape keeps them. More may be added, so a
+/// `match` needs a wildcard arm. `p` is each copy's phase in cycles.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub enum UnisonWave {
-    /// `sin(2πp)`, by a polynomial on the quarter cycle.
+    /// `sin(2πp)`, computed by a polynomial.
     Sine,
-    /// `2p - 1` with PolyBLEP at the wrap, as [`OscillatorWave::Saw`](crate::OscillatorWave::Saw).
+    /// `2p - 1`, smoothed like [`OscillatorWave::Saw`](crate::OscillatorWave::Saw).
     Saw,
-    /// A pulse of the width `w` of the [`UnisonTarget`], with PolyBLEP at both edges, less its
-    /// mean `2w - 1`: `2 - 2w` for the first `w` of a cycle and `-2w` for the rest.
+    /// A pulse of the width `w` set by [`UnisonTarget`], less its average: `2 - 2w` for the first
+    /// `w` of a cycle and `-2w` for the rest.
     ///
-    /// It has no mean at any width, so its levels move with the width and its peaks come near 2 at
-    /// a narrow one. A width of 0 or 1 is silent. A
-    /// [`PulseOscillator`](crate::PulseOscillator) is between -1 and +1 and keeps its mean.
+    /// It has no average at any width, so its peaks come near 2 at a narrow one. A width of 0 or 1
+    /// is silent. A [`PulseOscillator`](crate::PulseOscillator) stays in -1 to 1 and keeps its
+    /// average.
     Pulse,
-    /// `1 - 4|p - 1/2|` with PolyBLAMP at both corners, as
+    /// `1 - 4|p - 1/2|`, smoothed like
     /// [`OscillatorWave::Triangle`](crate::OscillatorWave::Triangle).
     Triangle,
 }
 
-/// What a [`UnisonOscillator`] is set to, at once ([`set`](UnisonOscillator::set)) or as the end
-/// of a ramp ([`ramp_to`](UnisonOscillator::ramp_to)). The element `i` of each array is the copy
-/// `i`; the elements from the oscillator's count of copies up are ignored.
+/// The settings of a [`UnisonOscillator`], given to [`set`](UnisonOscillator::set) or
+/// [`ramp_to`](UnisonOscillator::ramp_to).
 ///
-/// The [`Default`] is stopped and silent, with a width of one half.
+/// Element `i` of each array is copy `i`; elements past the oscillator's count are ignored. The
+/// [`Default`] is stopped and silent, with a width of one half.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct UnisonTarget {
-    /// How far each copy's phase moves a frame. A step backwards stops the copy.
+    /// How far each copy's phase moves a sample. A step backwards stops the copy.
     pub steps: [OscillatorStep<f32>; Unison::MAX_COPIES],
-    /// Each copy's gain into the left output, and into the output of
-    /// [`mix_mono_into`](UnisonOscillator::mix_mono_into).
+    /// Each copy's volume in the left output, and in
+    /// [`mix_mono_into`](UnisonOscillator::mix_mono_into)'s output.
     pub left: [Gain; Unison::MAX_COPIES],
-    /// Each copy's gain into the right output.
+    /// Each copy's volume in the right output.
     pub right: [Gain; Unison::MAX_COPIES],
     /// The width of [`UnisonWave::Pulse`], the same for every copy.
     pub width: PulseWidth,
@@ -132,67 +132,66 @@ fn inverses(steps: impl Fn(usize) -> f32) -> [f32; COPIES] {
     core::array::from_fn(|i| 1.0 / steps(i))
 }
 
-/// Up to eight copies of a band-limited oscillator read together into a stereo pair, each with its
-/// own phase, step and gains: the oscillator of a unison. [`Unison`] gives the figures a note's
-/// copies are set from.
+/// Up to eight detuned copies of one oscillator, mixed into a left and a right output.
 ///
-/// The phases and steps are 32-bit counts of `2^-32` cycles and the samples are `f32`, so that the
-/// eight copies are computed side by side; one copy takes a path of its own that computes it
-/// alone. The waves are [`UnisonWave`]'s, corrected at their jumps and corners with the PolyBLEP
-/// and PolyBLAMP of [`Oscillator`](crate::Oscillator).
-///
-/// # Accuracy
-///
-/// A step is the nearest 32-bit count, so a frequency is off by at most `2^-33` of the sample
-/// rate: 2.3e-5 Hz at 192 kHz, which at 20 Hz is 0.002 cent, and 5.6e-6 Hz at 48 kHz. The phase
-/// does not drift beyond that, being an exact count.
-///
-/// A sample is off the band-limited wave of its own phase by at most 3e-7 (-130 dB of full
-/// scale) for the sine, saw and triangle. The pulse's falling edge is at the nearest count, which
-/// near that edge is an error of up to `2^-32` of the samples in a cycle: 1.2e-6 at 20 Hz and
-/// 192 kHz.
-///
-/// Against an [`Oscillator`](crate::Oscillator) in `f64` at the same frequency, which takes a
-/// 64-bit step, the difference is the phase the two steps drift apart by. After one second at
-/// 20 Hz and 192 kHz it is 1.9e-5 cycle, 0.18 of a sample: a sine differs by 1.2e-4 and a
-/// triangle by 8e-5 of full scale, and a saw by up to 0.32 at the samples on its jump, where so
-/// small a shift in time moves the value that far (4e-5 away from the jump). At 20 Hz and 48 kHz
-/// the sine differs by 2e-5.
-///
-/// # Setting and ramping
-///
-/// [`set`](Self::set) takes a [`UnisonTarget`] at once; [`ramp_to`](Self::ramp_to) moves the
-/// steps, gains and width to it in straight lines over a count of frames. The output does not
-/// depend on how the frames are cut into calls.
-///
-/// [`mix_into`](Self::mix_into) adds to its outputs, so several oscillators mix in one pair. The
-/// oscillator is `Copy` and keeps everything inline: a copy taken before a call reads the same
-/// phases again, so a change of wave is a crossfade from the copy's old wave to the
-/// oscillator's new one.
+/// Each copy has its own phase, pitch and volumes. [`Unison`] works out the pitches and volumes of
+/// a note's copies.
 ///
 /// # Examples
 ///
+/// Seven saws around 220 Hz:
+///
 /// ```
 /// use tutti_dsp_oscillator::{
-///     OscillatorStep, Unison, UnisonCopies, UnisonOscillator, UnisonTarget, UnisonWave,
+///     OscillatorStep, Unison, UnisonOscillator, UnisonTarget, UnisonWave,
 /// };
-/// use tutti_units::{Cents, Gain, Hz, Normalized, SampleRate};
+/// use tutti_units::{Cents, Hz, Normalized, SampleRate};
 ///
-/// let law = Unison::supersaw();
+/// let unison = Unison::supersaw();
 /// let half = Normalized::new(0.5).unwrap();
 /// let mut target = UnisonTarget::default();
-/// for (i, copy) in law.at(Cents::new(30.0), half, half).iter().enumerate() {
+/// for (i, copy) in unison.at(Cents::new(30.0), half, half).iter().enumerate() {
 ///     let frequency = copy.ratio * Hz::new(220.0);
 ///     target.steps[i] = OscillatorStep::new(frequency, SampleRate::HZ_48000);
-///     // No pan law here: a caller multiplies its own in.
+///     // No panning here: multiply your pan law in.
 ///     (target.left[i], target.right[i]) = (copy.gain, copy.gain);
 /// }
-/// let mut saws = UnisonOscillator::new(law.copies());
+/// let mut saws = UnisonOscillator::new(unison.copies());
 /// saws.set(&target);
 /// let (mut left, mut right) = ([0.0; 64], [0.0; 64]);
 /// saws.mix_into(UnisonWave::Saw, &mut left, &mut right);
 /// assert!(left.iter().any(|x| *x != 0.0));
 /// ```
+///
+/// # Setting and ramping
+///
+/// [`set`](Self::set) takes new settings at once. [`ramp_to`](Self::ramp_to) moves to them in
+/// straight lines over a number of frames. The output does not depend on how frames are split into
+/// calls.
+///
+/// [`mix_into`](Self::mix_into) adds to its outputs, so several oscillators mix into one pair.
+///
+/// The oscillator is `Copy` and holds everything inline. A copy made before a call reads the same
+/// phases again, so a change of shape can crossfade from the copy's old shape to the new one.
+///
+/// # Accuracy
+///
+/// The phases are 32-bit counts of `2^-32` cycles and the samples are `f32`, so that eight copies
+/// compute side by side. A pitch is off by at most `2^-33` of the sample rate: 2.3e-5 Hz at 192 kHz
+/// (0.002 cent at 20 Hz), and 5.6e-6 Hz at 48 kHz. The phase does not drift beyond that.
+///
+/// A sine, saw or triangle sample is within 3e-7 (-130 dB) of the band-limited wave at its own
+/// phase. The pulse's falling edge is at the nearest count, an error of up to `2^-32` of the
+/// samples in a cycle: 1.2e-6 at 20 Hz and 192 kHz.
+///
+/// Against an [`Oscillator`](crate::Oscillator) in `f64` with its 64-bit phase, the two drift
+/// apart. After one second at 20 Hz and 192 kHz the gap is 1.9e-5 cycle, 0.18 of a sample. Sine
+/// then differs by 1.2e-4 and triangle by 8e-5 of full scale. A saw differs by up to 0.32 on the
+/// samples of its jump, where so small a shift moves the value that far, and by 4e-5 elsewhere. At
+/// 20 Hz and 48 kHz the sine differs by 2e-5.
+///
+/// The shapes are smoothed with the PolyBLEP and PolyBLAMP of
+/// [`Oscillator`](crate::Oscillator#antialiasing).
 #[derive(Clone, Copy, Debug)]
 pub struct UnisonOscillator {
     copies: UnisonCopies,
@@ -210,7 +209,9 @@ pub struct UnisonOscillator {
 }
 
 impl UnisonOscillator {
-    /// Returns an oscillator of `copies` copies, at phase 0, stopped and silent.
+    /// Creates an oscillator of `copies` copies at phase 0, stopped and silent.
+    ///
+    /// See [`UnisonOscillator`] for an example.
     #[must_use]
     pub fn new(copies: UnisonCopies) -> Self {
         Self {
@@ -224,34 +225,60 @@ impl UnisonOscillator {
         }
     }
 
-    /// Returns the count of copies.
+    /// Returns the number of copies.
     #[must_use]
     pub const fn copies(&self) -> UnisonCopies {
         self.copies
     }
 
-    /// Sets the phase of each copy, to the nearest `2^-32` cycle below: the start of a note. The
-    /// steps, gains, width and a ramp under way stay as they are.
+    /// Sets the phase of each copy, rounded down to `2^-32` of a cycle: the start of a note.
+    ///
+    /// Pitches, volumes, width and a ramp under way stay as they are.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_oscillator::{Unison, UnisonCopies, UnisonOscillator};
+    /// use tutti_units::{Phase, RunningPhase};
+    ///
+    /// let mut two = UnisonOscillator::new(UnisonCopies::new(2).unwrap());
+    /// let mut phases = [RunningPhase::ZERO; Unison::MAX_COPIES];
+    /// phases[1] = RunningPhase::at(Phase::wrapped(0.5).unwrap());
+    /// two.restart(phases);
+    /// ```
     pub fn restart(&mut self, phases: [RunningPhase; Unison::MAX_COPIES]) {
         self.phase = phases.map(|phase| (phase.get() >> 32) as u32);
     }
 
-    /// Sets the steps, gains and width to `target` from the next frame on, ending a ramp.
+    /// Takes the settings in `target` from the next frame on, ending a ramp.
+    ///
+    /// See [`UnisonOscillator`] for an example.
     pub fn set(&mut self, target: &UnisonTarget) {
         self.goal = Values::new(target, usize::from(self.copies.get()));
         self.arrive();
     }
 
-    /// Ramps the steps, gains and width to `target` over `frames` frames, from the values the next
-    /// frame would have had, whether or not a ramp was under way.
+    /// Moves pitches, volumes and width to `target` over `frames` frames.
     ///
-    /// Of a ramp of `N` frames from `a` to `b`, the frame `n` (counted from 0) holds
-    /// `a + n (b - a) / N` for `n < N`, and the frame `N` and every one after it holds `b`: the
-    /// first frame still has `a`, and the last of the `N` is one change short of `b`. That is so
-    /// for the steps, the gains and the width alike. The change a frame of a step or a width is
-    /// taken in whole counts of `2^-32` cycles, rounded towards zero, and a gain adds up in
-    /// `f32`. The phase of a frame is the phase of the start plus the steps of the frames before
-    /// it. A ramp of no frames is [`set`](Self::set).
+    /// The ramp starts from what the next frame would have had, whether or not a ramp was under
+    /// way. A ramp of 0 frames is [`set`](Self::set).
+    ///
+    /// In a ramp of `N` frames from `a` to `b`, frame `n` (from 0) has `a + n (b - a) / N`, and
+    /// frame `N` and after have `b`. So the first frame still has `a`. A step or width changes by a
+    /// whole number of `2^-32` cycles a frame, rounded towards zero, and a volume adds up in `f32`.
+    /// A frame's phase is the starting phase plus the steps of the frames before it.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_oscillator::{UnisonCopies, UnisonOscillator, UnisonTarget};
+    /// use tutti_units::{Gain, Samples};
+    ///
+    /// let mut one = UnisonOscillator::new(UnisonCopies::new(1).unwrap());
+    /// let mut target = UnisonTarget::default();
+    /// target.left[0] = Gain::UNITY;
+    /// one.ramp_to(&target, Samples::new(480)); // fade in over 10 ms at 48 kHz
+    /// ```
     pub fn ramp_to(&mut self, target: &UnisonTarget, frames: Samples) {
         self.goal = Values::new(target, usize::from(self.copies.get()));
         let frames = frames.get();
@@ -272,9 +299,12 @@ impl UnisonOscillator {
         self.remaining = 0;
     }
 
-    /// Adds the next frames of `wave` to `left` and `right` and advances the phases: each frame
-    /// adds the sum of the copies, each times its gain for that side. The frames are as many as
-    /// the shorter of the two slices has.
+    /// Adds the next frames of `wave` to `left` and `right` and moves on.
+    ///
+    /// Each frame adds every copy times its volume for that side. It writes as many frames as the
+    /// shorter slice holds.
+    ///
+    /// See [`UnisonOscillator`] for an example.
     pub fn mix_into(&mut self, wave: UnisonWave, left: &mut [f32], right: &mut [f32]) {
         let frames = left.len().min(right.len());
         let (left, right) = (&mut left[..frames], &mut right[..frames]);
@@ -286,8 +316,18 @@ impl UnisonOscillator {
     }
 
     /// Adds the next frames of `wave` to `out`, each copy times its
-    /// [`left`](UnisonTarget::left) gain, and advances the phases: the one output of a single
-    /// copy.
+    /// [`left`](UnisonTarget::left) volume, and moves on. This is the single output for one copy.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_oscillator::{UnisonCopies, UnisonOscillator, UnisonWave};
+    ///
+    /// let mut one = UnisonOscillator::new(UnisonCopies::new(1).unwrap());
+    /// let mut out = [0.25f32; 4];
+    /// one.mix_mono_into(UnisonWave::Sine, &mut out);
+    /// assert_eq!(out, [0.25; 4]); // silent until set, and it adds
+    /// ```
     pub fn mix_mono_into(&mut self, wave: UnisonWave, out: &mut [f32]) {
         if self.copies.get() == 1 {
             self.mono::<1>(wave, out);

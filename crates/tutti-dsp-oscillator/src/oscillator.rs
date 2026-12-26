@@ -1,6 +1,9 @@
 use tutti_units::{Hz, Phase, PhaseIncrement, PhaseStep, Real, RunningPhase, SampleRate, Samples};
 
-/// The waveform an [`Oscillator`] produces, as a function of the phase `p` in cycles.
+/// The shape an [`Oscillator`] repeats.
+///
+/// A sine is a pure tone. A saw is bright, a square hollow and a triangle soft. In the variants,
+/// `p` is the phase in cycles, from 0 to 1.
 ///
 /// More waves may be added, so a `match` on it needs a wildcard arm.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -9,13 +12,11 @@ use tutti_units::{Hz, Phase, PhaseIncrement, PhaseStep, Real, RunningPhase, Samp
 pub enum OscillatorWave {
     /// `sin(2πp)`: starts at 0, rising.
     Sine,
-    /// `2p - 1` with PolyBLEP at the wrap: a rising ramp from -1.
+    /// A rising ramp, `2p - 1`, from -1 up to 1 and back.
     Saw,
-    /// `+1` for the first half-cycle and `-1` for the second (a 50% duty cycle), with PolyBLEP at
-    /// both edges.
+    /// `+1` for the first half of a cycle and `-1` for the second.
     Square,
-    /// `1 - 4|p - 1/2|` with PolyBLAMP at both corners: -1 at the cycle start,
-    /// +1 at the half.
+    /// `1 - 4|p - 1/2|`: -1 at the start of a cycle and +1 at the half.
     Triangle,
 }
 
@@ -94,11 +95,11 @@ const CYCLE: f64 = 18_446_744_073_709_551_616.0;
 /// The phase count of the half cycle.
 pub(crate) const HALF: u64 = 1 << 63;
 
-/// How far the phase moves each sample, for one frequency and sample rate. Pass it to
-/// [`Oscillator::tick`].
+/// How far the phase moves each sample, for one frequency and sample rate.
 ///
-/// Build it once per block when the frequency is constant, or once per sample when the frequency is
-/// being modulated, with [`new`](Self::new).
+/// Make one per block while the pitch holds, or one per sample while it moves.
+///
+/// `F` is `f32` or `f64`, the type of the samples.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct OscillatorStep<F: Real> {
     /// The advance, wrapping: a step backwards is a cycle less its size.
@@ -110,9 +111,11 @@ pub struct OscillatorStep<F: Real> {
 impl<F: Real> OscillatorStep<F> {
     /// Returns the step for `frequency` at `rate`.
     ///
-    /// A frequency below 0 Hz, or NaN or infinite, stops the phase. A frequency above half the
-    /// sample rate (Nyquist) is limited to it. A frequency that may go through 0 Hz, as in linear
-    /// FM, takes [`signed`](Self::signed).
+    /// A frequency below 0 Hz, NaN or infinite stops the phase. One above half the sample rate (the
+    /// Nyquist frequency) is limited to it. For a pitch that goes below 0 Hz use
+    /// [`signed`](Self::signed).
+    ///
+    /// # Examples
     ///
     /// ```
     /// use tutti_dsp_oscillator::OscillatorStep;
@@ -138,14 +141,16 @@ impl<F: Real> OscillatorStep<F> {
         }
     }
 
-    /// Returns the step for a frequency with a sign at `rate`: below 0 Hz the phase runs
-    /// backwards, as linear FM through 0 Hz asks. A frequency beyond half the sample rate either
-    /// way is limited to it, and NaN or infinite stops the phase. From 0 Hz up it is
-    /// [`new`](Self::new).
+    /// Returns the step for a frequency that may be negative, which runs the phase backwards.
     ///
-    /// [`Oscillator`] and [`PulseOscillator`](crate::PulseOscillator) run either way. The
-    /// impulse train and the oscillators whose state is a history of the way there (hard sync and
-    /// minBLEP) run forwards only, and a step backwards stops them.
+    /// *Linear FM* (frequency modulation), which moves the pitch by another signal, can pass
+    /// through 0 Hz. A frequency beyond half the sample rate either way is limited to it, and NaN
+    /// or infinite stops the phase. From 0 Hz up it is [`new`](Self::new).
+    ///
+    /// [`Oscillator`] and [`PulseOscillator`](crate::PulseOscillator) run either way. The impulse
+    /// train, hard sync and minBLEP oscillators run forwards only: a step backwards stops them.
+    ///
+    /// # Examples
     ///
     /// ```
     /// use tutti_dsp_oscillator::{Oscillator, OscillatorStep, OscillatorWave};
@@ -185,30 +190,10 @@ impl<F: Real> OscillatorStep<F> {
     }
 }
 
-/// A band-limited oscillator: it generates one waveform a sample at a time, in about `-1..=1`. The
-/// frequency may change on every call, because each call to [`tick`](Self::tick) takes its own
-/// [`OscillatorStep`].
+/// A sine, saw, square or triangle wave, one sample at a time, in about `-1..=1`.
 ///
-/// The phase is a [`RunningPhase`], a 64-bit integer count of `2^-64` cycles, so it does not
-/// accumulate floating-point drift however long the oscillator runs. In the formulas below `p` is
-/// the phase in cycles, `0 <= p < 1`, taken from its top bits as far as the float the wave is
-/// computed in has digits.
-///
-/// A sine is `sin(2πp)`, with its argument reduced from the exact count to the nearest quarter
-/// cycle. The saw, square and triangle are the plain closed forms (`2p - 1`; `+1` then `-1`;
-/// `1 - 4|p - 1/2|`) with a polynomial correction added within one sample of each discontinuity.
-/// PolyBLEP, the polynomial band-limited step (after V. Välimäki and A. Huovilainen,
-/// "Antialiasing Oscillators in Subtractive Synthesis", IEEE Signal Processing Magazine, 2007),
-/// corrects a jump of the signal (the saw's wrap, the square's two edges); PolyBLAMP, the
-/// polynomial band-limited ramp (after Esqueda, Välimäki and Bilbao, "Rounding Corners with BLAMP",
-/// DAFx-16, 2016), its integral, corrects a jump of the slope (the triangle's two
-/// corners). The correction is the difference between the signal band-limited by a two-sample
-/// polynomial kernel and the plain one, so it removes the energy that the plain form folds back
-/// below Nyquist.
-///
-/// A saw, square or triangle can leave `[-1, 1]` by a little near a jump, where the polynomial
-/// correction is added. The oscillator is `Copy`, so a copy continues the same wave from the same
-/// phase.
+/// Call [`tick`](Self::tick) once per sample. Each call takes an [`OscillatorStep`], so the pitch
+/// can change on every sample. A copy continues the same wave from the same phase.
 ///
 /// # Examples
 ///
@@ -217,12 +202,28 @@ impl<F: Real> OscillatorStep<F> {
 /// use tutti_units::{Hz, SampleRate};
 ///
 /// let mut osc = Oscillator::new(OscillatorWave::Sine);
-/// let rate = SampleRate::HZ_48000;
-/// let step = OscillatorStep::<f32>::new(Hz::new(12_000.0), rate);
+/// let step = OscillatorStep::<f32>::new(Hz::new(12_000.0), SampleRate::HZ_48000);
 /// assert_eq!(osc.tick(step), 0.0);
-/// // 12 kHz at 48 kHz advances a quarter cycle per sample, so the next sample is the peak.
+/// // 12 kHz at 48 kHz is a quarter cycle per sample, so the next sample is the peak.
 /// assert!((osc.tick(step) - 1.0).abs() < 1e-6);
 /// ```
+///
+/// # Antialiasing
+///
+/// The saw, square and triangle are the plain shapes with a small polynomial correction, within one
+/// sample of each sharp point. This removes most of the harmonics that would come back as wrong
+/// pitches (aliasing). Near a jump the output can leave `-1..=1` by a little.
+///
+/// A jump of the signal (the saw's wrap, the square's edges) is corrected with *PolyBLEP*, the
+/// polynomial band-limited step: V. Välimäki and A. Huovilainen, "Antialiasing Oscillators in
+/// Subtractive Synthesis", IEEE Signal Processing Magazine, 2007.
+///
+/// A jump of the slope (the triangle's corners) is corrected with its integral, *PolyBLAMP*:
+/// F. Esqueda, V. Välimäki and S. Bilbao, "Rounding Corners with BLAMP", DAFx-16, 2016.
+///
+/// The phase is a whole number of `2^-64` cycles. The sine is computed from it directly, to the
+/// precision of the sample type at any phase. The other shapes convert the phase to the sample
+/// type, but their distance to each jump is taken exactly from the whole number.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Oscillator {
     wave: OscillatorWave,
@@ -233,7 +234,9 @@ pub struct Oscillator {
 }
 
 impl Oscillator {
-    /// Returns an oscillator that produces `wave`, starting at phase 0.
+    /// Creates an oscillator of `wave` at phase 0.
+    ///
+    /// See [`Oscillator`] for an example.
     #[must_use]
     pub const fn new(wave: OscillatorWave) -> Self {
         Self {
@@ -243,8 +246,20 @@ impl Oscillator {
         }
     }
 
-    /// Returns an oscillator that produces `wave`, starting at `phase`. The phase is in cycles, so
-    /// 0.25 is a quarter turn: a sine started there gives a cosine.
+    /// Creates an oscillator of `wave` starting at `phase`, in cycles.
+    ///
+    /// A sine started at 0.25 is a cosine.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_oscillator::{Oscillator, OscillatorStep, OscillatorWave};
+    /// use tutti_units::{Hz, Phase, SampleRate};
+    ///
+    /// let mut cosine = Oscillator::with_phase(OscillatorWave::Sine, Phase::wrapped(0.25).unwrap());
+    /// let step = OscillatorStep::<f64>::new(Hz::ZERO, SampleRate::HZ_48000);
+    /// assert_eq!(cosine.tick(step), 1.0);
+    /// ```
     #[must_use]
     pub fn with_phase(wave: OscillatorWave, phase: Phase) -> Self {
         Self {
@@ -254,25 +269,22 @@ impl Oscillator {
         }
     }
 
-    /// Returns the waveform.
+    /// Returns the wave shape.
     #[must_use]
     pub const fn wave(&self) -> OscillatorWave {
         self.wave
     }
 
-    /// Sets the phase back to 0 and forgets the offset of the last
+    /// Returns the phase to 0 and forgets the offset of the last
     /// [`tick_modulated`](Self::tick_modulated).
     pub fn restart(&mut self) {
         self.phase = RunningPhase::ZERO;
         self.offset = None;
     }
 
-    /// Returns the next sample and advances the phase by `step`.
+    /// Returns the next sample and moves the phase on by `step`.
     ///
-    /// The sample is computed in `F`, the type of `step` (`f32` or `f64`): the sine from the exact phase, reduced to a
-    /// quarter cycle, so it is accurate to the precision of `F` at any phase; the saw, square and
-    /// triangle from the phase converted to `F`, with the distance to each jump taken exactly from
-    /// the integer phase.
+    /// See [`Oscillator`] for an example.
     #[inline]
     pub fn tick<F: Real>(&mut self, step: OscillatorStep<F>) -> F {
         let phase = self.phase;
@@ -281,15 +293,18 @@ impl Oscillator {
         y
     }
 
-    /// Returns the sample at the phase plus `offset` cycles and advances the phase by `step`:
-    /// phase modulation, with `offset` the modulator's value times the index over `2π`. The offset
-    /// moves what is read and never the phase, so an offset back at 0 is back on the carrier. Any
-    /// size and sign of offset is taken modulo a cycle; NaN or infinite reads as 0.
+    /// Like [`tick`](Self::tick), but reads the wave at the phase plus `offset` cycles.
     ///
-    /// The corrections of a saw, square or triangle are as wide as the way the read phase has
-    /// moved since the last call: `step` plus the change of the offset, taken modulo a cycle to
-    /// the nearer side. The first call after [`new`](Self::new) or [`restart`](Self::restart)
-    /// takes `step` alone. A sine has no edge and is exact.
+    /// This is *phase modulation*, the usual way to do FM. `offset` is the modulator's value times
+    /// the index over `2π`. It moves what is read and never the phase, so an offset back at 0 is
+    /// back on the plain wave. Any size and sign is taken modulo a cycle, and NaN or infinite reads
+    /// as 0.
+    ///
+    /// The corrections of a saw, square or triangle are as wide as the read position moved since
+    /// the last call. The first call after [`new`](Self::new) or [`restart`](Self::restart) uses
+    /// `step` alone.
+    ///
+    /// # Examples
     ///
     /// ```
     /// use tutti_dsp_oscillator::{Oscillator, OscillatorStep, OscillatorWave};
@@ -321,9 +336,21 @@ impl Oscillator {
         y
     }
 
-    /// Advances the phase by `frames` frames at `step` without computing a sample, in constant
-    /// time. The phase is where `frames` calls of [`tick`](Self::tick) with `step` leave it,
-    /// bit for bit: it adds `frames` steps in one wrapping product.
+    /// Moves the phase on by `frames` steps without computing samples, in constant time.
+    ///
+    /// The phase ends where that many [`tick`](Self::tick) calls leave it, bit for bit.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_oscillator::{Oscillator, OscillatorStep, OscillatorWave};
+    /// use tutti_units::{Hz, SampleRate, Samples};
+    ///
+    /// let step = OscillatorStep::<f64>::new(Hz::new(12_000.0), SampleRate::HZ_48000);
+    /// let mut sine = Oscillator::new(OscillatorWave::Sine);
+    /// sine.advance(step, Samples::new(1));
+    /// assert_eq!(sine.tick(step), 1.0);
+    /// ```
     pub fn advance<F: Real>(&mut self, step: OscillatorStep<F>, frames: Samples) {
         let count = frames.get() as u64;
         self.phase = self

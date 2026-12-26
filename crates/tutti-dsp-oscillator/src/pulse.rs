@@ -5,22 +5,13 @@ use crate::oscillator::{OscillatorStep, blep, near};
 /// The phase count of a full cycle, as a float.
 const CYCLE: f64 = 18_446_744_073_709_551_616.0;
 
-/// A pulse wave: `+1` for the first `width` of a cycle and `-1` for the rest, with PolyBLEP at both
-/// edges, so the width (the duty cycle) may change on every sample.
+/// A square wave whose high part you can widen or narrow.
 ///
-/// The mean over a cycle is `2 width - 1`, from -1 at a width of 0 to +1 at a width of 1, and 0 at
-/// the 50% of a square. The rising edge is at phase 0 and the falling edge at the phase `width`;
-/// each is corrected by the polynomial band-limited step of the plain oscillator (after
-/// V. Välimäki and A. Huovilainen, "Antialiasing Oscillators in Subtractive Synthesis", IEEE Signal
-/// Processing Magazine, 2007, who sweep the width of a pulse the same way). A pulse narrower than two
-/// samples has both edges in the same two samples, and their corrections add: it is the sum of
-/// two band-limited steps, which is a band-limited pulse, but a width that moves faster than the
-/// kernel is long makes the figure approximate.
+/// It is `+1` for the first `width` of each cycle and `-1` for the rest. The width is the *duty
+/// cycle*; 0.5 is a square. Both edges are smoothed as in [`Oscillator`](crate::Oscillator).
 ///
-/// The width is the argument of each [`tick`](Self::tick), like the [`OscillatorStep`], and nothing
-/// smooths it: a caller that moves it by a control smooths the control. A width of 0 or 1 has no
-/// edge and is a constant -1 or +1. The oscillator is `Copy`, so a copy continues from the same
-/// phase.
+/// The mean over a cycle is `2 width - 1`: -1 at a width of 0, +1 at 1 and 0 for a square. Widths
+/// of 0 and 1 have no edge and are a constant.
 ///
 /// # Examples
 ///
@@ -35,13 +26,25 @@ const CYCLE: f64 = 18_446_744_073_709_551_616.0;
 /// let cycle: Vec<f64> = (0..48).map(|_| pulse.tick(step, quarter)).collect();
 /// assert!((cycle[6] - 1.0).abs() < 1e-9 && (cycle[30] + 1.0).abs() < 1e-9);
 /// ```
+///
+/// # Moving the width
+///
+/// The width is given to each [`tick`](Self::tick) and nothing smooths it, so smooth a control
+/// yourself.
+///
+/// A pulse narrower than two samples has both edges in the same two samples, and their corrections
+/// add. The result is still band-limited, but a width that moves faster than that makes the figure
+/// approximate. The sweep follows Välimäki and Huovilainen, cited under
+/// [`Oscillator`](crate::Oscillator#antialiasing).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct PulseOscillator {
     phase: RunningPhase,
 }
 
 impl PulseOscillator {
-    /// A pulse oscillator at phase 0.
+    /// Creates a pulse oscillator at phase 0.
+    ///
+    /// See [`PulseOscillator`] for an example.
     #[must_use]
     pub const fn new() -> Self {
         Self {
@@ -49,12 +52,14 @@ impl PulseOscillator {
         }
     }
 
-    /// Sets the phase back to 0.
+    /// Returns the phase to 0.
     pub fn restart(&mut self) {
         self.phase = RunningPhase::ZERO;
     }
 
-    /// Returns the next sample at `width` and advances the phase by `step`, in `F`.
+    /// Returns the next sample at `width` and moves the phase on by `step`.
+    ///
+    /// See [`PulseOscillator`] for an example.
     #[inline]
     pub fn tick<F: Real>(&mut self, step: OscillatorStep<F>, width: Normalized) -> F {
         let phase = self.phase;

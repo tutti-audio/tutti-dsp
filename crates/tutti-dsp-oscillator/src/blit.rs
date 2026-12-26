@@ -38,51 +38,15 @@ fn train(phase: RunningPhase, step: PhaseStep) -> f64 {
     cycles_of(step) * sine::<f64>(at_count(numerator)) / sine::<f64>(at_count(denominator))
 }
 
-/// A band-limited impulse train: `m` harmonics of equal amplitude, every one below Nyquist, and
-/// the DC term, with unit area a cycle.
+/// A train of sharp clicks, with every harmonic below half the sample rate equally loud.
 ///
-/// The method is T. Stilson and J. Smith, "Alias-Free Digital Synthesis of Classic Analog
-/// Waveforms", ICMC 1996. A train of unit impulses with a period of `P` samples, low-passed at
-/// Nyquist and sampled, is (section 3.7, equation 3)
-///
-/// ```text
-/// y(n) = (M / P) sin(pi M n / P) / (M sin(pi n / P)),    n a sample index,
-/// ```
-///
-/// with `M` the number of harmonics counted from `-m` to `m`, `M = 2m + 1`. With `x = n / P` the
-/// phase in cycles and `f = 1 / P` the frequency in cycles per sample, this is `f sin(pi M x) /
-/// sin(pi x)`: by the discrete summation formula `sum_{k=-m}^{m} cos(k w) = sin((2m+1) w / 2) /
-/// sin(w / 2)` it is the sum `f (1 + 2 sum_{k=1}^{m} cos(2 pi k x))` of `m` harmonics of equal
-/// amplitude and a DC term. Its mean over a cycle is `f`, the area of one impulse a cycle.
-///
-/// The paper writes `M = 2 floor(P / 2) + 1`, which at an even `P` counts a harmonic at exactly
-/// Nyquist, a harmonic the paper's own text excludes ("provided no harmonic is allowed at exactly
-/// `Fs/2`"). Here `m` is the number of harmonics `k` with `k f < 1/2`, counted from the integer
-/// phase step (taken as larger than it is by `2^-50` of itself, for the rounding of the step from
-/// a frequency in `f64`), so a harmonic at Nyquist is never added and `M` is the largest odd
-/// integer below `P` that keeps it out. A step of 0 has no period and gives 0.
-///
-/// The numerator and the denominator are evaluated from the exact 64-bit phase: `M x` is a
-/// 128-bit product reduced modulo 2 cycles-of-`pi`, so the argument of the numerator carries no
-/// rounding however large `M` is, and the sines are taken as [`Oscillator`](crate::Oscillator)
-/// takes its sine, with full relative precision near each impulse.
-///
-/// The sum is `f (1 + 2 sum_{k=1}^{m} cos(2 pi k x))` with `f` the frequency in cycles per
-/// sample and `x` the phase in cycles; it peaks at `f (2 m + 1)`, close to 1, at phase 0, and
-/// its mean over a cycle is `f`. At Nyquist `m` is 0 and the train is the constant `1/2`; a
-/// stopped phase gives 0. The train is `Copy`, so a copy continues from the same phase.
-///
-/// **Integrating it.** The train less its mean, integrated through a leaky pole, is a saw, and the
-/// difference of two trains half a cycle apart a square (section 4.1), but the integrator's state
-/// carries an offset across a change of pitch: with a pole at 0.9999 such a wave reaches 1.8 times
-/// its steady peak on a jump of an octave and 2.7 times on one of four. For a pitch that jumps use
-/// [`Oscillator`](crate::Oscillator) or [`MinBlepOscillator`](crate::MinBlepOscillator), which have
-/// no integrator.
+/// The name is short for *band-limited impulse train*. It is a building block: filter or integrate
+/// it to get other waves.
 ///
 /// # Examples
 ///
-/// A quarter of the sample rate has one harmonic below Nyquist (the second is Nyquist itself),
-/// so the train is `1/4 + 1/2 cos(2 pi x)` at the phases 0, 1/4, 1/2 and 3/4:
+/// At a quarter of the sample rate only one harmonic fits, so the train is
+/// `1/4 + 1/2 cos(2 pi x)`, read here at the phases 0, 1/4, 1/2 and 3/4:
 ///
 /// ```
 /// use tutti_dsp_oscillator::{Blit, OscillatorStep};
@@ -95,13 +59,51 @@ fn train(phase: RunningPhase, step: PhaseStep) -> f64 {
 ///     assert!((got - want).abs() < 1e-12);
 /// }
 /// ```
+///
+/// # What is in the train
+///
+/// With `f` the frequency in cycles per sample, `x` the phase and `m` the number of harmonics
+/// `k` with `k f < 1/2`, each sample is `f (1 + 2 sum_{k=1}^{m} cos(2 pi k x))`. It peaks at
+/// `f (2 m + 1)`, close to 1, at phase 0, and its mean over a cycle is `f`.
+///
+/// At the Nyquist frequency `m` is 0 and the train is a constant `1/2`. A stopped phase gives 0. A
+/// copy continues from the same phase.
+///
+/// A harmonic exactly at half the sample rate is never added. The step is taken as larger than it
+/// is by `2^-50` of itself, to cover its rounding from a frequency in `f64`.
+///
+/// # Integrating it
+///
+/// The train less its mean, integrated through a leaky pole, is a saw. The difference of two trains
+/// half a cycle apart is a square.
+///
+/// The integrator keeps an offset across a change of pitch. With a pole at 0.9999 such a wave
+/// reaches 1.8 times its steady peak on a jump of an octave, and 2.7 times on one of four. For
+/// pitches that jump, use [`Oscillator`](crate::Oscillator) or
+/// [`MinBlepOscillator`](crate::MinBlepOscillator).
+///
+/// # Background
+///
+/// T. Stilson and J. Smith, "Alias-Free Digital Synthesis of Classic Analog Waveforms", ICMC 1996.
+/// A train of impulses every `P` samples, band-limited at the Nyquist frequency, is (section 3.7,
+/// equation 3)
+///
+/// ```text
+/// y(n) = (M / P) sin(pi M n / P) / (M sin(pi n / P)),    n a sample index,
+/// ```
+///
+/// with `M = 2m + 1`. Section 4.1 covers the integration. The paper takes `M = 2 floor(P / 2) + 1`,
+/// which for an even `P` counts a harmonic at exactly the Nyquist frequency. The paper's own text
+/// excludes that harmonic, and so does this type.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Blit {
     phase: RunningPhase,
 }
 
 impl Blit {
-    /// A train at phase 0, where its first impulse is.
+    /// Creates a train at phase 0, where its first click is.
+    ///
+    /// See [`Blit`] for an example.
     #[must_use]
     pub const fn new() -> Self {
         Self {
@@ -109,12 +111,14 @@ impl Blit {
         }
     }
 
-    /// Sets the phase back to 0.
+    /// Returns the phase to 0.
     pub fn restart(&mut self) {
         self.phase = RunningPhase::ZERO;
     }
 
-    /// Returns the next sample of the train and advances the phase by `step`, in `F`.
+    /// Returns the next sample and moves the phase on by `step`.
+    ///
+    /// See [`Blit`] for an example.
     #[inline]
     pub fn tick<F: Real>(&mut self, step: OscillatorStep<F>) -> F {
         let step = step.forward();

@@ -7,73 +7,74 @@ use tutti_units::{
 
 use crate::oscillator::{HALF, blep, near, sine};
 
-/// The wave of an [`Lfo`].
+/// The shape an [`Lfo`] repeats.
 ///
-/// A wave is a function of the phase `p` in cycles. The sine and the triangle start at zero and
-/// rise; the square, the pulse and the saws start at the end of a jump.
+/// Each shape is a function of the phase `p` in cycles. The sine and triangle start at zero and
+/// rise. The square, pulse and saws start right after a jump.
 ///
 /// # Random waves
 ///
-/// [`SampleAndHold`](LfoWave::SampleAndHold) and [`SmoothRandom`](LfoWave::SmoothRandom) take a new
-/// random value in `-1..1` at the start of every cycle, and
-/// [`SampleAndHoldTwice`](LfoWave::SampleAndHoldTwice) at the start of every half cycle. The value
-/// number `n` (of cycle `n`, or of half cycle `n`) is a hash of `n` and the wave's seed: the `n + 1`th output of the SplitMix64 generator (G. Steele, D. Lea and C.
-/// Flood, "Fast Splittable Pseudorandom Number Generators", OOPSLA 2014) started from the seed,
-/// read at that position and not stepped to it. So the wave is a function of the clock like the
-/// others, with no state: the same value after a [`locate`](Lfo::locate), in a copy, at any block
-/// size and when the phase runs backwards, and it needs no random source beyond this function.
+/// [`SampleAndHold`](Self::SampleAndHold) and [`SmoothRandom`](Self::SmoothRandom) take a new
+/// random value in `-1..1` each cycle, and [`SampleAndHoldTwice`](Self::SampleAndHoldTwice) each
+/// half cycle.
+///
+/// Value number `n` is computed from `n` and a `seed`, not stepped to. So a seed always gives the
+/// same sequence, after a [`locate`](Lfo::locate), in a copy, at any block size and running
+/// backwards.
+///
+/// It is output `n + 1` of the SplitMix64 generator started from the seed: G. Steele, D. Lea and
+/// C. Flood, "Fast Splittable Pseudorandom Number Generators", OOPSLA 2014.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub enum LfoWave {
     /// `sin(2 pi p)`: zero at the start of a cycle, rising.
     Sine,
-    /// Zero at the start of a cycle, rising linearly to 1 at a quarter, falling to -1 at three
-    /// quarters, and rising to zero at the end (after the SoundFont 2.04 specification, section
-    /// 9.1.6, "Low Frequency Oscillators": a triangular waveshape ramping linearly to positive one,
-    /// then down to negative one, from zero value, as in the delay generators of section 8.1.2).
+    /// Zero at the start, up to 1 at a quarter, down to -1 at three quarters and back to zero.
+    ///
+    /// This is the triangle of a SoundFont instrument's LFOs: SoundFont 2.04, section 9.1.6.
     Triangle,
-    /// 1 for the first half of the cycle and -1 for the second: jumps at the start of a cycle and
-    /// at the half.
+    /// 1 for the first half of a cycle and -1 for the second.
     Square,
-    /// 1 for the first `width` of the cycle and -1 for the rest: jumps at the start of a cycle and
-    /// at `width`. A width of one half is [`Square`](Self::Square).
+    /// 1 for the first `width` of a cycle and -1 for the rest. A width of one half is
+    /// [`Square`](Self::Square).
     Pulse {
-        /// The part of the cycle spent at 1, the duty cycle.
+        /// The part of the cycle spent at 1, the *duty cycle*.
         width: PulseWidth,
     },
-    /// `2 p - 1`: a rising ramp from -1 at the start of a cycle to 1 at its end, where it jumps
-    /// back.
+    /// A rising ramp, `2 p - 1`, from -1 to 1, then a jump back.
     Sawtooth,
-    /// `1 - 2 p`: [`Sawtooth`](Self::Sawtooth) reversed, a falling ramp from 1 to -1.
+    /// A falling ramp, `1 - 2 p`, from 1 to -1.
     SawtoothDown,
-    /// Sample and hold: a random value in `-1..1` that stays constant for each cycle and jumps to a new one
-    /// at the start of the next. The value of cycle `n` is a hash of `n` and `seed`, as the
-    /// "Random waves" section says; the same seed gives the same sequence. It starts at the value
-    /// of cycle 0.
+    /// *Sample and hold*: a random value that stays for a whole cycle, then jumps to the next.
+    ///
+    /// It starts at the value of cycle 0. See [random waves](Self#random-waves).
     SampleAndHold {
         /// Which sequence of random values: any number, 0 included.
         seed: u64,
     },
-    /// Sample and hold at twice the rate: a new value in `-1..1` at the start of each half cycle,
-    /// so two a cycle. The values are those of [`SampleAndHold`](Self::SampleAndHold) under the
-    /// same seed at twice the rate.
+    /// Sample and hold with a new value every half cycle.
+    ///
+    /// The values are those of [`SampleAndHold`](Self::SampleAndHold) under the same seed at twice
+    /// the rate.
     SampleAndHoldTwice {
         /// Which sequence of random values: any number, 0 included.
         seed: u64,
     },
-    /// Smooth random: the random values of [`SampleAndHold`](Self::SampleAndHold), joined by straight
-    /// lines. Cycle `n` runs from the value of cycle `n - 1` at its start to that of cycle `n` at
-    /// its end, so the wave is continuous, and it starts at the value of cycle -1.
+    /// The random values of [`SampleAndHold`](Self::SampleAndHold), joined by straight lines.
+    ///
+    /// Cycle `n` runs from the value of cycle `n - 1` to that of cycle `n`, so the wave has no
+    /// jumps. It starts at the value of cycle -1.
     SmoothRandom {
         /// Which sequence of random values: any number, 0 included.
         seed: u64,
     },
 }
 
-/// The part of a cycle a [`LfoWave::Pulse`] spends at 1, its duty cycle, exact to `2^-64` of a
-/// cycle. A width of 0 is -1 for the whole cycle, and the widest is one `2^-64` short of a whole
-/// one.
+/// The part of each cycle that [`LfoWave::Pulse`] spends at 1, its *duty cycle*.
+///
+/// It is exact to `2^-64` of a cycle. A width of 0 is -1 for the whole cycle, and the widest is
+/// `2^-64` short of a whole one.
 ///
 /// # Examples
 ///
@@ -102,7 +103,9 @@ impl PulseWidth {
     /// Three quarters of the cycle, 75 %.
     pub const THREE_QUARTERS: Self = Self(3 << 62);
 
-    /// The width `width` of a cycle.
+    /// Creates a width of `width` of a cycle. A width of 1 becomes the widest.
+    ///
+    /// See [`PulseWidth`] for an example.
     #[must_use]
     pub fn new(width: Normalized) -> Self {
         // The cast saturates, so a width of 1 is the widest.
@@ -115,7 +118,7 @@ impl PulseWidth {
         self.0
     }
 
-    /// The width as a part of a cycle.
+    /// Returns the width as a part of a cycle.
     #[must_use]
     pub fn get(self) -> Normalized {
         Normalized::clamped(self.0 as f64 / CYCLE_COUNTS)
@@ -125,23 +128,27 @@ impl PulseWidth {
 /// `2^64`, the phase counts of a cycle.
 const CYCLE_COUNTS: f64 = 18_446_744_073_709_551_616.0;
 
-/// A wave summed into an [`Lfo`]'s output by [`Lfo::mix`]: `offset + scale * wave` with the wave
-/// read at `ratio` times the LFO's rate.
+/// One wave added into an [`Lfo`]'s output by [`Lfo::mix`].
+///
+/// It contributes `offset + scale * wave`, with the wave running at `ratio` times the LFO's rate.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct SubWave {
-    /// The wave.
+    /// The shape.
     pub wave: LfoWave,
     /// The wave's frequency over the LFO's, taken to the nearest `2^-32`.
     pub ratio: FrequencyRatio,
-    /// A constant added to the wave after the scale. A value that is not finite is 0.
+    /// A number added after the scale. One that is not finite counts as 0.
     pub offset: f64,
-    /// The factor on the wave. A value that is not finite is 0; a negative one inverts it.
+    /// The factor on the wave. A negative one turns it upside down, and one that is not finite
+    /// counts as 0.
     pub scale: f64,
 }
 
 impl SubWave {
-    /// `wave` at the LFO's own rate, unscaled and with no offset.
+    /// Creates a sub-wave of `wave` at the LFO's own rate, at full size and with no offset.
+    ///
+    /// See [`Lfo::mix`] for an example.
     #[must_use]
     pub fn new(wave: LfoWave) -> Self {
         Self {
@@ -188,9 +195,10 @@ impl SubWave {
 /// The golden-ratio increment of SplitMix64's state.
 const GAMMA: u64 = 0x9E37_79B9_7F4A_7C15;
 
-/// The random value in `-1..1` of cycle `cycle` under `seed`: the `cycle + 1`th output of SplitMix64
-/// started from `seed`, whose state after `k` steps is `seed + k GAMMA`, mapped by its top 53 bits.
-/// Cycles are signed so a phase that runs backwards has values too; they wrap in 64 bits.
+/// The random value in `-1..1` of cycle `cycle` under `seed`: the `cycle + 1`th output of
+/// SplitMix64 started from `seed`, whose state after `k` steps is `seed + k GAMMA`, mapped by its
+/// top 53 bits. Cycles are signed so a phase that runs backwards has values too; they wrap in 64
+/// bits.
 fn random_of_cycle(cycle: i64, seed: u64) -> f64 {
     let mut z = seed.wrapping_add((cycle as u64).wrapping_add(1).wrapping_mul(GAMMA));
     z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
@@ -207,24 +215,56 @@ fn half_cycle(cycle: i64, phase: RunningPhase) -> i64 {
 }
 
 impl LfoWave {
-    /// The value at the start of a cycle: zero for the sine and the triangle, 1 for the square, a
-    /// pulse and the falling saw, -1 for the rising saw. An [`Lfo`] gives it during its delay.
+    /// Returns the value at the start of a cycle, which an [`Lfo`] gives during its delay.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_oscillator::LfoWave;
+    ///
+    /// assert_eq!(LfoWave::Sine.start().get(), 0.0);
+    /// assert_eq!(LfoWave::Sawtooth.start().get(), -1.0);
+    /// ```
     #[must_use]
     pub fn start(self) -> Bipolar {
         self.value_at(RunningPhase::ZERO)
     }
 
-    /// The closed form of the wave at `phase` of its first cycle, in `-1..=1`: the ideal curve, with
-    /// its jumps exact. [`Lfo::value`] band-limits the jumps. A random wave has a value for each
-    /// cycle: this is cycle 0's, and [`value_in_cycle`](Self::value_in_cycle) the others'.
+    /// Returns the wave at `phase` of its first cycle, with its jumps exact.
+    ///
+    /// [`Lfo::value`] smooths the jumps. A random wave has a value for each cycle; this is cycle
+    /// 0's.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_oscillator::LfoWave;
+    /// use tutti_units::{Phase, RunningPhase};
+    ///
+    /// let quarter = RunningPhase::at(Phase::wrapped(0.25).unwrap());
+    /// assert_eq!(LfoWave::Triangle.value_at(quarter).get(), 1.0);
+    /// ```
     #[must_use]
     pub fn value_at(self, phase: RunningPhase) -> Bipolar {
         self.value_in_cycle(0, phase)
     }
 
-    /// The closed form of the wave at `phase` of cycle `cycle`, counted from the start of the first
-    /// cycle (negative before it), in `-1..=1`. Every wave but the random ones repeats, so the cycle
-    /// does not matter to them.
+    /// Returns the wave at `phase` of cycle number `cycle`, counted from the start (negative before
+    /// it).
+    ///
+    /// Only the random waves differ from cycle to cycle.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_oscillator::LfoWave;
+    /// use tutti_units::RunningPhase;
+    ///
+    /// let random = LfoWave::SampleAndHold { seed: 7 };
+    /// let first = random.value_in_cycle(0, RunningPhase::ZERO);
+    /// assert_eq!(first, random.value_at(RunningPhase::ZERO));
+    /// assert_ne!(first, random.value_in_cycle(1, RunningPhase::ZERO));
+    /// ```
     #[must_use]
     pub fn value_in_cycle(self, cycle: i64, phase: RunningPhase) -> Bipolar {
         let p = <f64 as Real>::from_phase(phase);
@@ -270,7 +310,8 @@ impl LfoWave {
 
     /// [`value_in_cycle`](Self::value_in_cycle) with each jump replaced by its PolyBLEP step when
     /// `phase` is within one `step` of it (the distance is read exactly from the integer phase), as
-    /// [`Oscillator`](crate::Oscillator) does. It can leave `-1..=1` by a little; the caller clamps.
+    /// [`Oscillator`](crate::Oscillator) does. It can leave `-1..=1` by a little; the caller
+    /// clamps.
     fn banded_at(self, cycle: i64, phase: RunningPhase, step: PhaseStep) -> f64 {
         let ideal = self.value_in_cycle(cycle, phase).get();
         let jump = |edge: u64| near::<f64>(phase, edge, step).map(blep);
@@ -315,41 +356,13 @@ impl LfoWave {
     }
 }
 
-/// A low-frequency oscillator: a sine, triangle, square, pulse, saw or random wave read at a rate far
-/// below hearing, to modulate a parameter, with an optional delay and fade-in, moved on by a block
-/// of frames and read once per block or frame.
+/// A slow oscillator that moves a setting: pitch for vibrato, volume for tremolo, and the like.
 ///
-/// An `Lfo` is a control signal, not audio, so [`LfoWave::value_at`] is the ideal curve. The jumps
-/// of the square and the saws are band-limited by PolyBLEP in [`Lfo::value`]. The phase is a
-/// [`RunningPhase`] that adds a step a frame (or a count of steps for a block of frames) with a
-/// wrapping add, so it does not drift however long the LFO runs, and the value after `n` frames is
-/// the closed form of the wave at `n` steps whether `n` came as one block or as frames of one.
+/// *LFO* means low-frequency oscillator. It runs far below hearing. Move it on with
+/// [`advance`](Self::advance), by one frame or a whole block, and read it with
+/// [`value`](Self::value), from -1 to 1.
 ///
-/// Move it forward with [`advance`](Self::advance) and read it with [`value`](Self::value).
-/// `Lfo` is `Copy` and holds no allocation, so every method is safe to call on the audio thread.
-/// It flushes no denormals: its value is a wave of an exact phase and a gain between 0 and 1.
-///
-/// # Delay and fade-in
-///
-/// During the delay the LFO gives [`LfoWave::start`], the wave's value at the start of a cycle
-/// (zero for the sine and the triangle). The cycle starts when the delay ends, which may fall
-/// between two frames: the phase is then the exact fraction of a frame past it. A fade-in scales
-/// the wave by a gain that rises linearly from zero to one over its time, from the end of the
-/// delay.
-///
-/// # A count of cycles
-///
-/// With [`with_cycles`](Self::with_cycles) the LFO stops after that many cycles from the end of the
-/// delay and gives 0 from then on. The jump to 0 is band-limited like the wave's own jumps. A phase
-/// that runs backwards stops after the same count. The clock runs on: [`cycles`](Self::cycles) and
-/// [`advance`](Self::advance) are as without a count.
-///
-/// # Steps and sub-waves
-///
-/// The same clock, delay, fade and count drive two other shapes: [`stepped`](Self::stepped), a
-/// cycle of levels taken in turn (a step sequencer), and [`mix`](Self::mix), a sum of waves at
-/// ratios of the rate. Both take the shape from the caller at each read, so the levels and figures
-/// may move at any frame without the LFO allocating. [`wave`](Self::new) is not read by either.
+/// An `Lfo` is `Copy`, never allocates and is safe in an audio callback.
 ///
 /// # Examples
 ///
@@ -364,6 +377,35 @@ impl LfoWave {
 /// lfo.advance(Samples::new(1));
 /// assert_eq!(lfo.value().get(), 1.0);
 /// ```
+///
+/// # Delay and fade-in
+///
+/// A [delay](Self::with_delay) holds back the first cycle: until it ends the LFO gives the wave's
+/// [start value](LfoWave::start). The delay may end between two frames, and the phase is then the
+/// exact fraction of a frame past it.
+///
+/// A [fade-in](Self::with_fade_in) grows the wave from nothing to full, in a straight line from the
+/// end of the delay.
+///
+/// # A count of cycles
+///
+/// [`with_cycles`](Self::with_cycles) stops the LFO after that many cycles from the end of the
+/// delay; it gives 0 from then on. The jump to 0 is smoothed like the wave's own. Running backwards
+/// it stops after the same count. [`cycles`](Self::cycles) and [`advance`](Self::advance) are not
+/// affected.
+///
+/// # Steps and sums of waves
+///
+/// The same clock, delay, fade and count drive two other shapes. [`stepped`](Self::stepped) takes a
+/// list of levels in turn, a step sequencer. [`mix`](Self::mix) adds waves at multiples of the
+/// rate. Both take the shape at each read, so it can change at any time. Neither uses the wave
+/// given to [`new`](Self::new).
+///
+/// # Exactness
+///
+/// The phase is a whole number of `2^-64` cycles, so it does not drift. `n` frames advanced at once
+/// or one by one give the same value. The `Lfo` flushes no denormals (tiny numbers that some
+/// processors handle slowly).
 #[derive(Clone, Copy, Debug)]
 pub struct Lfo {
     wave: LfoWave,
@@ -414,12 +456,12 @@ fn step_of(rate: Hz, sample_rate: SampleRate) -> PhaseIncrement {
 }
 
 impl Lfo {
-    /// Returns an LFO of `wave` at `rate`, at the start of its first cycle, with no delay and no
-    /// fade-in.
+    /// Creates an LFO of `wave` at `rate` hertz, with no delay and no fade-in.
     ///
-    /// A negative `rate` runs the phase backwards, a `rate` that is NaN or infinite stops it, and
-    /// the step is kept below half a cycle a frame, so `rate` is at most just under half
-    /// `sample_rate`.
+    /// A negative rate runs it backwards, and a NaN or infinite one stops it. The rate is kept just
+    /// under half the sample rate.
+    ///
+    /// See [`Lfo`] for an example.
     #[must_use]
     pub fn new(wave: LfoWave, rate: Hz, sample_rate: SampleRate) -> Self {
         Self {
@@ -457,8 +499,22 @@ impl Lfo {
             .saturating_add((total >> 64) as i64);
     }
 
-    /// Returns the LFO giving the start value for `delay` before the first cycle begins. A negative
-    /// or non-finite time is no delay.
+    /// Returns the LFO holding its start value for `delay` before the first cycle. A negative or
+    /// non-finite time is no delay.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_oscillator::{Lfo, LfoWave};
+    /// use tutti_units::{Hz, SampleRate, Samples, Seconds};
+    ///
+    /// let rate = SampleRate::new(4.0).unwrap();
+    /// let mut late = Lfo::new(LfoWave::Triangle, Hz::new(1.0), rate).with_delay(Seconds::new(1.0));
+    /// late.advance(Samples::new(4));
+    /// assert_eq!(late.value().get(), 0.0); // the delay has just ended
+    /// late.advance(Samples::new(1));
+    /// assert_eq!(late.value().get(), 1.0);
+    /// ```
     #[must_use]
     pub fn with_delay(mut self, delay: Seconds) -> Self {
         self.delay = exact_frames(delay, self.sample_rate);
@@ -466,27 +522,65 @@ impl Lfo {
         self
     }
 
-    /// Returns the LFO with the wave fading in over `fade_in`, linearly from the end of the delay.
-    /// A negative or non-finite time is no fade-in.
+    /// Returns the LFO fading in over `fade_in` from the end of the delay. A negative or non-finite
+    /// time is no fade-in.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_oscillator::{Lfo, LfoWave};
+    /// use tutti_units::{Hz, SampleRate, Samples, Seconds};
+    ///
+    /// let rate = SampleRate::new(4.0).unwrap();
+    /// let mut lfo = Lfo::new(LfoWave::Triangle, Hz::new(1.0), rate).with_fade_in(Seconds::new(0.5));
+    /// lfo.advance(Samples::new(1));
+    /// assert_eq!(lfo.value().get(), 0.5); // halfway faded in, at the peak
+    /// ```
     #[must_use]
     pub fn with_fade_in(mut self, fade_in: Seconds) -> Self {
         self.fade_in = exact_frames(fade_in, self.sample_rate);
         self
     }
 
-    /// Returns the LFO stopping after `count` cycles from the end of the delay: from then on it
-    /// gives 0, as the "A count of cycles" section says.
+    /// Returns the LFO stopping after `count` cycles, as
+    /// [a count of cycles](Self#a-count-of-cycles) says.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use core::num::NonZeroU32;
+    /// use tutti_dsp_oscillator::{Lfo, LfoWave};
+    /// use tutti_units::{Hz, SampleRate, Samples};
+    ///
+    /// let rate = SampleRate::new(4.0).unwrap();
+    /// let mut once = Lfo::new(LfoWave::Triangle, Hz::new(1.0), rate).with_cycles(NonZeroU32::MIN);
+    /// once.advance(Samples::new(5));
+    /// assert_eq!(once.value().get(), 0.0);
+    /// ```
     #[must_use]
     pub fn with_cycles(mut self, count: NonZeroU32) -> Self {
         self.count = Some(count);
         self
     }
 
-    /// Changes the rate to `rate` hertz and the sample rate to `sample_rate`, keeping the phase.
-    /// As in [`new`](Self::new), a negative rate runs the phase backwards, a rate that is not
-    /// finite stops it, and the step is kept below half a cycle a frame. A delay or fade-in already
-    /// set keeps the number of frames it was set to, and a delay still running ends where it did,
-    /// in frames, with its cycle starting there at the new rate.
+    /// Changes the rate and sample rate, keeping the phase.
+    ///
+    /// The rate is treated as in [`new`](Self::new). A delay or fade-in already set keeps its
+    /// number of frames. A delay still running ends on the same frame, and the first cycle starts
+    /// there at the new rate.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_oscillator::{Lfo, LfoWave};
+    /// use tutti_units::{Hz, SampleRate, Samples};
+    ///
+    /// let rate = SampleRate::new(8.0).unwrap();
+    /// let mut lfo = Lfo::new(LfoWave::Sine, Hz::new(1.0), rate);
+    /// lfo.advance(Samples::new(2));
+    /// lfo.retarget(Hz::new(2.0), rate);
+    /// assert_eq!(lfo.cycles(), 0.25); // the same place, now moving twice as fast
+    /// ```
     pub fn retarget(&mut self, rate: Hz, sample_rate: SampleRate) {
         self.sample_rate = sample_rate;
         self.step = step_of(rate, sample_rate);
@@ -496,14 +590,24 @@ impl Lfo {
         }
     }
 
-    /// Sets the position to `cycles` cycles since the start, counting whole cycles (negative when
-    /// running backwards): [`cycles`](Self::cycles) then reads `cycles` to the phase's `2^-64`
-    /// quantum, and [`advance`](Self::advance) carries on from there. The step, the delay, the
-    /// fade-in and the frames counted are kept.
+    /// Jumps to `cycles` cycles from the start, for following a transport to a new position.
     ///
-    /// A `cycles` that is not finite is ignored. A `cycles` beyond `2^62` either way is taken as
-    /// `2^62`, so the count of whole cycles cannot overflow; running on from there it stops at
-    /// `i64::MAX`, rather than wrapping.
+    /// Whole cycles count, and negative means backwards. [`cycles`](Self::cycles) then reads it to
+    /// within `2^-64`. The rate, delay, fade-in and frames counted are kept.
+    ///
+    /// A value that is not finite is ignored. One beyond `2^62` either way is taken as `2^62`;
+    /// running on from there the count of cycles stops at `i64::MAX` rather than wrapping.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_oscillator::{Lfo, LfoWave};
+    /// use tutti_units::{Hz, SampleRate};
+    ///
+    /// let mut lfo = Lfo::new(LfoWave::Triangle, Hz::new(1.0), SampleRate::HZ_48000);
+    /// lfo.locate(2.25);
+    /// assert_eq!((lfo.cycles(), lfo.value().get()), (2.25, 1.0));
+    /// ```
     pub fn locate(&mut self, cycles: f64) {
         if !cycles.is_finite() {
             return;
@@ -514,15 +618,16 @@ impl Lfo {
         self.phase = RunningPhase::at(Phase::wrapped(cycles - whole).unwrap_or(Phase::START));
     }
 
-    /// Restarts the LFO: the delay and then the first cycle begin again.
+    /// Starts again: the delay and then the first cycle.
     pub fn restart(&mut self) {
         self.phase = RunningPhase::ZERO;
         self.elapsed = 0;
         self.cycle = 0;
     }
 
-    /// Advances the LFO by `frames` frames. The result is the same as `frames` calls with 1: the
-    /// phase adds `frames` steps in one wrapping product.
+    /// Moves on by `frames` frames, with the same result as that many steps of one.
+    ///
+    /// See [`Lfo`] for an example.
     pub fn advance(&mut self, frames: Samples) {
         let count = frames.get() as u64;
         let step = self.counts;
@@ -537,25 +642,26 @@ impl Lfo {
         self.elapsed = self.elapsed.saturating_add(count);
     }
 
-    /// Returns the position in cycles since the start, counting whole cycles (negative when
-    /// running backwards): 2.25 is a quarter of the way into the third cycle. The delay and the
-    /// fade-in are not applied: it is the running clock that [`value`](Self::value) reads. The
-    /// whole cycles are exact for as long as it runs; the sum is as exact as an `f64` is.
+    /// Returns how far it has run, in cycles: 2.25 is a quarter into the third.
+    ///
+    /// Negative means backwards. The delay and fade-in do not change it. Whole cycles are exact;
+    /// the sum is as exact as an `f64`.
     #[must_use]
     pub fn cycles(&self) -> f64 {
         self.cycle as f64 + <f64 as Real>::from_phase(self.phase)
     }
 
-    /// Returns the value now, in `-1..=1`: the wave's start value during the delay, then the wave
-    /// at its phase times the fade-in gain.
+    /// Returns the value now, from -1 to 1.
     ///
-    /// The jumps of a [`Square`](LfoWave::Square) or a saw are smoothed with PolyBLEP (after V.
-    /// Välimäki and A. Huovilainen, "Antialiasing Oscillators in Subtractive Synthesis", IEEE
-    /// Signal Processing Magazine, 2007), over the frame in which the phase moves a step, the
-    /// correction [`Oscillator`](crate::Oscillator) applies, so an edge is one to two frames wide
-    /// at a rate far below the sample rate. On the frame of a jump the value is halfway across it.
-    /// The result is cut to `-1..=1`, which trims the polynomial's overshoot. [`LfoWave::value_at`]
-    /// gives the curve with its jumps exact.
+    /// During the delay it is the wave's start value; after it, the wave times the fade-in gain.
+    ///
+    /// The jumps of a [`Square`](LfoWave::Square), pulse, saw or sample and hold are smoothed with
+    /// PolyBLEP over the frame the phase moves, so an edge is one to two frames wide. On the frame
+    /// of a jump the value is halfway across it. The result is cut to `-1..=1`.
+    /// [`LfoWave::value_at`] gives the exact curve.
+    ///
+    /// See [`Lfo`] for an example. The smoothing is that of
+    /// [`Oscillator`](crate::Oscillator#antialiasing).
     #[must_use]
     pub fn value(&self) -> Bipolar {
         let wave = self.wave;
@@ -566,12 +672,13 @@ impl Lfo {
         ))
     }
 
-    /// Returns the level of the step the LFO is in, for a cycle cut into `levels.len()` equal
-    /// steps, the first at the start of the cycle: a step sequencer on this LFO's clock. The delay
-    /// gives the first level, the fade-in and the count of cycles apply, and each jump between
-    /// levels is band-limited as in [`value`](Self::value). No levels are 0.
+    /// Returns the level of the current step, for a cycle cut into `levels.len()` equal steps.
     ///
-    /// The levels are read at each call, so they may move at any time. The work is the same for any
+    /// This is a step sequencer on the LFO's clock, the first step at the start of a cycle. The
+    /// delay gives the first level; the fade-in and count of cycles apply. Jumps between levels are
+    /// smoothed as in [`value`](Self::value). No levels give 0.
+    ///
+    /// The levels are read at each call and may change at any time. The work is the same for any
     /// number of them.
     ///
     /// # Examples
@@ -615,14 +722,14 @@ impl Lfo {
         ))
     }
 
-    /// Returns the sum of `waves` on this LFO's clock, each `offset + scale * wave` with the wave
-    /// at `ratio` times the LFO's rate, from the end of the delay. The delay gives the sum at the
-    /// start of each wave, the fade-in gain and the count of cycles (of the LFO's own rate, not of
-    /// a wave's) apply to the sum, and each wave's jumps are band-limited as in
-    /// [`value`](Self::value). The sum is not clamped, and no waves are 0.
+    /// Returns the sum of `waves`, all on this LFO's clock.
     ///
-    /// The waves are read at each call, so their figures may move at any time. The work grows with
-    /// the number of waves alone.
+    /// Each adds `offset + scale * wave` at `ratio` times the LFO's rate. The delay gives the sum
+    /// of their start values. The fade-in and the count of cycles (of the LFO's own rate) apply to
+    /// the sum. Jumps are smoothed as in [`value`](Self::value).
+    ///
+    /// The sum is not clamped, and no waves give 0. The waves are read at each call and may change
+    /// at any time. The work grows with their number.
     ///
     /// # Examples
     ///

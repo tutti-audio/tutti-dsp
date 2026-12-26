@@ -8,18 +8,17 @@ use crate::oscillator::{HALF, OscillatorStep, at_count};
 /// The phase count of a full cycle, `2^64`.
 const CYCLE: u128 = 1 << 64;
 
-/// The wave of a [`MinBlepOscillator`] or a [`MinBlepSynced`], as a function of the phase `p` in
-/// cycles, with the phase and level of [`OscillatorWave`](crate::OscillatorWave).
+/// The shape of a [`MinBlepOscillator`] or a [`MinBlepSynced`].
 ///
-/// More waves may be added, so a `match` on it needs a wildcard arm.
+/// It has the phase and level of [`OscillatorWave`](crate::OscillatorWave). `p` is the phase in
+/// cycles. More shapes may be added, so a `match` needs a wildcard arm.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub enum MinBlepWave {
-    /// `2p - 1`: a rising ramp from -1 that jumps down by 2 at phase 0.
+    /// `2p - 1`: a rising ramp from -1 that drops by 2 at phase 0.
     Saw,
-    /// `+1` for the first half cycle and `-1` for the second: a jump of 2 up at phase 0 and of 2
-    /// down at the half.
+    /// `+1` for the first half cycle and `-1` for the second.
     Square,
 }
 
@@ -60,31 +59,16 @@ fn jumps(wave: MinBlepWave, start: u64, len: u64, inc: u64, time0: f64, blep: &m
     }
 }
 
-/// A free-running saw or square whose jumps are corrected by a [`MinBlep`] after E. Brandt, "Hard
-/// Sync Without Aliasing", ICMC 2001, section 6.3: "don't just jump to the new level, mix in a
-/// MinBLEP instead", valid where the wave's derivatives are continuous across the jump, as the
-/// saw's and the square's are (section 6.3, "C1 continuity").
+/// A saw or square wave whose jumps are rounded off with a minBLEP (a smooth step from a table).
 ///
-/// The output is the naive wave, `2p - 1` or `+1`/`-1` at the sample's phase `p`, plus the
-/// pending corrections. The corrections are zero except in the [`MinBlepTable::span`] samples
-/// that follow a jump, so everywhere else the output is the naive wave exactly, and the wave
-/// keeps its phase: a minimum-phase step is causal, so the correction needs no look-ahead and adds no
-/// latency (section 6.2). At a jump the samples from the one that holds it on follow the
-/// band-limited step, not the ideal one: the saw's wrap, which the naive wave takes in one
-/// sample, takes the table's span, a transient of ringing from the band limit.
+/// Away from a jump the output is the plain wave exactly. After each jump it follows the smooth
+/// step for [`MinBlepTable::span`] samples, with a little ringing. It adds no delay.
 ///
-/// A jump's position within the sample comes from the exact integer phase, so it carries no
-/// rounding however long the oscillator runs. The frequency may change on every sample, because
-/// each call takes its own [`OscillatorStep`]; a jump is placed with the step of the sample
-/// before it. The cost is the table's span, a few dozen multiply-adds, at each jump, and
-/// nothing between them but a ring read.
-///
-/// The oscillator is `Clone` and a clone continues from the same phase and pending corrections.
+/// The pitch may change on every sample. A clone continues from the same phase and corrections.
 ///
 /// # Examples
 ///
-/// A saw at a quarter of the sample rate is the naive saw -1, -1/2, 0, 1/2 until its first
-/// jump, the sample at phase 0 having nothing pending:
+/// A saw at a quarter of the sample rate is the plain saw until its first jump:
 ///
 /// ```
 /// use core::num::NonZeroUsize;
@@ -98,6 +82,18 @@ fn jumps(wave: MinBlepWave, start: u64, len: u64, inc: u64, time0: f64, blep: &m
 /// let first: Vec<f64> = (0..4).map(|_| saw.tick(step)).collect();
 /// assert_eq!(first, [-1.0, -0.5, 0.0, 0.5]);
 /// ```
+///
+/// # Cost and exactness
+///
+/// A jump costs a few dozen multiply-adds, over the table's span; between jumps it only reads a
+/// ring buffer. A jump's place within a sample comes from the exact phase, so it does not get less
+/// exact with time. It is placed using the step of the sample before it.
+///
+/// # Background
+///
+/// E. Brandt, "Hard Sync Without Aliasing", ICMC 2001, section 6.3: mix in a minBLEP rather than
+/// jump to the new level. That is valid where the slope does not jump too, as for the saw and the
+/// square.
 #[derive(Clone, Debug)]
 pub struct MinBlepOscillator {
     wave: MinBlepWave,
@@ -106,7 +102,9 @@ pub struct MinBlepOscillator {
 }
 
 impl MinBlepOscillator {
-    /// An oscillator of `wave` at phase 0 that corrects its jumps with `table`.
+    /// Creates an oscillator of `wave` at phase 0, rounding jumps with `table`.
+    ///
+    /// See [`MinBlepOscillator`] for an example.
     #[must_use]
     pub fn new(wave: MinBlepWave, table: Arc<MinBlepTable>) -> Self {
         Self {
@@ -116,19 +114,21 @@ impl MinBlepOscillator {
         }
     }
 
-    /// The wave.
+    /// Returns the wave shape.
     #[must_use]
     pub const fn wave(&self) -> MinBlepWave {
         self.wave
     }
 
-    /// Sets the phase back to 0 and drops the pending corrections.
+    /// Returns the phase to 0 and drops the pending corrections.
     pub fn restart(&mut self) {
         self.phase = RunningPhase::ZERO;
         self.blep.reset();
     }
 
-    /// Returns the next sample and advances the phase by `step`, in `F`.
+    /// Returns the next sample and moves the phase on by `step`.
+    ///
+    /// See [`MinBlepOscillator`] for an example.
     #[inline]
     pub fn tick<F: Real>(&mut self, step: OscillatorStep<F>) -> F {
         let step = step.forward();
@@ -140,8 +140,23 @@ impl MinBlepOscillator {
         F::from_design(y)
     }
 
-    /// Writes `out.len()` samples at `step`: the same as that many calls of [`tick`](Self::tick),
-    /// whichever way a stretch of samples is split into blocks.
+    /// Writes `out.len()` samples at `step`, the same as that many [`tick`](Self::tick) calls.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use core::num::NonZeroUsize;
+    /// use std::sync::Arc;
+    /// use tutti_dsp_oscillator::{MinBlepOscillator, MinBlepTable, MinBlepWave, OscillatorStep};
+    /// use tutti_units::{Hz, SampleRate};
+    ///
+    /// let table = MinBlepTable::new(&[0.0, 0.5, 1.0], NonZeroUsize::MIN).unwrap();
+    /// let mut saw = MinBlepOscillator::new(MinBlepWave::Saw, Arc::new(table));
+    /// let step = OscillatorStep::<f64>::new(Hz::new(12_000.0), SampleRate::HZ_48000);
+    /// let mut out = [0.0; 4];
+    /// saw.fill(&mut out, step);
+    /// assert_eq!(out, [-1.0, -0.5, 0.0, 0.5]);
+    /// ```
     pub fn fill<F: Real>(&mut self, out: &mut [F], step: OscillatorStep<F>) {
         for sample in out {
             *sample = self.tick(step);
@@ -149,28 +164,14 @@ impl MinBlepOscillator {
     }
 }
 
-/// A [`MinBlepOscillator`] that a master resets: hard sync, with the reset corrected as a jump
-/// (E. Brandt, "Hard Sync Without Aliasing", ICMC 2001, sections 1 and 6.3).
+/// *Hard sync* with minBLEPs: a saw or square that a second, "master" oscillator keeps restarting.
 ///
-/// A master phase runs at its own [`OscillatorStep`]; each time it wraps, the slave's phase is
-/// set to 0 at the fraction of a sample where the master wrapped. The reset moves the wave from
-/// its value at the slave's phase to its value at 0, a jump of height `naive(0) - naive(from)`
-/// that is a [`MinBlep`] step like the wave's own jumps. The saw and the square have no slope
-/// to change at the reset, so the step is all of it (section 6.3: the saw and the square, and
-/// their hard-synced forms, "can be corrected simply by replacing steps with MinBLEPs"); the
-/// triangle would need a ramp too, and is not offered. A reset that leaves the phase where it
-/// was, or at the other side of an edge that the slave's own phase crossed in the same sample,
-/// is the sum of the jumps in order of time, which is the naive wave's jump from the slave's
-/// value before to its value after.
-///
-/// Both steps are arguments of each [`tick`](Self::tick); either frequency may change on every
-/// sample. The wave's samples away from any jump are the naive hard-synced wave.
+/// You hear the master's pitch, and the "slave" oscillator's pitch changes the colour.
+/// [`SyncedOscillator`](crate::SyncedOscillator) does the same without a table.
 ///
 /// # Examples
 ///
-/// A master at 1 kHz and a slave at 2.5 kHz at 48 kHz: the saw restarts every 48 samples, and
-/// away from the corrections it is the naive wave, whose slave phase after a reset is
-/// restarted:
+/// A master at 1 kHz and a slave at 2.5 kHz: the saw restarts every 48 samples.
 ///
 /// ```
 /// use core::num::NonZeroUsize;
@@ -186,6 +187,17 @@ impl MinBlepOscillator {
 /// let out: Vec<f64> = (0..96).map(|_| osc.tick(master, slave)).collect();
 /// assert!((out[49] - out[1]).abs() < 1e-9);
 /// ```
+///
+/// # How the restart is smoothed
+///
+/// When the master wraps, the slave returns to phase 0 at that fraction of a sample. The jump from
+/// its value before to its value at 0 gets a minBLEP, like the wave's own jumps (Brandt, sections 1
+/// and 6.3). The saw and square have no change of slope there, so the step is all of it; a triangle
+/// would need a ramp too and is not offered.
+///
+/// If the restart and a jump of the slave fall in the same sample, they are added in order of time.
+/// Away from any jump the samples are the plain hard-synced wave. Either pitch may change on every
+/// sample.
 #[derive(Clone, Debug)]
 pub struct MinBlepSynced {
     wave: MinBlepWave,
@@ -195,7 +207,9 @@ pub struct MinBlepSynced {
 }
 
 impl MinBlepSynced {
-    /// An oscillator of `wave` with both phases at 0 that corrects its jumps with `table`.
+    /// Creates an oscillator of `wave` with both phases at 0, rounding jumps with `table`.
+    ///
+    /// See [`MinBlepSynced`] for an example.
     #[must_use]
     pub fn new(wave: MinBlepWave, table: Arc<MinBlepTable>) -> Self {
         Self {
@@ -206,21 +220,22 @@ impl MinBlepSynced {
         }
     }
 
-    /// The wave.
+    /// Returns the wave shape.
     #[must_use]
     pub const fn wave(&self) -> MinBlepWave {
         self.wave
     }
 
-    /// Sets both phases back to 0 and drops the pending corrections.
+    /// Returns both phases to 0 and drops the pending corrections.
     pub fn restart(&mut self) {
         self.slave = RunningPhase::ZERO;
         self.master = RunningPhase::ZERO;
         self.blep.reset();
     }
 
-    /// Returns the next sample and advances the master by `master` and the slave by `slave`, in
-    /// `F`.
+    /// Returns the next sample and moves the master on by `master` and the slave by `slave`.
+    ///
+    /// See [`MinBlepSynced`] for an example.
     #[inline]
     pub fn tick<F: Real>(&mut self, master: OscillatorStep<F>, slave: OscillatorStep<F>) -> F {
         let (master, slave) = (master.forward(), slave.forward());

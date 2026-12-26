@@ -1,6 +1,17 @@
 use tutti_units::{Cents, FrequencyRatio, Gain, Normalized, Pan, Real, Unit};
 
-/// How many copies of an oscillator play one note in unison, 1 to 8.
+/// How many copies of an oscillator play one note in unison, from 1 to 8.
+///
+/// `new` returns `None` outside the range.
+///
+/// # Examples
+///
+/// ```
+/// use tutti_dsp_oscillator::UnisonCopies;
+///
+/// assert_eq!(UnisonCopies::new(3).map(UnisonCopies::get), Some(3));
+/// assert!(UnisonCopies::new(9).is_none());
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Unit)]
 #[unit(range(min = 1, max = 8))]
 #[unit(Serde(feature = "serde"))]
@@ -32,29 +43,13 @@ enum Law {
     Supersaw,
 }
 
-/// A unison law: from a detune, a spread and a blend it gives each copy of a note a frequency
-/// ratio, a pan position and a gain ([`at`](Self::at)). It is a pure value with no signal state.
+/// How the copies of a note in *unison* are tuned, placed and balanced.
 ///
-/// [`even`](Self::even) spaces 1 to 8 copies evenly: copy `i` of `n` is at the position
-/// `p_i = 2 i / (n - 1) - 1` (0 for one copy), from -1 to 1, and its frequency ratio is
-/// `2^(p_i D / 1200)` for a detune of `D` cents. The middle copy (the middle two for an even `n`)
-/// has the gain 1 and every other copy the gain `blend`.
+/// Unison plays one note with several slightly detuned copies, for a wide, thick sound.
+/// [`at`](Self::at) gives each copy its pitch, its place between left and right and its volume.
 ///
-/// [`supersaw`](Self::supersaw) is the seven saws of the Roland JP-8000 as measured by A. Szabo,
-/// "How to Emulate the Super Saw" (KTH, bachelor's thesis, 2010): the ratio of copy `i` is
-/// `1 + d o_i` with the offsets `o = -0.11002313, -0.06288439, -0.01952356, 0, 0.01991221,
-/// 0.06216538, 0.10745242` of its table 1, and `d = (2^(D / 1200) - 1) / 0.10745242`, so that the
-/// highest copy is `D` cents up as in the even law and [`MAX_DETUNE`](Self::MAX_DETUNE) is the
-/// thesis's full detune, `d = 1`. The centre copy has the gain `-0.55366 b + 0.99785` for a blend
-/// `b` and the six side copies `-0.73764 b^2 + 1.2841 b + 0.044372`, its fits to the mix control,
-/// so the side copies are not quite silent at a blend of 0. The thesis's curve from the
-/// instrument's detune knob to `d`, its high-pass filter and its saws that alias are not part of
-/// this law.
-///
-/// In both laws the gains are then divided by the root of the sum of their squares, so the squares
-/// sum to 1 and copies of unrelated phase keep the same power however many there are. The pan
-/// position of copy `i` is `p_i` times `spread`, lowest on the left: this crate applies no pan law,
-/// so a caller takes a constant-power one (`pan_gains` of `tutti-dsp-spatial`) and multiplies.
+/// [`even`](Self::even) spaces the copies evenly. [`supersaw`](Self::supersaw) is the seven saws of
+/// the Roland JP-8000. It is a plain value with no state.
 ///
 /// # Examples
 ///
@@ -64,11 +59,39 @@ enum Law {
 ///
 /// let three = Unison::even(UnisonCopies::new(3).unwrap());
 /// let full = Normalized::new(1.0).unwrap();
+/// // Detune of 100 cents, one semitone, spread across the whole width.
 /// let copies = three.at(Cents::new(100.0), full, full);
 /// assert!((copies[2].ratio.get() - 2f64.powf(1.0 / 12.0)).abs() < 1e-12);
 /// assert_eq!((copies[0].pan, copies[2].pan), (Pan::LEFT, Pan::RIGHT));
 /// assert!((copies[1].gain.get() - (1.0f64 / 3.0).sqrt()).abs() < 1e-12);
 /// ```
+///
+/// # The even spacing
+///
+/// Copy `i` of `n` sits at `p_i = 2 i / (n - 1) - 1`, from -1 to 1 (0 for a single copy). Its
+/// frequency is the note's times `2^(p_i D / 1200)` for a detune of `D` cents. The middle copy (two
+/// for an even `n`) has a gain of 1 and the others `blend`.
+///
+/// # The supersaw
+///
+/// Its figures are A. Szabo's measurements, "How to Emulate the Super Saw" (KTH, bachelor's thesis,
+/// 2010). Copy `i` has the frequency ratio `1 + d o_i`, with the offsets of the thesis's table 1,
+/// `o = -0.11002313, -0.06288439, -0.01952356, 0, 0.01991221, 0.06216538, 0.10745242`, and
+/// `d = (2^(D / 1200) - 1) / 0.10745242`. So the highest copy is `D` cents up, as when even, and
+/// [`MAX_DETUNE`](Self::MAX_DETUNE) is the thesis's full detune, `d = 1`.
+///
+/// For a blend `b` the centre copy has the gain `-0.55366 b + 0.99785` and the other six
+/// `-0.73764 b^2 + 1.2841 b + 0.044372`, the thesis's fits to the mix control. So the side copies
+/// are not quite silent at a blend of 0. The instrument's detune knob curve, its high-pass filter
+/// and its aliasing saws are not part of this.
+///
+/// # Gains and panning
+///
+/// The gains are then divided so that their squares sum to 1. So copies with unrelated phases keep
+/// the same power however many there are.
+///
+/// Copy `i` pans to `p_i` times `spread`, the lowest on the left. No pan law is applied: multiply
+/// in a constant-power one yourself, such as `pan_gains` of `tutti-dsp-spatial`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(
     feature = "serde",
@@ -82,9 +105,9 @@ pub struct Unison(Law);
 pub struct UnisonCopy {
     /// The copy's frequency over the note's.
     pub ratio: FrequencyRatio,
-    /// The copy's position between the two sides.
+    /// Where it sits between left and right.
     pub pan: Pan,
-    /// The copy's gain, never negative. A copy the law does not use has the gain 0.
+    /// Its volume, never negative. A copy not in use has 0.
     pub gain: Gain,
 }
 
@@ -98,26 +121,37 @@ impl UnisonCopy {
 }
 
 impl Unison {
-    /// The most copies a law has, and the length of the array [`at`](Self::at) returns.
+    /// The most copies, and the length of the array [`at`](Self::at) returns.
     pub const MAX_COPIES: usize = 8;
 
-    /// The largest detune, `1200 log2(1.10745242)` = 176.69 cents: the highest saw of the
-    /// supersaw at its full detune.
+    /// The largest detune, `1200 log2(1.10745242)`, about 176.69 cents.
+    ///
+    /// That is the highest saw of the supersaw at full detune.
     pub const MAX_DETUNE: Cents = Cents::new(DETUNE_TOP);
 
-    /// Copies spaced evenly over the detune.
+    /// Creates copies spaced evenly over the detune.
+    ///
+    /// See [`Unison`] for an example.
     #[must_use]
     pub const fn even(copies: UnisonCopies) -> Self {
         Self(Law::Even(copies))
     }
 
-    /// The seven saws of the supersaw.
+    /// Creates the seven saws of the supersaw.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_oscillator::Unison;
+    ///
+    /// assert_eq!(Unison::supersaw().copies().get(), 7);
+    /// ```
     #[must_use]
     pub const fn supersaw() -> Self {
         Self(Law::Supersaw)
     }
 
-    /// How many copies the law has.
+    /// Returns how many copies there are.
     #[must_use]
     pub const fn copies(self) -> UnisonCopies {
         match self.0 {
@@ -126,12 +160,13 @@ impl Unison {
         }
     }
 
-    /// The ratio, pan position and gain of each copy, lowest frequency first. The first
-    /// [`copies`](Self::copies) elements are the law's; the rest have the ratio 1, the centre
-    /// position and the gain 0.
+    /// Returns the pitch, place and volume of each copy, lowest pitch first.
     ///
-    /// `detune` is the distance of the highest copy from the note, limited to
-    /// `0..=`[`MAX_DETUNE`](Self::MAX_DETUNE); one that is NaN or infinite is 0.
+    /// The first [`copies`](Self::copies) elements are in use; the rest have a ratio of 1, the
+    /// centre and a gain of 0. `detune` is how far the highest copy is from the note, limited to 0
+    /// to [`MAX_DETUNE`](Self::MAX_DETUNE). One that is NaN or infinite counts as 0.
+    ///
+    /// See [`Unison`] for an example.
     #[must_use]
     pub fn at(
         self,
