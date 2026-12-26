@@ -1,20 +1,39 @@
-//! The queries of a linear time-invariant (LTI) system. [`Lti`] answers the frequency response
-//! (after Julius O. Smith, *Introduction to Digital Filters*), a bound on the spectral radius, the
-//! l1 and H-infinity norms (after Doyle, Francis and Tannenbaum, *Feedback Control Theory*) and
-//! stability, and reports the [`latency`](Lti::latency) and [`tail`](Lti::tail) of a processor,
-//! which are facts of the processor and not properties of its response. [`TAIL_FLOOR`] is the
-//! level (-60 dB) a tail is measured to.
+//! Ask a filter what it does to each frequency: how much it boosts or cuts, its delay and ring.
 //!
-//! A response exists only for a system that is linear and commutes with the unit delay; a
-//! nonlinear processor implements `Lti` for its small-signal model. The filters and reverbs of the
-//! other `tutti-dsp-*` crates implement it.
+//! A *frequency* is how fast a wave repeats, in hertz (Hz): low ones are bass, high ones treble. A
+//! filter changes each by its own amount. That set of amounts is its *frequency response*, the
+//! curve an equalizer draws.
 //!
-//! The crate holds no state and no processing loop, so there is nothing for a denormal to
-//! accumulate in. It is `no_std`.
+//! This crate is the trait, [`Lti`]. A filter implements it, and code that draws curves or checks
+//! levels works with any such filter. "LTI" means *linear time-invariant*: two sounds through the
+//! filter add up as they would alone, and it acts the same at any moment.
 //!
-//! # Examples
+//! It contains no filter. `Fir` and `MinimumPhaseFir` in `tutti-dsp-fir`, and `Sos` and
+//! `CrossoverDesign` in `tutti-dsp-recursive-design`, implement the trait.
 //!
-//! See [`Lti`].
+//! # Quick start
+//!
+//! See [`Lti`] for a filter that darkens a sound and the response it reports.
+//!
+//! # What you can ask
+//!
+//! - [`frequency_response`](Lti::frequency_response): the change of level and phase at each
+//!   frequency.
+//! - [`hinf_norm`](Lti::hinf_norm) and [`l1_norm`](Lti::l1_norm): how much louder it can make a
+//!   sound.
+//! - [`is_stable`](Lti::is_stable): whether it can never grow without end.
+//! - [`latency`](Lti::latency): how late the output is.
+//! - [`tail`](Lti::tail): how long it rings after the input stops, usually to [`TAIL_FLOOR`].
+//!
+//! A filter that saturates or compresses has no frequency response. It can implement the trait for
+//! how it acts on quiet signals.
+//!
+//! # Background
+//!
+//! The frequency response follows Julius O. Smith, *Introduction to Digital Filters*. The norms
+//! follow Doyle, Francis and Tannenbaum, *Feedback Control Theory*.
+//!
+//! The crate is `no_std`.
 #![forbid(unsafe_code)]
 #![cfg_attr(not(test), no_std)]
 #![deny(missing_docs)]
