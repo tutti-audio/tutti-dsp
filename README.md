@@ -1,74 +1,100 @@
 # tutti-dsp
 
-Signal-processing building blocks for audio in Rust, in small crates that each do one thing. They work over the views of [tutti-buffers](https://github.com/tutti-audio/tutti-buffers) (time) and `tutti-spectrum` (frequency, in the same repository) and the units of [tutti-units](https://github.com/tutti-audio/tutti-units), and are `no_std` (with `alloc`) unless a crate says otherwise.
+[![license](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
+[![rust 1.100+](https://img.shields.io/badge/rust-1.100%2B-orange.svg)](Cargo.toml)
 
-## Scope
+Audio processing for Rust programs: effects, filters, synthesis, sample playback and analysis. Each job is its own small crate, so you take only what you need.
 
-This repository holds pure DSP algorithms over buffer views, organised by textbook chapter: windows, filters, delay lines, dynamics, reverb, spatial audio, synthesis and the rest. Its lowest crates depend only on tutti-units. A helper shared beyond one family (a ramp, an interpolation kernel) is its own small crate, and any crate takes just that one.
+- Add echo, reverb, compression, distortion and other effects to audio.
+- Make sound with oscillators, synthesizer voices and noise.
+- Play recordings, stretch them in time, and stream the long ones.
+- Find the tempo, pitch, key and chords of music.
 
-It does not hold the views or the units. Buffers, channel layouts and spectra are in [tutti-buffers](https://github.com/tutti-audio/tutti-buffers); quantities, ranges and conversions are in [tutti-units](https://github.com/tutti-audio/tutti-units); real-time primitives are in [tutti-rt](https://github.com/tutti-audio/tutti-rt). It has no graph, node, session or MIDI code: those sit above it. Physical models of instruments are developed on the branch `instruments`.
+## Example
 
-In the stack, these crates depend on tutti-units (with `tutti-music`) and tutti-buffers (with `tutti-spectrum`); the graph and the application are built on them.
+```toml
+[dependencies]
+tutti-dsp-noise = { git = "https://github.com/tutti-audio/tutti-dsp" }
+```
 
-## Crates
+Ten milliseconds of pink noise at 48 kHz (7 is the random seed):
 
-A crate's level is one above the highest crate of this repository it depends on, and 0 if it depends on none. Every normal, build and optional dependency counts, whether or not the feature that turns it on is on; a dev-dependency does not. Each row names those dependencies.
+```rust
+use tutti_dsp_noise::{Noise, NoiseColour};
 
-| Level | Crate | What it is |
-|---|---|---|
-| 0 | [`tutti-dsp-window`](crates/tutti-dsp-window) | Spectrum analysis windows: the generalized cosine family and the Kaiser window, periodic. |
-| 0 | [`tutti-dsp-lti`](crates/tutti-dsp-lti) | `Lti`, the queries of a linear time-invariant system: frequency response, spectral radius, norms, stability, latency and tail. |
-| 0 | [`tutti-dsp-oscillator`](crates/tutti-dsp-oscillator) | A band-limited sine, saw, square and triangle oscillator from an exact phase, a pulse with a modulated width, hard sync, minBLEP saw and square waves (with hard sync) from a minimum-phase step table, and the control-rate `Lfo` (with pulse, sample-and-hold and smooth-random waves, a step sequence, sub-waves and a count of cycles), and `Unison`, the law of unison (a ratio, a pan position and a gain for each of up to eight copies of a note, evenly spaced or the supersaw) with `UnisonOscillator`, those copies read side by side into a stereo pair. Depends on `tutti-units` only. |
-| 0 | [`tutti-dsp-noise`](crates/tutti-dsp-noise) | Seeded white, pink (Kellet), brown, blue and violet noise. |
-| 0 | [`tutti-dsp-chaos`](crates/tutti-dsp-chaos) | Chaos generators: the logistic and Henon maps iterated once per sample, the Lorenz and Rossler flows integrated by fourth-order Runge-Kutta, with range-checked parameters and an orbit that leaves its bound reset and counted. |
-| 0 | [`tutti-dsp-splice`](crates/tutti-dsp-splice) | `Splice`, the declick of a jump in a signal: the old side runs on for 64 frames as a fading tail and the new one takes what the tails leave of 1, at any spacing of jumps, or enters at full. Depends on `tutti-units` and `tutti-buffers` only. |
-| 1 | [`tutti-dsp-interpolation`](crates/tutti-dsp-interpolation) | A linear ramp that lands in a set number of steps, linear and cubic interpolation, and the windowed-sinc kernel. Depends on `tutti-dsp-window`. |
-| 1 | [`tutti-dsp-quantization`](crates/tutti-dsp-quantization) | The uniform quantizer, RPDF and TPDF dither, error-feedback noise shaping into an integer sample format, and the bit crusher. Depends on `tutti-dsp-noise`. |
-| 1 | [`tutti-dsp-wsola`](crates/tutti-dsp-wsola) | Time-domain time-stretch by waveform-similarity overlap-add (`Wsola`): a streaming stretcher that keeps the pitch, with a search for the best join whose width is fixed when it is built. Depends on `tutti-dsp-window`. |
-| 1 | [`tutti-dsp-analysis`](crates/tutti-dsp-analysis) | Spectral shape features, onset novelty, the mel filterbank, DCT-II and MFCC, linear prediction, the constant-Q transform, Viterbi decoding, beat tracking, band edges (logarithmic, Bark, ERB-rate), median and local maxima, RMS and parabolic peak, the outline of a waveform for drawing it, and with `fft` the cross-correlator and the cepstrum. Depends on `tutti-dsp-window`. |
-| 2 | [`tutti-dsp-sample`](crates/tutti-dsp-sample) | Reading a stored sample at a fractional position that moves by a rate: regions, loops (SoundFont's sample modes; forward, alternating or backward, counted or not, with crossfades), forward or reverse, turned round while sounding, by linear, cubic or band-limited windowed-sinc interpolation; and reading at a list of positions over a sample that may not have all its frames in memory (`read_along` over `FrameAccess`). Depends on `tutti-dsp-interpolation`. |
-| 2 | [`tutti-dsp-fir`](crates/tutti-dsp-fir) | FIR filters: the windowed-sinc design (low-pass, high-pass, band-pass, band-stop, half-band) as linear-phase taps, the equiripple (Parks-McClellan) design, the half-band oversampler, and with the `fft` feature the linear-phase design from a target magnitude, the minimum-phase conversion, the minBLEP step design, the partitioned FFT convolver and the `MatrixConvolver`. Depends on `tutti-dsp-window` and `tutti-dsp-lti`, and with `fft` on `tutti-dsp-analysis`. |
-| 2 | [`tutti-dsp-stft`](crates/tutti-dsp-stft) | The short-time Fourier transform: the geometry of a window and a hop (`StftGeometry`, `ColaGeometry`), `Stft`, a streaming analysis, hook over the bins of each frame and synthesis (`analyze` is its one-shot `Grid`), `PhaseVocoder`, a streaming time-scale modification that keeps the pitch, `PlacedVocoder`, the same for a signal at random access whose caller places every frame, with phase reset at the attacks `TransientDetector` finds, and `PitchShifter`, a vocoder and a cubic read, with `PitchShift`. The geometry is `no_std`; with the `fft` feature the transform, the vocoders and the shifter make it `std` (the FFT). Depends on `tutti-dsp-window` and, with `fft`, `tutti-dsp-interpolation`. |
-| 2 | [`tutti-dsp-section`](crates/tutti-dsp-section) | Filter sections: first- and second-order sections and the state-variable filter with their designs, the one-pole smoother, and the `Filter` that applies a section to a block. Depends on `tutti-dsp-interpolation`. |
-| 2 | [`tutti-dsp-tonal`](crates/tutti-dsp-tonal) | Tonal analysis: chroma, the harmonic pitch class profile of Gomez (peaks folded into the twelve pitch classes with their subharmonics and an estimated tuning), as `tutti-spectrum` frames on the pitch-class axis, and the key of a chroma by correlation with the Krumhansl-Kessler or Temperley profiles, and the chords of a chromagram from a table of chord shapes (the triads by default) with Viterbi smoothing. Depends on `tutti-dsp-analysis`, and on `tutti-music` for the vocabulary. |
-| 2 | [`tutti-dsp-pitch`](crates/tutti-dsp-pitch) | Monophonic pitch tracking: `Yin`, the YIN detector (the difference function by FFT, the cumulative mean normalized difference, an absolute threshold, parabolic interpolation), which reads one frame the caller cuts and returns a `PitchReading`, a frequency with a certainty or unvoiced, `Pyin`, the probabilistic-threshold tracker with a two-layer (voiced and unvoiced) Viterbi decode over a whole track, and the post-filters of a track of them, `median_filter` and `penalize_jumps`. Needs `std` (the FFT). Depends on `tutti-dsp-analysis` with its `fft` feature. |
-| 3 | [`tutti-dsp-spectral-mask`](crates/tutti-dsp-spectral-mask) | Masks over a magnitude spectrogram: harmonic/percussive separation by median filtering along time and along frequency (FitzGerald), binary masks with a separation factor and soft Wiener masks of a power, which sum to 1, written to a `Grid`; a spectral denoiser (the `NoiseSource` trait with `NoiseProfile` and the `MinimumStatistics` tracker, the `GainRule` trait, `SpectralSubtraction`, `Wiener` and `LogSpectralAmplitude`). With `stft`, `Hpss` and `Denoiser` run them on audio inside `Stft`. `no_std` without `stft`. Depends on `tutti-dsp-analysis` (the median) and, with `stft`, `tutti-dsp-stft`. |
-| 3 | [`tutti-dsp-synthesis`](crates/tutti-dsp-synthesis) | Sound synthesis: `AdditiveBank` (a sum of sine partials with no partial above Nyquist), `FmVoice` (operators wired by an `Algorithm`, run oversampled), `Granular` with its seeded `GrainScheduler`, the multi-stage `Envelope` (delay, attack, hold, decay, sustain, release; linear and dB-linear curves), the `PointEnvelope` of points, a metronome's `Click`, and with the `fft` feature `WavetableOscillator`, band-limited at every pitch. Depends on `tutti-dsp-oscillator`, `tutti-dsp-window`, `tutti-dsp-interpolation`, `tutti-dsp-fir`, `tutti-dsp-noise` and `tutti-dsp-section`. |
-| 3 | [`tutti-dsp-delay-line`](crates/tutti-dsp-delay-line) | Delay lines: the interpolating `DelayLine`, the comb and the Schroeder all-pass (`CombFilter`, `AllPassFilter`, `Comb`), and `Delay`, the feedback delay of any width with tempo-synced times, cross-feedback routing and time and feedback ramps it owns. Depends on `tutti-dsp-section`, `tutti-dsp-interpolation` and `tutti-dsp-lti`. |
-| 3 | [`tutti-dsp-recursive-design`](crates/tutti-dsp-recursive-design) | Recursive (IIR) filter design, the coefficients computed from a specification: Butterworth, Chebyshev I and II, elliptic, Bessel and Linkwitz-Riley filters as a cascade of sections (`Sos`) that `tutti-dsp-section` runs, the matched-Z mapping of an analog filter, the polyphase IIR half-band design and its oversampler (`IirOversampler`), the matched bell, tilt and graphic equalizer, a Linkwitz-Riley crossover, and the phase splitter. Depends on `tutti-dsp-section`, `tutti-dsp-interpolation` and `tutti-dsp-lti`. |
-| 3 | [`tutti-dsp-nonlinear`](crates/tutti-dsp-nonlinear) | Nonlinear processing: waveshaping curves (`Curve`, `Waveshape`, `Waveshaper`) with antiderivative antialiasing to the second order, the capped Newton solve (`newton`, `newton_warm`) and `wright_omega`, and the circuits `DiodeClipper`, `TubeStage` and `Hysteresis` (Jiles-Atherton). Depends on `tutti-dsp-section`, `tutti-dsp-interpolation`, `tutti-dsp-fir` and `tutti-dsp-lti`. |
-| 3 | [`tutti-dsp-paging`](crates/tutti-dsp-paging) | Playing samples too long to keep in memory: pages of their frames in a fixed number of slots, the swap messages that fill and empty them, a `FrameAccess` over them, and the planners that turn wanted spans into one load at a time, for one long sample and for a voice that plays one sample after another. Depends on `tutti-dsp-sample`. |
-| 4 | [`tutti-dsp-time-varying-delay`](crates/tutti-dsp-time-varying-delay) | Time-varying delay effects: `ModulatedDelay`, a delay line of any width read at a delay an LFO sweeps (flanger, chorus and vibrato are values of `Sweep`), and `Phaser`, a swept chain of first-order all-pass sections. Depends on `tutti-dsp-delay-line`, `tutti-dsp-section`, `tutti-dsp-oscillator`, `tutti-dsp-interpolation` and `tutti-dsp-lti`. |
-| 4 | [`tutti-dsp-reverb`](crates/tutti-dsp-reverb) | Artificial reverberation: `Freeverb`, the feedback delay network (`FdnReverb`, Jot's `Absorption`, `Matrix`), the Gardner `NestedAllPass`, Dattorro's `PlateReverb`, `SpringReverb`, `EarlyReflections` with `ShoeboxRoom`, the velvet-noise `Decorrelator`, and `Network`, a reverb as a value that states its decay and tail, and with the `fft` feature `Shimmer`, a feedback delay network with a pitch shifter in its feedback. Depends on `tutti-dsp-delay-line`, `tutti-dsp-section`, `tutti-dsp-interpolation` and `tutti-dsp-lti`, and with `fft` on `tutti-dsp-stft`. |
-| 4 | [`tutti-dsp-spatial`](crates/tutti-dsp-spatial) | Spatial audio: pan laws, mid/side and `StereoWidening`, `Polarity`, `Fold` (the channel up- and down-mix of one `ChannelMap` into another), `Distance` with Doppler and air absorption, vector base amplitude panning over a `SpeakerLayout`, AmbiX ambisonics (`AmbisonicEncoder`, `AmbisonicRotator`, `AmbisonicDecoder`, and the near-field compensation `NearFieldCompensator`), and with the `fft` feature the binaural `HrtfBinaural`. Depends on `tutti-dsp-delay-line`, `tutti-dsp-section`, `tutti-dsp-interpolation`, `tutti-dsp-window`, `tutti-dsp-recursive-design` and `tutti-dsp-lti`, and with `fft` on `tutti-dsp-fir`. |
-| 4 | [`tutti-dsp-dynamics`](crates/tutti-dsp-dynamics) | Dynamics: the envelope follower and level detector (`Follower`, `Detector`), the compressor, gate and downward expander, the lookahead limiter with a true-peak detector, the brickwall, the transient shaper, the leveller, the dynamic equalizer, the multiband compressor and the envelope filter, and BS.1770 loudness (`KWeighting`, `ChannelWeights`, the loudness and true-peak meters). Depends on `tutti-dsp-section`, `tutti-dsp-delay-line`, `tutti-dsp-recursive-design`, `tutti-dsp-fir`, `tutti-dsp-interpolation` and `tutti-dsp-lti`. |
-| 4 | [`tutti-dsp-analog-filter`](crates/tutti-dsp-analog-filter) | Zero-delay-feedback models of analog filter circuits after Zavalishin: the Moog ladder (`Ladder` over a block, `LadderCoefficients` with a `tick` for a voice; the 12 and 24 dB low-pass and high-pass taps, linear or saturated at the loop input or at every stage), the diode ladder (self-oscillating at `k = 17`, a `tanh` model solved in four dimensions), the Sallen-Key filter (low-pass, band-pass, high-pass, with the asymptotically linear saturator) and the saturated state-variable filter (an antisaturator in its damping, a morph from low-pass through notch to high-pass). Depends on `tutti-dsp-section`, `tutti-dsp-nonlinear` and `tutti-dsp-interpolation`. |
-| 5 | [`tutti-dsp-modulator`](crates/tutti-dsp-modulator) | Modulators: `Tremolo` and `AutoPan` (equal-power) from an LFO (a sine, triangle, square or saw, at a positive or negative depth), the `RingModulator`, and the single-sideband `FrequencyShifter` over the phase splitter. Depends on `tutti-dsp-oscillator`, `tutti-dsp-spatial` (the pan law), `tutti-dsp-section`, `tutti-dsp-recursive-design`, `tutti-dsp-interpolation` and `tutti-dsp-lti`. |
+let mut noise = Noise::<f32>::new(NoiseColour::Pink, 7);
+let mut audio = [0.0f32; 480];
+noise.process(&mut audio);
+assert!(audio.iter().any(|&sample| sample != 0.0));
+```
 
-## How the crates are cut
+## The crates
 
-tutti-dsp is a set of crates in levels. Dependencies go one way: a crate depends only on crates at a lower level, never on one beside it or above it, and that includes a dependency that only a feature turns on.
+### Effects
 
-- **A level is computed from the dependencies:** a crate with no normal, build or optional dependency on another crate here is level 0, and any other is one above the highest of them; only a dev-dependency may point anywhere. CI runs `ci/check-layers.sh`, which fails on a dependency that does not point to a lower level and on a row of the table that is not at its crate's level. Level 0 holds the crates the others stand on (a window, an LTI system, an oscillator, noise); kind (small or family) is a separate matter.
-- **A crate is a coherent set.** A small crate holds one concept that two or more families use; a family crate (filters, delay lines, dynamics, reverb, spatial audio, synthesis) may be large, because what it holds belongs together.
-- **No crate is a bag.** There is no `core`, `common` or `util` crate. A helper used by one family lives in that family. A helper used by several becomes a level-0 crate of its own, or moves to the lower crate whose type it is about.
-- **A figure lives with the algorithm that designs it.** A one-pole coefficient from a time constant or a cutoff is the section crate's; a biquad section is the section crate's too.
-- **A policy lives with the algorithm that chooses it.** An oscillator that refuses to run backwards or past Nyquist clamps its own increment; the lower crate gives only the fact, `PhaseIncrement::NYQUIST`.
-- **A lower crate gets only what is about its own types.** tutti-buffers gained `Block::check_channels`, because a block's shape is a buffer fact. A sidechain's "no key connected passes" stays in dynamics.
+| Looking for | Use |
+|---|---|
+| Echo and ping-pong delay, comb and all-pass filters, raw delay lines | [`tutti-dsp-delay-line`](crates/tutti-dsp-delay-line) |
+| Chorus, flanger, vibrato and phaser | [`tutti-dsp-time-varying-delay`](crates/tutti-dsp-time-varying-delay) |
+| Reverb: room, plate and spring sounds | [`tutti-dsp-reverb`](crates/tutti-dsp-reverb) |
+| Compressor, limiter, gate, multiband, dynamic EQ and loudness meters | [`tutti-dsp-dynamics`](crates/tutti-dsp-dynamics) |
+| Distortion and saturation: waveshaping, diode clipper, tube stage, magnetic hysteresis | [`tutti-dsp-nonlinear`](crates/tutti-dsp-nonlinear) |
+| Tremolo, auto-pan, ring modulator and frequency shifter | [`tutti-dsp-modulator`](crates/tutti-dsp-modulator) |
+| Fewer bits, with dither and noise shaping, or a bit crusher | [`tutti-dsp-quantization`](crates/tutti-dsp-quantization) |
+| Panning, stereo width, surround and ambisonics, distance and Doppler, 3D sound on headphones or speakers | [`tutti-dsp-spatial`](crates/tutti-dsp-spatial) |
 
-## Dependencies
+### Filters
 
-Every dependency is declared once, in the root `[workspace.dependencies]`. `tutti-units`, `tutti-buffers` and `tutti-spectrum` are git dependencies pinned by full revision until they are on crates.io, and crates.io refuses a crate with a git dependency, so these crates are published after them (release-plz publishes in dependency order).
+| Looking for | Use |
+|---|---|
+| Everyday filters: low-pass, high-pass, band-pass, notch, EQ bell and shelves | [`tutti-dsp-section`](crates/tutti-dsp-section) |
+| Steeper filters designed to a specification, crossovers and graphic EQ | [`tutti-dsp-recursive-design`](crates/tutti-dsp-recursive-design) |
+| Linear-phase filters, oversampling and convolution (cabinets, rooms) | [`tutti-dsp-fir`](crates/tutti-dsp-fir) |
+| Models of analog synthesizer filters, such as the Moog ladder | [`tutti-dsp-analog-filter`](crates/tutti-dsp-analog-filter) |
 
-Every crate but `tutti-dsp-pitch` is `no_std` (with `alloc` where a crate says so) and builds for `x86_64-unknown-none`; `tutti-dsp-pitch` needs `std` because its difference function is taken through the FFT, and so do `tutti-dsp-analysis`, `tutti-dsp-stft`, `tutti-dsp-fir`, `tutti-dsp-synthesis`, `tutti-dsp-reverb` and `tutti-dsp-spatial` with their `fft` feature, and `tutti-dsp-spectral-mask` with its `stft` feature. With those features and `param` off, each of the `no_std` crates also builds for `thumbv7em-none-eabihf`, a target with no 64-bit atomics; `param` needs them, through `tutti-param`. Every crate builds for `wasm32-unknown-unknown`. CI checks the three targets.
+### Making sound
 
-## Testing
+| Looking for | Use |
+|---|---|
+| Sine, saw, square and triangle oscillators that do not alias, LFOs, unison | [`tutti-dsp-oscillator`](crates/tutti-dsp-oscillator) |
+| Synth voices: FM, additive, wavetable, granular, struck objects, vowels, envelopes, a metronome click | [`tutti-dsp-synthesis`](crates/tutti-dsp-synthesis) |
+| White, pink, brown, blue and violet noise | [`tutti-dsp-noise`](crates/tutti-dsp-noise) |
+| Signals from chaotic systems, such as the Lorenz attractor | [`tutti-dsp-chaos`](crates/tutti-dsp-chaos) |
 
-The test profile builds at `opt-level = 1` (`[profile.test]` in the workspace `Cargo.toml`): the tests that filter, convolve or reverberate seconds of audio take several times longer unoptimized. Debug assertions and overflow checks stay on, and `cargo build` keeps the unoptimized dev profile. Each test finishes within 5 s when it runs alone in that profile; `cargo nextest run --workspace --all-features -j 1` prints the time of each.
+### Playing recordings
 
-## Minimum Rust version
+| Looking for | Use |
+|---|---|
+| Playing a sample at any speed, with loops | [`tutti-dsp-sample`](crates/tutti-dsp-sample) |
+| Playing samples too large to keep in memory | [`tutti-dsp-paging`](crates/tutti-dsp-paging) |
+| No click when playback jumps | [`tutti-dsp-splice`](crates/tutti-dsp-splice) |
+| Faster or slower at the same pitch | [`tutti-dsp-wsola`](crates/tutti-dsp-wsola) |
 
-Rust 1.100, the toolchain `rust-toolchain.toml` pins. Raising it is a minor release.
+### Analysis and the frequency domain
+
+| Looking for | Use |
+|---|---|
+| Onsets, tempo, beats, timbre features and waveform outlines for drawing | [`tutti-dsp-analysis`](crates/tutti-dsp-analysis) |
+| The key and chords of music | [`tutti-dsp-tonal`](crates/tutti-dsp-tonal) |
+| The pitch of a single voice or instrument | [`tutti-dsp-pitch`](crates/tutti-dsp-pitch) |
+| A spectrum over time, time-stretch and pitch shift | [`tutti-dsp-stft`](crates/tutti-dsp-stft) |
+| Separating drums from tones, removing background noise | [`tutti-dsp-spectral-mask`](crates/tutti-dsp-spectral-mask) |
+
+### Building blocks
+
+| Looking for | Use |
+|---|---|
+| Smooth parameter changes, curves, crossfades, reading between samples | [`tutti-dsp-interpolation`](crates/tutti-dsp-interpolation) |
+| Window functions for spectral analysis | [`tutti-dsp-window`](crates/tutti-dsp-window) |
+| Frequency response, stability and latency of a filter | [`tutti-dsp-lti`](crates/tutti-dsp-lti) |
+
+## Good to know
+
+Audio buffers and spectra come from [tutti-buffers](https://github.com/tutti-audio/tutti-buffers), and units such as sample rates and decibels from [tutti-units](https://github.com/tutti-audio/tutti-units).
+
+The crates work without the standard library (`no_std`, some with `alloc`) and build for WebAssembly. These need the standard library: `tutti-dsp-pitch`; the `fft` feature of `tutti-dsp-analysis`, `-fir`, `-reverb`, `-spatial`, `-stft` and `-synthesis`; and the `stft` feature of `tutti-dsp-spectral-mask`. A `param` feature, where a crate has one, needs a target with 64-bit atomics.
+
+Rust 1.100 or later; that minimum is raised only in a minor release. The crates are not on crates.io yet. To work on this repository, see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
 

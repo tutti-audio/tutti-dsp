@@ -33,7 +33,7 @@ missing_panics_doc = "warn"
 debug_assert_with_mut_call = "warn"
 
 [workspace.dependencies]
-# The crates of this repository, by the level they sit at (see the README).
+# The crates of this repository, by the level they sit at (see CONTRIBUTING.md).
 tutti-dsp-analysis = { path = "crates/tutti-dsp-analysis", version = "0.1.0" }
 tutti-dsp-delay-line = { path = "crates/tutti-dsp-delay-line", version = "0.1.0" }
 tutti-dsp-fir = { path = "crates/tutti-dsp-fir", version = "0.1.0" }
