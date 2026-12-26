@@ -165,7 +165,8 @@ impl<F: Real> NoiseAverager<F> {
     /// # Errors
     ///
     /// Returns [`MaskError::Shape`] when the bin count differs, and [`MaskError::NotAMagnitude`]
-    /// (frame 0) for a negative or non-finite value. Nothing is added then.
+    /// (frame 0) for a negative or non-finite value, or one that would take its bin's sum out of
+    /// range. Nothing is added then.
     ///
     /// See [`NoiseAverager`] for an example.
     pub fn add(&mut self, magnitudes: Spectrum<'_, F, Bin>) -> Result<(), MaskError> {
@@ -177,7 +178,12 @@ impl<F: Real> NoiseAverager<F> {
             }
             .into());
         }
-        if let Some(bin) = magnitudes.iter().position(|&v| !is_magnitude(v)) {
+        if let Some(bin) = self
+            .sums
+            .iter()
+            .zip(magnitudes.iter())
+            .position(|(&sum, &v)| !(is_magnitude(v) && (sum + v.into()).is_finite()))
+        {
             return Err(MaskError::NotAMagnitude { frame: 0, bin });
         }
         for (sum, &m) in self.sums.iter_mut().zip(magnitudes.iter()) {
@@ -194,7 +200,8 @@ impl<F: Real> NoiseAverager<F> {
     /// # Errors
     ///
     /// Returns [`MaskError::Shape`] when the bin count differs, and [`MaskError::NotAMagnitude`]
-    /// for a non-finite bin. Nothing is added then.
+    /// for a non-finite bin, one whose size is not finite in `F`, or one that would take its
+    /// bin's sum out of range. Nothing is added then.
     ///
     /// # Examples
     ///
@@ -216,10 +223,12 @@ impl<F: Real> NoiseAverager<F> {
             }
             .into());
         }
-        if let Some(bin) = bins
-            .iter()
-            .position(|c| !(c.re.is_finite() && c.im.is_finite()))
-        {
+        // A non-finite part gives a non-finite size.
+        if let Some(bin) = self.sums.iter().zip(bins.iter()).position(|(&sum, &c)| {
+            let size = magnitude(c);
+            // `F::MAX` is the largest size `F` holds, and `from_design` would cut to it.
+            !(size <= F::MAX.into() && (sum + size).is_finite())
+        }) {
             return Err(MaskError::NotAMagnitude { frame: 0, bin });
         }
         for (sum, &c) in self.sums.iter_mut().zip(bins.iter()) {

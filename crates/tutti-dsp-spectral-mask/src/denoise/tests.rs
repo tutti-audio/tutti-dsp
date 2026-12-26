@@ -604,3 +604,29 @@ fn the_gain_rule_settings_are_param_values_with_their_own_ranges() {
     let smoothing = |v| Smoothing::new(v).unwrap();
     check(smoothing(0.0), smoothing(0.98), 0.999, 1.0);
 }
+
+/// A bin whose size is not finite in `F`, or takes a sum out of range, is refused and nothing is
+/// added, so a profile stays finite.
+#[test]
+fn a_size_the_profile_cannot_hold_is_refused() {
+    let mut narrow = NoiseAverager::<f32>::new(ColumnCount::new(2));
+    let bins = [Complex::new(1.0f32, 0.0), Complex::new(3e38, 3e38)];
+    assert_eq!(
+        narrow.add_spectrum(Spectrum::new(&bins)),
+        Err(MaskError::NotAMagnitude { frame: 0, bin: 1 })
+    );
+    assert_eq!(narrow.to_profile().as_spectrum().as_slice(), [0.0, 0.0]);
+
+    let mut wide = NoiseAverager::<f64>::new(ColumnCount::new(1));
+    let bins = [Complex::new(f64::MAX, f64::MAX)];
+    assert_eq!(
+        wide.add_spectrum(Spectrum::new(&bins)),
+        Err(MaskError::NotAMagnitude { frame: 0, bin: 0 })
+    );
+    wide.add(Spectrum::new(&[f64::MAX])).unwrap();
+    assert_eq!(
+        wide.add(Spectrum::new(&[f64::MAX])),
+        Err(MaskError::NotAMagnitude { frame: 0, bin: 0 })
+    );
+    assert_eq!(wide.to_profile().as_spectrum().as_slice(), [f64::MAX]);
+}
