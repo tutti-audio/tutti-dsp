@@ -1,39 +1,51 @@
 use tutti_dsp_window::CosineWindow;
 use tutti_units::Real;
 
-/// The windowed-sinc kernel: a sinc low-pass cut at a fraction of the Nyquist rate, tapered by a
-/// [`CosineWindow`] over a fixed number of zero crossings each side, evaluated at any fractional
-/// offset (after Julius O. Smith, *Physical Audio Signal Processing*, "Windowed Sinc
-/// Interpolation").
+/// The most faithful way to read between samples: a windowed sinc.
 ///
-/// This is the kernel of band-limited interpolation, which reads a signal between its samples:
-/// `x(t) = sum_m x[m] kernel(t - m)`. A caller that needs a response evaluated at arbitrary
-/// offsets (a rate change where each output tap sits at its own fractional input position) owns
-/// the loop and the batching and asks this for the weights.
-///
-/// Offsets are in input samples. The kernel is centred (`weight(0)` is the peak and
-/// `weight(-t) == weight(t)`), so it delays nothing. It is scaled so that the weights at the
-/// offsets `t - m`, for every whole number `m`, sum to 1 (to the window's truncation) for a cutoff
-/// at or below 1, so a constant signal keeps its level; a cutoff above 1 is accepted, and then the
-/// sum is not 1. It is evaluated in `f64`; the sample sums that use it stay in the caller.
+/// Reading a recording at another speed, or converting its sample rate, means working out values
+/// between the samples. A *sinc* is the ideal filter for that, and a *window* trims it to a finite
+/// length. [`weight`](Self::weight) tells how much a sample at a given distance counts, and you add
+/// up `sample * weight` yourself. [`tutti_dsp_sample`] does that for sample playback.
 ///
 /// # Examples
+///
+/// At a cutoff of 1 the kernel is 1 at its centre and 0 at every other sample, so reading on a
+/// sample gives that sample:
 ///
 /// ```
 /// use tutti_dsp_interpolation::WindowedSinc;
 /// use tutti_dsp_window::CosineWindow;
 ///
 /// let kernel = WindowedSinc::new(1.0, 16.0, CosineWindow::BLACKMAN).unwrap();
-/// // At a cutoff of Nyquist the kernel is 1 at the centre and 0 at every other sample.
 /// assert!((kernel.weight(0.0) - 1.0).abs() < 1e-7);
 /// assert!(kernel.weight(3.0).abs() < 1e-7);
 /// ```
 ///
+/// # The cutoff
+///
+/// The *cutoff* is the highest frequency kept, as a fraction of the *Nyquist frequency* (half the
+/// sample rate, the highest a signal can hold). Lower it below 1 when you read faster than
+/// recorded, to remove what would otherwise turn into false tones (*aliasing*).
+///
+/// The weights at the offsets `t - m`, for every whole number `m`, add to 1 (to the window's
+/// truncation) for a cutoff of 1 or less, so a steady signal keeps its level. A cutoff above 1 is
+/// accepted, and then they do not add to 1.
+///
+/// The kernel is centred, so it delays nothing. Offsets are in input samples. It is computed in
+/// `f64`.
+///
 /// # Serde
 ///
-/// With the `serde` feature a kernel saves as its `cutoff`, `half` (the half-width) and `window`,
-/// and is read back under the rule of [`new`](Self::new): a `cutoff` or `half` that is not finite
-/// and positive is refused, so a saved kernel reads back bit for bit.
+/// With the `serde` feature a kernel saves as its `cutoff`, `half` (the half-width) and `window`.
+/// It is read back under the rule of [`new`](Self::new): a `cutoff` or `half` that is not finite
+/// and positive is refused. A saved kernel reads back bit for bit.
+///
+/// # Background
+///
+/// After Julius O. Smith, *Physical Audio Signal Processing*, "Windowed Sinc Interpolation".
+///
+/// [`tutti_dsp_sample`]: https://github.com/tutti-audio/tutti-dsp/tree/main/crates/tutti-dsp-sample
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct WindowedSinc {
     /// The cutoff as a fraction of Nyquist, in `(0, ∞)`. A plain ratio:
@@ -45,14 +57,24 @@ pub struct WindowedSinc {
 }
 
 impl WindowedSinc {
-    /// A kernel with `cutoff` (a fraction of Nyquist, so 1.0 passes up to it)
-    /// and `crossings` zero crossings of the sinc each side of the centre,
-    /// shaped by `window`.
+    /// Creates a kernel with a `cutoff`, `crossings` zero crossings each side, and a `window`.
     ///
-    /// The support's half-width is `crossings / cutoff` samples: a lower cutoff is a wider kernel.
-    /// `crossings` need not be a whole number.
+    /// A *zero crossing* is where the sinc passes through 0: more of them make a sharper filter and
+    /// a longer sum. The half-width is `crossings / cutoff` samples, so a lower cutoff is a wider
+    /// kernel. `crossings` need not be a whole number.
     ///
-    /// Returns `None` if `cutoff` or `crossings` is not finite and positive.
+    /// Returns `None` if `cutoff` or `crossings` is not finite and above 0.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_interpolation::WindowedSinc;
+    /// use tutti_dsp_window::CosineWindow;
+    ///
+    /// let half_speed = WindowedSinc::new(0.5, 8.0, CosineWindow::BLACKMAN).unwrap();
+    /// assert_eq!(half_speed.half_width(), 16.0);
+    /// assert!(WindowedSinc::new(0.0, 8.0, CosineWindow::BLACKMAN).is_none());
+    /// ```
     #[must_use]
     pub fn new(cutoff: f64, crossings: f64, window: CosineWindow) -> Option<Self> {
         (is_finite_positive(cutoff) && is_finite_positive(crossings)).then(|| Self {
@@ -62,16 +84,27 @@ impl WindowedSinc {
         })
     }
 
-    /// The half-width of the support, in input samples: the kernel is zero
-    /// beyond `±half_width`.
+    /// Returns how far the kernel reaches each side of its centre, in input samples.
+    ///
+    /// The weight is 0 beyond it.
     #[inline]
     #[must_use]
     pub fn half_width(&self) -> f64 {
         self.half
     }
 
-    /// The kernel at offset `t` input samples from its centre, or 0 beyond
-    /// [`half_width`](Self::half_width).
+    /// Returns how much a sample `t` input samples from the centre counts, or 0 beyond the reach.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_interpolation::WindowedSinc;
+    /// use tutti_dsp_window::CosineWindow;
+    ///
+    /// let kernel = WindowedSinc::new(1.0, 8.0, CosineWindow::BLACKMAN).unwrap();
+    /// assert_eq!(kernel.weight(2.5), kernel.weight(-2.5));
+    /// assert_eq!(kernel.weight(100.0), 0.0);
+    /// ```
     #[inline]
     #[must_use]
     pub fn weight(&self, t: f64) -> f64 {

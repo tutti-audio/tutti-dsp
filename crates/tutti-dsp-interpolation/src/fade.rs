@@ -1,42 +1,63 @@
 use crate::Law;
 use tutti_units::{Real, Samples};
 
-/// The two gains of a crossfade: how the gains of an outgoing and an incoming signal change
-/// during it.
+/// The two volumes of a crossfade: one sound fading out while another fades in.
 ///
-/// [`EqualAmplitude`](Self::EqualAmplitude) and [`RaisedCosine`](Self::RaisedCosine) gains sum to
-/// 1: use one when the two signals are the same sound (in phase). [`EqualPower`](Self::EqualPower)
-/// gains have squares that sum to 1: use it when they are different sounds, or you do not know, so
-/// the loudness stays constant.
+/// The *gain* of a sound is the number its samples are multiplied by. Pick by whether the two
+/// sounds are *in phase* (the same signal, moving together):
 ///
-/// The gains are a function of the fade's position `x = (k + 1) / (n + 1)` at frame `k` of an
-/// `n`-frame fade: through a smootherstep curve ([`Law::Smootherstep`]) for `EqualAmplitude` and
-/// `EqualPower`, and directly for `RaisedCosine`. `x` is strictly between 0 and 1: no frame of the fade is wholly the old signal or wholly the new one, and the outgoing and
-/// incoming gains mirror each other.
+/// - In phase, such as one recording before and after a change:
+///   [`EqualAmplitude`](Self::EqualAmplitude) or [`RaisedCosine`](Self::RaisedCosine). The gains
+///   add to 1.
+/// - Not in phase, or unknown, such as two different sounds or the two ends of a loop:
+///   [`EqualPower`](Self::EqualPower). The squares of the gains add to 1, so the loudness stays
+///   even.
+///
+/// # Examples
+///
+/// Halfway through, an equal-power fade has both at about 0.707, and an equal-amplitude one at 0.5:
+///
+/// ```
+/// use tutti_dsp_interpolation::FadeLaw;
+///
+/// let (a, _) = FadeLaw::EqualPower.gains_at::<f64>(0.5);
+/// assert!((a - 0.707_106_78).abs() < 1e-8);
+/// assert_eq!(FadeLaw::EqualAmplitude.gains_at::<f64>(0.5), (0.5, 0.5));
+/// ```
+///
+/// # Positions
+///
+/// The gains depend on the fade's position `x = (k + 1) / (n + 1)` at frame `k` of an `n`-frame
+/// fade. `x` is strictly between 0 and 1, so no frame of the fade is wholly the old or wholly the
+/// new sound, and the two gains mirror each other. `EqualAmplitude` and `EqualPower` shape `x` with
+/// a [`Law::Smootherstep`] first, and `RaisedCosine` uses it as it is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum FadeLaw {
-    /// The gains are `(1 - s, s)`, where `s` is the smootherstep of the position, so they sum to
-    /// one. Right for signals in phase (the same source before and after a change), which add
-    /// in amplitude; an equal-power fade would raise the level by up to 3 dB mid-fade. A fade
-    /// from or to silence uses one side of it.
+    /// Gains `(1 - s, s)`, where `s` is the smootherstep of the position, so they add to 1. The
+    /// default.
+    ///
+    /// For signals in phase, which add in amplitude: an equal-power fade would raise the level by
+    /// up to 3 dB in the middle. A fade from or to silence uses one side of it.
     #[default]
     EqualAmplitude,
-    /// The gains are `(cos(pi s / 2), sin(pi s / 2))`, so the squares of the gains sum to one.
-    /// Right for signals not known to be in phase (a swap to another source, a sample's loop
-    /// seam), which add in power.
+    /// Gains `(cos(pi s / 2), sin(pi s / 2))`, so their squares add to 1.
+    ///
+    /// For signals not known to be in phase (a swap to another source, the seam of a sample loop),
+    /// which add in power.
     EqualPower,
-    /// The gains are `((1 + cos(pi x)) / 2, (1 - cos(pi x)) / 2)` of the position `x` itself, so
-    /// they sum to one: the Hann window's two halves. Right for signals in phase. Its gains leave
-    /// the ends faster than [`EqualAmplitude`](Self::EqualAmplitude)'s, and its second derivative
-    /// is not zero there.
+    /// Gains `((1 + cos(pi x)) / 2, (1 - cos(pi x)) / 2)` of the position `x`: the two halves of
+    /// the Hann window.
+    ///
+    /// For signals in phase; the gains add to 1. They leave the ends faster than
+    /// [`EqualAmplitude`](Self::EqualAmplitude)'s, and their second derivative is not zero there.
     RaisedCosine,
 }
 
 impl FadeLaw {
-    /// Returns `(out, in)`, the gains of the outgoing and the incoming signal at frame `k` of a
-    /// fade `n` frames long, where `k` is below `n`, in the float `F` the signal runs in. Both
-    /// are in `0..=1`.
+    /// Returns `(out, in)`, the two gains at frame `k` of a fade `n` frames long.
+    ///
+    /// Both are between 0 and 1. `k` counts from 0 to `n - 1`.
     ///
     /// # Panics
     ///
@@ -48,10 +69,9 @@ impl FadeLaw {
     /// use tutti_dsp_interpolation::FadeLaw;
     /// use tutti_units::Samples;
     ///
-    /// let (out, incoming) = FadeLaw::EqualAmplitude.gains::<f64>(Samples::new(1), Samples::new(3));
-    /// // Halfway through a three-frame fade each side is at half.
-    /// assert_eq!(out, 0.5);
-    /// assert_eq!(incoming, 0.5);
+    /// // The middle frame of a three-frame fade.
+    /// let gains = FadeLaw::EqualAmplitude.gains::<f64>(Samples::new(1), Samples::new(3));
+    /// assert_eq!(gains, (0.5, 0.5));
     /// ```
     #[inline]
     #[must_use]
@@ -61,13 +81,11 @@ impl FadeLaw {
         self.gains_at((k + 1) as f64 / (n + 1) as f64)
     }
 
-    /// Returns `(out, in)`, the gains of the outgoing and the incoming signal at `position` of a
-    /// fade, in the float `F` the signal runs in. Both are in `0..=1`.
+    /// Returns `(out, in)`, the two gains at `position` of a fade.
     ///
-    /// `position` is `0` for the outgoing signal alone and `1` for the incoming one alone, and
-    /// those two ends are exact: `(1, 0)` and `(0, 1)`. A position outside `0..=1` reads as the
-    /// nearest end, and NaN as `0`. [`gains`](Self::gains) is this at `(k + 1) / (n + 1)`, so
-    /// the two agree bit for bit.
+    /// `position` 0 is the outgoing sound alone, `(1, 0)`, and 1 the incoming one, `(0, 1)`,
+    /// exactly. A position outside 0 to 1 reads as the nearest end, and NaN as 0.
+    /// [`gains`](Self::gains) is this at `(k + 1) / (n + 1)`, so the two agree to the bit.
     ///
     /// # Examples
     ///

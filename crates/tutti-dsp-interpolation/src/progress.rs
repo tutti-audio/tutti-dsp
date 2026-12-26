@@ -1,13 +1,13 @@
 use tutti_units::{Normalized, Real, SampleSpan, Samples};
 
-/// Counts how far through a move of a set number of frames you are: the share of the move that is
-/// done.
+/// How far through a move of a set number of frames you are, from 0 to 1.
 ///
-/// [`advance`](Self::advance) takes frames; [`get`](Self::get) returns the progress from 0 to 1.
-/// The length may be fractional: a move of 1.5 frames arrives on the second frame. The move has
-/// arrived once the frames taken reach the length, and [`get`](Self::get) is then 1.
+/// Use it to drive a [`Law`](crate::Law) over time. Unlike a [`Ramp`](crate::Ramp), it holds no
+/// value, and its length may be a fraction of a frame: a move of 1.5 frames arrives on the second.
 ///
 /// # Examples
+///
+/// A four-frame move, two frames in:
 ///
 /// ```
 /// use tutti_dsp_interpolation::FrameProgress;
@@ -25,8 +25,9 @@ pub struct FrameProgress {
 }
 
 impl FrameProgress {
-    /// Creates a move of `length` that has not started. A length of no frames is taken as one
-    /// frame.
+    /// Creates a move of `length` that has not started. A length of 0 is taken as one frame.
+    ///
+    /// See [`FrameProgress`] for an example.
     #[must_use]
     pub fn new(length: SampleSpan) -> Self {
         Self {
@@ -46,15 +47,29 @@ impl FrameProgress {
         Normalized::clamped(self.done / self.length)
     }
 
-    /// Returns whether the whole length of the move has been advanced through.
+    /// Returns `true` once the whole length has been advanced through.
     #[inline]
     #[must_use]
     pub fn has_arrived(self) -> bool {
         self.done >= self.length
     }
 
-    /// Advances by up to `frames` frames, stopping when the move arrives, and returns how many
-    /// were taken: fewer than `frames` when the move arrived on the way.
+    /// Advances by up to `frames` frames and returns how many were taken.
+    ///
+    /// It takes fewer than `frames` when the move arrives on the way.
+    ///
+    /// # Examples
+    ///
+    /// Asking for 10 frames of a move of 1.5 takes 2, and it has arrived:
+    ///
+    /// ```
+    /// use tutti_dsp_interpolation::FrameProgress;
+    /// use tutti_units::{SampleSpan, Samples};
+    ///
+    /// let mut progress = FrameProgress::new(SampleSpan::clamped(1.5));
+    /// assert_eq!(progress.advance(Samples::new(10)), Samples::new(2));
+    /// assert!(progress.has_arrived());
+    /// ```
     pub fn advance(&mut self, frames: Samples) -> Samples {
         let remaining =
             Samples::new(<f64 as Real>::ceil(self.length.saturating_sub(self.done).get()) as usize);

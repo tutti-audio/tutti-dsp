@@ -1,25 +1,31 @@
 use tutti_units::Real;
 
-/// Cubic Hermite interpolation with Catmull-Rom tangents: returns the value at `t` of the
-/// Catmull-Rom cubic through four consecutive samples, the cubic Hermite spline whose tangents at
-/// the inner samples are half the difference of their neighbours (after E. Catmull and R. Rom, "A
-/// class of local interpolating splines", 1974).
+/// Returns the value between two samples on a smooth curve through four (cubic interpolation).
 ///
-/// The curve passes through `y1` at `t = 0` and through `y2` at `t = 1`; `y0` and `y3` are the
-/// samples before and after them, and set the slopes. `t` is the fractional offset from `y1`, from
-/// 0 to 1. It is evaluated in the Hermite basis, whose weights at `t = 0` and `t = 1` are exactly
-/// 0 and 1, so the result is exactly `y1` at `t = 0` and exactly `y2` at `t = 1` for finite
-/// samples, in `f32` and in `f64`.
+/// The four samples are consecutive, and `t` is the offset from `y1` toward `y2`, from 0 to 1. `y0`
+/// and `y3`, the samples before and after, set how the curve slopes. Reading a recording this way
+/// sounds cleaner than [`lerp`](crate::lerp), for a few more multiplications.
+///
+/// The result is exactly `y1` at `t = 0` and exactly `y2` at `t = 1`, for finite samples.
+///
+/// # Examples
+///
+/// Along a straight line the curve is that line:
 ///
 /// ```
 /// use tutti_dsp_interpolation::cubic_hermite;
 ///
-/// // Along a line the cubic is the line.
 /// assert_eq!(cubic_hermite(0.0, 1.0, 2.0, 3.0, 0.5), 1.5);
-/// // The ends are the inner samples exactly, however the outer ones tilt the curve.
+/// // The ends are the inner samples, however the outer ones tilt the curve.
 /// assert_eq!(cubic_hermite(0.3, 0.1, 0.7, -0.9, 0.0), 0.1);
 /// assert_eq!(cubic_hermite(0.3, 0.1, 0.7, -0.9, 1.0), 0.7);
 /// ```
+///
+/// # Algorithm
+///
+/// This is the Catmull-Rom cubic: a cubic Hermite spline whose slope at each inner sample is half
+/// the difference of its two neighbours (E. Catmull and R. Rom, "A class of local interpolating
+/// splines", 1974). It is evaluated in the Hermite basis.
 #[inline]
 #[must_use]
 pub fn cubic_hermite<F: Real>(y0: F, y1: F, y2: F, y3: F, t: F) -> F {

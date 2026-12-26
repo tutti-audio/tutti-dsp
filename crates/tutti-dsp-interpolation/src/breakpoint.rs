@@ -17,7 +17,9 @@ const CURVE_SAMPLES: u32 = 64;
 /// gives up merging it.
 const PROOF_INTERVALS: u32 = 1 << 16;
 
-/// One breakpoint of a [`BreakpointCurve`]: a value at a beat, and the [`Law`] of the move to the next point.
+/// One point of a [`BreakpointCurve`]: a value at a beat, and the shape of the move to the next.
+///
+/// See [`BreakpointCurve`] for an example.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Breakpoint {
@@ -61,34 +63,18 @@ pub enum BreakpointError {
     },
 }
 
-/// A curve over musical time: breakpoints on the beat timeline, with a [`Law`] from each to the
-/// next. It is what a sequencer's automation of a control is.
+/// Automation: a value that changes over musical time, drawn as points on a timeline of beats.
 ///
-/// # Reading
-///
-/// - Before the first point the curve reads the first value, and from the last point on it reads
-///   the last value.
-/// - From a point up to the next one it reads `value + (next.value - value) * g(progress)`, where
-///   `g` is the point's [`to_next`](Breakpoint::to_next) and `progress` runs from 0 to 1 between
-///   their beats. [`Law::Hold`] is a step: the point's value up to the next point's beat.
-/// - Points at the same beat are a jump: the curve arrives at the value of the first of them and,
-///   at that beat and after it, reads the last of them. Those between are never read.
-/// - With no points it reads 0, and at a NaN beat it reads the first value.
-///
-/// A list of points becomes a curve through [`TryFrom`], which takes them in beat order (it does
-/// not sort them), with finite beats and values, at most [`MAX_POINTS`](Self::MAX_POINTS) of them.
-/// A curve is not edited in place: build a new one.
-///
-/// Reading does not allocate, lock or wait, so it is fit for the audio thread. Building,
-/// [`simplify`](Self::simplify) and dropping a curve use the allocator.
-///
-/// With the `serde` feature a curve is saved as its list of points, and reading one back applies
-/// the same checks.
+/// A *beat* is the unit of musical time, so the curve follows the tempo. Each
+/// [`Breakpoint`] says the value at its beat and the [`Law`] of the move to the next one. A list of
+/// points becomes a curve with [`TryFrom`].
 ///
 /// # Examples
 ///
+/// A straight rise over four beats, a flat stretch, then a drop:
+///
 /// ```
-/// use tutti_dsp_interpolation::{BreakpointCurve, Breakpoint, Law};
+/// use tutti_dsp_interpolation::{Breakpoint, BreakpointCurve, Law};
 /// use tutti_units::Beat;
 ///
 /// let point = |at, value, to_next| Breakpoint { at: Beat::new(at), value, to_next };
@@ -105,29 +91,70 @@ pub enum BreakpointError {
 /// assert_eq!(curve.next_point_after(Beat::new(5.0)), Some(Beat::new(6.0)));
 /// # Ok::<(), tutti_dsp_interpolation::BreakpointError>(())
 /// ```
+///
+/// # What it reads
+///
+/// - Before the first point it reads the first value, and from the last point on the last value.
+/// - Between two points it reads `value + (next.value - value) * g(progress)`, where `g` is the
+///   first point's [`to_next`](Breakpoint::to_next) and `progress` runs from 0 to 1 between
+///   their beats. [`Law::Hold`] is a step: the value stays until the next point.
+/// - Points at the same beat are a jump. The curve arrives at the first one's value and, from that
+///   beat on, reads the last one's. Those between are never read.
+/// - With no points it reads 0, and at a NaN beat the first value.
+///
+/// # Editing
+///
+/// A curve is not edited in place: build a new one. [`TryFrom`] takes the points in beat order (it
+/// does not sort them), with finite beats and values, at most [`MAX_POINTS`](Self::MAX_POINTS) of
+/// them.
+///
+/// # Real-time use
+///
+/// Reading does not allocate, lock or wait, so it is fit for an audio callback. Building,
+/// [`simplify`](Self::simplify) and dropping a curve use the allocator.
+///
+/// With the `serde` feature a curve is saved as its list of points, and reading one back applies
+/// the same checks.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct BreakpointCurve {
     points: Box<[Breakpoint]>,
 }
 
 impl BreakpointCurve {
-    /// The most points a curve takes: 2^20. It bounds the binary search of a read to 21
+    /// The most points a curve takes: 2^20. A read's binary search then takes at most 21
     /// comparisons.
     pub const MAX_POINTS: usize = 1 << 20;
 
-    /// The points, in beat order.
+    /// Returns the points, in beat order.
     #[must_use]
     pub fn points(&self) -> &[Breakpoint] {
         &self.points
     }
 
-    /// The value of the curve at `beat`, as [the type](Self#reading) says.
+    /// Returns the value of the curve at `beat`, as [the type](Self#what-it-reads) says.
     ///
-    /// `hint` is where the last read of this curve was: it is left at the number of points at or
-    /// before `beat`. A read at the same beat or one a few points further on takes a fixed number
-    /// of comparisons; a longer move, forwards or back, is a binary search. Any number is a valid
-    /// hint, also one left by another curve: it changes the cost of a read and never its value.
-    /// Start at 0.
+    /// `hint` speeds up reads that move forward, as playback does: keep one `usize` for each
+    /// reader, starting at 0. It is left at the number of points at or before `beat`.
+    ///
+    /// A read at the same beat or a few points on takes a fixed number of comparisons, and a longer
+    /// move, forward or back, is a binary search. Any number is a valid hint, also one left by
+    /// another curve: it changes the cost of a read, never its value.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_interpolation::{Breakpoint, BreakpointCurve, Law};
+    /// use tutti_units::Beat;
+    ///
+    /// let point = |at, value| Breakpoint { at: Beat::new(at), value, to_next: Law::Linear };
+    /// let curve = BreakpointCurve::try_from(vec![point(0.0, 0.0), point(2.0, 1.0)])?;
+    ///
+    /// // One hint, kept from read to read.
+    /// let mut hint = 0;
+    /// let values: Vec<f64> = [0.0, 0.5, 1.0].map(|b| curve.value_at(Beat::new(b), &mut hint)).into();
+    /// assert_eq!(values, [0.0, 0.25, 0.5]);
+    /// # Ok::<(), tutti_dsp_interpolation::BreakpointError>(())
+    /// ```
     #[must_use]
     pub fn value_at(&self, beat: Beat, hint: &mut usize) -> f64 {
         let after = self.locate(beat, *hint);
@@ -141,37 +168,73 @@ impl BreakpointCurve {
         }
     }
 
-    /// The beat of the first point after `beat`, or `None` when no point is after it.
+    /// Returns the beat of the first point after `beat`, or `None` if there is none.
+    ///
+    /// # Examples
+    ///
+    /// A point at `beat` itself is not after it:
+    ///
+    /// ```
+    /// use tutti_dsp_interpolation::{Breakpoint, BreakpointCurve, Law};
+    /// use tutti_units::Beat;
+    ///
+    /// let curve = BreakpointCurve::try_from(vec![Breakpoint {
+    ///     at: Beat::new(4.0),
+    ///     value: 1.0,
+    ///     to_next: Law::Linear,
+    /// }])?;
+    /// assert_eq!(curve.next_point_after(Beat::new(0.0)), Some(Beat::new(4.0)));
+    /// assert_eq!(curve.next_point_after(Beat::new(4.0)), None);
+    /// # Ok::<(), tutti_dsp_interpolation::BreakpointError>(())
+    /// ```
     #[must_use]
     pub fn next_point_after(&self, beat: Beat) -> Option<Beat> {
         let after = self.points.partition_point(|p| p.at <= beat);
         self.points.get(after).map(|p| p.at).filter(|&at| at > beat)
     }
 
-    /// A curve with fewer points that reads within `tolerance` of this one, by
-    /// Ramer–Douglas–Peucker: a run of points is replaced by one [`Law::Linear`] segment from its
-    /// first to its last where the curve stays within `tolerance` of that segment, and is split at
-    /// a point near a place where it does not. The first and last points stay, and a segment
-    /// between two neighbouring points keeps its law.
+    /// Returns a curve with fewer points that reads within `tolerance` of this one.
+    ///
+    /// Use it to thin a recording of a knob that has far more points than it needs. The first and
+    /// last points stay, and a segment between two neighbouring points keeps its law. A `tolerance`
+    /// that is NaN or below 0 counts as 0.
+    ///
+    /// This allocates and can take a time quadratic in the number of points, so do not call it on
+    /// the audio thread.
     ///
     /// # The bound
     ///
-    /// The difference is measured in value at the same beat, not perpendicular to the segment. At
-    /// every beat, and for every [`Law`], what the result reads differs from what this curve reads
-    /// by at most `tolerance`, plus the rounding of the two reads: a few units in the last place
-    /// of the largest value.
+    /// The difference is measured in value at the same beat, not at right angles to the line. At
+    /// every beat, and for every [`Law`], the result differs from this curve by at most
+    /// `tolerance`, plus the rounding of the two reads: a few units in the last place of the
+    /// largest value.
     ///
-    /// A run is merged only when that is proven. [`Law::Linear`] and [`Law::Hold`] segments are
-    /// furthest from a straight segment at their ends, which are compared. A curved segment is
-    /// bisected, and each part bounded from the values at its two ends, as every law and the
-    /// straight segment are monotone. The proof stops after 65536 parts of a segment, and the
-    /// points then stay: where the difference comes close to `tolerance` beside the size of the
-    /// move, or `tolerance` is 0, the result can have more points than it needs.
+    /// A run of points is merged only when that is proven. The proof stops after 65536 parts of a
+    /// curved segment, and the points then stay. So where the difference comes close to `tolerance`
+    /// beside the size of the move, or `tolerance` is 0, the result can have more points than it
+    /// needs.
     ///
-    /// A `tolerance` that is NaN or below 0 is taken as 0.
+    /// # Algorithm
     ///
-    /// This allocates and can take a time quadratic in the number of points: it is for the control
-    /// side, not the audio thread.
+    /// Ramer-Douglas-Peucker: a run of points is replaced by one [`Law::Linear`] segment from its
+    /// first to its last where the curve stays within `tolerance` of it, and is split near a place
+    /// where it does not. [`Law::Linear`] and [`Law::Hold`] segments are furthest from a straight
+    /// one at their ends, which are compared. A curved segment is bisected, and each part bounded
+    /// from the values at its ends, as every law and the straight segment are monotone.
+    ///
+    /// # Examples
+    ///
+    /// Three points on one straight line become two:
+    ///
+    /// ```
+    /// use tutti_dsp_interpolation::{Breakpoint, BreakpointCurve, Law};
+    /// use tutti_units::Beat;
+    ///
+    /// let point = |at| Breakpoint { at: Beat::new(at), value: at, to_next: Law::Linear };
+    /// let curve = BreakpointCurve::try_from(vec![point(0.0), point(1.0), point(2.0)])?;
+    /// assert_eq!(curve.simplify(0.001).points().len(), 2);
+    /// # Ok::<(), tutti_dsp_interpolation::BreakpointError>(())
+    /// ```
     #[must_use]
     pub fn simplify(&self, tolerance: f64) -> BreakpointCurve {
         let tolerance = if tolerance > 0.0 { tolerance } else { 0.0 };
@@ -333,12 +396,12 @@ fn mix(a: f64, b: f64, t: f64) -> f64 {
 impl TryFrom<Vec<Breakpoint>> for BreakpointCurve {
     type Error = BreakpointError;
 
-    /// The curve through `points`, which are in beat order.
+    /// Creates the curve through `points`, which are in beat order.
     ///
     /// # Errors
     ///
-    /// [`BreakpointError`] when there are more than [`BreakpointCurve::MAX_POINTS`] points, a beat or a value is
-    /// not finite, or a point is at an earlier beat than the one before it.
+    /// Returns a [`BreakpointError`] if there are more than [`BreakpointCurve::MAX_POINTS`] points,
+    /// a beat or a value is not finite, or a point is at an earlier beat than the one before it.
     fn try_from(points: Vec<Breakpoint>) -> Result<Self, BreakpointError> {
         if points.len() > Self::MAX_POINTS {
             return Err(BreakpointError::TooLong {

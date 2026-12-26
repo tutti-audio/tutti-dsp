@@ -1,35 +1,43 @@
 use tutti_units::{Normalized, ReadPosition, Real, Samples};
 
-/// Linearly interpolates from `a` to `b`: returns `a` at `t = 0` and `b` at `t = 1`.
+/// Returns the value a fraction `t` of the way from `a` to `b` (linear interpolation).
 ///
-/// It is computed as `a (1 - t) + b t`, which is exact at both ends, for finite `a` and `b`, where
-/// `a + (b - a) t` can round off `b`. `t` is not clamped.
+/// This is the cheapest way to read between two samples. At `t = 0` it gives `a` and at `t = 1` it
+/// gives `b`, exactly, for finite `a` and `b`. `t` is not clamped.
+///
+/// See [`cubic_hermite`](crate::cubic_hermite) for a smoother curve.
+///
+/// # Examples
+///
+/// Halfway between two samples:
 ///
 /// ```
 /// use tutti_dsp_interpolation::lerp;
 ///
+/// assert_eq!(lerp(2.0_f64, 4.0, 0.5), 3.0);
+/// // The ends are exact.
 /// assert_eq!(lerp(0.1_f32, 0.7, 0.0), 0.1);
 /// assert_eq!(lerp(0.1_f32, 0.7, 1.0), 0.7);
-/// assert_eq!(lerp(2.0_f64, 4.0, 0.5), 3.0);
+/// // Past the ends the line goes on.
+/// assert_eq!(lerp(2.0_f64, 4.0, 1.5), 5.0);
 /// ```
+///
+/// It is computed as `a (1 - t) + b t`. The form `a + (b - a) t` can round off `b`.
 #[inline]
 #[must_use]
 pub fn lerp<F: Real>(a: F, b: F, t: F) -> F {
     a * (F::ONE - t) + b * t
 }
 
-/// A value that a [`Ramp`](crate::Ramp) can move in a straight line: a float, a [`Position`], or
-/// a set of coefficients, for any two of which every point on the line between them is also a
-/// valid value. A type for which that is false does not implement it. [`lerp()`] is the same
-/// interpolation of two floats.
+/// A value that a [`Ramp`](crate::Ramp) can move in a straight line to another.
 ///
-/// The step form (`k` of `n`) rather than a fraction lets an implementation interpolate in exact
-/// arithmetic: [`Position`] interpolates integer counts, so step `n` is `to` exactly and no
-/// rounding enters between the steps.
+/// Floats are `Lerp`, and so is a [`Position`]. Implement it for a set of values that change
+/// together, such as the coefficients of a filter. Do so only if every point on the line between
+/// two valid values is also valid.
 ///
 /// # Examples
 ///
-/// A pair of gains, moved together, whose distance is the sum of the two changes:
+/// A pair of gains, moved together:
 ///
 /// ```
 /// use tutti_dsp_interpolation::{Lerp, Ramp};
@@ -52,21 +60,27 @@ pub fn lerp<F: Real>(a: F, b: F, t: F) -> F {
 /// assert_eq!(ramp.block(Samples::new(2)).collect::<Vec<_>>(), [Pair(0.5, 0.5), Pair(1.0, 0.0)]);
 /// ```
 pub trait Lerp: Copy + PartialEq + core::fmt::Debug {
-    /// Returns the point `k/n` of the way from `self` to `to`. It is computed from the two ends
-    /// rather than by accumulating, so `k == n` returns `to` exactly. `k` and `n` are counts so
-    /// that an implementation may interpolate in exact arithmetic.
+    /// Returns the point `k/n` of the way from `self` to `to`.
+    ///
+    /// The point is computed from the two ends, not by adding up steps, so `k == n` returns `to`
+    /// exactly. `k` and `n` are counts so that an implementation may use exact integer arithmetic.
     ///
     /// With `n == 0`, `k == 0` gives `self` and any larger `k` gives `to`.
+    ///
+    /// See [`Lerp`] for an example.
     #[must_use]
     fn lerp(&self, to: &Self, k: u32, n: u32) -> Self;
 
-    /// Returns how far `to` is from `self`, never negative, in the value's own unit: the absolute
-    /// difference of two floats, or the frames between two read positions. A value made of several
-    /// numbers gives the sum of the distances of its parts.
+    /// Returns how far `to` is from `self`, never negative, in the value's own unit.
+    ///
+    /// For two floats it is the absolute difference, and for two read positions the frames between
+    /// them. A value made of several numbers gives the sum over its parts.
     ///
     /// A [`Steps::Rate`](crate::Steps::Rate) divides it by the rate to count the steps. It is NaN
-    /// or infinite when either value is not finite, and a [`Ramp`](crate::Ramp) ignores a target
-    /// for which it is.
+    /// or infinite when either value is not finite, and a [`Ramp`](crate::Ramp) then ignores the
+    /// target.
+    ///
+    /// See [`Lerp`] for an example.
     #[must_use]
     fn distance(&self, to: &Self) -> f64;
 }
@@ -80,12 +94,13 @@ fn along<F: Real>(k: u32, n: u32) -> F {
     ))
 }
 
-/// Returns the point `k/n` of the way from `from` to `to`, for any float width: the same value as
-/// [`Lerp::lerp`] of `f32` or `f64`, which call it. It is computed from the two ends, so `k == n`
-/// returns `to` exactly; with `n == 0`, `k == 0` gives `from` and any larger `k` gives `to`.
+/// Returns the point `k/n` of the way from `from` to `to`, for any float width.
 ///
-/// A set of coefficients generic over `F: Real` blends each coefficient with it, and so
-/// implements [`Lerp`] without a `Lerp` bound on `F`.
+/// It is [`Lerp::lerp`] of `f32` or `f64` as a function. Use it to implement [`Lerp`] for a type
+/// that is generic over `F: Real`, without requiring `F: Lerp`. So `k == n` returns `to` exactly,
+/// and with `n == 0`, `k == 0` gives `from` and any larger `k` gives `to`.
+///
+/// # Examples
 ///
 /// ```
 /// use tutti_dsp_interpolation::lerp_step;
@@ -99,8 +114,11 @@ pub fn lerp_step<F: Real>(from: F, to: F, k: u32, n: u32) -> F {
     lerp(from, to, along(k, n))
 }
 
-/// Returns the absolute difference of two floats of any width, as `f64`: the same value as
-/// [`Lerp::distance`] of `f32` or `f64`, which call it.
+/// Returns the absolute difference of two floats, as `f64`.
+///
+/// It is [`Lerp::distance`] of `f32` or `f64` as a function, for the same use as [`lerp_step`].
+///
+/// # Examples
 ///
 /// ```
 /// use tutti_dsp_interpolation::step_distance;
@@ -126,10 +144,13 @@ impl<F: Real> Lerp for F {
     }
 }
 
-/// A [`ReadPosition`] that a [`Ramp`](crate::Ramp) moves: its integer counts are interpolated
-/// exactly, with no floating-point rounding, so step `n` is `to` and no rounding enters between
-/// the steps. A float ramps through [`Lerp`] for every `F: Real`; a position ramps through this
-/// type because a blanket impl for every `Real` leaves no room for an impl on a foreign type.
+/// A [`ReadPosition`] that a [`Ramp`](crate::Ramp) can move.
+///
+/// A *read position* is a place in a recording, to a fraction of a frame. Ramping it is how a delay
+/// time or a playback position glides. Its integer counts are interpolated exactly, with no
+/// floating-point rounding.
+///
+/// # Examples
 ///
 /// ```
 /// use tutti_dsp_interpolation::{Position, Ramp};
@@ -140,11 +161,15 @@ impl<F: Real> Lerp for F {
 /// let at: Vec<u64> = ramp.block(Samples::new(2)).map(|p| p.get().get()).collect();
 /// assert_eq!(at, [50, 100]);
 /// ```
+// A float ramps through `Lerp` for every `F: Real`. A position needs its own type because that
+// blanket impl leaves no room for an impl on `ReadPosition`, a foreign type.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Position(ReadPosition);
 
 impl Position {
     /// Wraps a read position.
+    ///
+    /// See [`Position`] for an example.
     #[inline]
     #[must_use]
     pub const fn new(position: ReadPosition) -> Self {
@@ -172,8 +197,7 @@ impl From<Position> for ReadPosition {
 }
 
 impl Lerp for Position {
-    /// Interpolates the integer position counts exactly, with no floating-point rounding,
-    /// rounding toward `from`. A `k` past `n` gives `to`.
+    /// Interpolates the integer counts exactly, rounding toward `from`. A `k` past `n` gives `to`.
     #[inline]
     fn lerp(&self, to: &Position, k: u32, n: u32) -> Position {
         let from = i128::from(self.0.get());

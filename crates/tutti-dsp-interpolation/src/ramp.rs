@@ -4,17 +4,20 @@ use tutti_units::{Real, Samples};
 
 use crate::Lerp;
 
-/// How long a ramp takes: a fixed number of steps, or as many as keep its speed under a limit.
+/// How long a ramp takes: a number of steps, or a limit on its speed.
 ///
-/// More ways to say how long may be added, so a `match` on it needs a wildcard arm.
+/// Use [`Fixed`](Self::Fixed) when a change should always last the same time, and
+/// [`Rate`](Self::Rate) when it should never move too fast. More variants may be added, so a
+/// `match` needs a wildcard arm.
 ///
 /// # Examples
+///
+/// From 0 to 3 at no more than one unit a step takes three steps:
 ///
 /// ```
 /// use tutti_dsp_interpolation::{Ramp, Steps};
 /// use tutti_units::Samples;
 ///
-/// // From 0 to 3 at no more than one unit a step: three steps.
 /// let mut ramp = Ramp::new(0.0f32);
 /// ramp.retarget_by(3.0, Steps::Rate(1.0));
 /// assert_eq!(ramp.block(Samples::new(4)).collect::<Vec<_>>(), [1.0, 2.0, 3.0, 3.0]);
@@ -23,16 +26,15 @@ use crate::Lerp;
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub enum Steps {
-    /// Takes exactly this many steps. Zero reaches the target immediately.
+    /// Takes exactly this many steps. Zero reaches the target at once.
     Fixed(Samples),
-    /// Takes `ceil(distance / rate)` steps, so the value never changes faster than `rate` per
-    /// step. A delay time that moves at most `rate` frames a frame changes the pitch of what it
-    /// reads by at most that fraction.
+    /// Takes `ceil(distance / rate)` steps, so the value never changes faster than `rate` per step.
     ///
-    /// `distance` is [`Lerp::distance`], and `rate` is in the same unit per step (frames per
-    /// frame, for a read position). A rate of zero gives `u32::MAX` steps (about 4.3 billion, so
-    /// the target is effectively never reached); a negative or NaN rate reaches the target
-    /// immediately.
+    /// `distance` is [`Lerp::distance`], and `rate` is in its unit per step. A delay time that
+    /// moves at most `rate` frames each frame bends the pitch by at most that fraction.
+    ///
+    /// A rate of 0 gives `u32::MAX` steps, about 4.3 billion, so the target is never reached in
+    /// practice. A negative or NaN rate reaches it at once.
     Rate(f64),
 }
 
@@ -42,29 +44,15 @@ fn step_count(frames: Samples) -> u32 {
     u32::try_from(frames.get()).unwrap_or(u32::MAX)
 }
 
-/// A value that moves in a straight line to a target over a set number of steps, so that a change
-/// to a parameter does not click.
+/// A value that glides in a straight line to each new target, so that a change does not click.
 ///
-/// After a new target is set, step `k` of `n` is `from.lerp(to, k, n)`: each step moves the value
-/// `1/n` of the way from where it was to the target, and step `n` is the target exactly. Any step
-/// can be read without stepping through the ones before it, with [`value_at`](Self::value_at). A new target
-/// starts from the current value, and a ramp of zero steps reaches its target at once.
-///
-/// A ramp is read a block at a time with [`block`](Self::block). Each call to `block` or
-/// [`advance`](Self::advance) takes steps, and the first frame after a new target is step 1, not
-/// step 0, so the old value is not repeated.
-///
-/// Setting the target a ramp already has leaves it as it is, so a value sent again every block does
-/// not stretch the ramp, and a target that is not finite (a NaN or an infinity) is ignored, so a bad
-/// value never reaches the output. The first value of [`new`](Self::new) is taken as given.
-///
-/// [`Steps`] says how long a retarget takes, and [`RampBlock`] is a ramp's values over one block of
-/// frames.
-///
-/// Nothing a ramp does allocates, locks or loops over more than the frames asked for. A ramp flushes
-/// no denormals: its values lie between its two ends, so one is denormal only if an end is.
+/// Set how many steps a change takes with [`with_steps`](Self::with_steps), set a target with
+/// [`retarget`](Self::retarget), and read the values a block at a time with [`block`](Self::block).
+/// A *block* is the run of frames an audio callback processes at once.
 ///
 /// # Examples
+///
+/// A gain rising over four frames:
 ///
 /// ```
 /// use tutti_dsp_interpolation::Ramp;
@@ -75,6 +63,39 @@ fn step_count(frames: Samples) -> u32 {
 /// let first: Vec<f32> = gain.block(Samples::new(6)).collect();
 /// assert_eq!(first, [0.25, 0.5, 0.75, 1.0, 1.0, 1.0]);
 /// ```
+///
+/// The same values come out however the frames are split into blocks:
+///
+/// ```
+/// # use tutti_dsp_interpolation::Ramp;
+/// # use tutti_units::Samples;
+/// let mut gain = Ramp::new(0.0f32).with_steps(Samples::new(4));
+/// gain.retarget(1.0);
+/// let a: Vec<f32> = gain.block(Samples::new(1)).collect();
+/// let b: Vec<f32> = gain.block(Samples::new(3)).collect();
+/// assert_eq!([a, b].concat(), [0.25, 0.5, 0.75, 1.0]);
+/// ```
+///
+/// # Targets
+///
+/// A new target starts from the current value. Sending the target the ramp already has changes
+/// nothing, so sending it again every block does not stretch the ramp.
+///
+/// A NaN or infinite target is ignored, so a bad value never reaches the output. The first value,
+/// given to [`new`](Self::new), is taken as given.
+///
+/// # How the values are computed
+///
+/// Step `k` of `n` is `from.lerp(to, k, n)`, computed from the two ends rather than by adding up.
+/// So step `n` is the target exactly, and any step can be read with [`value_at`](Self::value_at)
+/// without the ones before it. The first frame after a new target is step 1, so the old value is
+/// not repeated.
+///
+/// # Real-time use
+///
+/// Nothing a ramp does allocates, locks, or loops over more than the frames asked for. It does not
+/// flush denormals (tiny floats that are slow to compute with). Its values lie between its ends, so
+/// one is denormal only if an end is.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Ramp<T> {
     from: T,
@@ -86,8 +107,19 @@ pub struct Ramp<T> {
 }
 
 impl<T: Lerp> Ramp<T> {
-    /// A ramp that is already at `value`. Until [`with_steps`](Self::with_steps) is called,
-    /// [`retarget`](Self::retarget) sets a new target that is reached at once.
+    /// Creates a ramp that is at `value`.
+    ///
+    /// Until [`with_steps`](Self::with_steps) is called, a new target is reached at once.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_interpolation::Ramp;
+    ///
+    /// let mut ramp = Ramp::new(0.0f32);
+    /// ramp.retarget(1.0);
+    /// assert_eq!(ramp.now(), 1.0);
+    /// ```
     #[must_use]
     pub fn new(value: T) -> Self {
         Self {
@@ -99,8 +131,10 @@ impl<T: Lerp> Ramp<T> {
         }
     }
 
-    /// Returns the ramp with `steps` as the number of steps that [`retarget`](Self::retarget)
-    /// takes to reach each new target.
+    /// Returns the ramp with `steps` as the number of steps each [`retarget`](Self::retarget)
+    /// takes.
+    ///
+    /// See [`Ramp`] for an example.
     #[must_use]
     pub fn with_steps(self, steps: Samples) -> Self {
         Self {
@@ -109,18 +143,46 @@ impl<T: Lerp> Ramp<T> {
         }
     }
 
-    /// Sets the target to `to`, reached in the ramp's own number of steps
-    /// ([`with_steps`](Self::with_steps)), from the current value.
+    /// Sets the target to `to`, reached in the ramp's own number of steps.
     ///
-    /// A target the ramp already has, or one that is not finite, leaves it as it is.
+    /// A target the ramp already has, or one that is not finite, changes nothing.
+    ///
+    /// # Examples
+    ///
+    /// A new target in the middle of a ramp starts from where the ramp is:
+    ///
+    /// ```
+    /// use tutti_dsp_interpolation::Ramp;
+    /// use tutti_units::Samples;
+    ///
+    /// let mut ramp = Ramp::new(0.0f32).with_steps(Samples::new(4));
+    /// ramp.retarget(1.0);
+    /// ramp.advance(Samples::new(2));
+    /// assert_eq!(ramp.now(), 0.5);
+    /// ramp.retarget(0.0);
+    /// assert_eq!(ramp.block(Samples::new(4)).collect::<Vec<_>>(), [0.375, 0.25, 0.125, 0.0]);
+    /// // A NaN is ignored.
+    /// ramp.retarget(f32::NAN);
+    /// assert_eq!(ramp.target(), 0.0);
+    /// ```
     pub fn retarget(&mut self, to: T) {
         self.retarget_in(to, Samples::new(self.steps as usize));
     }
 
-    /// Sets the target to `to`, reached in `steps` steps from the current value, whatever the ramp's
-    /// own number of steps.
+    /// Sets the target to `to`, reached in `steps` steps, whatever the ramp's own number is.
     ///
-    /// A target the ramp already has, or one that is not finite, leaves it as it is.
+    /// A target the ramp already has, or one that is not finite, changes nothing.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_interpolation::Ramp;
+    /// use tutti_units::Samples;
+    ///
+    /// let mut ramp = Ramp::new(0.0f32).with_steps(Samples::new(100));
+    /// ramp.retarget_in(8.0, Samples::new(2));
+    /// assert_eq!(ramp.block(Samples::new(2)).collect::<Vec<_>>(), [4.0, 8.0]);
+    /// ```
     pub fn retarget_in(&mut self, to: T, steps: Samples) {
         if to == self.target || !self.now().distance(&to).is_finite() {
             return;
@@ -134,8 +196,9 @@ impl<T: Lerp> Ramp<T> {
         };
     }
 
-    /// Skips the remaining steps: [`now`](Self::now) returns the target from here on. The number of
-    /// steps of the next [`retarget`](Self::retarget) is unchanged.
+    /// Skips the rest of the ramp, so [`now`](Self::now) returns the target.
+    ///
+    /// The number of steps of the next [`retarget`](Self::retarget) is unchanged.
     pub fn jump_to_target(&mut self) {
         self.from = self.target;
         self.k = self.n;
@@ -147,16 +210,21 @@ impl<T: Lerp> Ramp<T> {
         self.target
     }
 
-    /// Returns `true` if steps remain before the target is reached. A ramp that started on its
-    /// target counts no steps; one whose target was reached by [`advance`](Self::advance) or
-    /// [`block`](Self::block) has taken them all.
+    /// Returns `true` if steps remain before the target.
+    ///
+    /// A ramp created on its target counts no steps. One that reached its target through
+    /// [`advance`](Self::advance) or [`block`](Self::block) has taken them all.
     #[must_use]
     pub fn is_moving(&self) -> bool {
         self.k < self.n
     }
 
-    /// Returns the value at step `k`: the target from step `n` on, and at every step if the ramp
-    /// started on its target.
+    /// Returns the value at step `k`, without moving the ramp.
+    ///
+    /// From step `n`, the last, this is the target. So is every step of a ramp that started on its
+    /// target.
+    ///
+    /// See [`advance`](Self::advance) for an example.
     #[inline]
     #[must_use]
     pub fn value_at(&self, k: Samples) -> T {
@@ -179,8 +247,11 @@ impl<T: Lerp> Ramp<T> {
         self.at_step(self.k)
     }
 
-    /// Advances by `frames` steps, stopping at the last; no steps change nothing. This is for reading one frame or a few at
-    /// a time; use [`block`](Self::block) for a whole block.
+    /// Moves the ramp on by `frames` steps, stopping at the last.
+    ///
+    /// Use it to read one frame or a few at a time. Use [`block`](Self::block) for a whole block.
+    ///
+    /// # Examples
     ///
     /// ```
     /// use tutti_dsp_interpolation::Ramp;
@@ -208,12 +279,27 @@ impl<T: Lerp> Ramp<T> {
         };
     }
 
-    /// Returns the values for the next `frames` frames and advances the ramp past them. The first
-    /// frame after a new target is step 1, so the old value is not repeated; once the ramp has
-    /// arrived every frame is the target.
+    /// Returns the values for the next `frames` frames and moves the ramp past them.
     ///
-    /// The returned [`RampBlock`] is a copy, so the ramp can be given a new target while the
-    /// block is still being read.
+    /// The [`RampBlock`] is a copy, so the ramp can be given a new target while the block is still
+    /// being read. Once the ramp has arrived, every frame is the target.
+    ///
+    /// # Examples
+    ///
+    /// Applying a gain to a block of audio:
+    ///
+    /// ```
+    /// use tutti_dsp_interpolation::Ramp;
+    /// use tutti_units::Samples;
+    ///
+    /// let mut gain = Ramp::new(1.0f32).with_steps(Samples::new(2));
+    /// gain.retarget(0.0);
+    /// let mut audio = [0.8f32; 3];
+    /// for (sample, g) in audio.iter_mut().zip(gain.block(Samples::new(3))) {
+    ///     *sample *= g;
+    /// }
+    /// assert_eq!(audio, [0.4, 0.0, 0.0]);
+    /// ```
     #[inline]
     pub fn block(&mut self, frames: Samples) -> RampBlock<T> {
         let blended = if self.from == self.target {
@@ -232,16 +318,20 @@ impl<T: Lerp> Ramp<T> {
         block
     }
 
-    /// Sets the target to `to`, reached in `steps`. A [`Steps::Rate`] is taken over the
-    /// [`distance`](Lerp::distance) from the current value to `to`. A target the ramp already has,
-    /// or one that is not finite, leaves it as it is.
+    /// Sets the target to `to`, taking the time `steps` says.
+    ///
+    /// A [`Steps::Rate`] is measured over the [`distance`](Lerp::distance) from the current value
+    /// to `to`. A target the ramp already has, or one that is not finite, changes nothing.
+    ///
+    /// # Examples
+    ///
+    /// A delay of 100 frames moves to 110 at no more than half a frame per frame, which is 20
+    /// steps:
     ///
     /// ```
     /// use tutti_dsp_interpolation::{Ramp, Steps};
     /// use tutti_units::Samples;
     ///
-    /// // A delay of 100 frames moves to 110 at no more than half a frame per frame:
-    /// // 10 / 0.5 = 20 steps.
     /// let mut delay = Ramp::new(100.0f64);
     /// delay.retarget_by(110.0, Steps::Rate(0.5));
     /// assert_eq!(delay.block(Samples::new(20)).last(), Some(110.0));
@@ -259,11 +349,14 @@ impl<T: Lerp> Ramp<T> {
     }
 }
 
-/// The values of a [`Ramp`] over one block of frames, from [`Ramp::block`].
+/// The values of a [`Ramp`] over one block of frames, one for each frame.
 ///
-/// Iterating gives one value per frame. [`blended`](Self::blended) is the number of frames at the
-/// start of the block that are still moving, so a caller whose work is cheaper for a constant value
-/// (a copy instead of a multiply) can test `blended() == 0` and use the target.
+/// Iterate over it, or read any frame with [`value_at`](Self::value_at). It comes from
+/// [`Ramp::block`].
+///
+/// # Examples
+///
+/// When [`blended`](Self::blended) is 0 the value is constant, so the block can take a faster path:
 ///
 /// ```
 /// use tutti_dsp_interpolation::Ramp;
@@ -287,22 +380,26 @@ pub struct RampBlock<T> {
 }
 
 impl<T: Lerp> RampBlock<T> {
-    /// Returns how many frames at the start of the block are still moving; every later frame equals
-    /// the [`target`](Self::target). Zero if the ramp started on its target.
+    /// Returns how many frames at the start of the block come before the ramp arrives.
+    ///
+    /// Every later frame equals the [`target`](Self::target). It is 0 if the ramp started on its
+    /// target.
     #[must_use]
     pub fn blended(&self) -> Samples {
         Samples::new(self.blended)
     }
 
-    /// Returns the target, the value of every frame after the interpolating ones.
+    /// Returns the value of every frame after the moving ones.
     #[must_use]
     pub fn target(&self) -> T {
         self.ramp.target
     }
 
-    /// Returns the value for frame `frame` of the block: interpolated while `frame` is below
-    /// [`blended`](Self::blended), the target after. Frames past the end of the block also give the
-    /// target.
+    /// Returns the value for frame `frame` of the block.
+    ///
+    /// Frames from [`blended`](Self::blended) on, and past the end of the block, give the target.
+    ///
+    /// See [`RampBlock`] for an example.
     #[inline]
     #[must_use]
     pub fn value_at(&self, frame: usize) -> T {

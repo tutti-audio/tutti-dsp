@@ -3,16 +3,17 @@ use tutti_units::{Real, Samples};
 
 use crate::Offset;
 
-/// A per-frame offset signal a runner adds to one of its controls: the [`Offset`] law and one
-/// offset per frame, in the audio's float.
+/// A signal that moves one setting frame by frame: an [`Offset`] rule and one offset per frame.
 ///
-/// A runner takes a `Modulation` for each control it modulates, and it is required: a control that
-/// nothing drives takes a signal of zeros, which every law maps to the control's own value, bit for
-/// bit. There is one reading of "no offset" and one code path for it. The runner adds the signal
-/// after the control's own smoothing, so the signal is never smoothed.
+/// Processors in the other tutti crates take one for each setting that can be modulated. It is
+/// applied after the setting's own smoothing, and is not smoothed itself. When nothing should move
+/// a setting, pass a signal of zeros.
 ///
-/// A frame that is not finite is an offset of 0, and so is one whose result is not finite
-/// ([`Offset::apply`]).
+/// A frame that is NaN or infinite counts as 0.
+///
+/// # Examples
+///
+/// A cutoff of 1 kHz moved up and down an octave:
 ///
 /// ```
 /// use tutti_dsp_interpolation::{Modulation, Offset};
@@ -25,18 +26,30 @@ use crate::Offset;
 /// ```
 #[derive(Clone, Copy, Debug)]
 pub struct Modulation<'a, F> {
-    /// How a frame moves the control.
+    /// How a frame moves the setting.
     pub law: Offset,
     /// The offset of each frame, in the unit of `law`.
     pub frames: &'a [F],
 }
 
 impl<F: Real> Modulation<'_, F> {
-    /// Returns `Ok` when the signal has at least `frames` frames.
+    /// Checks that the signal has at least `frames` frames.
     ///
     /// # Errors
     ///
-    /// [`BlockMismatch::Frames`] when it is shorter, naming both lengths.
+    /// Returns [`BlockMismatch::Frames`], with both lengths, if it is shorter.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_interpolation::{Modulation, Offset};
+    /// use tutti_units::Samples;
+    ///
+    /// let frames = [0.0f32; 64];
+    /// let signal = Modulation { law: Offset::Linear, frames: &frames };
+    /// assert!(signal.check(Samples::new(64)).is_ok());
+    /// assert!(signal.check(Samples::new(65)).is_err());
+    /// ```
     pub fn check(&self, frames: Samples) -> Result<(), BlockMismatch> {
         if self.frames.len() < frames.get() {
             return Err(BlockMismatch::Frames {
@@ -47,9 +60,21 @@ impl<F: Real> Modulation<'_, F> {
         Ok(())
     }
 
-    /// Whether the first `frames` frames are all 0 (of either sign), so that the signal moves
-    /// nothing by any law: [`apply`](Self::apply) is the base, bit for bit. A signal shorter than
-    /// `frames` is not. The scan is a branch-free OR over the frames' bits.
+    /// Returns `true` if the first `frames` frames are all 0, so the signal moves nothing.
+    ///
+    /// Use it to skip the work of a signal that is not doing anything. `-0.0` counts as 0. A signal
+    /// shorter than `frames` gives `false`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_interpolation::{Modulation, Offset};
+    /// use tutti_units::Samples;
+    ///
+    /// let still = Modulation { law: Offset::Linear, frames: &[0.0f32, -0.0] };
+    /// assert!(still.is_zero(Samples::new(2)));
+    /// assert!(!still.is_zero(Samples::new(3)));
+    /// ```
     #[must_use]
     pub fn is_zero(&self, frames: Samples) -> bool {
         let Some(head) = self.frames.get(..frames.get()) else {
@@ -61,16 +86,28 @@ impl<F: Real> Modulation<'_, F> {
             == 0
     }
 
-    /// The offset of frame `i` as a number: the frame, or 0 past the end of the signal.
+    /// Returns the offset of frame `i`, or 0 past the end of the signal.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_interpolation::{Modulation, Offset};
+    ///
+    /// let signal = Modulation { law: Offset::Linear, frames: &[0.5f32] };
+    /// assert_eq!((signal.offset(0), signal.offset(1)), (0.5, 0.0));
+    /// ```
     #[inline]
     #[must_use]
     pub fn offset(&self, i: usize) -> f64 {
         self.frames.get(i).map_or(0.0, |&x| x.into())
     }
 
-    /// `base` moved by the offset of frame `i`, by the law. A frame that is not finite, or one
-    /// whose result is not finite, gives `base`; a frame past the end of the signal is 0. The
-    /// result is not clamped: the domain is the runner's.
+    /// Returns `base` moved by the offset of frame `i`.
+    ///
+    /// A frame that is not finite, or whose result is not finite, gives `base`. So does a frame
+    /// past the end. The result is not clamped to any range.
+    ///
+    /// See [`Modulation`] for an example.
     #[inline]
     #[must_use]
     pub fn apply(&self, base: f64, i: usize) -> f64 {
