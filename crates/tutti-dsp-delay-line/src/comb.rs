@@ -11,9 +11,8 @@ use crate::{CombFilter, CombForm};
 
 /// A comb filter on every channel of a block, with a gain that changes smoothly.
 ///
-/// It is a [`CombFilter`] per channel, all with the same delay and gain, and it glides to a new
-/// gain so that nothing clicks. Use it to process multi-channel blocks; use [`CombFilter`] for one
-/// channel, for freezing or for a delay that moves. For what a comb does, see [`CombForm`].
+/// It is a [`CombFilter`] per channel, all with the same delay and gain. Use [`CombFilter`] itself
+/// for one channel, for freezing or for a delay that moves. [`CombForm`] says what a comb does.
 ///
 /// # Examples
 ///
@@ -52,18 +51,20 @@ use crate::{CombFilter, CombForm};
 ///
 /// [`retarget`](Self::retarget) sets a new gain, reached in a straight line over the `steps` frames
 /// given to [`new`](Self::new). The output does not depend on how you split the stream into blocks.
-/// A new [damping](Self::retarget_damping) applies at once: it keeps the filter's state, so there
-/// is no jump to smooth.
+/// [`jump_to_target`](Self::jump_to_target) skips the glide.
+///
+/// A new [damping](Self::retarget_damping) applies at once. It keeps the filter's state, so there is
+/// no jump to smooth.
 ///
 /// # Bad input
 ///
 /// A channel whose loop holds a NaN or an infinity is reset after that block: the block is passed
-/// on, and the next starts from silence. A feedforward comb has no loop, and passes a bad value on
-/// until it is `D` frames old.
+/// on, and the next starts from silence. A feedforward comb passes a bad value on until it is `D`
+/// frames old.
 ///
 /// # Real-time use
 ///
-/// Only [`new`](Self::new) (and cloning) allocates.
+/// Only [`new`](Self::new) and cloning allocate.
 #[derive(Clone, Debug)]
 pub struct Comb<F> {
     form: CombForm,
@@ -112,7 +113,8 @@ impl<F: Float> Comb<F> {
 
     /// Glides to a new gain, limited by [`CombForm::clamp`], over the comb's `steps` frames.
     ///
-    /// The echoes are kept. Setting the same target again does not restart the glide.
+    /// The echoes are kept. Setting the same target again does not restart the glide. See the
+    /// [type's example](Comb#examples).
     pub fn retarget(&mut self, gain: Bipolar) {
         self.gain.retarget(F::from_unit(self.form.clamp(gain)));
     }
@@ -128,9 +130,10 @@ impl<F: Float> Comb<F> {
 
     /// Moves the gain's glide forward by `frames` frames without processing any audio.
     ///
-    /// Use it when you skip processing silent input while the comb is [at rest](Self::is_at_rest): the
-    /// gain ends up exactly where processing those frames of silence would have left it. It takes
-    /// constant time. Do not use it in place of processing while echoes are still sounding.
+    /// Use it when you skip silent input while the comb is [at rest](Self::is_at_rest). The gain ends
+    /// up where processing that much silence would have left it, in constant time.
+    ///
+    /// Do not use it while echoes are still sounding.
     ///
     /// # Examples
     ///
@@ -142,7 +145,8 @@ impl<F: Float> Comb<F> {
     ///
     /// let delay = NonZeroUsize::new(4).unwrap();
     /// let gain = Bipolar::new(0.5).unwrap();
-    /// let mut comb = Comb::<f32>::new(ChannelCount::MONO, CombForm::Feedback, delay, gain, Samples::new(8));
+    /// let (mono, steps) = (ChannelCount::MONO, Samples::new(8));
+    /// let mut comb = Comb::<f32>::new(mono, CombForm::Feedback, delay, gain, steps);
     /// comb.advance(Samples::new(100_000));
     /// assert!(comb.is_at_rest());
     /// ```
@@ -183,10 +187,27 @@ impl<F: Float> Comb<F> {
     /// Returns how long the comb keeps sounding after its input stops, until it is `floor` below the
     /// input's peak.
     ///
-    /// The answer may be longer than the real tail but never shorter. A feedforward comb returns its
-    /// delay. A feedback comb uses the largest of the current gain, the target, and every gain used
-    /// since it was last at rest or reset. A comb with no channels returns [`Tail::Unknown`] in
-    /// feedback form. See [`CombFilter::tail`].
+    /// The answer may be longer than the real tail, never shorter. A feedforward comb returns its
+    /// delay.
+    ///
+    /// A feedback comb uses the largest of the current gain, the target, and every gain used since it
+    /// was last at rest or reset. With no channels it returns [`Tail::Unknown`]. See
+    /// [`CombFilter::tail`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use core::num::NonZeroUsize;
+    /// use tutti_buffers::ChannelCount;
+    /// use tutti_dsp_delay_line::{Comb, CombForm};
+    /// use tutti_units::{Bipolar, Db, Samples, Tail};
+    ///
+    /// let delay = NonZeroUsize::new(100).unwrap();
+    /// let gain = Bipolar::new(0.5).unwrap();
+    /// let (mono, steps) = (ChannelCount::MONO, Samples::new(8));
+    /// let comb = Comb::<f32>::new(mono, CombForm::Feedback, delay, gain, steps);
+    /// assert_eq!(comb.tail(Db::new(-60.0)), Tail::Finite(Samples::new(12 * 102)));
+    /// ```
     #[must_use]
     pub fn tail(&self, floor: Db) -> Tail {
         match self.form {

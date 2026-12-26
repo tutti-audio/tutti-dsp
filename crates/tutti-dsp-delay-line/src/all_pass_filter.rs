@@ -20,43 +20,44 @@ const SIDE_BY_SIDE: usize = 4;
 pub enum AllPassForm {
     /// Schroeder's all-pass, the textbook one.
     ///
-    /// Its transfer function is `H(z) = (z^-D - g) / (1 - g z^-D)`. It passes every frequency at the same level. For one impulse it gives `-g` at frame 0 and
-    /// `(1 - g^2) g^(k-1)` at frame `k D`. Its *group delay* (how late a frequency comes out) at 0 Hz
-    /// is `D (1 + g) / (1 - g)` frames.
+    /// It passes every frequency at the same level. One click comes out as `-g` at frame 0 and
+    /// `(1 - g^2) g^(k-1)` at frame `k D`.
+    ///
+    /// Its transfer function is `H(z) = (z^-D - g) / (1 - g z^-D)`. Its *group delay* (how late a
+    /// frequency comes out) at 0 Hz is `D (1 + g) / (1 - g)` frames.
     Lattice,
     /// The variant used in Freeverb (Jezar's public-domain reverb).
     ///
-    /// Its transfer function is `H(z) = ((1 + g) z^-D - 1) / (1 - g z^-D)`. Its output is the delayed signal minus the input. It is not truly all-pass: levels vary a little
-    /// with frequency. For one impulse it gives -1 at frame 0 and `g^(k-1)` at frame `k D`.
+    /// It is not truly all-pass: levels vary a little with frequency. One click comes out as -1 at
+    /// frame 0 and `g^(k-1)` at frame `k D`.
+    ///
+    /// Its output is the delayed signal minus the input, with the transfer function
+    /// `H(z) = ((1 + g) z^-D - 1) / (1 - g z^-D)`.
     Freeverb,
 }
 
-/// A Schroeder all-pass filter: it smears a sound out in time without changing which frequencies
-/// you hear.
+/// A Schroeder all-pass filter: it smears a sound in time and keeps every frequency's level.
 ///
-/// An *all-pass* filter passes every frequency at the same level but delays some more than others.
-/// A click comes out as a train of smaller clicks `D` frames apart. Reverbs chain several to thicken
-/// their echoes. The delay `D` is fixed when the filter is built; the coefficient `g`, between -1
-/// and 1, sets how long the train goes on.
+/// An *all-pass* delays some frequencies more than others. A click comes out as a train of smaller
+/// clicks `D` frames apart, and reverbs chain several to thicken their echoes.
 ///
-/// For echoes you can hear as echoes, use a [`CombFilter`](crate::CombFilter). For a delay that is
-/// a fraction of a frame, see also [`ThiranAllPass`](crate::ThiranAllPass).
+/// The delay `D` is fixed. The coefficient `g`, between -1 and 1, sets how long the train goes on.
+/// For audible echoes use a [`CombFilter`](crate::CombFilter). For a delay of a fraction of a
+/// frame, see also [`ThiranAllPass`](crate::ThiranAllPass).
 ///
 /// # Examples
 ///
-/// A lattice of 4 frames and coefficient 0.5 turns one impulse into -0.5 at once and 0.75 four
-/// frames later:
+/// A lattice of 4 frames and coefficient 0.5 turns a click into -0.5 at once and 0.75 four frames
+/// later:
 ///
 /// ```
 /// use core::num::NonZeroUsize;
 /// use tutti_dsp_delay_line::{AllPassFilter, AllPassForm};
 /// use tutti_units::AllPassCoefficient;
 ///
-/// let mut ap = AllPassFilter::<f32>::new(
-///     AllPassForm::Lattice,
-///     NonZeroUsize::new(4).unwrap(),
-///     AllPassCoefficient::new(0.5).unwrap(),
-/// );
+/// let delay = NonZeroUsize::new(4).unwrap();
+/// let g = AllPassCoefficient::new(0.5).unwrap();
+/// let mut ap = AllPassFilter::<f32>::new(AllPassForm::Lattice, delay, g);
 /// let mut y = [0.0f32; 5];
 /// y[0] = 1.0;
 /// ap.process(&mut y);
@@ -65,28 +66,31 @@ pub enum AllPassForm {
 ///
 /// # Changing the coefficient while playing
 ///
-/// The [`Lattice`](AllPassForm::Lattice) form stays safe when `g` moves: the energy of its output
-/// and line never exceeds the energy that went in, to within the rounding of `F`.
+/// The [`Lattice`](AllPassForm::Lattice) form stays safe when `g` moves. The energy of its output
+/// and line never exceeds what went in, to within rounding.
 ///
 /// # Bad input
 ///
 /// A NaN or an infinity circulates until the filter is reset. [`process`](Self::process) does that
-/// after a slice that received one. If you call [`tick`](Self::tick), check
+/// after a block that received one. After [`tick`](Self::tick), check
 /// [`is_finite`](Self::is_finite) at the end of each block.
 ///
 /// # Algorithm
 ///
 /// The loop is `v[n] = x[n] + g v[n - D]`. The lattice runs it in *normalized* form: the line holds
-/// `s = c v`, with `c = sqrt(1 - g^2)`, and each frame rotates the input `x` and the line's output
-/// `d`: `y = c d - g x`, `s[n] = c x + g d`. The matrix `[[-g, c], [c, g]]` is orthogonal, so
-/// `y^2 + s^2 = x^2 + d^2` at every frame whatever `g` does. A form that keeps `v` itself in the
-/// line gains energy when `g` moves.
+/// `s = c v`, with `c = sqrt(1 - g^2)`.
+///
+/// Each frame rotates the input `x` and the line's output `d`: `y = c d - g x` and
+/// `s[n] = c x + g d`.
+///
+/// The matrix `[[-g, c], [c, g]]` is orthogonal, so `y^2 + s^2 = x^2 + d^2` whatever `g` does. A
+/// form that keeps `v` itself in the line gains energy when `g` moves.
 ///
 /// See Julius O. Smith, *Physical Audio Signal Processing*, "Allpass Filters".
 ///
 /// # Real-time use
 ///
-/// Only [`new`](Self::new) (and cloning) allocates.
+/// Only [`new`](Self::new) and cloning allocate.
 #[derive(Clone, Debug)]
 pub struct AllPassFilter<F> {
     form: AllPassForm,
@@ -125,6 +129,19 @@ impl<F: Real> AllPassFilter<F> {
     }
 
     /// Changes the coefficient at once. The stored signal is kept.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use core::num::NonZeroUsize;
+    /// use tutti_dsp_delay_line::{AllPassFilter, AllPassForm};
+    /// use tutti_units::AllPassCoefficient;
+    ///
+    /// let [half, quarter] = [0.5, 0.25].map(AllPassCoefficient::clamped);
+    /// let mut ap = AllPassFilter::<f32>::new(AllPassForm::Freeverb, NonZeroUsize::MIN, half);
+    /// ap.retarget(quarter);
+    /// assert_eq!([ap.tick(1.0), ap.tick(0.0), ap.tick(0.0)], [-1.0, 1.0, 0.25]);
+    /// ```
     pub fn retarget(&mut self, gain: AllPassCoefficient) {
         let ringing = !self.is_at_rest();
         self.core.retarget(gain.get(), ringing);
@@ -156,6 +173,18 @@ impl<F: Real> AllPassFilter<F> {
     }
 
     /// Processes one frame and returns the output.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use core::num::NonZeroUsize;
+    /// use tutti_dsp_delay_line::{AllPassFilter, AllPassForm};
+    /// use tutti_units::AllPassCoefficient;
+    ///
+    /// let g = AllPassCoefficient::clamped(0.5);
+    /// let mut ap = AllPassFilter::<f64>::new(AllPassForm::Freeverb, NonZeroUsize::MIN, g);
+    /// assert_eq!([ap.tick(1.0), ap.tick(0.0), ap.tick(0.0)], [-1.0, 1.0, 0.5]);
+    /// ```
     #[inline]
     pub fn tick(&mut self, x: F) -> F {
         let old = self.core.output();
@@ -164,21 +193,24 @@ impl<F: Real> AllPassFilter<F> {
 
     /// Processes one frame with the loop `delay` frames long, in place of [`delay`](Self::delay).
     ///
-    /// Use it for a delay that moves, as the modulated all-pass in Dattorro's plate reverb does
-    /// ("Effect Design, Part 1", 1997). A fraction of a frame is read by linear interpolation. To sweep
-    /// around `D` frames by up to `E`, build the filter with `D + E`: a `delay` past what it was built
-    /// with is treated as that length, and one under a frame reads the value pushed last. With the
-    /// built length it is the same as [`tick`](Self::tick).
+    /// Use it for a delay that moves, as in the modulated all-pass of Dattorro's plate reverb ("Effect
+    /// Design, Part 1", 1997). A fraction of a frame is read by linear interpolation.
+    ///
+    /// To sweep around `D` frames by up to `E`, build the filter with `D + E`. A longer `delay` is
+    /// treated as the built length, and one under a frame reads the value pushed last.
     ///
     /// # Stability
     ///
-    /// With a fixed coefficient, a swept delay cannot make the loop grow. The linear read always lies
-    /// between two stored values. So for an input of peak 1 the loop signal `v` stays within
-    /// `1 / (1 - |g|)`, the lattice's output within `1 + 2 |g|` and the Freeverb form's within
-    /// `1 + 1 / (1 - |g|)`. After the input stops, the peak of each `D` frames is at most `|g|` of the
-    /// one before, so [`tail`](Self::tail) still holds. Cubic and higher Lagrange reads give no such
-    /// bound, so there is no interpolation mode here: for one, build the loop on a
-    /// [`FeedbackLine`](crate::FeedbackLine).
+    /// With a fixed coefficient, a swept delay cannot make the loop grow, because a linear read lies
+    /// between two stored values. For an input of peak 1:
+    ///
+    /// - the loop signal `v` stays within `1 / (1 - |g|)`;
+    /// - the lattice's output stays within `1 + 2 |g|`;
+    /// - the Freeverb form's output stays within `1 + 1 / (1 - |g|)`.
+    ///
+    /// After the input stops, each `D` frames peak at most `|g|` times the one before, so
+    /// [`tail`](Self::tail) still holds. Cubic and Lagrange reads give no such bound: for one, build the
+    /// loop on a [`FeedbackLine`](crate::FeedbackLine).
     ///
     /// # Examples
     ///
@@ -190,12 +222,13 @@ impl<F: Real> AllPassFilter<F> {
     /// use tutti_units::{AllPassCoefficient, ReadPosition, Samples};
     ///
     /// let g = AllPassCoefficient::clamped(0.5);
-    /// let mut roomy = AllPassFilter::<f64>::new(AllPassForm::Lattice, NonZeroUsize::new(9).unwrap(), g);
-    /// let mut exact = AllPassFilter::<f64>::new(AllPassForm::Lattice, NonZeroUsize::new(4).unwrap(), g);
-    /// let four = ReadPosition::from_samples(Samples::new(4));
+    /// let [nine, four] = [9, 4].map(|d| NonZeroUsize::new(d).unwrap());
+    /// let mut roomy = AllPassFilter::<f64>::new(AllPassForm::Lattice, nine, g);
+    /// let mut exact = AllPassFilter::<f64>::new(AllPassForm::Lattice, four, g);
+    /// let delay = ReadPosition::from_samples(Samples::new(4));
     /// for n in 0..20 {
     ///     let x = if n == 0 { 1.0 } else { 0.0 };
-    ///     assert_eq!(roomy.tick_at(x, four), exact.tick(x));
+    ///     assert_eq!(roomy.tick_at(x, delay), exact.tick(x));
     /// }
     /// ```
     #[inline]
@@ -225,17 +258,16 @@ impl<F: Real> AllPassFilter<F> {
     /// Returns the loop signal from inside the delay line, `delay` frames back from the last
     /// [`tick`](Self::tick).
     ///
-    /// Reverbs take output *taps* from inside their all-passes like this (Dattorro's table 2). The loop
-    /// signal is `v[n] = x[n] + g v[n - D]`, which both forms read their output from. A fraction of a
-    /// frame is filled as `mode` says. The line's capacity is [`delay`](Self::delay) minus 1, and a
-    /// longer `delay` reads the capacity.
+    /// Reverbs take output *taps* from inside their all-passes like this (Dattorro's table 2). A
+    /// fraction of a frame is filled as `mode` says.
     ///
-    /// The lattice stores `c v` and divides by the current `c`, so the result is `v` to within
-    /// rounding while the coefficient stays put.
+    /// The loop signal is `v[n] = x[n] + g v[n - D]`. The capacity is [`delay`](Self::delay) minus 1,
+    /// and a longer `delay` reads the capacity. The lattice's result is exact, to rounding, only while
+    /// the coefficient stays put.
     ///
     /// # Examples
     ///
-    /// A lattice of 4 frames passes an impulse on as `-g` at once and keeps `v = 1` in its line:
+    /// A lattice of 4 frames passes a click on as `-g` at once and keeps `v = 1` in its line:
     ///
     /// ```
     /// use core::num::NonZeroUsize;
@@ -267,8 +299,10 @@ impl<F: Real> AllPassFilter<F> {
 
     /// Processes a block in place.
     ///
-    /// If a NaN or an infinity got into the loop, the filter is reset afterwards: this block is passed
+    /// If a NaN or an infinity got into the loop, the filter is reset afterwards. This block is passed
     /// on as it came out, and the next starts from silence.
+    ///
+    /// See the [type's example](AllPassFilter#examples).
     pub fn process(&mut self, block: &mut [F]) {
         if self.is_at_rest() {
             self.core.forget();
@@ -299,25 +333,40 @@ impl<F: Real> AllPassFilter<F> {
 
     /// Returns how long the all-pass keeps sounding after its input stops.
     ///
-    /// This is its *tail*. `floor` is the level it must fall to, in decibels below the peak of the
-    /// input; -60 dB is usual (`TAIL_FLOOR` in `tutti-dsp-lti`). The answer is always
-    /// [`Tail::Finite`]. It may be longer than the real tail but never shorter, for any input.
+    /// This is its *tail*. `floor` is the level it must fall to, in decibels below the input's peak;
+    /// -60 dB is usual. The answer is always [`Tail::Finite`], maybe longer than the real tail, never
+    /// shorter.
     ///
     /// A coefficient of greater magnitude used earlier still counts until the filter is
     /// [at rest](Self::is_at_rest) or reset.
     ///
     /// # Algorithm
     ///
-    /// An input that stays on one side of zero adds up all the echoes, so the count runs until the
-    /// echoes after the `n`th, in absolute value, sum to less than the floor. With `a = |g|` that sum
-    /// is `(1 + a) a^n` for the lattice, whose echoes are `(1 - a^2) a^(k - 1)` at frame `k D`, and
-    /// `a^n / (1 - a)` for the Freeverb form, whose echoes are `a^(k - 1)`. The figure is
-    /// `(1 + n)(D + 2)`.
+    /// An input that stays on one side of zero adds up all the echoes. So the count runs until the
+    /// echoes after the `n`th, in absolute value, sum to less than the floor.
+    ///
+    /// With `a = |g|`, that sum is `(1 + a) a^n` for the lattice and `a^n / (1 - a)` for the Freeverb
+    /// form. The figure is `(1 + n)(D + 2)`.
     ///
     /// After a coefficient of greater magnitude `b`, the figure is at least that for `n` trips with
-    /// `b^n / (1 - b)` at the floor. The line then holds at most `1 / (1 - b)` of the input's peak
-    /// (the lattice's `s` at most `sqrt((1 + b) / (1 - b))`, which is less), no later trip keeps more
-    /// than `b` of it, and neither form outputs more than it reads.
+    /// `b^n / (1 - b)` at the floor. The line then holds at most `1 / (1 - b)` of the input's peak, and
+    /// no later trip keeps more than `b` of it.
+    /// Neither form outputs more than it reads.
+    ///
+    /// # Examples
+    ///
+    /// The lattice's echoes after the 11th sum to `1.5 * 0.5^11`, less than -60 dB:
+    ///
+    /// ```
+    /// use core::num::NonZeroUsize;
+    /// use tutti_dsp_delay_line::{AllPassFilter, AllPassForm};
+    /// use tutti_units::{AllPassCoefficient, Db, Samples, Tail};
+    ///
+    /// let delay = NonZeroUsize::new(4).unwrap();
+    /// let g = AllPassCoefficient::clamped(0.5);
+    /// let ap = AllPassFilter::<f32>::new(AllPassForm::Lattice, delay, g);
+    /// assert_eq!(ap.tail(Db::new(-60.0)), Tail::Finite(Samples::new(12 * 6)));
+    /// ```
     #[must_use]
     pub fn tail(&self, floor: Db) -> Tail {
         let (trip, gain) = (self.delay().get() as f64, self.core.gain.into());

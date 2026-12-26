@@ -39,7 +39,7 @@ echo.process(&mut audio);
 assert_eq!((audio[4], audio[8], audio[12]), (1.0, 0.5, 0.25));
 ```
 
-The [documentation of the crate](https://github.com/tutti-audio/tutti-dsp/blob/main/crates/tutti-dsp-delay-line/src/lib.rs) starts with a full echo effect and says which type to use for what. Build it with `cargo doc --open -p tutti-dsp-delay-line`.
+The [documentation of the crate](https://github.com/tutti-audio/tutti-dsp/blob/main/crates/tutti-dsp-delay-line/src/lib.rs) says which type to use for what. Build it with `cargo doc --open -p tutti-dsp-delay-line`.
 
 The crate is `no_std` (with `alloc`). The optional `serde` feature saves and loads settings. It needs Rust 1.100 or later; that minimum is raised only in a minor release.
 

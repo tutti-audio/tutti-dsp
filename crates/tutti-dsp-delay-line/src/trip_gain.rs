@@ -3,9 +3,10 @@ use tutti_units::{Db, PerTripDecay, Real, Seconds};
 /// Returns the feedback gain that makes a loop die away in a given time.
 ///
 /// `trip` is how long one time round the loop takes. `t60` is how long the sound should take to
-/// fall by 60 dB, to a thousandth of its level (the usual measure of reverb time). Multiply the
-/// loop's signal by the result once per trip: `exp(-3 ln(10) * trip / t60)`. A `t60` of `None`
-/// means the loop should not die away.
+/// fall by 60 dB, to a thousandth of its level. This is the usual measure of reverb time.
+///
+/// Multiply the loop's signal by the result once per trip: `exp(-3 ln(10) * trip / t60)`. A `t60`
+/// of `None` means the loop should not die away.
 ///
 /// The result is always below 1:
 ///

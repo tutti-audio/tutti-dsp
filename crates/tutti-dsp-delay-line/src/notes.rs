@@ -3,13 +3,12 @@ use tutti_music::NoteDuration;
 
 /// The note length of each channel of a tempo-synced delay.
 ///
-/// For example a quarter note on the left and a dotted eighth on the right. At a given tempo, each
-/// channel's delay lasts as long as its note ([`NoteDuration::to_beat_duration`] beats). Give it
-/// to [`DelayLayout::with_notes`](crate::DelayLayout::with_notes). It is used while the delay is
+/// For example, a quarter note on the left and a dotted eighth on the right. At a given tempo each
+/// channel's delay lasts as long as its note. It is used while the delay is
 /// [`Synced`](crate::DelaySync::Synced).
 ///
-/// Use [`linked`](Self::linked) for one note on every channel, or [`TryFrom`] for a list with one
-/// note per channel.
+/// Give it to [`DelayLayout::with_notes`](crate::DelayLayout::with_notes). Use
+/// [`linked`](Self::linked) for one note everywhere, or [`TryFrom`] for one note per channel.
 ///
 /// # Examples
 ///

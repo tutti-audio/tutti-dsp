@@ -9,12 +9,11 @@ const STABILITY_EPSILONS: f64 = 64.0;
 
 /// The order of a [`ThiranAllPass`], from 1 to 16.
 ///
-/// The order is the number of the filter's poles, and about the number of frames of delay it
-/// works with: the delay is chosen near it.
+/// The order is the number of the filter's poles, and the delay is chosen near it. A higher order is
+/// accurate over more frequencies, needs a longer delay and costs more.
 ///
-/// A higher order gives an accurate delay over more of the frequency range. It needs a longer delay
-/// (more than `order - 1` frames), costs more, and is more sensitive to rounding, so use `f64` above
-/// about order 4. [`new`](Self::new) returns `None` outside `1..=16`. It never clamps.
+/// It is also more sensitive to rounding, so use `f64` above about order 4.
+/// [`new`](Self::new) returns `None` outside `1..=16` and never clamps.
 ///
 /// # Examples
 ///
@@ -55,11 +54,12 @@ pub enum ThiranError {
 
 /// A delay of a fraction of a sample that does not dull the sound.
 ///
-/// Reading between two samples with [`DelayLine`](crate::DelayLine) loses some treble. This filter
-/// delays every frequency at the same level instead, and its delay is accurate at low frequencies.
-/// Use it for a delay that stays put, such as the fine tuning of a simulated string. Do not use it
-/// for a delay that is swept: it remembers its past output, so each change of delay causes a click
-/// or a wobble (a *transient*). Use a [`DelayLine`](crate::DelayLine) for that.
+/// Reading between two samples with a [`DelayLine`](crate::DelayLine) loses some treble. This
+/// filter keeps every frequency's level, and its delay is accurate at low frequencies.
+///
+/// Use it for a delay that stays put, such as the fine tuning of a simulated string. For a swept
+/// delay use a line: this filter remembers its past output, so each change causes a *transient* (a
+/// click or wobble).
 ///
 /// # Examples
 ///
@@ -72,7 +72,7 @@ pub enum ThiranError {
 /// let order = ThiranOrder::new(1).unwrap();
 /// let mut ap = ThiranAllPass::<f64>::new(order, SampleSpan::new(0.5).unwrap()).unwrap();
 /// assert!((ap.coefficients()[0] - 1.0 / 3.0).abs() < 1e-15);
-/// // One impulse comes out as a = 1/3, then 1 - a^2, then (1 - a^2)(-a).
+/// // One click comes out as a = 1/3, then 1 - a^2, then (1 - a^2)(-a).
 /// let mut y = [1.0, 0.0, 0.0];
 /// ap.process(&mut y);
 /// assert!((y[0] - 1.0 / 3.0).abs() < 1e-15);
@@ -80,18 +80,28 @@ pub enum ThiranError {
 /// assert!((y[2] + 8.0 / 27.0).abs() < 1e-15);
 /// ```
 ///
+/// To tune a feedback loop to a fraction of a frame, put this filter in series with a whole delay.
+/// A one-frame [lattice](crate::AllPassForm::Lattice) does the same job at order 1.
+///
 /// # Which delays are accepted
 ///
 /// The delay `D` must be more than `order - 1` frames. Choose it near the order: every delay within
-/// half a frame of the order is accepted. Far above the order the filter becomes too sensitive to
-/// rounding, and is refused as [`ThiranError::Unstable`]. In `f32` that happens past a few hundred
-/// frames at order 2, and past a few tens from order 4.
+/// half a frame of the order is accepted.
+///
+/// Far above the order the filter is too sensitive to rounding and is refused as
+/// [`ThiranError::Unstable`]. In `f32` that is past a few hundred frames at order 2, and past a few
+/// tens from order 4.
 ///
 /// # Bad input
 ///
 /// A NaN or an infinity stays in the filter's memory. [`process`](Self::process) resets after a
-/// block that left one there. If you call [`tick`](Self::tick), check
-/// [`is_finite`](Self::is_finite) at the end of each block.
+/// block that left one there. After [`tick`](Self::tick), check [`is_finite`](Self::is_finite).
+///
+/// # Tiny numbers
+///
+/// A fading filter runs into very small numbers, which are slow on many processors. Turn on
+/// *flush-to-zero*, which makes them 0, as `flush_denormals::with_no_denormals` does. The delay
+/// lines of this crate cut them off by themselves.
 ///
 /// # Memory
 ///
@@ -101,9 +111,11 @@ pub enum ThiranError {
 /// # Background
 ///
 /// This is the design of J.-P. Thiran, "Recursive digital filters with maximally flat group delay"
-/// (1971), in the form of Julius O. Smith, *Physical Audio Signal Processing*, "Thiran Allpass
-/// Interpolators". *Group delay* is how late each frequency comes out; here it equals `D` at 0 Hz
-/// and agrees with `D` up to the `2N`th power of the frequency, `N` being the order.
+/// (1971), as in Julius O. Smith, *Physical Audio Signal Processing*, "Thiran Allpass
+/// Interpolators".
+///
+/// *Group delay* is how late each frequency comes out. Here it equals `D` at 0 Hz, and agrees with
+/// `D` up to the `2N`th power of the frequency, `N` being the order.
 ///
 /// The transfer function is `H(z) = z^-N A(1/z) / A(z)`, with
 /// `A(z) = 1 + a_1 z^-1 + ... + a_N z^-N` and, for `k = 0..=N` (`a_0 = 1`):
@@ -112,11 +124,11 @@ pub enum ThiranError {
 /// a_k = (-1)^k C(N, k) prod_{n=0}^{N} (D - N + n) / (D - N + k + n)
 /// ```
 ///
-/// The order 1 filter is `H(z) = (a + z^-1) / (1 + a z^-1)` with `a = (1 - D) / (1 + D)`. It is the
-/// [lattice](crate::AllPassForm::Lattice) all-pass of one frame with `g = -a`. A string-tuning
-/// design usually fits `g` to the delay at the string's fundamental; this one fits it at 0 Hz.
+/// At order 1 this is `H(z) = (a + z^-1) / (1 + a z^-1)` with `a = (1 - D) / (1 + D)`, the one-frame
+/// lattice with `g = -a`. String tuning usually fits `g` at the string's fundamental; this design
+/// fits it at 0 Hz.
 ///
-/// A design is rejected as unstable when the product of `1 - k_i^2` over its reflection
+/// A design is refused as unstable when the product of `1 - k_i^2` over its reflection
 /// coefficients `k_i`, after rounding, is under 64 machine epsilons of `F`.
 #[derive(Clone, Debug)]
 pub struct ThiranAllPass<F> {
@@ -215,6 +227,22 @@ impl<F: Real> ThiranAllPass<F> {
     /// - Returns [`ThiranError::Unstable`] if the design for `delay` is not stable in `F`.
     ///
     /// The old delay stays in effect after an error.
+    ///
+    /// # Examples
+    ///
+    /// At order 1, a delay of exactly one frame is a plain one-frame delay:
+    ///
+    /// ```
+    /// use tutti_dsp_delay_line::{ThiranAllPass, ThiranOrder};
+    /// use tutti_units::SampleSpan;
+    ///
+    /// let order = ThiranOrder::new(1).unwrap();
+    /// let mut ap = ThiranAllPass::<f64>::new(order, SampleSpan::new(0.5).unwrap()).unwrap();
+    /// ap.retarget(SampleSpan::new(1.0).unwrap()).unwrap();
+    /// assert_eq!([ap.tick(1.0), ap.tick(0.0), ap.tick(0.0)], [0.0, 1.0, 0.0]);
+    /// assert!(ap.retarget(SampleSpan::new(0.0).unwrap()).is_err());
+    /// assert_eq!(ap.delay(), SampleSpan::new(1.0).unwrap());
+    /// ```
     pub fn retarget(&mut self, delay: SampleSpan) -> Result<(), ThiranError> {
         let order = self.order.get();
         let n = usize::from(order);
@@ -240,9 +268,8 @@ impl<F: Real> ThiranAllPass<F> {
 
     /// Returns `true` if the filter's memory is exactly 0, so that silent input gives silent output.
     ///
-    /// A low-order filter gets there if the CPU flushes tiny numbers to zero (*flush-to-zero*). The
-    /// rounding of a high-order one can keep a memory near 1e-17 going for ever, so it may never be at
-    /// rest.
+    /// A low-order filter gets there with [flush-to-zero](Self#tiny-numbers) on. The rounding of a
+    /// high-order one can keep a memory near 1e-17 going for ever.
     #[must_use]
     pub fn is_at_rest(&self) -> bool {
         self.s[..usize::from(self.order.get())]
@@ -261,6 +288,20 @@ impl<F: Real> ThiranAllPass<F> {
     }
 
     /// Processes one frame and returns the output.
+    ///
+    /// # Examples
+    ///
+    /// A first-order filter keeps a constant signal at its level:
+    ///
+    /// ```
+    /// use tutti_dsp_delay_line::{ThiranAllPass, ThiranOrder};
+    /// use tutti_units::SampleSpan;
+    ///
+    /// let order = ThiranOrder::new(1).unwrap();
+    /// let mut ap = ThiranAllPass::<f64>::new(order, SampleSpan::new(0.5).unwrap()).unwrap();
+    /// let last = (0..100).fold(0.0, |_, _| ap.tick(1.0));
+    /// assert!((last - 1.0).abs() < 1e-12);
+    /// ```
     #[inline]
     pub fn tick(&mut self, x: F) -> F {
         let n = usize::from(self.order.get());
@@ -276,8 +317,10 @@ impl<F: Real> ThiranAllPass<F> {
 
     /// Processes a block in place.
     ///
-    /// If a NaN or an infinity got into the filter's memory, it is reset afterwards: this block is
+    /// If a NaN or an infinity got into the filter's memory, it is reset afterwards. This block is
     /// passed on as it came out, and the next starts from silence.
+    ///
+    /// See the [type's example](ThiranAllPass#examples).
     pub fn process(&mut self, block: &mut [F]) {
         for x in &mut *block {
             *x = self.tick(*x);

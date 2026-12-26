@@ -17,14 +17,18 @@ const HALF: ReadPosition = ReadPosition::new(1 << (ReadPosition::FRACTION_BITS -
 
 /// How a [`DelayLine`] works out the signal between two stored frames.
 ///
-/// A delay need not be a whole number of frames, and a delay that is swept (as in a chorus) almost
-/// never is. The line then estimates the value in between from the frames around it
-/// (*interpolation*). The choices trade speed for how much of the treble survives. At a whole delay
-/// every mode returns the stored frame.
+/// A delay need not be a whole number of frames, and a swept delay (as in a chorus) almost never
+/// is. The line then estimates the value in between. This is called *interpolation*.
 ///
-/// [`Linear`](Self::Linear) is the default and a good first choice. Use
-/// [`CubicHermite`](Self::CubicHermite) or [`Lagrange`](Self::Lagrange) when the loss of treble is
-/// audible, and [`Nearest`](Self::Nearest) only for a delay that does not move.
+/// [`Linear`](Self::Linear) is the default and a good first choice. At a whole delay every mode
+/// returns the stored frame:
+///
+/// - [`Nearest`](Self::Nearest): cheapest, for a delay that does not move.
+/// - [`Linear`](Self::Linear): smooth, but dulls the sound a little.
+/// - [`CubicHermite`](Self::CubicHermite) and [`Lagrange`](Self::Lagrange): keep more treble, for
+///   more work.
+///
+/// See [`DelayLine::read`] for an example.
 ///
 /// After Julius O. Smith, *Physical Audio Signal Processing*, "Delay-Line Interpolation".
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -49,28 +53,31 @@ pub enum InterpolationMode {
     CubicHermite,
     /// The polynomial through `order + 1` frames around the delay.
     ///
-    /// A higher [`LagrangeOrder`] keeps more of the treble and costs more reads. It never boosts any
-    /// frequency: its gain is 1 at 0 Hz and at most 1 everywhere else. A read can still peak higher
-    /// than the frames it reads, by at most [`LagrangeOrder::weight_sum`] times.
+    /// A higher [`LagrangeOrder`] keeps more of the treble and costs more reads. Its gain is 1 at 0 Hz
+    /// and at most 1 at every other frequency.
+    ///
+    /// A read can still peak higher than the frames it reads. The most is
+    /// [`LagrangeOrder::weight_sum`] times.
     ///
     /// # Delays close to the newest frame
     ///
-    /// The read needs frames on both sides of the delay. A delay near 0 does not have enough frames
-    /// before it, so the line lowers the order there, to at most `2 * floor(delay) + 2`. The output
-    /// stays continuous where the order changes, because every order returns the stored frame at a
-    /// whole delay.
+    /// The read needs frames on both sides of the delay. Near 0 there are too few before it, so the
+    /// line lowers the order to at most `2 * floor(delay) + 2`.
+    ///
+    /// The output stays continuous where the order changes, because every order returns the stored
+    /// frame at a whole delay.
     ///
     /// # Algorithm
     ///
-    /// The frames used are the `order + 1` frames starting at `floor(delay) - (order - 1) / 2`
-    /// (integer division). An odd order has the delay between the middle two, and an even order has
-    /// it in the interval one before the middle frame. So the set of frames never jumps while the
-    /// delay stays between the same two whole numbers, as it would if the set were centred on the
-    /// rounded delay.
+    /// The frames used start at `floor(delay) - (order - 1) / 2` (integer division). An odd order has
+    /// the delay between the middle two frames. An even order has it just before the middle one.
     ///
-    /// An off-centre polynomial would boost high frequencies (at half a frame from the newest frame,
-    /// the gain at the Nyquist frequency, half the sample rate, would be 2.5 for order 5 and over 6
-    /// for order 7). This is why the order is lowered instead.
+    /// So the set of frames changes only when the delay crosses a whole number. Centring on the rounded
+    /// delay would not do that.
+    ///
+    /// The order is lowered near the newest frame because an off-centre polynomial boosts high
+    /// frequencies. At half a frame back, order 5 would reach a gain of 2.5 at the Nyquist frequency
+    /// (half the sample rate), and order 7 over 6.
     ///
     /// See Julius O. Smith, *Physical Audio Signal Processing*, "Lagrange Interpolation".
     Lagrange(LagrangeOrder),
@@ -105,48 +112,63 @@ impl InterpolationMode {
 
 /// A buffer that remembers the last samples of a signal, so you can read one from some time ago.
 ///
-/// [Push](Self::push) one value per frame (a *frame* is one time step of audio), then
-/// [read](Self::read) the value any number of frames back, up to the *capacity* chosen when the
-/// line is built. The number of frames back is the *delay*. Delay 0 is the value pushed last.
-/// One line holds one channel. `F` is the sample type, `f32` or `f64`.
+/// [Push](Self::push) one value per frame, then [read](Self::read) any number of frames back. A
+/// *frame* is one time step of audio, and the number of frames back is the *delay*.
 ///
-/// This is the raw building block. For a finished echo effect use [`Delay`](crate::Delay). For a
-/// feedback loop whose delay is swept while it runs, use [`FeedbackLine`](crate::FeedbackLine).
+/// A delay between two frames is estimated as an [`InterpolationMode`] says.
+///
+/// One line holds one channel of `f32` or `f64`. For a finished echo use [`Delay`](crate::Delay).
+/// For a loop whose delay is swept use [`FeedbackLine`](crate::FeedbackLine).
 ///
 /// # Examples
 ///
-/// Push three samples and read between two of them:
+/// Delay 0 is the value pushed last:
+///
+/// ```
+/// use tutti_dsp_delay_line::DelayLine;
+/// use tutti_units::Samples;
+///
+/// let mut line = DelayLine::<f32>::new(Samples::new(8));
+/// line.push(1.0);
+/// line.push(2.0);
+/// assert_eq!(line.read_whole(Samples::new(0)), 2.0);
+/// assert_eq!(line.read_whole(Samples::new(1)), 1.0);
+/// ```
+///
+/// A loop with something in it, here a sign flip. Read the value to feed back with
+/// [`loop_tap`](Self::loop_tap), change it, push, then read the output:
 ///
 /// ```
 /// use tutti_dsp_delay_line::{DelayLine, InterpolationMode};
 /// use tutti_units::{ReadPosition, Samples};
 ///
-/// let mut line = DelayLine::<f32>::new(Samples::new(8));
-/// for x in [0.0, 1.0, 0.0] {
-///     line.push(x);
+/// let mut line = DelayLine::<f32>::new(Samples::new(3));
+/// let delay = ReadPosition::from_samples(Samples::new(3));
+/// let mut out = [0.0; 10];
+/// for (n, y) in out.iter_mut().enumerate() {
+///     let x = if n == 0 { 1.0 } else { 0.0 };
+///     let back = -0.5 * line.loop_tap(delay, InterpolationMode::Nearest);
+///     line.push(x + back);
+///     *y = line.read(delay, InterpolationMode::Nearest);
 /// }
-/// // The 1.0 is at delay 1 and the 0.0 before it at delay 2. A `ReadPosition` counts
-/// // 2^-32 frames, so this is a delay of 1.5 frames.
-/// let half = ReadPosition::new((1 << 32) + (1 << 31));
-/// assert_eq!(line.read(half, InterpolationMode::Linear), 0.5);
+/// assert_eq!((out[3], out[6], out[9]), (1.0, -0.5, 0.25));
 /// ```
 ///
 /// # Delays between frames
 ///
-/// A delay is a [`ReadPosition`], a fixed-point count of `2^-32` frames, so it is as precise far
-/// back as it is near. A floating-point count would not be: at 192 kHz a delay of 9.9 s is 1.9
-/// million frames, where an `f32` moves in steps of an eighth of a frame.
+/// A delay is a [`ReadPosition`], a fixed-point count of `2^-32` frames. It is as precise far back
+/// as it is near. An `f32` count would move in steps of an eighth of a frame at 1.9 million frames
+/// (9.9 s at 192 kHz).
 ///
 /// A delay past the capacity reads the capacity. A read at a whole delay returns the stored value
-/// exactly and does not touch its neighbours, so a NaN next to it does not leak in.
+/// exactly, even next to a NaN.
 ///
 /// # Silence and bad values
 ///
-/// A value quieter than [`negligible`] (about 380 dB below full scale) is stored as exactly 0, so
-/// a fading feedback loop reaches true silence. See [`is_at_rest`](Self::is_at_rest).
+/// A value quieter than [`negligible`] (about 380 dB below full scale) is stored as exactly 0. So a
+/// fading loop reaches true silence: see [`is_at_rest`](Self::is_at_rest).
 ///
-/// The line keeps note of any NaN or infinity that goes in, and [`is_finite`](Self::is_finite)
-/// reports it without searching the buffer.
+/// The line also notes any NaN or infinity that goes in: see [`is_finite`](Self::is_finite).
 ///
 /// # Memory
 ///
@@ -167,9 +189,8 @@ pub struct DelayLine<F> {
 
 /// The largest capacity of a [`DelayLine`]: 2^24 frames, which is 87 s at 192 kHz.
 ///
-/// [`DelayLine::new`] lowers a larger request to this, so an absurd sample rate or length cannot
-/// cause an allocation that aborts the program. [`DelayTime`](crate::DelayTime) stays within it
-/// too.
+/// [`DelayLine::new`] lowers a larger request to this. An absurd sample rate or length then cannot
+/// cause an allocation that aborts the program.
 pub const MAX_CAPACITY: Samples = Samples::new(1 << 24);
 
 impl<F: Real> DelayLine<F> {
@@ -203,6 +224,19 @@ impl<F: Real> DelayLine<F> {
     ///
     /// Every earlier value moves one frame further back. Call it once per frame: the pushes are how
     /// the line counts time.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_delay_line::DelayLine;
+    /// use tutti_units::Samples;
+    ///
+    /// let mut line = DelayLine::<f32>::new(Samples::new(1));
+    /// line.push(5.0);
+    /// assert_eq!(line.read_whole(Samples::new(0)), 5.0);
+    /// line.push(6.0);
+    /// assert_eq!(line.read_whole(Samples::new(1)), 5.0);
+    /// ```
     #[inline]
     #[expect(
         clippy::eq_op,
@@ -232,14 +266,13 @@ impl<F: Real> DelayLine<F> {
 
     /// Adds `x` to the value already stored `delay` frames back.
     ///
-    /// Use it to feed a signal into the middle of a line, as when exciting a simulated string
-    /// (a *digital waveguide*) partway along. The sum stays in the line: it is at `delay` now and at
-    /// `delay + 1` after the next [`push`](Self::push). A `delay` past the capacity adds to the
-    /// oldest value, the one at the capacity.
+    /// Use it to feed a signal into the middle of a line, as when plucking a simulated string (a
+    /// *digital waveguide*) partway along. A `delay` past the capacity adds to the oldest value.
     ///
-    /// A NaN or an infinity in `x` is recorded, so [`is_finite`](Self::is_finite) returns `false`. A
-    /// finite `x` whose sum overflows to infinity is recorded only later, if that value is read and
-    /// pushed again.
+    /// The sum stays in the line. After the next [`push`](Self::push) it is at `delay + 1`.
+    ///
+    /// A NaN or an infinity in `x` is noted by [`is_finite`](Self::is_finite). A finite `x` whose sum
+    /// overflows is noted only once that value is read and pushed again.
     ///
     /// See Julius O. Smith, *Physical Audio Signal Processing*, "Digital Waveguide Models".
     ///
@@ -355,9 +388,29 @@ impl<F: Real> DelayLine<F> {
 
     /// Returns the signal `delay` frames back from the last push.
     ///
-    /// `mode` says how to estimate the value when `delay` falls between two frames. A `delay` past
-    /// [`capacity`](Self::capacity) reads the capacity. A cubic read between delay 0 and delay 1 has
-    /// no newer value to use on one side, so it uses the newest value twice.
+    /// `mode` says how to estimate a value between two frames. A `delay` past
+    /// [`capacity`](Self::capacity) reads the capacity.
+    ///
+    /// A cubic read between delay 0 and 1 has no newer value on one side, so it uses the newest twice.
+    ///
+    /// # Examples
+    ///
+    /// Halfway between the two newest values:
+    ///
+    /// ```
+    /// use tutti_dsp_delay_line::{DelayLine, InterpolationMode};
+    /// use tutti_units::{ReadPosition, Samples};
+    ///
+    /// let mut line = DelayLine::<f32>::new(Samples::new(8));
+    /// for x in [1.0, 2.0, 3.0] {
+    ///     line.push(x);
+    /// }
+    /// // A `ReadPosition` counts 2^-32 frames, so this is half a frame.
+    /// let half = ReadPosition::new(1 << 31);
+    /// assert_eq!(line.read(half, InterpolationMode::Linear), 2.5);
+    /// // The nearest read rounds a half to the older value.
+    /// assert_eq!(line.read(half, InterpolationMode::Nearest), 2.0);
+    /// ```
     #[inline]
     #[must_use]
     pub fn read(&self, delay: ReadPosition, mode: InterpolationMode) -> F {
@@ -451,9 +504,10 @@ impl<F: Real> DelayLine<F> {
 
     /// Returns `N` consecutive values, oldest first, the newest of them `back` frames back.
     ///
-    /// Element `k` is [`read_whole(back + N - 1 - k)`](Self::read_whole), so anything past the
-    /// capacity reads the capacity. Within the capacity this is one or two memory copies, which is
-    /// faster than `N` separate reads and lets the compiler vectorize what you do with the result.
+    /// Element `k` is [`read_whole(back + N - 1 - k)`](Self::read_whole).
+    ///
+    /// It is faster than `N` separate reads: within the capacity it is one or two memory copies, and
+    /// the compiler can vectorize what you do with the result.
     ///
     /// # Examples
     ///
@@ -491,13 +545,11 @@ impl<F: Real> DelayLine<F> {
 
     /// Returns the value to feed back in a loop that repeats every `delay` frames.
     ///
-    /// Use it when you build your own feedback loop, for example with a filter inside it. Call it
-    /// before this frame's [`push`](Self::push). It reads at `delay - 1`, because the push that
-    /// follows moves everything one frame back. Then [`read`](Self::read) at `delay` gives the output.
-    /// [`tick`](Self::tick) does these three steps for a plain loop.
+    /// Use it to build your own loop, for example with a filter inside. Call it before this frame's
+    /// [`push`](Self::push). [`tick`](Self::tick) does the whole step for a plain loop.
     ///
-    /// A `delay` past the capacity is treated as the capacity, and one under a frame reads the value
-    /// pushed last.
+    /// It reads at `delay - 1`, because the push that follows moves everything one frame back. A
+    /// `delay` under one frame reads the value pushed last, and one past the capacity is the capacity.
     ///
     /// # Examples
     ///
@@ -521,17 +573,14 @@ impl<F: Real> DelayLine<F> {
 
     /// Runs one frame of a feedback echo and returns the output.
     ///
-    /// It pushes `x` plus `feedback` times the value from one loop ago, then reads `delay` frames
-    /// back. With a whole `delay` of `D` frames, one impulse (a single sample of 1) comes out as
-    /// `feedback^k` at frame `(k + 1) * D`: at `D`, `2D`, `3D` and so on. The output does not contain
-    /// `x` itself unless `delay` is under one frame.
+    /// It pushes `x` plus `feedback` times the value from one loop ago, then reads `delay` frames back.
+    /// The output does not contain `x` itself, unless `delay` is under one frame.
     ///
-    /// A line of capacity `D` is enough for a loop of `D` frames, and a longer `delay` is treated as
-    /// the capacity. A `delay` under one frame feeds back the value pushed last.
+    /// With a whole delay `D`, one click comes out as `feedback^k` at frame `(k + 1) * D`. A line of
+    /// capacity `D` is enough for this, and a longer `delay` is treated as the capacity.
     ///
-    /// If `delay` moves quickly while `feedback` is high and `mode` is cubic or a Lagrange order of 2
-    /// or more, the loop can grow without limit. Use [`FeedbackLine`](crate::FeedbackLine) for a
-    /// swept delay.
+    /// With a cubic read or a Lagrange order of 2 or more, a fast-moving `delay` at high `feedback` can
+    /// grow without limit. Use [`FeedbackLine`](crate::FeedbackLine) for a swept delay.
     ///
     /// # Examples
     ///
@@ -559,9 +608,9 @@ impl<F: Real> DelayLine<F> {
 
     /// Returns `false` if a NaN or an infinity has gone into the line since it was built or reset.
     ///
-    /// It stays `false` even after the bad value has moved out of reach. A feedback loop would repeat
-    /// such a value for ever, so check this after each block and call [`reset`](Self::reset). A line
-    /// that does not feed back into itself need not be reset.
+    /// It stays `false` after the bad value has moved out of reach. A feedback loop would repeat such a
+    /// value for ever, so check after each block and [`reset`](Self::reset). A line that does not feed
+    /// back need not be reset.
     ///
     /// # Examples
     ///
@@ -583,6 +632,19 @@ impl<F: Real> DelayLine<F> {
     }
 
     /// Fills the line with silence and forgets any NaN or infinity seen.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_delay_line::DelayLine;
+    /// use tutti_units::Samples;
+    ///
+    /// let mut line = DelayLine::<f32>::new(Samples::new(2));
+    /// line.push(1.0);
+    /// line.reset();
+    /// assert_eq!(line.read_whole(Samples::new(0)), 0.0);
+    /// assert!(line.is_at_rest());
+    /// ```
     pub fn reset(&mut self) {
         self.buffer.fill(F::ZERO);
         self.write = 0;
@@ -592,11 +654,11 @@ impl<F: Real> DelayLine<F> {
 
     /// Returns `true` if every value in the line is exactly 0.
     ///
-    /// Reads then give exactly 0 until something else is pushed or added, so a caller can skip
-    /// processing silent input. A new or [reset](Self::reset) line is at rest, and so is one that has
-    /// been pushed zeros over its whole buffer. The check is one comparison, not a search.
+    /// Reads then give exactly 0 until something else goes in, so you can skip silent input. The check
+    /// is one comparison, not a search.
     ///
-    /// Values quieter than [`negligible`] are pushed as 0, so a loop that fades does reach rest.
+    /// A new or [reset](Self::reset) line is at rest. So is one that was pushed zeros over its whole
+    /// buffer. Values quieter than [`negligible`] are pushed as 0, so a fading loop gets there.
     ///
     /// # Examples
     ///

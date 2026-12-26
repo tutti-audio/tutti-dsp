@@ -4,17 +4,15 @@ use tutti_units::{Amplitude, Gain};
 /// Which channel's echoes feed which channel in a multi-channel delay.
 ///
 /// It is a square table of weights. The weight at `(to, from)` says how much of channel `from`'s
-/// echo goes into channel `to`. The delay's cross-feedback setting scales all of it again. Channels
-/// are numbered from 0.
+/// echo goes into channel `to`. Channels are numbered from 0. The delay's cross-feedback
+/// setting scales all of it again.
 ///
-/// For the common cases use [`swap`](Self::swap) (ping-pong), [`ring`](Self::ring) or
-/// [`none`](Self::none). Use [`new`](Self::new) for a table of your own. Give the result to
+/// Use [`swap`](Self::swap) (ping-pong), [`ring`](Self::ring) or [`none`](Self::none), or give
+/// [`new`](Self::new) a table of your own. Then pass it to
 /// [`DelayLayout::with_routing`](crate::DelayLayout::with_routing).
 ///
-/// The magnitudes of the weights in one row sum to at most 1, so no routing can make a delay run
-/// away.
-///
-/// A routing holds at most 64 channels ([`MAX_CHANNELS`]).
+/// In each row the weights' magnitudes sum to at most 1, so no routing can make a delay run away. A
+/// routing holds at most 64 channels ([`MAX_CHANNELS`]).
 ///
 /// # Examples
 ///
@@ -32,9 +30,8 @@ use tutti_units::{Amplitude, Gain};
 ///
 /// # Saving
 ///
-/// With the `serde` feature a routing is saved as its width and its weights, row by row. Loading
-/// applies the checks of [`new`](Self::new): it refuses a table of the wrong size, a weight that is
-/// not finite and a row that sums past 1 by more than rounding error.
+/// With the `serde` feature a routing is saved as its width and weights. Loading applies the checks
+/// of [`new`](Self::new), allowing a row to pass 1 by rounding error.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(
     feature = "serde",
@@ -109,12 +106,23 @@ impl FeedbackRouting {
 
     /// Creates a ring: each channel feeds the next, and the last feeds the first.
     ///
-    /// With one channel or none there is nothing to feed, so the result is the same as
-    /// [`none`](Self::none).
+    /// With one channel or none there is nothing to feed, so the result is like [`none`](Self::none).
     ///
     /// # Panics
     ///
     /// Panics if `width` is more than 64.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_buffers::ChannelCount;
+    /// use tutti_dsp_delay_line::FeedbackRouting;
+    /// use tutti_units::Gain;
+    ///
+    /// let ring = FeedbackRouting::ring(ChannelCount::clamped(3));
+    /// assert_eq!(ring.weight(1, 0), Gain::UNITY);
+    /// assert_eq!(ring.weight(0, 2), Gain::UNITY);
+    /// ```
     #[must_use]
     pub fn ring(width: ChannelCount) -> Self {
         let mut routing = Self::none(width);
@@ -127,8 +135,9 @@ impl FeedbackRouting {
         routing
     }
 
-    /// Creates a routing from a table of weights, given row by row: all of channel 0's row (what feeds
-    /// channel 0), then channel 1's, and so on.
+    /// Creates a routing from a table of weights, row by row.
+    ///
+    /// The first row is what feeds channel 0, the next what feeds channel 1, and so on.
     ///
     /// # Errors
     ///
@@ -139,12 +148,26 @@ impl FeedbackRouting {
     /// # Panics
     ///
     /// Can panic if `width` is more than 64 and `matrix` has `width * width` finite weights.
+    ///
+    /// # Examples
+    ///
+    /// Each channel takes half of the other. A row that sums to 1.6 is refused:
+    ///
+    /// ```
+    /// use tutti_buffers::ChannelCount;
+    /// use tutti_dsp_delay_line::FeedbackRouting;
+    /// use tutti_units::Gain;
+    ///
+    /// let [no, half, much] = [0.0, 0.5, 0.8].map(Gain::new);
+    /// let routing = FeedbackRouting::new(ChannelCount::STEREO, &[no, half, half, no]).unwrap();
+    /// assert_eq!(routing.weight(0, 1), half);
+    /// assert!(FeedbackRouting::new(ChannelCount::STEREO, &[much, much, no, no]).is_err());
+    /// ```
     pub fn new(width: ChannelCount, matrix: &[Gain]) -> Result<Self, FeedbackRoutingError> {
         Self::from_matrix(width, matrix, false, 1.0)
     }
 
-    /// Creates a routing like [`new`](Self::new), but scales down a row that sums past 1 in place of
-    /// refusing it.
+    /// Creates a routing like [`new`](Self::new), but scales down a row that sums past 1.
     ///
     /// # Errors
     ///
@@ -154,6 +177,19 @@ impl FeedbackRouting {
     /// # Panics
     ///
     /// Can panic if `width` is more than 64 and `matrix` has `width * width` finite weights.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_buffers::ChannelCount;
+    /// use tutti_dsp_delay_line::FeedbackRouting;
+    /// use tutti_units::Gain;
+    ///
+    /// let [no, one] = [0.0, 1.0].map(Gain::new);
+    /// let routing = FeedbackRouting::normalized(ChannelCount::STEREO, &[one, one, no, no]).unwrap();
+    /// assert_eq!(routing.weight(0, 0), Gain::new(0.5));
+    /// assert_eq!(routing.weight(0, 1), Gain::new(0.5));
+    /// ```
     pub fn normalized(width: ChannelCount, matrix: &[Gain]) -> Result<Self, FeedbackRoutingError> {
         Self::from_matrix(width, matrix, true, 1.0)
     }

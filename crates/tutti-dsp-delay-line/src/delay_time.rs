@@ -41,12 +41,21 @@ impl DelayTime {
 
     /// Returns the number of frames a buffer needs to hold this time at `rate`.
     ///
-    /// It is the time multiplied by the rate, rounded up, and at least 1. It never exceeds
-    /// [`MAX_CAPACITY`], so an absurd sample rate cannot cause an allocation that aborts.
+    /// It is the time multiplied by the rate, rounded up: at least 1 and at most [`MAX_CAPACITY`].
     ///
     /// Use it to size a buffer, not to tune a loop. The product is computed in `f64` and can land just
-    /// above a whole number (0.3 s at 44.1 kHz gives 13231), so a loop length meant to be exact, such
-    /// as a comb's, should be chosen in frames.
+    /// above a whole number. So choose an exact loop length, such as a comb's, in frames.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_delay_line::DelayTime;
+    /// use tutti_units::{SampleRate, Samples, Seconds};
+    ///
+    /// let time = DelayTime::new(Seconds::new(0.07)).unwrap();
+    /// // 0.07 s at 44.1 kHz is 3087 frames, but the product lands just above that.
+    /// assert_eq!(time.frames(SampleRate::new(44_100.0).unwrap()), Samples::new(3_088));
+    /// ```
     #[must_use]
     pub fn frames(self, rate: SampleRate) -> Samples {
         Samples::new(

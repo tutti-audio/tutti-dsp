@@ -11,13 +11,12 @@ use crate::{
 /// The fastest a delay time may change: 1/8 of a frame of delay per frame.
 ///
 /// Changing a delay while it plays changes the pitch of the echoes (the Doppler effect). If the
-/// delay grows by `s` frames per frame, the pitch drops to `1 - s` of itself; if it shrinks, it
-/// rises to `1 + s`. At 1/8 the pitch moves by at most 12.5%, a little over two semitones (2.3
-/// down, 2.0 up), however far the time jumps. A jump of 0.5 s at 48 kHz therefore takes 192,000
-/// frames (4 s).
+/// delay grows by `s` frames per frame, the pitch drops to `1 - s` of itself. Shrinking raises it to `1 + s`.
 ///
-/// It is a plain number of frames per frame, the rate of a
-/// [`Steps::Rate`](tutti_dsp_interpolation::Steps::Rate).
+/// At 1/8 the pitch moves by at most 12.5%, a little over two semitones (2.3 down, 2.0 up), however
+/// far the time jumps. A jump of 0.5 s at 48 kHz therefore takes 4 s.
+///
+/// It is the rate of a [`Steps::Rate`](tutti_dsp_interpolation::Steps::Rate), a plain number.
 ///
 /// See Julius O. Smith, *Physical Audio Signal Processing*, "Doppler Effect".
 ///
@@ -72,10 +71,9 @@ pub struct DelayControls {
     /// With the cross-feedback it is scaled so that the two sum to at most
     /// [`Feedback::MAX_STABLE`] (see [`stable_pair`](crate::stable_pair)).
     pub feedback: Feedback,
-    /// How much of the echoes of other channels goes into a channel, as the
-    /// [`FeedbackRouting`] directs. This is what makes a ping-pong bounce.
+    /// How much of the other channels' echoes goes into a channel, as the [`FeedbackRouting`] directs.
     ///
-    /// It has no effect if the routing feeds no channel into another.
+    /// This makes a ping-pong bounce. It does nothing if the routing feeds no channel into another.
     pub cross_feedback: Feedback,
 }
 
@@ -134,14 +132,16 @@ pub enum DelayLayoutError {
 
 /// The choices made once when a [`Delay`](crate::Delay) is built.
 ///
-/// These are the number of channels, the longest delay time (which sizes the buffers), how to read
-/// between frames, how channels feed each other, and each channel's own time or note. What changes
-/// while playing is in [`DelayControls`].
+/// These are the number of channels, the longest delay time, how to read between frames, how
+/// channels feed each other, and each channel's own time or note. What changes while playing is in
+/// [`DelayControls`].
 ///
-/// Start with [`new`](Self::new) and change what you need with the `with_` methods. A stereo layout
-/// is a ping-pong ([`FeedbackRouting::swap`]) unless you say otherwise; any other width has no
-/// cross routing ([`FeedbackRouting::none`]). The cross routing is heard only with some
-/// [`cross_feedback`](DelayControls::cross_feedback).
+/// Start with [`new`](Self::new) and change what you need with the `with_` methods.
+///
+/// A stereo layout is a ping-pong ([`FeedbackRouting::swap`]) unless you say otherwise. Any other
+/// width starts with no channel feeding another ([`FeedbackRouting::none`]).
+///
+/// The routing is heard only with some [`cross_feedback`](DelayControls::cross_feedback).
 ///
 /// # Examples
 ///
@@ -153,7 +153,8 @@ pub enum DelayLayoutError {
 /// use tutti_dsp_delay_line::{ChannelTimes, DelayLayout, DelayTime, InterpolationMode};
 /// use tutti_units::Seconds;
 ///
-/// let layout = DelayLayout::new(ChannelCount::STEREO, DelayTime::new(Seconds::new(4.0)).unwrap())
+/// let longest = DelayTime::new(Seconds::new(4.0)).unwrap();
+/// let layout = DelayLayout::new(ChannelCount::STEREO, longest)
 ///     .with_interpolation(InterpolationMode::CubicHermite)
 ///     .with_times(ChannelTimes::try_from(&[Seconds::new(0.75)][..]).unwrap())
 ///     .unwrap();
@@ -163,8 +164,7 @@ pub enum DelayLayoutError {
 /// # Saving
 ///
 /// With the `serde` feature a layout is saved as its six values. Loading goes through the same
-/// `with_` methods, so it returns their errors for a routing of another width, a time past the
-/// longest delay or a list of notes of the wrong length.
+/// `with_` methods, so it returns their errors.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(
     feature = "serde",
@@ -218,6 +218,19 @@ impl DelayLayout {
     ///
     /// Returns [`DelayLayoutError::Routing`], holding [`FeedbackRoutingError::Width`], if the routing
     /// is for a different number of channels.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_buffers::ChannelCount;
+    /// use tutti_dsp_delay_line::{DelayLayout, DelayTime, FeedbackRouting};
+    ///
+    /// let mono = DelayLayout::new(ChannelCount::MONO, DelayTime::DEFAULT);
+    /// assert!(mono.with_routing(FeedbackRouting::swap()).is_err());
+    ///
+    /// let stereo = DelayLayout::new(ChannelCount::STEREO, DelayTime::DEFAULT);
+    /// assert!(stereo.with_routing(FeedbackRouting::swap()).is_ok());
+    /// ```
     pub fn with_routing(mut self, routing: FeedbackRouting) -> Result<Self, DelayLayoutError> {
         if routing.width() != self.width {
             return Err(FeedbackRoutingError::Width {
@@ -238,6 +251,22 @@ impl DelayLayout {
     /// - Returns [`DelayLayoutError::TimesLength`] if the times are not
     ///   [linked](ChannelTimes::linked) and are not one for each channel after the first.
     /// - Returns [`DelayLayoutError::TimePast`] if a time is longer than the longest delay.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_buffers::ChannelCount;
+    /// use tutti_dsp_delay_line::{ChannelTimes, DelayLayout, DelayTime};
+    /// use tutti_units::Seconds;
+    ///
+    /// let stereo = DelayLayout::new(ChannelCount::STEREO, DelayTime::DEFAULT);
+    /// let right = ChannelTimes::try_from(&[Seconds::new(0.75)][..]).unwrap();
+    /// assert!(stereo.with_times(right).is_ok());
+    ///
+    /// // A mono delay has no channel after the first.
+    /// let mono = DelayLayout::new(ChannelCount::MONO, DelayTime::DEFAULT);
+    /// assert!(mono.with_times(right).is_err());
+    /// ```
     pub fn with_times(mut self, times: ChannelTimes) -> Result<Self, DelayLayoutError> {
         let expected = self.width.count().saturating_sub(1);
         if !times.is_linked() && times.fixed().len() != expected {
@@ -268,6 +297,18 @@ impl DelayLayout {
     ///
     /// Returns [`DelayLayoutError::NotesLength`] if the notes are not [linked](NoteTimes::linked) and
     /// are not one for each channel.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_buffers::ChannelCount;
+    /// use tutti_dsp_delay_line::{DelayLayout, DelayTime, NoteTimes};
+    /// use tutti_music::NoteDuration;
+    ///
+    /// let stereo = DelayLayout::new(ChannelCount::STEREO, DelayTime::DEFAULT);
+    /// let quarters = NoteTimes::linked(NoteDuration::QUARTER);
+    /// assert!(stereo.with_notes(quarters).is_ok());
+    /// ```
     pub fn with_notes(mut self, notes: NoteTimes) -> Result<Self, DelayLayoutError> {
         if !notes.is_linked() && notes.notes().len() != self.width.count() {
             return Err(DelayLayoutError::NotesLength {
@@ -318,14 +359,28 @@ impl DelayLayout {
     /// Returns the longest tail any [`Delay`](crate::Delay) with this layout can have at `rate`.
     ///
     /// The *tail* is how long it keeps sounding after the input stops, until it is `floor` below the
-    /// input's peak. This is the worst case over all settings and signals: feedback at
-    /// [`Feedback::MAX_STABLE`], the longest delay, and a moving time.
-    /// [`Delay::tail`](crate::Delay::tail) at the same `floor` is never longer. Use it to size a buffer
-    /// or to report a bound before the settings are known.
+    /// input's peak. [`Delay::tail`](crate::Delay::tail) at the same `floor` is never longer.
     ///
-    /// It is always finite, but long. With cubic interpolation, or a Lagrange order of 2 or more, each
-    /// pass is counted as 1288 frames longer than the delay, and it takes four times as many passes as
-    /// with linear interpolation. See [`echo_train_to_input_limited`].
+    /// Use it to size a buffer or to report a bound before the settings are known. It assumes feedback
+    /// at [`Feedback::MAX_STABLE`], the longest delay and a moving time.
+    ///
+    /// It is always finite, but long. With cubic or Lagrange order 2 and up, each pass counts 1288
+    /// extra frames and four times as many passes are needed: see [`echo_train_to_input_limited`].
+    ///
+    /// # Examples
+    ///
+    /// At a feedback of 0.99, the echoes after pass 1146 add up to less than -60 dB:
+    ///
+    /// ```
+    /// use tutti_buffers::ChannelCount;
+    /// use tutti_dsp_delay_line::{DelayLayout, DelayTime};
+    /// use tutti_units::{Db, SampleRate, Samples, Seconds, Tail};
+    ///
+    /// let longest = DelayTime::new(Seconds::new(1.0)).unwrap();
+    /// let layout = DelayLayout::new(ChannelCount::MONO, longest);
+    /// let tail = layout.tail(SampleRate::new(1_000.0).unwrap(), Db::new(-60.0));
+    /// assert_eq!(tail, Tail::Finite(Samples::new(1147 * 1002)));
+    /// ```
     #[must_use]
     pub fn tail(&self, rate: SampleRate, floor: Db) -> Tail {
         let frames = self.max_delay.frames(rate).get();
