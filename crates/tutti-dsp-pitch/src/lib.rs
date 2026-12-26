@@ -35,6 +35,9 @@
 //! # Ok::<(), tutti_dsp_pitch::YinError>(())
 //! ```
 //!
+//! To get the note by name, with how far off it is, pass the frequency to `Note::nearest_to` of
+//! [`tutti-music`](https://github.com/tutti-audio/tutti-units/tree/main/crates/tutti-music).
+//!
 //! A frame with a pitch is called *voiced*, and one without (silence, noise, a drum hit)
 //! *unvoiced*.
 //!
