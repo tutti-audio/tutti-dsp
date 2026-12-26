@@ -12,7 +12,7 @@ use tutti_units::{Bpm, FiniteDb, Hz, PositiveHz, Samples};
 use crate::{AlignConfig, CepstrumSize};
 use crate::{
     CqtConfig, LpcOrder, MelConfig, MelNorm, MelScale, PriorSpread, Sigmas, SilenceConfig,
-    TempoConfig,
+    TempoConfig, Waveform,
 };
 
 fn round_trip<T>(value: &T) -> T
@@ -161,4 +161,22 @@ fn the_align_config_round_trips_with_and_without_a_band() {
     assert!(read(r#"{"max_lag":480,"band":{"start":200.0,"end":4000.0}}"#).is_ok());
     // A negative edge is not a frequency; an inverted band reads, and `align` refuses it.
     assert!(read(r#"{"max_lag":480,"band":{"start":-1.0,"end":200.0}}"#).is_err());
+}
+
+#[test]
+fn a_waveform_round_trips_and_a_wrong_one_is_refused() {
+    let waveform = Waveform::new(&[0.1f32, -0.7, 0.3], NonZeroUsize::new(2).unwrap());
+    assert_eq!(round_trip(&waveform), waveform);
+    let loudest = Waveform::new(&[f32::MAX, f32::MIN], NonZeroUsize::new(2).unwrap());
+    assert_eq!(round_trip(&loudest), loudest);
+    let stored = |len: usize, block: &str| {
+        let text = format!(r#"{{"samples_per_block":2,"len":{len},"blocks":[{block}]}}"#);
+        serde_json::from_str::<Waveform>(&text)
+    };
+    let block = r#"{"min":-0.5,"max":0.5,"rms":0.2}"#;
+    assert!(stored(2, block).is_ok());
+    // Two samples have one block, and three have two.
+    assert!(stored(3, block).is_err());
+    assert!(stored(2, r#"{"min":0.5,"max":-0.5,"rms":0.2}"#).is_err());
+    assert!(stored(2, r#"{"min":-0.5,"max":0.5,"rms":-0.2}"#).is_err());
 }

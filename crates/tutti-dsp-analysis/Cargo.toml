@@ -23,8 +23,8 @@ rustdoc-args = ["--cfg", "docsrs"]
 # The correlator. realfft is std only, so the feature makes the crate std.
 fft = ["dep:realfft", "tutti-spectrum/fft"]
 # `Serialize` and `Deserialize` of the settings: the configs of the tempo, silence, mel, constant-Q and
-# alignment analyses, the mel scale and norm, and the range-checked orders and sizes. Off by default,
-# and it enables no `std`.
+# alignment analyses, the mel scale and norm, the range-checked orders and sizes, and a `Waveform`.
+# Off by default, and it enables no `std`.
 serde = ["dep:serde", "tutti-units/serde", "tutti-spectrum/serde"]
 
 [dependencies]

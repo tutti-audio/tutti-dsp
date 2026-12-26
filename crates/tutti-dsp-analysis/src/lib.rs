@@ -16,6 +16,8 @@
 //!   the tempo from the autocorrelation of the curve under a log-Gaussian prior.
 //! - **Block readings**: [`stereo_reading`] is the correlation, balance and mid and side levels of
 //!   a stereo block, [`StereoSums`] the mean products it is read from, which a meter smooths, and [`silence_regions`] the stretches of a signal above a threshold.
+//! - **Waveforms for drawing**: a [`Waveform`] is the lowest and highest sample and the level of
+//!   each block of a channel, made at once or in pieces ([`WaveformBuilder`]), and made coarser to zoom out.
 //! - **Peaks and order statistics**: [`parabolic_peak`] refines a spectral peak by parabolic
 //!   interpolation (after Julius O. Smith, *Spectral Audio Signal Processing*, "Sinusoidal Peak
 //!   Interpolation"); [`median`] and
@@ -68,7 +70,7 @@
 //! # Features
 //!
 //! - `fft` (off by default): the cross-correlator (`Correlator`) and the cepstrum (`Cepstrum`). The real FFT needs `std`, so the feature makes the crate `std`.
-//! - `serde` (off by default): `Serialize` and `Deserialize` of the settings: the configs of the tempo, silence, mel, constant-Q and alignment analyses, the mel scale and norm, and the range-checked orders and sizes. It enables no `std`.
+//! - `serde` (off by default): `Serialize` and `Deserialize` of the settings: the configs of the tempo, silence, mel, constant-Q and alignment analyses, the mel scale and norm, and the range-checked orders and sizes; and of a `Waveform`, which an app keeps beside its file. It enables no `std`.
 //!
 //! # Examples
 //!
@@ -115,6 +117,7 @@ mod spectral;
 mod stereo;
 mod tempo;
 mod viterbi;
+mod waveform;
 
 #[cfg(feature = "fft")]
 pub use align::{AlignConfig, AlignError, AlignInput, Alignment, align};
@@ -153,6 +156,7 @@ pub use viterbi::{
     BandedTransition, BandedTransitionError, MAX_BACK_POINTERS, StickyTransition, Transition,
     ViterbiError, viterbi,
 };
+pub use waveform::{Waveform, WaveformBlock, WaveformBuilder};
 
 #[cfg(all(test, feature = "serde"))]
 mod serde_tests;
