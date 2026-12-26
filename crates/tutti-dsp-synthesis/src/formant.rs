@@ -88,6 +88,7 @@ impl Formant {
 /// let a = Formants::csound(Voice::Tenor, Vowel::A);
 /// let e = Formants::csound(Voice::Tenor, Vowel::E);
 /// assert_eq!(a.as_slice()[0].frequency.get(), 650.0);
+/// assert_eq!(a.as_slice()[1].frequency.get(), 1_080.0); // the second formant
 /// assert_eq!(e.as_slice()[0].frequency.get(), 400.0);
 /// let between = a.between(&e, Mix::clamped(0.5));
 /// assert_eq!(between.as_slice()[0].frequency.get(), 525.0);
