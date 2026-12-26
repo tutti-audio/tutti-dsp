@@ -2,10 +2,30 @@
 
 [![license](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
 [![rust 1.100+](https://img.shields.io/badge/rust-1.100%2B-orange.svg)](https://github.com/tutti-audio/tutti-dsp/blob/main/Cargo.toml)
+[![CI](https://github.com/tutti-audio/tutti-dsp/actions/workflows/ci.yml/badge.svg)](https://github.com/tutti-audio/tutti-dsp/actions/workflows/ci.yml)
 
-Flanger, chorus, vibrato and phaser effects: a delay line read at a delay that an oscillator sweeps, and a chain of swept all-pass filters.
+Add chorus, flanger, vibrato and phaser effects to audio.
 
-`ModulatedDelay` is a delay line of any width read at a delay an LFO sweeps, with recirculation that cannot grow however the delay moves. Flanging, chorus and vibrato are one structure with different numbers, so they are values of `Sweep` (`Sweep::FLANGER`, `Sweep::CHORUS`, `Sweep::vibrato`) and not types. `Vibrato` is a modulated delay told a pitch swing in cents, whose centre, swing and rate `VibratoSignals` move at every frame. `Phaser` is a chain of first-order all-pass sections whose break frequency an LFO sweeps across a `SweepRange`, with recirculation. Both output the wet signal: the sum with the direct signal, which makes the notches, is the caller's mix. A delay that the caller moves is clamped to `DELAY_SLEW`, because a moving delay is a pitch bend; the sweep's own moves are the effect and are read in closed form, so any cut of the stream into blocks renders the same bits. `ModulatedDelaySignals` move the modulated delay's centre, depth, rate and feedback at every frame: an offset is added to the control's ramped value and is not smoothed. A NaN or an infinity that reaches a channel is dropped with it after the block that wrote it.
+- Chorus: makes one voice sound like several.
+- Flanger: the sweeping "jet" sound.
+- Vibrato: a wavering pitch, set in cents.
+- Phaser: a soft, swirling sweep.
+- Safe to run in a real-time audio callback: processing never allocates.
+
+## Example
+
+```toml
+[dependencies]
+tutti-dsp-time-varying-delay = { git = "https://github.com/tutti-audio/tutti-dsp" }
+tutti-dsp-delay-line = { git = "https://github.com/tutti-audio/tutti-dsp" }
+tutti-dsp-interpolation = { git = "https://github.com/tutti-audio/tutti-dsp" }
+tutti-buffers = { git = "https://github.com/tutti-audio/tutti-buffers", rev = "c7a169b9d93cc75959d4bd389025eefb3ce7f18a" }
+tutti-units = { git = "https://github.com/tutti-audio/tutti-units", rev = "3c1b1b05e59207b4966eac702d26c956ed9b8d39" }
+```
+
+Each `rev` must be the one in tutti-dsp's [`Cargo.toml`](https://github.com/tutti-audio/tutti-dsp/blob/main/Cargo.toml), or Cargo builds two copies of a crate whose types do not match.
+
+A chorus on a 440 Hz tone:
 
 ```rust
 use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
@@ -14,41 +34,43 @@ use tutti_dsp_interpolation::{Modulation, Offset};
 use tutti_dsp_time_varying_delay::{
     ModulatedDelay, ModulatedDelayLayout, ModulatedDelaySignals, Sweep,
 };
-use tutti_units::{Phase, SampleRate, Samples, Seconds};
+use tutti_units::{SampleRate, Samples, Seconds};
 
-// A stereo flanger, the channels half a cycle apart.
-let layout = ModulatedDelayLayout::new(
-    ChannelCount::STEREO,
-    SampleRate::HZ_48000,
-    DelayTime::new(Seconds::new(0.02)).unwrap(),
-    Samples::new(240),
-)
-.with_spread(Phase::new(0.5).unwrap());
-let mut flanger = ModulatedDelay::<f32>::new(&layout, &Sweep::FLANGER);
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // Mono at 48 kHz, delays of up to 50 ms. A new feedback takes 240 frames to arrive.
+    let layout = ModulatedDelayLayout::new(
+        ChannelCount::MONO,
+        SampleRate::HZ_48000,
+        DelayTime::new(Seconds::new(0.05)).unwrap(),
+        Samples::new(240),
+    );
+    // A 10 ms delay, moving 5 ms either way once a second.
+    let mut chorus = ModulatedDelay::<f32>::new(&layout, &Sweep::CHORUS);
 
-let input = [0.25f32; 2 * 64];
-let mut output = [0.0f32; 2 * 64];
-let mut block = Block::new(
-    Planes::new(&input, ChannelCount::STEREO).unwrap(),
-    PlanesMut::new(&mut output, ChannelCount::STEREO).unwrap(),
-)
-.unwrap();
-// Nothing drives the controls: the offsets are zeros.
-let zeros = [0.0f32; 64];
-let still = Modulation { law: Offset::Linear, frames: &zeros };
-let signals = ModulatedDelaySignals { centre: still, depth: still, rate: still, feedback: still };
-flanger.process(signals, &mut block).unwrap();
-// The wet signal starts silent: it is the input delayed by about a millisecond.
-assert_eq!(output[0], 0.0);
+    let dry: Vec<f32> = (0..960)
+        .map(|n| (std::f32::consts::TAU * 440.0 * n as f32 / 48_000.0).sin())
+        .collect();
+    let mut wet = [0.0f32; 960];
+    let mut block = Block::new(Planes::mono(&dry), PlanesMut::new(&mut wet, ChannelCount::MONO)?)?;
+    // `process` also takes per-frame changes to the settings. Zeros change nothing.
+    let zeros = [0.0f32; 960];
+    let none = Modulation { law: Offset::Linear, frames: &zeros };
+    let signals = ModulatedDelaySignals { centre: none, depth: none, rate: none, feedback: none };
+    chorus.process(signals, &mut block)?;
+
+    // The copy arrives 10 ms (480 frames) late, or later.
+    assert!(wet[..480].iter().all(|&y| y == 0.0));
+
+    // Add the original to hear the chorus.
+    let mix: Vec<f32> = dry.iter().zip(&wet).map(|(d, w)| 0.5 * (d + w)).collect();
+    assert_eq!(mix.len(), 960);
+    Ok(())
+}
 ```
 
-The crate is `no_std` (with `alloc` for the lines), has no `unsafe`, builds for `wasm32-unknown-unknown`, and depends on [`tutti-units`](https://github.com/tutti-audio/tutti-units), [`tutti-buffers`](https://github.com/tutti-audio/tutti-buffers), `tutti-dsp-delay-line` (the line a sweep reads), `tutti-dsp-section` (the phaser's all-pass stages), `tutti-dsp-oscillator` (the LFO), `tutti-dsp-interpolation` (the ramps) and `thiserror`. The tutti crates outside this repository are git dependencies pinned by revision until they are on crates.io.
+The [documentation of the crate](https://github.com/tutti-audio/tutti-dsp/blob/main/crates/tutti-dsp-time-varying-delay/src/lib.rs) says which effect to use for what. Build it with `cargo doc --open -p tutti-dsp-time-varying-delay`.
 
-Requires Rust 1.100 or later. The minimum is raised only in a minor release.
-
-## Features
-
-- `serde` (off by default): `Serialize` and `Deserialize` of the sweep and phaser controls, the sweep range and the two layouts. It enables no `std`.
+The crate is `no_std` (with `alloc`). The optional `serde` feature saves and loads settings. It needs Rust 1.100 or later; that minimum is raised only in a minor release.
 
 ## License
 

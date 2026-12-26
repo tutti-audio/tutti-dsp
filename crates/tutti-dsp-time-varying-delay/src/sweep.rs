@@ -1,6 +1,6 @@
 use tutti_units::{Cents, Feedback, Hz, Seconds};
 
-/// Why a [`Sweep::vibrato`] cannot be made.
+/// Why [`Sweep::vibrato`] refused its values.
 #[derive(Clone, Copy, Debug, PartialEq, thiserror::Error)]
 #[non_exhaustive]
 pub enum VibratoError {
@@ -12,31 +12,20 @@ pub enum VibratoError {
     Swing(Cents),
 }
 
-/// What an LFO does to a delay: the delay it sweeps around, how far either side, how fast, and how
-/// much of the delayed signal recirculates.
+/// How a delay swings: its centre, depth, rate and feedback.
 ///
-/// Flanging, chorus and vibrato are one structure, a delay line read at `delay(t) = centre + depth *
-/// sin(2 pi rate t)`, told apart by the numbers:
+/// The delay at time `t` is `centre + depth * sin(2 pi rate t)`. Chorus, flanger and vibrato are
+/// this with different numbers:
 ///
-/// - **Flanging** is the delayed signal added to the direct one at a short delay (a few
-///   milliseconds), so the sum is a comb whose notches sit at odd multiples of `1 / (2 delay)` and
-///   move with the sweep; feedback sharpens them. See [`FLANGER`](Self::FLANGER).
-/// - **Chorus** is the same at a longer delay (10 to 30 ms), where the copy is heard as a second voice
-///   and the sweep detunes it. See [`CHORUS`](Self::CHORUS).
-/// - **Vibrato** is the delayed signal alone, with no feedback: a delay that moves is a pitch
-///   change (the Doppler effect), and the pitch ratio is `1 - d(delay)/dt`. See
-///   [`vibrato`](Self::vibrato).
-///
-/// So a chorus, a flanger and a vibrato are three values of one type and not three types; a
-/// vibrato whose swing is moved frame by frame is a [`Vibrato`](crate::Vibrato), which keeps the
-/// swing that a sweep has only turned into a depth. The
-/// output of a [`ModulatedDelay`](crate::ModulatedDelay) is the delayed signal alone: the sum with
-/// the direct signal that flanging and chorus are, is the caller's mix.
+/// | Effect | Delay | What you hear |
+/// |---|---|---|
+/// | [`FLANGER`](Self::FLANGER) | a few ms, mixed with the dry sound | a sweeping comb, sharper with feedback |
+/// | [`CHORUS`](Self::CHORUS) | 10 to 30 ms, mixed with the dry sound | a second, slightly detuned voice |
+/// | [`vibrato`](Self::vibrato) | wet only, no feedback | the pitch wavering |
 ///
 /// # Examples
 ///
-/// A flanger's notches at a frozen delay of 1 ms, which is 48 frames at 48 kHz, sit at 500 Hz, 1.5 kHz,
-/// and so on (`(2k + 1) / (2 * 1 ms)`):
+/// A flanger kept still at 1 ms (48 frames at 48 kHz) cancels 500 Hz when mixed with the original:
 ///
 /// ```
 /// use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
@@ -64,14 +53,13 @@ pub enum VibratoError {
 ///     PlanesMut::new(&mut wet, ChannelCount::MONO).unwrap(),
 /// )
 /// .unwrap();
-/// // Nothing drives the controls.
 /// let zeros = [0.0f64; 128];
 /// let none = Modulation { law: Offset::Linear, frames: &zeros };
 /// let signals = ModulatedDelaySignals { centre: none, depth: none, rate: none, feedback: none };
 /// flanger.process(signals, &mut block).unwrap();
-/// // The wet signal is the impulse 48 frames late, so the sum with the direct signal is `1 + z^-48`.
+/// // The click comes back 48 frames late.
 /// assert!((wet[48] - 1.0).abs() < 1e-12);
-/// // Its gain is `|1 + e^(-j w 48)|`: nothing at 500 Hz and 1.5 kHz, 2 at 1 kHz.
+/// // Dry plus wet is `1 + z^-48`: nothing at 500 Hz and 1.5 kHz, twice the level at 1 kHz.
 /// let gain = |f: f64| {
 ///     let w = core::f64::consts::TAU * f / rate.get();
 ///     (1.0 + (w * 48.0).cos()).hypot((w * 48.0).sin())
@@ -80,34 +68,32 @@ pub enum VibratoError {
 /// assert!((gain(1_000.0) - 2.0).abs() < 1e-9);
 /// ```
 ///
-/// With the `serde` feature a sweep saves as its four fields, each checked by its own type on read.
-/// A sweep has no other invariant: a value the effect cannot take is clamped or ignored when it is
-/// applied.
+/// With the `serde` feature a sweep saves as its four fields. A value the effect cannot use is
+/// clamped or ignored when the sweep is applied.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Sweep {
-    /// The delay the LFO sweeps around. Clamped into the line the effect is built with; a value that
-    /// is not finite is not taken, and the delay keeps its last.
-    pub centre: Seconds,
-    /// How far the delay moves either side of the centre: not a fraction of it, a time. A delay that
-    /// would fall below none reads none, and one past the line reads the line's length. A depth
-    /// under zero reads zero, and one that is not finite is not taken.
-    pub depth: Seconds,
-    /// How fast the delay sweeps. A negative rate runs the LFO backwards and a rate that is not
-    /// finite is not taken ([`Lfo::retarget`](tutti_dsp_oscillator::Lfo::retarget) holds the step under
-    /// half a cycle a frame).
-    pub rate: Hz,
-    /// How much of the delayed signal recirculates into the line, `0..=0.99`. Zero is a feedforward
-    /// comb (a flanger with no regeneration, a chorus, a vibrato).
+    /// The delay the swing moves around.
     ///
-    /// The range has no negative side, so a flanger of negative feedback (where the comb's notches and
-    /// peaks swap places) is not expressible.
+    /// It is clamped to the line. A value that is not finite is ignored.
+    pub centre: Seconds,
+    /// How far the delay moves either side of the centre, as a time.
+    ///
+    /// A delay that would fall below zero reads zero, one past the line reads the line's end. A
+    /// negative depth is zero, and a value that is not finite is ignored.
+    pub depth: Seconds,
+    /// How many times a second the delay swings.
+    ///
+    /// A negative rate runs the LFO backwards, and a rate that is not finite is ignored.
+    pub rate: Hz,
+    /// How much of the delayed sound goes back into the line, from 0 to 0.99.
+    ///
+    /// It cannot be negative, so the "inverted" flanger is not expressible.
     pub feedback: Feedback,
 }
 
 impl Sweep {
-    /// A sweep that does nothing: zero delay, zero depth and no feedback. The rate is 1 Hz so that
-    /// setting a depth makes it audible.
+    /// Does nothing: no delay, depth or feedback. The rate is 1 Hz, so a depth is heard once set.
     pub const DEFAULT: Self = Self {
         centre: Seconds::ZERO,
         depth: Seconds::ZERO,
@@ -115,7 +101,9 @@ impl Sweep {
         feedback: Feedback::NEUTRAL,
     };
 
-    /// A chorus to start from: a 10 ms delay swept 5 ms either side at 1 Hz, with 0.3 feedback. Spread the channels a quarter cycle apart for width.
+    /// A chorus to start from: 10 ms, 5 ms either side, once a second, feedback 0.3.
+    ///
+    /// Spread the channels a quarter cycle apart for width.
     pub const CHORUS: Self = Self {
         centre: Seconds::new(0.01),
         depth: Seconds::new(0.005),
@@ -123,9 +111,9 @@ impl Sweep {
         feedback: Feedback::new(0.3).unwrap(),
     };
 
-    /// A flanger to start from: a 1 ms delay swept 0.9 ms either side at 0.5 Hz, with 0.7
-    /// recirculating, which sharpens the comb's notches into a resonant sweep. Spread the channels
-    /// a half cycle apart for width.
+    /// A flanger to start from: 1 ms, 0.9 ms either side, every 2 s, feedback 0.7.
+    ///
+    /// The feedback sharpens the sweep. Spread the channels half a cycle apart for width.
     pub const FLANGER: Self = Self {
         centre: Seconds::new(0.001),
         depth: Seconds::new(0.0009),
@@ -133,33 +121,37 @@ impl Sweep {
         feedback: Feedback::new(0.7).unwrap(),
     };
 
-    /// A vibrato of the pitch swing `swing` at `rate`, around the delay `centre`, with no feedback:
-    /// the swing is the peak rise of the pitch, `2^(swing / 1200)` times its own.
+    // A delay `d(t) = centre + D sin(2 pi r t)` reads the input at the rate `1 - d'(t) = 1 - 2 pi r
+    // D cos(2 pi r t)` (Smith, *Physical Audio Signal Processing*, "Doppler Effect"), so the pitch
+    // swings between the ratios `1 +- 2 pi r D`. The peak rise is `2^(swing / 1200) = 1 + 2 pi r D`,
+    // which gives `D = (2^(swing / 1200) - 1) / (2 pi r)` seconds; the pitch falls by slightly
+    // more, `1200 log2(2 - 2^(swing / 1200))` cents.
+    //
+    // The depth is at most `centre` for the delay to stay above none: the sweep is clamped to the
+    // line when it is read, and a depth past the centre flattens the bottom of the delay, which is a
+    // distorted pitch at its peak.
+    //
+    // A swing of zero or a rate of zero is a vibrato that does not bend the pitch: its depth is
+    // zero and the sweep is a plain delay at `centre`. A swing so large, or a rate so small, that
+    // the depth is past the float's range has the largest depth, which the line clamps.
+    /// Creates a vibrato around the delay `centre`, whose pitch rises by `swing` at its peak.
     ///
-    /// A delay `d(t) = centre + D sin(2 pi r t)` reads the input at the rate `1 - d'(t) = 1 - 2 pi r
-    /// D cos(2 pi r t)` (Smith, *Physical Audio Signal Processing*, "Doppler Effect"), so the pitch
-    /// swings between the ratios `1 +- 2 pi r D`. The peak rise is `2^(swing / 1200) = 1 + 2 pi r D`,
-    /// which gives `D = (2^(swing / 1200) - 1) / (2 pi r)` seconds; the pitch falls by slightly
-    /// more, `1200 log2(2 - 2^(swing / 1200))` cents.
+    /// `rate` is how many times a second. It has no feedback, and you hear the delayed sound alone.
     ///
-    /// The depth is at most `centre` for the delay to stay above none: the sweep is clamped to the
-    /// line when it is read, and a depth past the centre flattens the bottom of the delay, which is a
-    /// distorted pitch at its peak.
+    /// The pitch rises to `2^(swing / 1200)` times and falls by a little more. A swing or rate of
+    /// zero gives a plain delay.
     ///
-    /// A swing of zero or a rate of zero is a vibrato that does not bend the pitch: its depth is
-    /// zero and the sweep is a plain delay at `centre`. A swing so large, or a rate so small, that
-    /// the depth is past the float's range has the largest depth, which the line clamps.
+    /// The depth should not exceed `centre`, or the bottom of the swing is flattened, which
+    /// distorts.
     ///
     /// # Errors
     ///
-    /// [`VibratoError::Rate`] for a `rate` that is not finite or is below zero, and
-    /// [`VibratoError::Swing`] for a `swing` that is not finite or is below zero.
-    /// [`vibrato_clamped`](Self::vibrato_clamped) takes those values instead of refusing them.
+    /// - [`VibratoError::Rate`] for a `rate` that is not finite or is below zero.
+    /// - [`VibratoError::Swing`] for a `swing` that is not finite or is below zero.
     ///
     /// # Examples
     ///
-    /// The depth is `(2^(swing / 1200) - 1) / (2 pi rate)` seconds, and none for a zero swing or
-    /// rate:
+    /// The depth is `(2^(swing / 1200) - 1) / (2 pi rate)` seconds:
     ///
     /// ```
     /// use tutti_dsp_time_varying_delay::{Sweep, VibratoError};
@@ -186,11 +178,10 @@ impl Sweep {
         Ok(Self::pitch_swing(centre, swing, rate))
     }
 
-    /// As [`vibrato`](Self::vibrato) for every `swing` and `rate`, so none is refused: a swing
-    /// that is NaN or below zero reads as zero, a rate that is NaN or below zero reads as zero
-    /// (a plain delay), an infinite swing as the largest depth and an infinite rate as
-    /// `f64::MAX` hertz (a depth of nothing). A pair that [`vibrato`](Self::vibrato) accepts
-    /// gives the same sweep.
+    /// Creates a vibrato like [`vibrato`](Self::vibrato), taking any swing and rate.
+    ///
+    /// A negative or NaN value reads as zero. An infinite swing is the largest depth, and an
+    /// infinite rate is `f64::MAX` hertz, a depth of nothing.
     ///
     /// # Examples
     ///

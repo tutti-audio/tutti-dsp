@@ -1,76 +1,17 @@
-//! Flanger, chorus, vibrato and phaser effects: a delay line read at a delay that an oscillator
-//! sweeps, and a chain of swept all-pass filters.
+//! Chorus, flanger, vibrato and phaser: effects made by a delay or a filter that keeps moving.
 //!
-//! After Julius O. Smith, *Physical Audio Signal Processing* (cited as *PASP*, at
-//! <https://ccrma.stanford.edu/~jos/pasp/>), on the Doppler effect of a moving delay. A *frame* is
-//! one sample of every channel, and [`Tail`](tutti_units::Tail) is how long a processor keeps
-//! producing output after its input has gone silent; a `tail` here may be longer than the true
-//! ring-out but never shorter, and is [`Tail::Unknown`](tutti_units::Tail::Unknown) where no length is
-//! proven (a moving read that may keep its whole peak). `tail(floor)` is to `floor` below the level the effect rang at (-60 dB
-//! or -120 dB, as the caller asks), and `tail_at(&controls, floor)` is what it would return after
-//! `retarget` with those controls. `retarget` sets the target of a control, which is reached by a ramp, and
-//! `jump_to_target` skips the ramp.
+//! Play a sound again after a short delay, and let that delay slowly grow and shrink. The copy
+//! drifts in pitch and timing, which gives a chorus, a flanger or a vibrato.
 //!
-//! The *wet* signal is an effect's own output; mixing it with the unprocessed *dry* signal is up to
-//! the caller.
+//! The swing is driven by an *LFO* (low-frequency oscillator), a slow wave. Its *depth* is how far
+//! the delay moves either way, and its *rate* how many times a second it goes round.
 //!
-//! - [`ModulatedDelay`] is a delay line of any width read at a delay an LFO sweeps, with
-//!   recirculation. Flanging, chorus and vibrato are one structure with different numbers, so they
-//!   are values of [`Sweep`] and not types: [`Sweep::FLANGER`], [`Sweep::CHORUS`] and
-//!   [`Sweep::vibrato`].
-//!   [`ModulatedDelaySignals`] move its centre, depth, rate and feedback at every frame.
-//! - [`Vibrato`] is a [`ModulatedDelay`] told a pitch swing in cents, which [`VibratoSignals`] move
-//!   with its centre and rate at every frame.
-//! - [`Phaser`] is a chain of first-order all-pass sections whose break frequency an LFO sweeps across
-//!   a [`SweepRange`], with recirculation. Added to the direct signal it has a notch for every two
-//!   stages, where a flanger has a comb of them.
+//! An effect here gives only the *wet* signal, the moved copy. The *dry* signal is the original,
+//! and you mix the two yourself. Each effect works on any number of channels.
 //!
-//! A delay or an all-pass that moves is a time-varying system. The delay's own moves are the effect
-//! and are read in closed form from an LFO, so any cut of the stream into blocks renders the same bits;
-//! a move the caller asks for ([`ModulatedDelay::retarget`]) is limited to
-//! [`DELAY_SLEW`](tutti_dsp_delay_line::DELAY_SLEW) frames of delay per frame, because a delay that moves is a pitch bend (the Doppler effect, `1 - d(delay)/dt`).
+//! # Quick start
 //!
-//! **The phaser's stage is [`OrthogonalAllPass`](tutti_dsp_section::OrthogonalAllPass)**, the orthogonal form of the
-//! first-order all-pass, with the transfer function of
-//! [`FirstOrder::allpass`](tutti_dsp_section::FirstOrder::allpass) and a coefficient solved
-//! again every frame. A direct-form first-order section is bounded under a sweep but not lossless, and
-//! in a feedback loop at an audio-rate sweep it overflows; the orthogonal form keeps the energy of its
-//! input and state whatever the coefficient does, so the loop's gain is at most the feedback.
-//! (A modulated second-order filter is a state-variable filter,
-//! [`SvfCoefficients`](tutti_dsp_section::SvfCoefficients).)
-//!
-//! **Limits.** Settings are not limited here beyond what the effect needs to stay safe: a delay is
-//! clamped to the length of the line, feedback to `0..=0.99` ([`Feedback`](tutti_units::Feedback)),
-//! and a phaser's top frequency must be at most 90% of Nyquist ([`SweepRange::ceiling`]; the
-//! docs of [`SweepRange`] give the reason and the figures). A rate of 0 stands the LFO still and a
-//! negative one runs it backwards. Anything else, such as a minimum rate or a minimum depth, is yours
-//! to impose. [`ModulatedDelay::tail_ceiling`] and [`Phaser::tail_ceiling`] give an upper bound on
-//! the tail for a host that must report the longest ring-out before any control is known. Every
-//! feedback runner has `is_at_rest`: true when every state the next frame reads is exactly 0, so
-//! that silent input gives exactly 0 for ever; a host that skips silence skips it from there, and
-//! moves the sweep by `advance`.
-//!
-//! **What an effect is built to is a layout**: a [`ModulatedDelayLayout`] and a [`PhaserLayout`] hold
-//! the width, the rate and the rest of the build, so a parameter added later is a method of the layout
-//! and not a new argument. A [`Sweep`] is the setting of a delay effect and a [`PhaserControls`] the
-//! controls of a phaser; [`SweepRange`] is the band a phaser's break frequency crosses, not a setting.
-//!
-//! Only the constructors allocate; every other method is allocation-free and safe to call from a
-//! real-time audio callback. A channel that a NaN or an infinity reached is reset after the block that
-//! wrote it.
-//!
-//! A feedback loop with silent input decays toward subnormal numbers in `f32`, which are slow on many
-//! CPUs: run the render under `flush_denormals::with_no_denormals`.
-//!
-//! The crate is `no_std` and uses `alloc` for the lines and the per-channel states.
-//!
-//! # Features
-//!
-//! - `serde` (off by default): `Serialize` and `Deserialize` of the sweep and phaser controls, the sweep range and the two layouts. It enables no `std`.
-//!
-//! # Examples
-//!
-//! A stereo flanger over a block; its wet signal starts silent:
+//! A chorus on a 440 Hz tone, mixed half and half with the original:
 //!
 //! ```
 //! use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
@@ -79,33 +20,94 @@
 //! use tutti_dsp_time_varying_delay::{
 //!     ModulatedDelay, ModulatedDelayLayout, ModulatedDelaySignals, Sweep,
 //! };
-//! use tutti_units::{Phase, SampleRate, Samples, Seconds};
+//! use tutti_units::{SampleRate, Samples, Seconds};
 //!
-//! // A stereo flanger, the channels half a cycle apart.
+//! // Mono at 48 kHz, delays of up to 50 ms. A new feedback takes 240 frames to arrive.
 //! let layout = ModulatedDelayLayout::new(
-//!     ChannelCount::STEREO,
+//!     ChannelCount::MONO,
 //!     SampleRate::HZ_48000,
-//!     DelayTime::new(Seconds::new(0.02)).unwrap(),
+//!     DelayTime::new(Seconds::new(0.05)).unwrap(),
 //!     Samples::new(240),
-//! )
-//! .with_spread(Phase::new(0.5).unwrap());
-//! let mut flanger = ModulatedDelay::<f32>::new(&layout, &Sweep::FLANGER);
+//! );
+//! // A 10 ms delay, moving 5 ms either way once a second.
+//! let mut chorus = ModulatedDelay::<f32>::new(&layout, &Sweep::CHORUS);
 //!
-//! let input = [0.25f32; 2 * 64];
-//! let mut output = [0.0f32; 2 * 64];
+//! let dry: Vec<f32> = (0..960)
+//!     .map(|n| (std::f32::consts::TAU * 440.0 * n as f32 / 48_000.0).sin())
+//!     .collect();
+//! let mut wet = [0.0f32; 960];
 //! let mut block = Block::new(
-//!     Planes::new(&input, ChannelCount::STEREO).unwrap(),
-//!     PlanesMut::new(&mut output, ChannelCount::STEREO).unwrap(),
+//!     Planes::mono(&dry),
+//!     PlanesMut::new(&mut wet, ChannelCount::MONO).unwrap(),
 //! )
 //! .unwrap();
-//! // Nothing drives the controls.
-//! let zeros = [0.0f32; 64];
-//! let still = Modulation { law: Offset::Linear, frames: &zeros };
-//! let signals = ModulatedDelaySignals { centre: still, depth: still, rate: still, feedback: still };
-//! flanger.process(signals, &mut block).unwrap();
-//! // The wet signal starts silent: it is the input delayed by about a millisecond.
-//! assert_eq!(output[0], 0.0);
+//! // `process` also takes per-frame changes to the settings. Zeros change nothing.
+//! let zeros = [0.0f32; 960];
+//! let none = Modulation { law: Offset::Linear, frames: &zeros };
+//! let signals = ModulatedDelaySignals { centre: none, depth: none, rate: none, feedback: none };
+//! chorus.process(signals, &mut block).unwrap();
+//!
+//! // The copy arrives 10 ms (480 frames) late, or later.
+//! assert!(wet[..480].iter().all(|&y| y == 0.0));
+//! assert!(wet[480..].iter().any(|&y| y != 0.0));
+//!
+//! let mix: Vec<f32> = dry.iter().zip(&wet).map(|(d, w)| 0.5 * (d + w)).collect();
+//! assert_eq!(mix[100], 0.5 * dry[100]);
 //! ```
+//!
+//! # Which effect should you use?
+//!
+//! | You want | Use | Settings |
+//! |---|---|---|
+//! | A thicker, wider voice, as of two players | [`ModulatedDelay`] | [`Sweep::CHORUS`] |
+//! | A jet-like whoosh | [`ModulatedDelay`] | [`Sweep::FLANGER`] |
+//! | A wavering pitch | [`Vibrato`], or [`ModulatedDelay`] | [`Sweep::vibrato`] |
+//! | A softer, swirling sweep | [`Phaser`] | [`PhaserControls`] |
+//!
+//! Chorus, flanger and vibrato are one machine with different numbers, so they are [`Sweep`]
+//! values and not separate types. [`Vibrato`] is the one to pick when the pitch swing, in cents,
+//! changes while it plays. A *cent* is a hundredth of a semitone.
+//!
+//! A [`Phaser`] does not delay. It passes the sound through a chain of all-pass filters, which
+//! change the timing of some frequencies; mixed with the original this cuts a few moving notches.
+//!
+//! In an audio graph, `tutti-nodes-delay` offers these effects as nodes.
+//!
+//! # What the effects share
+//!
+//! - **Feedback** is how much of the output goes back into the input. More of it gives a sharper,
+//!   more resonant sound. It is capped at 0.99, and the loop cannot grow without limit.
+//! - **Set once, then change.** A *layout* ([`ModulatedDelayLayout`], [`PhaserLayout`]) holds what
+//!   is chosen once. A [`Sweep`] or [`PhaserControls`] holds what changes while playing.
+//! - **Changing settings.** `retarget` sets new values, reached by a glide so that nothing clicks.
+//!   `jump_to_target` skips it.
+//! - **Blocks.** The output does not depend on how you split the stream into blocks.
+//! - **Tails.** The *tail* is how long an effect keeps sounding after its input stops. It may be
+//!   longer than the truth, never shorter; see [`Tail`](tutti_units::Tail).
+//! - **Skipping silence.** `is_at_rest` says that silence in now gives silence out; `advance`
+//!   then moves the sweep on without processing.
+//! - **Song position.** `locate` and `follow` line the sweep up with a position in a song.
+//! - **Bad input.** A NaN or an infinity resets its channel after the block that has it.
+//! - **Real time.** Only constructors and cloning allocate. Turn on *flush-to-zero* while
+//!   rendering, so that fading echoes do not become slow "subnormal" numbers.
+//!
+//! Settings are limited only as far as safety needs: a delay to the length of the line, feedback
+//! to `0..=0.99`, and a phaser's highest frequency to 90% of Nyquist (half the sample rate). A
+//! rate of 0 stops the LFO and a negative one runs it backwards.
+//!
+//! # Background
+//!
+//! The crate follows Julius O. Smith, *Physical Audio Signal Processing*, at
+//! <https://ccrma.stanford.edu/~jos/pasp/>. A moving delay is a change of pitch (the Doppler
+//! effect).
+//!
+//! # Crate features
+//!
+//! - `serde` (off by default): `Serialize` and `Deserialize` for the sweep and phaser settings, the
+//!   sweep range and the two layouts.
+//!
+//! The crate is `no_std`, needs `alloc`, has no `unsafe` code and builds for
+//! `wasm32-unknown-unknown`.
 #![forbid(unsafe_code)]
 #![cfg_attr(not(test), no_std)]
 #![deny(missing_docs)]

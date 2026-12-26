@@ -1,5 +1,6 @@
 //! The per-sample cost of the effects: one block of 512 frames at `f32`, for a stereo modulated
-//! delay in each read mode, the cubic one also where it is limited, and for a stereo phaser of four and of eight stages.
+//! delay in each read mode, the cubic one also where it is limited, and for a stereo phaser of four
+//! and of eight stages.
 
 use core::num::NonZeroUsize;
 use std::hint::black_box;
