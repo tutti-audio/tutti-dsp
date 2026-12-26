@@ -17,7 +17,7 @@ use crate::hpss::MaskError;
 ///
 /// # Examples
 ///
-/// A 6 kHz hum under a 1.5 kHz tone. The hum alone, recorded first, gives the noise profile:
+/// A 6 kHz whine under a 1.5 kHz tone. The whine alone, recorded first, gives the noise profile:
 ///
 /// ```
 /// use std::f64::consts::TAU;
@@ -35,9 +35,9 @@ use crate::hpss::MaskError;
 /// );
 /// let wave = |hz: f64, n: usize| (TAU * hz * n as f64 / 48_000.0).sin();
 ///
-/// let hum: Vec<f64> = (0..4_096).map(|n| wave(6_000.0, n)).collect();
+/// let whine: Vec<f64> = (0..4_096).map(|n| wave(6_000.0, n)).collect();
 /// let mut averager = NoiseAverager::new(geometry.bins());
-/// for frame in analyze(geometry, &hum).as_view().rows() {
+/// for frame in analyze(geometry, &whine).as_view().rows() {
 ///     averager.add_spectrum(frame)?;
 /// }
 ///

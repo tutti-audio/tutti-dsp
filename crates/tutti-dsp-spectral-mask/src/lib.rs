@@ -16,7 +16,7 @@
 //!
 //! # Quick start
 //!
-//! A hum is recorded on its own, then removed from under a tone:
+//! A whine is recorded on its own, then removed from under a tone:
 //!
 #![cfg_attr(feature = "stft", doc = "```")]
 #![cfg_attr(not(feature = "stft"), doc = "```ignore")]
@@ -35,10 +35,10 @@
 //! );
 //! let wave = |hz: f64, n: usize| (TAU * hz * n as f64 / 48_000.0).sin();
 //!
-//! // The noise profile: the average size of each bin of the hum alone.
-//! let hum: Vec<f64> = (0..4_096).map(|n| wave(6_000.0, n)).collect();
+//! // The noise profile: the average size of each bin of the whine alone.
+//! let whine: Vec<f64> = (0..4_096).map(|n| wave(6_000.0, n)).collect();
 //! let mut averager = NoiseAverager::new(geometry.bins());
-//! for frame in analyze(geometry, &hum).as_view().rows() {
+//! for frame in analyze(geometry, &whine).as_view().rows() {
 //!     averager.add_spectrum(frame)?;
 //! }
 //!
