@@ -1,36 +1,14 @@
-//! Quantization of audio, after Udo Zölzer, *Digital Audio Signal Processing* (the uniform
-//! quantizer, dither, and spectral shaping of the quantization error) and Zölzer (ed.), *DAFX*
-//! (word-length and sampling-rate reduction).
+//! Save audio with fewer bits, with dither and noise shaping, or crush it on purpose.
 //!
-//! - [`quantize`] rounds a value to a word length: the uniform mid-tread quantizer of step
-//!   `Δ = 2^(1-b)` for a signal that peaks at 1, whose error is within `Δ/2`
-//!   ([`quantization_step`] is `Δ`).
-//! - [`DitherNoise`] draws the noise added before quantizing, of one [`DitherShape`]: RPDF
-//!   (rectangular probability density, width `Δ`: the mean of the error is zero) or TPDF
-//!   (triangular probability density, width `2Δ`: the mean of the error is zero and its variance
-//!   is `Δ²/4` whatever the signal is), or high-pass TPDF (the difference of two successive RPDF
-//!   draws: the same moments, with the dither's own spectrum raised at high frequencies).
-//! - [`Quantizer`] turns floats into an integer [`Sample`](tutti_buffers::Sample) format: dither,
-//!   then the conversion, optionally through the error feedback of a [`NoiseShaping`], which
-//!   shapes the spectrum of the quantization error.
-//! - [`BitCrusher`] is the sample-rate reducer (a sample-and-hold of an integer [`hold_frames`]
-//!   factor, with no filter before it) followed by [`quantize`].
-//!
-//! The float `F` of these types is `f32` or `f64`, the type of the samples. A [`NoiseShaping`] is
-//! designed in `f64` and each tap crosses once into `F`.
-//!
-//! The crate is `no_std` and uses `alloc` for the per-channel states, which are allocated when a
-//! value is built; the processing methods allocate nothing. Every state is a finite history of
-//! errors or a captured sample: a NaN or an infinity in the input does not stay in it, and a
-//! denormal in it can come only from a denormal in the input, so denormal control is the caller's.
-//!
-//! # Features
-//!
-//! - `serde` (off by default): `Serialize` and `Deserialize` of `DitherShape`, `SigmaDeltaOrder`, the noise shaper's settings and the controls of the bit crusher. It enables no `std`.
+//! A sample is stored with a number of bits, and fewer bits mean a coarser scale. Rounding each
+//! sample to that scale is called *quantization*, and the rounding is heard as noise or, on quiet
+//! sounds, as distortion. *Dither*, a little random noise added before rounding, turns that
+//! distortion into a steady faint hiss. *Noise shaping* then moves the hiss to frequencies the ear
+//! hears less.
 //!
 //! # Examples
 //!
-//! A signal with TPDF dither, quantized to `i16`:
+//! Exporting a block of audio to 16-bit integers with dither:
 //!
 //! ```
 //! use tutti_buffers::{ChannelCount, Interleaved, InterleavedMut};
@@ -40,15 +18,64 @@
 //! let silence = [0.0f32; 64];
 //! let mut out = [0i16; 64];
 //! let clipped = quantizer
-//!     .process(
-//!         Interleaved::mono(&silence),
-//!         InterleavedMut::mono(&mut out),
-//!     )
+//!     .process(Interleaved::mono(&silence), InterleavedMut::mono(&mut out))
 //!     .unwrap();
 //! assert_eq!(clipped, 0);
-//! // Silence plus TPDF dither of one step rounds to -1, 0 or 1.
+//! // Silence plus dither rounds to -1, 0 or 1 steps of the 16-bit scale.
 //! assert!(out.iter().all(|y| y.abs() <= 1));
 //! ```
+//!
+//! Crushing a sound to 3 bits, where the scale has steps of 0.25:
+//!
+//! ```
+//! use tutti_dsp_quantization::quantize;
+//! use tutti_units::BitDepth;
+//!
+//! let three_bits = BitDepth::new(3.0).unwrap();
+//! let crushed: Vec<f32> = [0.1f32, 0.3, -0.6].map(|x| quantize(x, three_bits)).into();
+//! assert_eq!(crushed, [0.0, 0.25, -0.5]);
+//! ```
+//!
+//! # What should you use?
+//!
+//! To convert audio to an integer format:
+//!
+//! - [`Quantizer`]: dither, then convert, and count the values that clipped.
+//! - [`DitherShape`]: which kind of dither.
+//! - [`NoiseShaping`]: where the hiss goes.
+//!
+//! For the lo-fi sound of old samplers:
+//!
+//! - [`BitCrusher`]: fewer bits and a lower sample rate, as an effect.
+//!
+//! To work on the values yourself:
+//!
+//! - [`quantize`]: round one value to a number of bits.
+//! - [`quantization_step`]: the size of one step of that scale.
+//! - [`DitherNoise`]: draw the dither noise.
+//! - [`hold_frames`]: how many frames a sample-rate reducer repeats a value.
+//!
+//! # Sample types and real-time use
+//!
+//! Where a type parameter `F` appears, it is `f32` or `f64`, the type of the samples. A
+//! [`NoiseShaping`] is designed in `f64`, and each of its taps is converted once into `F`.
+//!
+//! Only building a value allocates, and the processing methods allocate nothing.
+//!
+//! A NaN or an infinity in the input does not stay in any state. A denormal (a tiny number that is
+//! slow to compute with) can only come from one in the input, so flushing them is up to you.
+//!
+//! # Background
+//!
+//! Udo Zölzer, *Digital Audio Signal Processing* (the uniform quantizer, dither and shaping of the
+//! error), and Zölzer (ed.), *DAFX* (reducing word length and sample rate).
+//!
+//! # Crate features
+//!
+//! - `serde` (off by default): `Serialize` and `Deserialize` of [`DitherShape`],
+//!   [`SigmaDeltaOrder`], [`NoiseShaping`] and [`BitCrusherControls`]. It does not turn on `std`.
+//!
+//! The crate is `no_std` (with `alloc`) and has no `unsafe` code.
 #![forbid(unsafe_code)]
 #![cfg_attr(not(test), no_std)]
 #![deny(missing_docs)]

@@ -5,57 +5,17 @@ use tutti_buffers::{BlockMismatch, ChannelCount, Float, Interleaved, Interleaved
 
 use crate::{DitherNoise, DitherShape, NoiseShaping};
 
-/// Converts floating-point samples `F` to an integer (or float) sample format `I`, with optional
-/// dither and noise shaping, and counts the samples that had to be clipped.
+/// Converts audio to an integer (or float) format, with optional dither and noise shaping.
 ///
-/// A step is the size of the least significant bit of the target format, [`Sample::STEP`]. Each
-/// value gets dither noise one step wide and is converted by the rule of [`Sample`]: rounded half
-/// to even, clipped to the format's range, and NaN as silence. The samples are interleaved, one
-/// frame after another (frame by frame, channel by channel). A float `I` has no step, so no noise
-/// is added to it and the conversion alone runs.
+/// This is what an export does when it writes a 16-bit or 24-bit file. Audio goes in as `f32` or
+/// `f64`, and each value comes out in the format you ask [`process`](Self::process) for. It counts
+/// the values that *clipped*: that were louder than the format can hold.
 ///
-/// The target format `I` of [`process`](Self::process) is the one grid: its step scales the noise
-/// and its conversion rounds, so the two cannot disagree.
-///
-/// # Dither
-///
-/// The noise is a [`DitherNoise`], one draw per sample in the order the samples arrive, so the
-/// stream is continuous across blocks and across channels. With `None` for the shape no noise is
-/// added. Seed the quantizers of signals that are summed later with different seeds, so they do not
-/// share a noise sequence.
-///
-/// The channels draw from the one stream, so each channel's noise is its own (the errors of the
-/// left and the right are uncorrelated), and which words a channel gets depends on the width and on
-/// whether there is dither: a mono and a stereo quantizer of the same seed give different noise.
-///
-/// # Noise shaping
-///
-/// [`with_noise_shaping`](Self::with_noise_shaping) runs the quantizer as error feedback through a
-/// [`NoiseShaping`]. The error of each value, against the signal with the dither included, is
-/// clamped to within two steps before it is fed through the filter into the next values, so a clip
-/// cannot make the loop run away, and a NaN or an infinity in the input leaves nothing in the
-/// history. With dither of up to one step the error is at most 1.5 steps while the quantizer is in
-/// range, so the bound only acts when a value clips; the filter then forgets the overload after as
-/// many frames as it has taps.
-///
-/// # Precision
-///
-/// The dither is added in `F`. For a target wider than 16 bits use `F = f64`: in `f32` the dither
-/// of an `I24` target sits on the `2^-24` grid near full scale, and the step of an `i32` target
-/// (`2^-31`) is finer than `f32` resolves.
-///
-/// The error feedback is a finite filter of the last errors, each within two steps. A denormal in
-/// that history can come only from a denormal in the input, so flushing denormals is the caller's.
-///
-/// # Real-time
-///
-/// Everything is allocated in [`new`](Self::new) and
-/// [`with_noise_shaping`](Self::with_noise_shaping), which allocates one history of
-/// [`order`](NoiseShaping::order) errors per channel: call them on the control side. The other
-/// methods allocate nothing, and [`process`](Self::process) does a bounded amount of work for each
-/// sample (one draw, and one multiply-add for each tap of the filter).
+/// The samples are *interleaved*: frame by frame, and channel by channel within a frame.
 ///
 /// # Examples
+///
+/// No dither, to see the conversion alone:
 ///
 /// ```
 /// use tutti_buffers::{ChannelCount, Interleaved, InterleavedMut};
@@ -70,9 +30,55 @@ use crate::{DitherNoise, DitherShape, NoiseShaping};
 ///         InterleavedMut::new(&mut out, ChannelCount::STEREO).unwrap(),
 ///     )
 ///     .unwrap();
+/// // 2.0 is past full scale: it is limited and counted.
 /// assert_eq!(out, [16384, -16384, i16::MAX, 0]);
 /// assert_eq!(clipped, 1);
 /// ```
+///
+/// # Rounding
+///
+/// A *step* is the smallest change the target format can store
+/// ([`Sample::STEP`]). Each value is converted by the rule of [`Sample`]: rounded half to even,
+/// limited to the format's range, and NaN as silence. That format's step also scales the dither.
+///
+/// A float format has no step, so no dither or shaping is applied to it. The conversion alone runs.
+///
+/// # Dither
+///
+/// With a [`DitherShape`], one draw of [`DitherNoise`], scaled by the format's step, is added to
+/// each value before rounding. The noise is continuous across blocks. Give quantizers of signals
+/// that are mixed later different seeds.
+///
+/// All channels draw from one stream, so each channel gets noise of its own. Which draws a channel
+/// gets depends on the width and on whether there is dither: a mono and a stereo quantizer with the
+/// same seed give different noise.
+///
+/// # Noise shaping
+///
+/// [`with_noise_shaping`](Self::with_noise_shaping) feeds each rounding error back through a
+/// [`NoiseShaping`] filter into the next values, which moves the noise to other frequencies.
+///
+/// The error fed back, measured against the signal with the dither included, is limited to two
+/// steps. So clipping cannot make the loop run away, and a NaN or infinite input leaves nothing
+/// behind. With dither of up to one step the error is at most 1.5 steps while in range, so the
+/// limit only acts when a value clips. The filter forgets the overload after as many frames as it
+/// has taps.
+///
+/// # Precision
+///
+/// The dither is added in `F`. For a target wider than 16 bits use `f64`: in `f32` the dither of a
+/// 24-bit target sits on the `2^-24` grid near full scale, and a 32-bit target's step (`2^-31`) is
+/// finer than `f32` can resolve.
+///
+/// A denormal in the error history can only come from one in the input, so flushing them is up to
+/// you.
+///
+/// # Real-time use
+///
+/// [`new`](Self::new) and [`with_noise_shaping`](Self::with_noise_shaping) allocate, the latter one
+/// history of [`order`](NoiseShaping::order) errors for each channel. So call them while setting
+/// up. The other methods allocate nothing, and [`process`](Self::process) does a bounded amount of
+/// work for each sample (one draw, and one multiply-add for each tap).
 #[derive(Clone, Debug)]
 pub struct Quantizer<F: Float> {
     width: ChannelCount,
@@ -82,9 +88,10 @@ pub struct Quantizer<F: Float> {
 }
 
 impl<F: Float> Quantizer<F> {
-    /// Creates a quantizer for `width` interleaved channels. `dither` is the shape of the dither
-    /// added, or `None` for none, and `seed` seeds the noise: the same seed and width give the
-    /// same noise.
+    /// Creates a quantizer for `width` interleaved channels.
+    ///
+    /// `dither` is the shape of the noise added, or `None` for none. The same `seed` and width give
+    /// the same noise.
     ///
     /// # Examples
     ///
@@ -107,13 +114,33 @@ impl<F: Float> Quantizer<F> {
         }
     }
 
-    /// Returns the quantizer with error feedback through `shaping`. The quantizer has no rate of
-    /// its own, so the caller designs `shaping` for the rate of the blocks it quantizes. The
-    /// quantizer keeps its own copy of the taps.
+    /// Returns the quantizer with noise shaping through `shaping`.
     ///
-    /// # Real-time
+    /// The quantizer has no sample rate of its own, so design `shaping` for the rate of your audio.
+    /// The quantizer keeps its own copy of the taps. This allocates.
     ///
-    /// Allocates the state, one history of [`order`](NoiseShaping::order) errors per channel.
+    /// # Examples
+    ///
+    /// Exporting to 16 bits with noise shaped to the ear:
+    ///
+    /// ```
+    /// use tutti_buffers::{ChannelCount, Interleaved, InterleavedMut};
+    /// use tutti_dsp_quantization::{DitherShape, NoiseShaping, Quantizer};
+    /// use tutti_units::SampleRate;
+    ///
+    /// let shaping = NoiseShaping::psychoacoustic(SampleRate::HZ_44100);
+    /// let mut quantizer = Quantizer::<f32>::new(ChannelCount::STEREO, Some(DitherShape::Triangular), 7)
+    ///     .with_noise_shaping(&shaping);
+    /// let input = [0.25f32; 64];
+    /// let mut out = [0i16; 64];
+    /// let clipped = quantizer
+    ///     .process(
+    ///         Interleaved::new(&input, ChannelCount::STEREO).unwrap(),
+    ///         InterleavedMut::new(&mut out, ChannelCount::STEREO).unwrap(),
+    ///     )
+    ///     .unwrap();
+    /// assert_eq!(clipped, 0);
+    /// ```
     #[must_use]
     pub fn with_noise_shaping(mut self, shaping: &NoiseShaping) -> Self {
         self.feedback = Some(ErrorFeedback::new(shaping, self.width.count()));
@@ -126,28 +153,47 @@ impl<F: Float> Quantizer<F> {
         self.width
     }
 
-    /// Empties the error history. The signal state alone is cleared: the noise stream keeps its
-    /// position, as running silence would leave it ([`restart`](Self::restart) goes back to its
-    /// start).
+    /// Forgets the past rounding errors.
+    ///
+    /// The noise keeps its position, as running silence would leave it.
+    /// [`restart`](Self::restart) goes back to its start.
     pub fn reset(&mut self) {
         if let Some(feedback) = &mut self.feedback {
             feedback.reset();
         }
     }
 
-    /// Returns the noise stream to its start, with no draw carried over. The error history is kept:
-    /// [`reset`](Self::reset) empties it.
+    /// Returns the noise to its start. The past errors are kept: [`reset`](Self::reset) forgets
+    /// them.
+    ///
+    /// # Examples
+    ///
+    /// The same silence, quantized twice from the start of the noise:
+    ///
+    /// ```
+    /// use tutti_buffers::{ChannelCount, Interleaved, InterleavedMut};
+    /// use tutti_dsp_quantization::{DitherShape, Quantizer};
+    ///
+    /// let mut quantizer = Quantizer::<f32>::new(ChannelCount::MONO, Some(DitherShape::Triangular), 5);
+    /// let silence = [0.0f32; 16];
+    /// let (mut first, mut again) = ([0i16; 16], [0i16; 16]);
+    /// quantizer.process(Interleaved::mono(&silence), InterleavedMut::mono(&mut first)).unwrap();
+    /// quantizer.restart();
+    /// quantizer.process(Interleaved::mono(&silence), InterleavedMut::mono(&mut again)).unwrap();
+    /// assert_eq!(first, again);
+    /// ```
     pub fn restart(&mut self) {
         self.noise.restart();
     }
 
-    /// Quantizes `input` into `output`, a view of the target format `I`, and returns the number of
-    /// values that clipped.
+    /// Converts `input` into `output` and returns how many values clipped.
     ///
     /// # Errors
     ///
-    /// [`BlockMismatch`] when a view is not the quantizer's width or the two differ in frames.
-    /// Nothing is processed then.
+    /// Returns a [`BlockMismatch`] if a view is not the quantizer's width or the two differ in
+    /// length. Nothing is processed then.
+    ///
+    /// See [`Quantizer`] for an example.
     pub fn process<I: Sample>(
         &mut self,
         input: Interleaved<'_, F>,
@@ -216,8 +262,9 @@ impl<F: Float> ErrorFeedback<F> {
         self.head = 0;
     }
 
-    /// Quantizes `x + noise + feedback` of channel `c` to the format `I` and records the error of the
-    /// value against `x + feedback`, clamped to within two steps. A non-finite error is recorded as zero.
+    /// Quantizes `x + noise + feedback` of channel `c` to the format `I` and records the error of
+    /// the value against `x + feedback`, clamped to within two steps. A non-finite error is
+    /// recorded as zero.
     #[inline]
     fn quantize<I: Sample>(&mut self, c: usize, x: F, noise: F, step: F) -> (I, bool) {
         let order = self.taps.len();

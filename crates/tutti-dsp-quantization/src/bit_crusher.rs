@@ -6,18 +6,34 @@ use tutti_units::{BitDepth, HoldFactor, Latency, Real, Samples, Tail};
 
 use crate::uniform::{crush, levels};
 
-/// The word length and the sample-rate reduction of a [`BitCrusher`].
+/// The settings of a [`BitCrusher`]: how many bits, and how much the sample rate is reduced.
+///
+/// # Examples
+///
+/// Starting from the defaults and changing only the number of bits:
+///
+/// ```
+/// use tutti_dsp_quantization::BitCrusherControls;
+/// use tutti_units::{BitDepth, HoldFactor};
+///
+/// let controls = BitCrusherControls {
+///     bits: BitDepth::new(4.0).unwrap(),
+///     ..BitCrusherControls::default()
+/// };
+/// assert_eq!(controls.hold, HoldFactor::NEUTRAL);
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct BitCrusherControls {
-    /// The word length of the quantizer.
+    /// The number of bits each value is rounded to.
     pub bits: BitDepth,
-    /// The factor of the sample-rate reducer, read by [`hold_frames`].
+    /// How many frames each captured value is repeated for, through [`hold_frames`]. 1 keeps the
+    /// rate.
     pub hold: HoldFactor,
 }
 
 impl BitCrusherControls {
-    /// 8 bits and a hold of 1 frame, which is no sample-rate reduction.
+    /// 8 bits and a factor of 1, which leaves the sample rate alone.
     pub const DEFAULT: Self = Self {
         bits: BitDepth::NEUTRAL,
         hold: HoldFactor::NEUTRAL,
@@ -30,10 +46,11 @@ impl Default for BitCrusherControls {
     }
 }
 
-/// Returns how many frames each captured value is repeated for: `hold` rounded to the nearest
-/// whole number, ties to the even one (`2.4` is 2, `2.6` is 3, `2.5` is 2 and `3.5` is 4), and at
-/// least 1. The largest factor, [`HoldFactor::MAX`], is `u32::MAX` frames: a hold that in practice
-/// never captures again.
+/// Returns how many frames a captured value is repeated for, given a sample-rate reduction factor.
+///
+/// It is `hold` rounded to the nearest whole number, ties to the even one (2.4 gives 2, 2.6 gives
+/// 3, 2.5 gives 2 and 3.5 gives 4), and at least 1. The largest factor, `u32::MAX`, never captures
+/// again in practice.
 ///
 /// # Examples
 ///
@@ -50,37 +67,15 @@ pub fn hold_frames(hold: HoldFactor) -> Samples {
     Samples::new(<f64 as Real>::round_ties_even(hold.get()) as usize)
 }
 
-/// A bit crusher of any width in the float `F`: a sample-rate reducer followed by a requantizer,
-/// the sample-rate reducer and the word-length reducer of a lo-fi effect (after Zölzer (ed.),
-/// *DAFX*).
+/// A lo-fi effect: fewer bits and a lower sample rate, for the sound of old samplers and games.
 ///
-/// Each frame is two steps, in this order:
-///
-/// 1. **Sample-rate reduction.** A sample-and-hold: every `N` frames the input is captured, and the
-///    captured value is repeated for the `N` frames from the capture on, with no filter before it
-///    (so frequencies above the new Nyquist rate alias, which is the effect). `N` is
-///    [`hold_frames`] of the [`HoldFactor`]. The count of frames since the capture is continuous
-///    across blocks and shared by every channel, so all channels capture on the same frames:
-///    frame `k` of the stream reads input frame `floor(k / N) N`.
-/// 2. **Quantization.** The captured value goes through [`quantize`](crate::quantize) at the
-///    [`BitDepth`], every frame, so a depth that changes while a value is repeated applies to it
-///    at once.
-///
-/// [`retarget`](Self::retarget) takes effect from the next frame; the depth and the hold are not
-/// smoothed, so a change is audible. A channel whose captured value is a NaN or an infinity after a
-/// block is cleared after that block: the block that wrote it is passed on, and the next one
-/// outputs silence until it captures.
-///
-/// A denormal input is quantized to 0 or to a level, so no denormal reaches the output.
-///
-/// # Real-time
-///
-/// Everything is allocated in [`new`](Self::new): build it on the control side. The other methods
-/// allocate nothing, and [`process`](Self::process) does a fixed amount of work for each sample.
+/// The *sample rate* is how many samples a second describe the sound. This effect lowers it by
+/// repeating each captured value for a few frames (a *frame* is one time step of audio, one sample
+/// per channel). Then it rounds each value to a number of bits.
 ///
 /// # Examples
 ///
-/// Each captured input value repeated for three frames, at 3 bits (a step of 0.25):
+/// Each value repeated for three frames, at 3 bits (a step of 0.25):
 ///
 /// ```
 /// use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
@@ -104,6 +99,33 @@ pub fn hold_frames(hold: HoldFactor) -> Samples {
 /// crusher.process(&mut block).unwrap();
 /// assert_eq!(output, [0.25, 0.25, 0.25, 0.5, 0.5, 0.5]);
 /// ```
+///
+/// # What happens to each frame
+///
+/// 1. **Sample-rate reduction.** Every `N` frames the input is captured and repeated for those `N`
+///    frames, where `N` is [`hold_frames`] of the factor. There is no filter before it, so high
+///    frequencies turn into false tones (*aliasing*), which is the effect.
+/// 2. **Rounding.** The captured value goes through [`quantize`](crate::quantize), every frame, so
+///    a new number of bits applies at once even while a value repeats.
+///
+/// The count of frames since the capture runs on across blocks and is shared by all channels: frame
+/// `k` of the stream reads input frame `floor(k / N) N`. This follows Zölzer (ed.), *DAFX*.
+///
+/// # Changing settings
+///
+/// [`retarget`](Self::retarget) takes effect from the next frame. Neither setting is smoothed, so a
+/// change is audible.
+///
+/// # Bad input
+///
+/// A channel whose captured value is NaN or infinite after a block is cleared. The block is passed
+/// on, and the next is silent in that channel until it captures again. A denormal input is rounded
+/// to 0 or to a level, so none reaches the output.
+///
+/// # Real-time use
+///
+/// Only [`new`](Self::new) (and cloning) allocates, so build it before the audio starts.
+/// [`process`](Self::process) does a fixed amount of work for each sample.
 #[derive(Clone, Debug)]
 pub struct BitCrusher<F: Float> {
     controls: BitCrusherControls,
@@ -114,11 +136,11 @@ pub struct BitCrusher<F: Float> {
 }
 
 impl<F: Float> BitCrusher<F> {
-    /// Creates a bit crusher for `width` channels with `controls`. The first frame captures.
+    /// Creates a bit crusher for `width` channels. The first frame captures.
     ///
-    /// # Real-time
+    /// This allocates, so call it while setting up.
     ///
-    /// Allocates: build it on the control side.
+    /// See [`BitCrusher`] for an example.
     #[must_use]
     pub fn new(width: ChannelCount, controls: BitCrusherControls) -> Self {
         Self {
@@ -134,21 +156,89 @@ impl<F: Float> BitCrusher<F> {
         ChannelCount::clamped(self.captured.len())
     }
 
-    /// Replaces the controls from the next frame on. The captured values are kept.
+    /// Replaces the settings from the next frame on. The captured values are kept.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_buffers::ChannelCount;
+    /// use tutti_dsp_quantization::{BitCrusher, BitCrusherControls};
+    /// use tutti_units::{BitDepth, HoldFactor, Samples, Tail};
+    ///
+    /// let mut crusher = BitCrusher::<f32>::new(ChannelCount::MONO, BitCrusherControls::DEFAULT);
+    /// crusher.retarget(&BitCrusherControls {
+    ///     bits: BitDepth::new(4.0).unwrap(),
+    ///     hold: HoldFactor::new(8.0).unwrap(),
+    /// });
+    /// assert_eq!(crusher.tail(), Tail::Finite(Samples::new(8)));
+    /// ```
     pub fn retarget(&mut self, controls: &BitCrusherControls) {
         self.controls = *controls;
     }
 
-    /// Clears the captured values: the output is silent up to the next capture. The signal state
-    /// alone is cleared: the position in the hold keeps its value, so that `reset` and then
-    /// [`advance`](Self::advance) leave the captures on the frames a run of silence puts them.
+    /// Clears the captured values, so the output is silent until the next capture.
+    ///
+    /// The position in the current group of repeated frames is kept, so `reset` followed by
+    /// [`advance`](Self::advance) captures on the same frames as running silence would.
+    ///
+    /// # Examples
+    ///
+    /// After a reset the output stays silent until the next capture, one frame in three:
+    ///
+    /// ```
+    /// use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
+    /// use tutti_dsp_quantization::{BitCrusher, BitCrusherControls};
+    /// use tutti_units::HoldFactor;
+    ///
+    /// let controls = BitCrusherControls {
+    ///     hold: HoldFactor::new(3.0).unwrap(),
+    ///     ..BitCrusherControls::DEFAULT
+    /// };
+    /// let mut crusher = BitCrusher::<f32>::new(ChannelCount::MONO, controls);
+    /// let input = [0.5f32; 2];
+    /// let mut output = [1.0f32; 2];
+    /// let mut block = Block::new(
+    ///     Planes::new(&input, ChannelCount::MONO).unwrap(),
+    ///     PlanesMut::new(&mut output, ChannelCount::MONO).unwrap(),
+    /// )
+    /// .unwrap();
+    /// crusher.process(&mut block).unwrap();
+    /// crusher.reset();
+    /// // The third frame is still part of the first group of three.
+    /// let mut next = [1.0f32; 2];
+    /// let mut block = Block::new(
+    ///     Planes::new(&input, ChannelCount::MONO).unwrap(),
+    ///     PlanesMut::new(&mut next, ChannelCount::MONO).unwrap(),
+    /// )
+    /// .unwrap();
+    /// crusher.process(&mut block).unwrap();
+    /// assert_eq!(next, [0.0, 0.5]);
+    /// ```
     pub fn reset(&mut self) {
         self.captured.fill(F::ZERO);
     }
 
-    /// Moves the position in the hold on as `frames` frames of processing at the current controls
-    /// would, in constant time, without touching the captured values. Call it for the frames a node
-    /// skips on a crusher it has [reset](Self::reset).
+    /// Moves on by `frames` frames without processing audio, in constant time.
+    ///
+    /// It moves the position among the repeated frames as `frames` frames of processing would, and
+    /// leaves the captured values alone. Use it for frames you skip on a crusher you have
+    /// [reset](Self::reset).
+    ///
+    /// # Examples
+    ///
+    /// Skipping a silent stretch keeps the captures on the same frames:
+    ///
+    /// ```
+    /// use tutti_buffers::ChannelCount;
+    /// use tutti_dsp_quantization::{BitCrusher, BitCrusherControls};
+    /// use tutti_units::Samples;
+    ///
+    /// let mut crusher = BitCrusher::<f32>::new(ChannelCount::MONO, BitCrusherControls::DEFAULT);
+    /// crusher.reset();
+    /// // A second of silence at 48 kHz, skipped in one call.
+    /// crusher.advance(Samples::new(48_000));
+    /// assert_eq!(crusher.width(), ChannelCount::MONO);
+    /// ```
     pub fn advance(&mut self, frames: Samples) {
         let Some(last) = frames.get().checked_sub(1) else {
             return;
@@ -160,28 +250,34 @@ impl<F: Float> BitCrusher<F> {
         self.since = at as usize + 1;
     }
 
-    /// Returns the processing latency, which is zero: the first frame of a hold is the captured
-    /// frame itself.
+    /// Returns the delay the effect adds, which is zero.
+    ///
+    /// The first frame of each group is the captured frame itself.
     #[must_use]
     pub fn latency(&self) -> Latency {
         Latency::ZERO
     }
 
-    /// Returns how long the output can keep a value after the input stops: the hold of the
-    /// current controls, in frames (a value captured at the last frame of input is repeated for
-    /// that many).
+    /// Returns how long the output can keep sounding after the input stops.
+    ///
+    /// It is the number of frames a value is repeated for, at the current settings.
+    ///
+    /// See [`retarget`](Self::retarget) for an example.
     #[must_use]
     pub fn tail(&self) -> Tail {
         Tail::Finite(hold_frames(self.controls.hold))
     }
 
-    /// Runs channel `c` of the block's input into channel `c` of its output, every channel on the same
-    /// capture frames.
+    /// Processes a block, channel `c` of the input into channel `c` of the output.
+    ///
+    /// All channels capture on the same frames.
     ///
     /// # Errors
     ///
-    /// [`BlockMismatch`] when the block's input or output is not the crusher's width. Nothing is
-    /// processed then.
+    /// Returns a [`BlockMismatch`] if the block's input or output is not the crusher's width.
+    /// Nothing is processed then.
+    ///
+    /// See [`BitCrusher`] for an example.
     pub fn process(&mut self, block: &mut Block<'_, F>) -> Result<(), BlockMismatch> {
         let width = self.width();
         block.check_channels(width, width)?;
