@@ -391,6 +391,23 @@ impl<C, M: Fn(i64) -> i64> Taps<'_, C, M> {
         self.channel.at(index as usize)
     }
 
+    /// The `N` frames from `first` where they play as they lie, going forward, in one piece of
+    /// memory: the values [`at`](Self::at) gives, taken at once. `None` where it does not tell.
+    #[inline]
+    fn piece<F: Float, const N: usize>(&self, first: i64) -> Option<[F; N]>
+    where
+        C: Channel<F>,
+    {
+        if self.reverse || first < self.plain.start || first + N as i64 > self.plain.end {
+            return None;
+        }
+        let frames = self
+            .channel
+            .frames_from(first as usize)?
+            .first_chunk::<N>()?;
+        Some(frames.map(Sample::convert_to))
+    }
+
     /// The sum of each weight times its frame, the first at `first`, added in [`SUMS`] running
     /// sums.
     #[inline]
@@ -439,15 +456,24 @@ impl<C, M: Fn(i64) -> i64> Taps<'_, C, M> {
         let t = F::from_fraction_bits(fraction << ReadPosition::FRACTION_BITS);
         match interpolation {
             Interpolation::Linear if fraction == 0 => self.at(frame),
-            Interpolation::Linear => lerp(self.at(frame), self.at(frame + 1), t),
+            Interpolation::Linear => {
+                let [a, b] = self
+                    .piece(frame)
+                    .unwrap_or_else(|| [self.at(frame), self.at(frame + 1)]);
+                lerp(a, b, t)
+            }
             Interpolation::CubicHermite if fraction == 0 => self.at(frame),
-            Interpolation::CubicHermite => cubic_hermite(
-                self.at(frame - 1),
-                self.at(frame),
-                self.at(frame + 1),
-                self.at(frame + 2),
-                t,
-            ),
+            Interpolation::CubicHermite => {
+                let [a, b, c, d] = self.piece(frame - 1).unwrap_or_else(|| {
+                    [
+                        self.at(frame - 1),
+                        self.at(frame),
+                        self.at(frame + 1),
+                        self.at(frame + 2),
+                    ]
+                });
+                cubic_hermite(a, b, c, d, t)
+            }
             Interpolation::Sinc(band) if fraction == 0 && band.gives_frames(rate) => self.at(frame),
             Interpolation::Sinc(band) => {
                 let offset = fraction as f64 / FRAME as f64;
