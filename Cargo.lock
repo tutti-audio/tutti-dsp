@@ -972,8 +972,11 @@ name = "tutti-dsp-sample"
 version = "0.1.0"
 dependencies = [
  "assert_no_alloc",
+ "bytemuck",
  "criterion",
  "flush-denormals",
+ "rand_core",
+ "rand_xoshiro",
  "serde",
  "serde_json",
  "thiserror",

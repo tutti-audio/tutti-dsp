@@ -15,8 +15,12 @@
 //!   [`Modulation`](tutti_dsp_interpolation::Modulation), by an [`Interpolation`].
 //!   [`read_along`](SampleReader::read_along) reads at a list of [`PlaybackPosition`]s instead,
 //!   from a [`FrameAccess`], a sample that may not have all its frames in memory.
+//!   [`read_from`](SampleReader::read_from) reads as `read` does, from a [`FrameAccess`], and
+//!   says which output frames reached an absent frame.
 //!   [`touched`](SampleReader::touched) says which stored frames a read of an interval of
 //!   positions asks for, as [`TouchedSpans`]: what to have in memory before reading.
+//!   [`upcoming`](SampleReader::upcoming) says the same of what this reader reads next.
+//! - A [`ReaderState`] is a reader as plain data, to hand to another thread.
 //! - A [`BandLimit`] is the tabulated windowed sinc of [`Interpolation::Sinc`].
 //!
 //! It does not do voices, envelopes, gain, channel mapping, transport or streaming.
@@ -27,8 +31,8 @@
 //!
 //! Only [`BandLimit::new`] allocates. A read allocates, locks and waits for nothing, and the work
 //! of each frame has a bound fixed when its interpolation is built. The crate is `no_std` (with
-//! `alloc`), has no `unsafe`, and depends on `tutti-units`, `tutti-buffers` and
-//! `tutti-dsp-interpolation`.
+//! `alloc`), has no `unsafe`, and depends on `tutti-units`, `tutti-buffers`,
+//! `tutti-dsp-interpolation` and `bytemuck`.
 //!
 //! - `serde` (off by default): `Serialize` and `Deserialize` of the [`SampleLayout`] with its
 //!   [`Loop`], [`LoopMode`], [`LoopType`], [`Crossfade`] and [`Direction`], and of [`ReadRate`]. It
@@ -52,8 +56,8 @@ pub use layout::{
 };
 pub use rate::ReadRate;
 pub use reader::{
-    Interpolation, PlaybackPosition, Read, ReadAlong, ReadError, SamplePoint, SampleReader,
-    TouchedSpans,
+    Interpolation, PlaybackPosition, Read, ReadAlong, ReadError, ReaderState, SamplePoint,
+    SampleReader, TouchedSpans,
 };
 
 #[cfg(all(test, feature = "serde"))]

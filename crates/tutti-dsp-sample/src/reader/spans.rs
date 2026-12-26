@@ -2,7 +2,8 @@ use core::ops::{Range, RangeInclusive};
 
 use tutti_units::{ReadPosition, Real, Samples};
 
-use super::{Cycle, FRAME, Interpolation, Key, PlaybackPosition, SampleReader};
+use super::{Course, Cycle, FRAME, Interpolation, Key, PlaybackPosition, SampleReader};
+use crate::layout::PathLoop;
 use crate::{LoopType, ReadRate};
 
 /// The most spans a [`TouchedSpans`] holds. Past it the two nearest are joined.
@@ -244,32 +245,150 @@ impl SampleReader {
         rate: ReadRate,
     ) -> TouchedSpans {
         let reach = Reach::new(interpolation, rate);
-        let mut stored = Stored {
+        let looped = self.path.looped.filter(|_| self.key != Key::Released);
+        let looped = looped.map(|looped| (looped, Cycle::new(looped)));
+        self.counted(*positions.start(), *positions.end(), reach, looped)
+    }
+
+    /// What reading from this reader's position to `ahead` frames further asks for, as the reader
+    /// is now: what to have in memory before the next blocks of a voice that plays.
+    ///
+    /// `ahead` counts the distance the position moves, in frames of the sample: round the loop for
+    /// as long as the loop goes round, and on past it where it lets go. So it is the next
+    /// `ahead / rate` output frames at a steady `rate`, and `interpolation` and `rate` are those
+    /// of the reads, the highest rate where it moves. Unlike [`touched`](Self::touched), which
+    /// counts positions from the start of the sample, this knows the repeats a counted loop has
+    /// taken, a release, and a turn ([`reverse`](Self::reverse)). It does not know a release or a
+    /// turn that has not happened yet: ask again after one.
+    ///
+    /// Nothing allocates, locks or waits.
+    #[must_use]
+    pub fn upcoming<F: Real>(
+        &self,
+        ahead: Samples,
+        interpolation: Interpolation<'_, F>,
+        rate: ReadRate,
+    ) -> TouchedSpans {
+        let reach = Reach::new(interpolation, rate);
+        let from = i128::from(self.position);
+        let to = from + i128::from(ahead.get() as u64) * i128::from(FRAME);
+        match (self.path.looped, self.course()) {
+            (Some(looped), Some(Course { cycle, exit: None })) => {
+                // Counted as if the sample had played straight on to here: a position that has
+                // gone round is one pass on, with one wrap more to take.
+                let behind = u64::from(self.wrapped);
+                let left = cycle.wraps.saturating_sub(self.wraps);
+                // A release inside a crossfade has this pass to finish, and no other.
+                let left = match self.key {
+                    Key::LastPass => left.min(1),
+                    _ => left,
+                };
+                let shift = i128::from(behind) * i128::from(cycle.period) * i128::from(FRAME);
+                let cycle = Cycle {
+                    wraps: left.saturating_add(behind),
+                    ..cycle
+                };
+                let (from, to) = (from + shift, to + shift);
+                self.counted(
+                    PlaybackPosition::new(from),
+                    PlaybackPosition::new(to),
+                    reach,
+                    Some((looped, cycle)),
+                )
+            }
+            (
+                Some(looped),
+                Some(Course {
+                    cycle,
+                    exit: Some((at, shift)),
+                }),
+            ) => self.leaving(looped, cycle, (at, shift), from, to, reach),
+            _ => self.counted(
+                PlaybackPosition::new(from),
+                PlaybackPosition::new(to),
+                reach,
+                None,
+            ),
+        }
+    }
+
+    /// The spans of the positions `from..=to` of a loop that is letting go at path frame `at`:
+    /// before it the loop's frames, from it on the sample's, `shift` frames back.
+    fn leaving(
+        &self,
+        looped: PathLoop,
+        cycle: Cycle,
+        (at, shift): (i64, i64),
+        from: i128,
+        to: i128,
+        reach: Reach,
+    ) -> TouchedSpans {
+        let mut stored = self.stored();
+        let end = i128::from(self.path.end as u64 + shift as u64) * i128::from(FRAME);
+        let to = to.min(end - 1).min(i128::from(u64::MAX));
+        if from > to {
+            return stored.spans;
+        }
+        let (first, mut last) = reach.taps(from, to);
+        if last >= at {
+            stored.add(first.max(at) - shift, last - shift);
+            last = at - 1;
+        }
+        if self.left {
+            stored.add(first, last);
+            return stored.spans;
+        }
+        stored.add_looped(cycle, first.max(cycle.anchor), last);
+        let behind = last.min(cycle.anchor - 1);
+        if first <= behind {
+            let gone_round = self.wrapped && from >= i128::from(cycle.anchor) * i128::from(FRAME);
+            match (gone_round, looped.crossfade.is_some(), looped.loop_type) {
+                (true, false, _) => stored.add_looped(cycle, first, behind),
+                (true, true, LoopType::Backward) => {
+                    stored.add(2 * cycle.anchor - behind, 2 * cycle.anchor - first);
+                }
+                _ => stored.add(first, behind),
+            }
+        }
+        stored.spans
+    }
+
+    fn stored(&self) -> Stored {
+        Stored {
             frames: self.path.frames as i64,
             reverse: self.path.reverse,
             spans: TouchedSpans::new(),
-        };
+        }
+    }
+
+    /// The spans of the positions `from..=to`, counted as if the sample played straight on, with
+    /// the loop and its cycle, or no loop.
+    fn counted(
+        &self,
+        from: PlaybackPosition,
+        to: PlaybackPosition,
+        reach: Reach,
+        looped: Option<(PathLoop, Cycle)>,
+    ) -> TouchedSpans {
+        let mut stored = self.stored();
         let counts = |frames: i64| i128::from(frames) * i128::from(FRAME);
-        let looped = self.path.looped.filter(|_| self.key != Key::Released);
-        let cycle = looped.map(Cycle::new);
-        // Past this position nothing sounds.
-        let silent = match cycle {
+        let silent = match looped {
             None => counts(self.path.end as i64),
-            Some(cycle) if cycle.wraps == u64::MAX => i128::MAX,
-            Some(cycle) => {
+            Some((_, cycle)) if cycle.wraps == u64::MAX => i128::MAX,
+            Some((_, cycle)) => {
                 counts(self.path.end as i64 + cycle.shift)
                     + i128::from(cycle.wraps) * counts(cycle.period)
             }
         };
-        // A position past what a `ReadPosition` counts reads at its end.
         let most = i128::from(u64::MAX);
-        let from = positions.start().get().clamp(0, most);
-        let to = positions.end().get().min(most).min(silent - 1);
-        if positions.start() > positions.end() || positions.end().get() < 0 || from > to {
+        let (start, stop) = (from, to);
+        let from = start.get().clamp(0, most);
+        let to = stop.get().min(most).min(silent - 1);
+        if start > stop || stop.get() < 0 || from > to {
             return stored.spans;
         }
 
-        let Some((looped, cycle)) = looped.zip(cycle) else {
+        let Some((looped, cycle)) = looped else {
             let (first, last) = reach.taps(from, to);
             stored.add(first, last);
             return stored.spans;

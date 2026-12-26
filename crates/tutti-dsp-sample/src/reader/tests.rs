@@ -1190,3 +1190,220 @@ fn a_short_turning_loop_reads() {
         }
     }
 }
+
+pub(super) const FRAMES: usize = 96;
+pub(super) const START: usize = 40;
+pub(super) const END: usize = 57;
+
+/// Every layout of one loop: no loop, and each type, mode, crossfade and count, both ways.
+pub(super) fn layouts() -> Vec<SampleLayout> {
+    let base = SampleLayout::new(Samples::new(FRAMES))
+        .unwrap()
+        .with_region(Samples::new(3)..Samples::new(FRAMES - 5))
+        .unwrap();
+    let span = Samples::new(START)..Samples::new(END);
+    let mut loops = vec![LoopMode::NoLoop];
+    for loop_type in [LoopType::Forward, LoopType::Alternating, LoopType::Backward] {
+        for fade in [None, Some(FadeLaw::EqualPower)] {
+            for repeats in [None, NonZeroU32::new(1), NonZeroU32::new(3)] {
+                let mut looped = Loop::new(span.clone())
+                    .unwrap()
+                    .with_type(loop_type)
+                    .unwrap();
+                if let Some(law) = fade {
+                    let frames = NonZeroUsize::new(9).unwrap();
+                    match looped.with_crossfade(Crossfade { frames, law }) {
+                        Ok(faded) => looped = faded,
+                        Err(_) => continue,
+                    }
+                }
+                if let Some(repeats) = repeats {
+                    looped = looped.with_repeats(repeats);
+                }
+                loops.push(LoopMode::Continuous(looped));
+                loops.push(LoopMode::UntilRelease(looped));
+            }
+        }
+    }
+    let mut layouts = Vec::new();
+    for loop_mode in loops {
+        for direction in [Direction::Forward, Direction::Reverse] {
+            layouts.push(
+                base.with_direction(direction)
+                    .unwrap()
+                    .with_loop(loop_mode)
+                    .unwrap(),
+            );
+        }
+    }
+    layouts
+}
+
+/// A stereo sample whose frames come in pieces of at most seven, without those of `absent`.
+struct Pieces<'a, S> {
+    planes: [&'a [S]; 2],
+    absent: core::ops::Range<usize>,
+}
+
+impl<S: tutti_buffers::Sample> crate::FrameAccess for Pieces<'_, S> {
+    type Sample = S;
+
+    fn frames(&self) -> Samples {
+        Samples::new(FRAMES)
+    }
+
+    fn channels(&self) -> ChannelCount {
+        ChannelCount::STEREO
+    }
+
+    fn get(&self, channel: usize, frame: usize) -> Option<S> {
+        (!self.absent.contains(&frame)).then(|| self.planes[channel][frame])
+    }
+
+    fn frames_from(&self, channel: usize, frame: usize) -> Option<&[S]> {
+        let end = match frame {
+            _ if self.absent.contains(&frame) => return None,
+            _ if frame < self.absent.start => self.absent.start.min(FRAMES),
+            _ => FRAMES,
+        };
+        Some(&self.planes[channel][frame..end.min((frame / 7 + 1) * 7)])
+    }
+}
+
+/// Blocks of a read of `reader` with a moving rate, by `read`: the bits of each.
+fn blocks<S: SamplePoint<f64>>(
+    reader: &mut SampleReader,
+    sample: &[S],
+    interpolation: Interpolation<'_, f64>,
+) -> Vec<f64> {
+    let offsets: Vec<f64> = (0..160).map(|i| (i as f64 * 0.21).sin()).collect();
+    let mut all = Vec::new();
+    for (block, offsets) in offsets.chunks(32).enumerate() {
+        if block == 3 {
+            reader.release();
+        }
+        let mut out = vec![f64::NAN; 64];
+        reader
+            .read(
+                Planes::new(sample, ChannelCount::STEREO).unwrap(),
+                interpolation,
+                rate(1.3),
+                Modulation {
+                    law: Offset::Octaves,
+                    frames: offsets,
+                },
+                &mut PlanesMut::new(&mut out, ChannelCount::STEREO).unwrap(),
+            )
+            .unwrap();
+        all.extend(out);
+    }
+    all
+}
+
+/// The same by `read_from`, with its flags.
+fn blocks_from<A: crate::FrameAccess>(
+    reader: &mut SampleReader,
+    sample: &A,
+    interpolation: Interpolation<'_, f64>,
+) -> (Vec<f64>, Vec<bool>)
+where
+    A::Sample: SamplePoint<f64>,
+{
+    let offsets: Vec<f64> = (0..160).map(|i| (i as f64 * 0.21).sin()).collect();
+    let (mut all, mut flags) = (Vec::new(), Vec::new());
+    for (block, offsets) in offsets.chunks(32).enumerate() {
+        if block == 3 {
+            reader.release();
+        }
+        let mut out = vec![f64::NAN; 64];
+        let mut missing = [true; 32];
+        reader
+            .read_from(
+                sample,
+                interpolation,
+                rate(1.3),
+                Modulation {
+                    law: Offset::Octaves,
+                    frames: offsets,
+                },
+                &mut PlanesMut::new(&mut out, ChannelCount::STEREO).unwrap(),
+                &mut missing,
+            )
+            .unwrap();
+        all.extend(out);
+        flags.extend(missing);
+    }
+    (all, flags)
+}
+
+fn bits(values: &[f64]) -> Vec<u64> {
+    values.iter().map(|v| v.to_bits()).collect()
+}
+
+/// `read_from` over a sample with every frame is `read`, bit for bit, for every loop type and
+/// direction and every kernel, however the sample's memory is cut.
+#[test]
+fn read_from_a_whole_sample_is_read() {
+    let band = sinc(4.0, 2.0);
+    let sample: Vec<i16> = (0..2 * FRAMES)
+        .map(|i| (i * 7_919 % 30_011) as i16)
+        .collect();
+    let (left, right) = sample.split_at(FRAMES);
+    let whole = Pieces {
+        planes: [left, right],
+        absent: FRAMES..FRAMES,
+    };
+    for layout in layouts() {
+        for (interpolation, _) in kernels(&band) {
+            let mut reader = SampleReader::new(layout);
+            let mut other = SampleReader::new(layout);
+            let want = blocks(&mut reader, &sample, interpolation);
+            let (got, missing) = blocks_from(&mut other, &whole, interpolation);
+            assert_eq!(bits(&got), bits(&want), "{layout:?}");
+            assert!(missing.iter().all(|&m| !m));
+            assert_eq!(reader.position(), other.position());
+        }
+    }
+}
+
+/// An output frame is flagged exactly when its interpolation reached an absent frame, which is
+/// told by `read` over the same sample with NaN there. A flagged frame is silent, the others are
+/// `read`'s, and the position moves as if nothing were absent.
+#[test]
+fn an_absent_frame_is_flagged_and_silent() {
+    let band = sinc(4.0, 2.0);
+    let sample: Vec<f64> = (0..2 * FRAMES).map(|i| (i as f64 * 0.37).sin()).collect();
+    let mut flagged = 0;
+    for absent in [20..31, START..START + 3, END - 1..END] {
+        let mut poisoned = sample.clone();
+        for channel in poisoned.chunks_mut(FRAMES) {
+            channel[absent.clone()].fill(f64::NAN);
+        }
+        let (left, right) = sample.split_at(FRAMES);
+        let parts = Pieces {
+            planes: [left, right],
+            absent,
+        };
+        for layout in layouts() {
+            for (interpolation, _) in kernels(&band) {
+                let mut reader = SampleReader::new(layout);
+                let mut other = SampleReader::new(layout);
+                let want = blocks(&mut reader, &poisoned, interpolation);
+                let (got, missing) = blocks_from(&mut other, &parts, interpolation);
+                for (n, &missing) in missing.iter().enumerate() {
+                    // Frame `n` of the output: block `n / 32`, planes of 32.
+                    let at = |c: usize| n / 32 * 64 + c * 32 + n % 32;
+                    let poisoned = want[at(0)].is_nan() || want[at(1)].is_nan();
+                    assert_eq!(missing, poisoned, "{layout:?} frame {n}");
+                    flagged += usize::from(missing);
+                    for c in 0..2 {
+                        let want = if missing { 0.0 } else { want[at(c)] };
+                        assert_eq!(got[at(c)].to_bits(), want.to_bits(), "{layout:?} {n}");
+                    }
+                }
+                assert_eq!(reader.position(), other.position());
+            }
+        }
+    }
+    assert!(flagged > 10_000, "{flagged}");
+}

@@ -1,17 +1,20 @@
+use core::cell::Cell;
 use core::ops::Range;
 
-use tutti_buffers::{BlockMismatch, Float, I24, Planes, PlanesMut, Sample};
+use tutti_buffers::{BlockMismatch, ChannelCount, Float, I24, Planes, PlanesMut, Sample};
 use tutti_dsp_interpolation::{Modulation, cubic_hermite, lerp};
 use tutti_units::{ReadPosition, Real, SampleSpan, Samples};
 
 use crate::layout::{Path, PathLoop};
-use crate::{BandLimit, Direction, LayoutError, LoopType, ReadRate, SampleLayout};
+use crate::{BandLimit, Direction, FrameAccess, LayoutError, LoopType, ReadRate, SampleLayout};
 
 mod along;
 mod spans;
+mod state;
 
 pub use along::{PlaybackPosition, ReadAlong};
 pub use spans::TouchedSpans;
+pub use state::ReaderState;
 
 /// One frame of a read position, in its counts.
 const FRAME: u64 = 1 << ReadPosition::FRACTION_BITS;
@@ -296,7 +299,7 @@ trait Channel<F: Float> {
     /// The value of the stored frame `index`.
     fn at(&self, index: usize) -> F;
 
-    /// The stored frames from `index` on that lie in one piece: [`FrameAccess::frames_from`](crate::FrameAccess::frames_from).
+    /// The stored frames from `index` on that lie in one piece: [`FrameAccess::frames_from`].
     fn frames_from(&self, index: usize) -> Option<&[Self::Sample]>;
 }
 
@@ -311,6 +314,36 @@ impl<F: Float, S: SamplePoint<F>> Channel<F> for &[S] {
     #[inline]
     fn frames_from(&self, index: usize) -> Option<&[S]> {
         Some(&self[index..])
+    }
+}
+
+/// One channel of a sample that may lack frames: an absent one reads as zero and sets `absent`.
+struct Sparse<'a, A: ?Sized> {
+    sample: &'a A,
+    channel: usize,
+    absent: &'a Cell<bool>,
+}
+
+impl<F: Float, A: FrameAccess + ?Sized> Channel<F> for Sparse<'_, A>
+where
+    A::Sample: SamplePoint<F>,
+{
+    type Sample = A::Sample;
+
+    #[inline]
+    fn at(&self, index: usize) -> F {
+        match self.sample.get(self.channel, index) {
+            Some(value) => value.convert_to(),
+            None => {
+                self.absent.set(true);
+                F::ZERO
+            }
+        }
+    }
+
+    #[inline]
+    fn frames_from(&self, index: usize) -> Option<&[A::Sample]> {
+        self.sample.frames_from(self.channel, index)
     }
 }
 
@@ -606,20 +639,148 @@ impl SampleReader {
         modulation: Modulation<'_, F>,
         out: &mut PlanesMut<'_, F>,
     ) -> Result<Read, ReadError> {
-        if sample.frames().get() != self.path.frames {
+        self.check(sample.frames(), sample.channels(), &modulation, out)?;
+        Ok(self.fill(
+            |c| sample.plane(c),
+            |_| false,
+            interpolation,
+            rate,
+            modulation,
+            out,
+        ))
+    }
+
+    /// Fills `out` with the next frames of a `sample` that may not have all its frames: what
+    /// [`read`](Self::read) does, over a [`FrameAccess`].
+    ///
+    /// The position moves as [`read`](Self::read) moves it, whatever is absent: the reader does
+    /// not wait. An output frame whose interpolation reached an absent frame, in any channel, is
+    /// zero in every channel and `true` in `missing`; every other entry of `missing` is `false`,
+    /// and every other frame has the bits `read` gives over the same sample in [`Planes`].
+    ///
+    /// # Errors
+    ///
+    /// As [`read`](Self::read), and [`ReadError::Block`] when `missing` is not as long as `out`.
+    ///
+    /// # Examples
+    ///
+    /// A sample of which the first two frames are in memory:
+    ///
+    /// ```
+    /// use tutti_buffers::{ChannelCount, PlanesMut};
+    /// use tutti_dsp_interpolation::{Modulation, Offset};
+    /// use tutti_dsp_sample::{FrameAccess, Interpolation, ReadRate, SampleLayout, SampleReader};
+    /// use tutti_units::Samples;
+    ///
+    /// struct Head;
+    ///
+    /// impl FrameAccess for Head {
+    ///     type Sample = f32;
+    ///
+    ///     fn frames(&self) -> Samples {
+    ///         Samples::new(4)
+    ///     }
+    ///
+    ///     fn channels(&self) -> ChannelCount {
+    ///         ChannelCount::MONO
+    ///     }
+    ///
+    ///     fn get(&self, _channel: usize, frame: usize) -> Option<f32> {
+    ///         [0.25, 0.5].get(frame).copied()
+    ///     }
+    /// }
+    ///
+    /// let mut reader = SampleReader::new(SampleLayout::new(Samples::new(4))?);
+    /// let still = [0.0f32; 4];
+    /// let (mut out, mut missing) = ([0.0f32; 4], [false; 4]);
+    /// reader.read_from(
+    ///     &Head,
+    ///     Interpolation::Linear,
+    ///     ReadRate::new(1.0).unwrap(),
+    ///     Modulation { law: Offset::Octaves, frames: &still },
+    ///     &mut PlanesMut::mono(&mut out),
+    ///     &mut missing,
+    /// )?;
+    /// assert_eq!(out, [0.25, 0.5, 0.0, 0.0]);
+    /// assert_eq!(missing, [false, false, true, true]);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn read_from<F: Float, A: FrameAccess + ?Sized>(
+        &mut self,
+        sample: &A,
+        interpolation: Interpolation<'_, F>,
+        rate: ReadRate,
+        modulation: Modulation<'_, F>,
+        out: &mut PlanesMut<'_, F>,
+        missing: &mut [bool],
+    ) -> Result<Read, ReadError>
+    where
+        A::Sample: SamplePoint<F>,
+    {
+        self.check(sample.frames(), sample.channels(), &modulation, out)?;
+        if missing.len() != out.frames().get() {
+            return Err(ReadError::Block(BlockMismatch::Frames {
+                expected: out.frames(),
+                found: Samples::new(missing.len()),
+            }));
+        }
+        missing.fill(false);
+        let absent = Cell::new(false);
+        Ok(self.fill(
+            |channel| Sparse {
+                sample,
+                channel,
+                absent: &absent,
+            },
+            |frame| {
+                missing[frame] = absent.replace(false);
+                missing[frame]
+            },
+            interpolation,
+            rate,
+            modulation,
+            out,
+        ))
+    }
+
+    /// Refuses a read of a sample of `frames` frames and `channels` channels into `out`.
+    fn check<F: Float>(
+        &self,
+        frames: Samples,
+        channels: ChannelCount,
+        modulation: &Modulation<'_, F>,
+        out: &PlanesMut<'_, F>,
+    ) -> Result<(), ReadError> {
+        if frames.get() != self.path.frames {
             return Err(ReadError::SampleFrames {
                 expected: self.layout.frames(),
-                found: sample.frames(),
+                found: frames,
             });
         }
-        if out.channels() != sample.channels() {
+        if out.channels() != channels {
             return Err(ReadError::Block(BlockMismatch::Output {
-                expected: sample.channels(),
+                expected: channels,
                 found: out.channels(),
             }));
         }
+        Ok(modulation.check(out.frames())?)
+    }
+
+    /// The one loop of [`read`](Self::read) and [`read_from`](Self::read_from), over channels
+    /// that `channel` gives. `after` is told each frame that sounded, once all its channels are
+    /// written; a frame it says nothing absent about is left as read, and an absent one is zeroed.
+    #[inline]
+    fn fill<F: Float, C: Channel<F>>(
+        &mut self,
+        channel: impl Fn(usize) -> C,
+        mut after: impl FnMut(usize) -> bool,
+        interpolation: Interpolation<'_, F>,
+        rate: ReadRate,
+        modulation: Modulation<'_, F>,
+        out: &mut PlanesMut<'_, F>,
+    ) -> Read {
         let frames = out.frames();
-        modulation.check(frames)?;
+        let channels = out.channels().count();
         let still = modulation.is_zero(frames);
 
         let mut weights = Weights::new();
@@ -632,21 +793,25 @@ impl SampleReader {
                 at = ReadRate::clamped(moved);
                 saturated += usize::from(ReadRate::new(moved).is_none());
             }
-            for c in 0..sample.channels().count() {
-                let plane = sample.plane(c);
+            for c in 0..channels {
                 out.plane_mut(c)[played] =
-                    self.frame(&plane, interpolation, at.get(), &mut weights);
+                    self.frame(&channel(c), interpolation, at.get(), &mut weights);
+            }
+            if after(played) {
+                for c in 0..channels {
+                    out.plane_mut(c)[played] = F::ZERO;
+                }
             }
             self.advance(at);
             played += 1;
         }
-        for c in 0..sample.channels().count() {
+        for c in 0..channels {
             out.plane_mut(c)[played..].fill(F::ZERO);
         }
-        Ok(Read {
+        Read {
             frames: Samples::new(played),
             saturated: Samples::new(saturated),
-        })
+        }
     }
 
     /// The loop's cycle and where it lets go, or `None` with no loop.

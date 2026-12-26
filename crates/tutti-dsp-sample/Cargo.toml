@@ -36,6 +36,8 @@ tutti-dsp-interpolation.workspace = true
 thiserror.workspace = true
 # `Serialize` and `Deserialize`, behind the `serde` feature.
 serde = { workspace = true, optional = true }
+# `Pod` of a `ReaderState`.
+bytemuck.workspace = true
 
 [dev-dependencies]
 # The `serde` feature's round trip.
@@ -48,6 +50,9 @@ tutti-dsp-window.workspace = true
 assert_no_alloc.workspace = true
 # `check_range_contract`, the check of a range-checked type.
 tutti-test-support.workspace = true
+# The seeded random cases of the reader state tests.
+rand_xoshiro.workspace = true
+rand_core.workspace = true
 # The read bench.
 criterion.workspace = true
 

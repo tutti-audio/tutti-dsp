@@ -69,6 +69,8 @@ serde_json = "1.0.100"
 libm = "0.2.16"
 # The `Error` derive of the crates' error types, with core's `Error`.
 thiserror = { version = "2", default-features = false }
+# `Pod`, for a value that crosses to another thread as plain data.
+bytemuck = { version = "1.16", default-features = false, features = ["derive"] }
 # `Complex`, the value of a bin or a pole.
 num-complex = { version = "0.4.6", default-features = false }
 # `SplitMix64`, the one pseudo-random generator, and `rand_core` for its `next_u64`.

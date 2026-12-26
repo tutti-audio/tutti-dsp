@@ -1,5 +1,5 @@
 //! The cost of one stereo block of 256 frames: `read_along` over a sample that is all in memory
-//! (`Planes`) and over one in pages, beside `read`, the sinc for each half-width at
+//! (`Planes`) and over one in pages, beside `read` and `read_from`, the sinc for each half-width at
 //! steps of 1 and 2 frames, and the sinc of half-width 8 at the speeds clips play at, in both
 //! sample types, with a copy of a block beside it.
 
@@ -144,6 +144,12 @@ fn read(c: &mut Criterion) {
                 black_box(&mut out);
             });
         });
+        group.bench_function(format!("{name}/read_from_slice"), |b| {
+            b.iter(|| from(&moving, &planes, interpolation, step, &mut out));
+        });
+        group.bench_function(format!("{name}/read_from_paged"), |b| {
+            b.iter(|| from(&moving, &paged, interpolation, step, &mut out));
+        });
         group.bench_function(format!("{name}/along_slice"), |b| {
             b.iter(|| along(&reader, &planes, interpolation, &at, &mut out));
         });
@@ -166,6 +172,39 @@ fn read(c: &mut Criterion) {
         }
     }
     group.finish();
+}
+
+/// One stereo block of `read_from`, as the `read` bench reads it.
+fn from<A: FrameAccess<Sample = f32>>(
+    reader: &SampleReader,
+    sample: &A,
+    interpolation: Interpolation<'_, f32>,
+    step: f64,
+    out: &mut [f32],
+) {
+    let still = [0.0f32; BLOCK];
+    let mut missing = [false; BLOCK];
+    let mut reader = reader.clone();
+    let mut view = PlanesMut::new(out, ChannelCount::STEREO).unwrap();
+    let modulation = Modulation {
+        law: Offset::Octaves,
+        frames: &still,
+    };
+    let rate = ReadRate::new(black_box(step)).unwrap();
+    black_box(
+        reader
+            .read_from(
+                sample,
+                interpolation,
+                rate,
+                modulation,
+                &mut view,
+                &mut missing,
+            )
+            .unwrap(),
+    );
+    black_box(missing);
+    black_box(out);
 }
 
 /// One stereo block of `read_along` in `F` over a sample of `F`.

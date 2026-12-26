@@ -145,6 +145,53 @@ fn a_read_along_allocates_nothing() {
     }
 }
 
+/// Reading a sample that lacks frames, handing the reader over as plain data and saying what it
+/// reads next allocate nothing.
+#[test]
+fn a_streamed_voice_allocates_nothing() {
+    let sample = [0.5f32; 2 * 256];
+    let looped = Loop::new(Samples::new(64)..Samples::new(128)).unwrap();
+    let layout = SampleLayout::new(Samples::new(256))
+        .unwrap()
+        .with_loop(LoopMode::UntilRelease(looped))
+        .unwrap();
+    let mut reader = SampleReader::new(layout);
+    let still = [0.0f32; 96];
+    let mut out = [0.0f32; 2 * 96];
+    let mut missing = [false; 96];
+    let sample = Holes(Planes::new(&sample, ChannelCount::STEREO).unwrap());
+    let rate = ReadRate::new(1.3).unwrap();
+    assert_no_alloc(|| {
+        let mut lost = 0;
+        for block in 0..4 {
+            if block == 2 {
+                reader.release();
+            }
+            let mut view = PlanesMut::new(&mut out, ChannelCount::STEREO).unwrap();
+            let modulation = Modulation {
+                law: Offset::Octaves,
+                frames: &still,
+            };
+            reader
+                .read_from(
+                    &sample,
+                    Interpolation::CubicHermite,
+                    rate,
+                    modulation,
+                    &mut view,
+                    &mut missing,
+                )
+                .unwrap();
+            lost += missing.iter().filter(|&&m| m).count();
+            let mut back = SampleReader::from_state(reader.state()).expect("its own state");
+            let spans = back.upcoming::<f32>(Samples::new(100), Interpolation::CubicHermite, rate);
+            back.release();
+            assert!(back.is_ended() || !spans.as_slice().is_empty());
+        }
+        assert!(lost > 0);
+    });
+}
+
 /// A sample without its frames 96 to 112.
 struct Holes<'a>(Planes<'a, f32>);
 

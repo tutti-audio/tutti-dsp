@@ -1,8 +1,8 @@
 use tutti_buffers::{ChannelCount, Planes, Sample};
 use tutti_units::Samples;
 
-/// The frames of a sample as [`read_along`](crate::SampleReader::read_along) reaches them: a
-/// length, a width, and one value per channel and stored frame, which may be *absent*.
+/// The frames of a sample as [`read_from`](crate::SampleReader::read_from) and
+/// [`read_along`](crate::SampleReader::read_along) reach them: a length, a width, and one value per channel and stored frame, which may be *absent*.
 ///
 /// A sample that is all in memory is [`Planes`], which has every frame. A sample of which only parts are in
 /// memory answers `None` for a frame it does not have, and the read marks every output frame that
