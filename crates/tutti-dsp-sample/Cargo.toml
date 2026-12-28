@@ -22,7 +22,8 @@ rustdoc-args = ["--cfg", "docsrs"]
 [features]
 # `Serialize` and `Deserialize` of the sample layout, its loop and direction, and the read rate.
 # Off by default, and it enables no `std`.
-serde = ["dep:serde", "tutti-units/serde", "tutti-dsp-interpolation/serde"]
+# It turns on that of each crate re-exported here.
+serde = ["dep:serde", "tutti-units/serde", "tutti-dsp-interpolation/serde", "tutti-buffers/serde"]
 
 [dependencies]
 # `ReadPosition`, `Samples`, `Real` and the `Unit` derive of the range-checked `ReadRate`.

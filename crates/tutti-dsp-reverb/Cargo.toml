@@ -27,7 +27,14 @@ fft = ["dep:tutti-dsp-stft", "tutti-dsp-stft/fft"]
 # `Serialize` and `Deserialize` of the feedback matrices, the layouts and controls of the reverbs, the
 # shoebox room, the taps and all-passes, and the range-checked values. Off by default, and it enables
 # no `std`.
-serde = ["dep:serde", "tutti-units/serde", "tutti-buffers/serde"]
+# It turns on that of each crate re-exported here.
+serde = [
+    "dep:serde",
+    "tutti-units/serde",
+    "tutti-buffers/serde",
+    "tutti-dsp-section/serde",
+    "tutti-dsp-stft?/serde",
+]
 
 [dependencies]
 # `Seconds`, `SampleRate`, `Samples`, `PerTripDecay`, `Mix`, `Metres`, `Speed`, `Tail`, `Latency` and

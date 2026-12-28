@@ -23,7 +23,15 @@ rustdoc-args = ["--cfg", "docsrs"]
 # `Serialize` and `Deserialize` of the synthesizers' designs and controls (the partials, the operator
 # algorithm and patch, the modes, the envelope stages, the points and repeat of a point envelope, the
 # formants, the click's controls and the grain, Vosim and FOF settings) with their range-checked values. Off by default, and it enables no `std`.
-serde = ["dep:serde", "tutti-units/serde", "tutti-dsp-interpolation/serde"]
+# It turns on that of each crate re-exported here.
+serde = [
+    "dep:serde",
+    "tutti-units/serde",
+    "tutti-dsp-interpolation/serde",
+    "tutti-buffers/serde",
+    "tutti-dsp-fir/serde",
+    "tutti-dsp-window/serde",
+]
 # `Wavetable::new`: building a table from whole waveforms runs a real FFT per frame. rustfft is std
 # only, so the feature makes the crate std. A table of ready levels needs no feature.
 fft = ["dep:realfft"]

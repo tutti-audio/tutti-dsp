@@ -22,7 +22,15 @@ rustdoc-args = ["--cfg", "docsrs"]
 [features]
 # `Serialize` and `Deserialize` of the delay controls, the layout and its routing and times, and the
 # range-checked values and vocabularies they hold. Off by default, and it enables no `std`.
-serde = ["dep:serde", "tutti-units/serde", "tutti-music/serde", "tutti-buffers/serde"]
+# It turns on that of each crate re-exported here.
+serde = [
+    "dep:serde",
+    "tutti-units/serde",
+    "tutti-music/serde",
+    "tutti-buffers/serde",
+    "tutti-dsp-interpolation/serde",
+    "tutti-dsp-section/serde",
+]
 
 [dependencies]
 # `Samples`, `ReadPosition`, `Seconds`, `Bpm`, `Feedback`, `Gain`, `Latency`, `Tail` and `Real`:

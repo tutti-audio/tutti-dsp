@@ -23,7 +23,14 @@ rustdoc-args = ["--cfg", "docsrs"]
 # `Serialize` and `Deserialize` of the filter designs (as the arguments that make them, remade on
 # read), of a `Sos` (its coefficients, checked on read), and of the range-checked values and
 # vocabularies. Off by default, and it enables no `std`.
-serde = ["dep:serde", "tutti-units/serde", "tutti-dsp-section/serde"]
+# It turns on that of each crate re-exported here.
+serde = [
+    "dep:serde",
+    "tutti-units/serde",
+    "tutti-dsp-section/serde",
+    "tutti-buffers/serde",
+    "tutti-dsp-interpolation/serde",
+]
 
 [dependencies]
 # `Hz`, `Db`, `Q`, `SampleRate`, `Tail` and `Real`: the arguments of a design and the float math a

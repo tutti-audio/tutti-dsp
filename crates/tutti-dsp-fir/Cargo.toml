@@ -25,7 +25,8 @@ rustdoc-args = ["--cfg", "docsrs"]
 fft = ["dep:realfft", "dep:tutti-spectrum", "dep:tutti-dsp-analysis", "tutti-dsp-analysis/fft"]
 # `Serialize` and `Deserialize` of the designs (the window-method, linear-phase, Remez and oversampling
 # settings), the range-checked values and the designed taps. Off by default, and it enables no `std`.
-serde = ["dep:serde", "tutti-units/serde"]
+# It turns on that of each crate re-exported here.
+serde = ["dep:serde", "tutti-units/serde", "tutti-buffers/serde", "tutti-spectrum?/serde"]
 
 [dependencies]
 # `Db`, `Hz`, `SampleRate`, `Samples`, `Latency`, `Tail` and `Real`: the arguments and answers of a

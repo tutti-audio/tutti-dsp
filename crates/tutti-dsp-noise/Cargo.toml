@@ -21,7 +21,8 @@ rustdoc-args = ["--cfg", "docsrs"]
 
 [features]
 # `Serialize` and `Deserialize` of `NoiseColour`. Off by default, and it enables no `std`.
-serde = ["dep:serde"]
+# It turns on that of each crate re-exported here.
+serde = ["dep:serde", "tutti-units/serde"]
 
 [dependencies]
 # `Real`, the `f32` or `f64` the noise is made in, and its `from_fraction_bits`.

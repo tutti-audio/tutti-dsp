@@ -22,7 +22,14 @@ rustdoc-args = ["--cfg", "docsrs"]
 [features]
 # `Serialize` and `Deserialize` of the sweep and phaser controls, the sweep range and the two layouts.
 # Off by default, and it enables no `std`.
-serde = ["dep:serde", "tutti-units/serde", "tutti-buffers/serde", "tutti-dsp-delay-line/serde"]
+# It turns on that of each crate re-exported here.
+serde = [
+    "dep:serde",
+    "tutti-units/serde",
+    "tutti-buffers/serde",
+    "tutti-dsp-delay-line/serde",
+    "tutti-dsp-interpolation/serde",
+]
 
 [dependencies]
 # `Hz`, `Seconds`, `Feedback`, `Phase`, `ReadPosition`, `Samples`, `Latency` and `Tail`: the

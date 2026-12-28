@@ -23,7 +23,16 @@ rustdoc-args = ["--cfg", "docsrs"]
 # `Serialize` and `Deserialize` of the controls and curves of the compressor, gate, limiter, leveller
 # and the other processors, the multiband and dynamic equalizer designs, the K-weighting and the
 # channel weights. Off by default, and it enables no `std`.
-serde = ["dep:serde", "tutti-units/serde", "tutti-dsp-recursive-design/serde"]
+# It turns on that of each crate re-exported here.
+serde = [
+    "dep:serde",
+    "tutti-units/serde",
+    "tutti-dsp-recursive-design/serde",
+    "tutti-buffers/serde",
+    "tutti-dsp-fir/serde",
+    "tutti-dsp-interpolation/serde",
+    "tutti-dsp-section/serde",
+]
 
 [dependencies]
 # `Db`, `Amplitude`, `Ballistics`, `CompressionRatio`, `Hz`, `Q`, `Seconds`, `SampleRate`,

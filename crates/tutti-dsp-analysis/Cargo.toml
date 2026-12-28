@@ -25,7 +25,8 @@ fft = ["dep:realfft", "tutti-spectrum/fft"]
 # `Serialize` and `Deserialize` of the settings: the configs of the tempo, silence, mel, constant-Q and
 # alignment analyses, the mel scale and norm, the range-checked orders and sizes, and a `Waveform`.
 # Off by default, and it enables no `std`.
-serde = ["dep:serde", "tutti-units/serde", "tutti-spectrum/serde"]
+# It turns on that of each crate re-exported here.
+serde = ["dep:serde", "tutti-units/serde", "tutti-spectrum/serde", "tutti-dsp-window/serde"]
 
 [dependencies]
 # `Hz`, `Normalized`, `Amplitude` and `Real`, the quantities and the float of the features.

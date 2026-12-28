@@ -27,7 +27,15 @@ stft = ["dep:tutti-dsp-stft", "tutti-dsp-stft/fft", "dep:tutti-buffers", "dep:re
 # `Serialize` and `Deserialize` of the mask and gain-rule settings, the noise profile, the search
 # window, the range-checked values and, with `stft`, the `Part` an `Hpss` writes. Off by default, and it
 # enables no `std` and no `stft`.
-serde = ["dep:serde", "tutti-units/serde", "tutti-spectrum/serde"]
+# It turns on that of each crate re-exported here.
+serde = [
+    "dep:serde",
+    "tutti-units/serde",
+    "tutti-spectrum/serde",
+    "tutti-buffers?/serde",
+    "tutti-dsp-stft?/serde",
+    "tutti-param?/serde",
+]
 # The mask and gain-rule settings, and with `stft` the `Lifter`, as the values of a
 # `tutti_param::Param`, so each can be a control another thread writes. Off by default, and it
 # enables no `std` and no `stft`.

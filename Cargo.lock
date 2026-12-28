@@ -1338,6 +1338,7 @@ dependencies = [
  "atomic_float",
  "libm",
  "loom",
+ "serde",
  "thiserror",
  "tutti-units",
  "tutti-units-derive",

@@ -22,7 +22,14 @@ rustdoc-args = ["--cfg", "docsrs"]
 [features]
 # `Serialize` and `Deserialize` of the curves and shapes, the controls, the material and the
 # range-checked values. Off by default, and it enables no `std`.
-serde = ["dep:serde", "tutti-units/serde"]
+# It turns on that of each crate re-exported here.
+serde = [
+    "dep:serde",
+    "tutti-units/serde",
+    "tutti-buffers/serde",
+    "tutti-dsp-fir/serde",
+    "tutti-param?/serde",
+]
 # `ClipperDrive`, `TubeDrive` and `HysteresisDrive` as the values of a `tutti_param::Param`, so a
 # drive can be a control another thread writes. Off by default, and it enables no `std`.
 param = ["dep:tutti-param"]

@@ -29,7 +29,8 @@ serde = { workspace = true, optional = true }
 
 [features]
 # `Serialize` and `Deserialize` of `Lead` and `StreamSettings`.
-serde = ["dep:serde", "tutti-units/serde"]
+# It turns on that of each crate re-exported here.
+serde = ["dep:serde", "tutti-units/serde", "tutti-buffers/serde", "tutti-dsp-sample/serde"]
 
 [dev-dependencies]
 # The `serde` feature's round trip.

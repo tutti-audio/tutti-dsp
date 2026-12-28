@@ -22,7 +22,14 @@ rustdoc-args = ["--cfg", "docsrs"]
 [features]
 # `Serialize` and `Deserialize` of the controls of the tremolo, auto-pan, ring modulator and frequency
 # shifter. Off by default, and it enables no `std`.
-serde = ["dep:serde", "tutti-units/serde"]
+# It turns on that of each crate re-exported here.
+serde = [
+    "dep:serde",
+    "tutti-units/serde",
+    "tutti-buffers/serde",
+    "tutti-dsp-interpolation/serde",
+    "tutti-dsp-oscillator/serde",
+]
 
 [dependencies]
 # `Hz`, `Bipolar`, `SampleRate`, `Samples`, `Latency` and `Tail`: the controls and answers of a

@@ -22,7 +22,8 @@ rustdoc-args = ["--cfg", "docsrs"]
 [features]
 # `Serialize` and `Deserialize` of the key profile, the chord table and the two configs, with their
 # range-checked values. Off by default, and it enables no `std`.
-serde = ["dep:serde", "tutti-units/serde", "tutti-music/serde"]
+# It turns on that of each crate re-exported here.
+serde = ["dep:serde", "tutti-units/serde", "tutti-music/serde", "tutti-spectrum/serde"]
 
 [dependencies]
 # `Hz`, `Cents`, `Db`, `Amplitude`, `Normalized` and `Real`, the quantities and the float of the readings.

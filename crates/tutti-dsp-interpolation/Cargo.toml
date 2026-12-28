@@ -22,7 +22,8 @@ all-features = true
 rustdoc-args = ["--cfg", "docsrs"]
 
 [features]
-serde = ["dep:serde", "tutti-units/serde", "tutti-dsp-window/serde"]
+# It turns on that of each crate re-exported here.
+serde = ["dep:serde", "tutti-units/serde", "tutti-dsp-window/serde", "tutti-buffers/serde"]
 
 [dependencies]
 # `Samples`, `Normalized` and `ReadPosition`, and `Real`, the float math the ramp is generic over.

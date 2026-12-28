@@ -26,7 +26,8 @@ rustdoc-args = ["--cfg", "docsrs"]
 [features]
 # `Serialize` and `Deserialize` of the two detectors' settings and their range-checked values. Off by
 # default.
-serde = ["dep:serde", "tutti-units/serde"]
+# It turns on that of each crate re-exported here.
+serde = ["dep:serde", "tutti-units/serde", "tutti-dsp-analysis/serde", "tutti-spectrum/serde"]
 
 [dependencies]
 # `Hz`, `SampleRate`, `Samples`, `Normalized` and `Real`: the quantities of a reading and the

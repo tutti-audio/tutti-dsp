@@ -23,7 +23,14 @@ rustdoc-args = ["--cfg", "docsrs"]
 # `Serialize` and `Deserialize` of the controls of the ladders, the Sallen-Key filter and the
 # saturated state-variable filter, and the vocabularies they name. Off by default, and it enables no
 # `std`.
-serde = ["dep:serde", "tutti-units/serde"]
+# It turns on that of each crate re-exported here.
+serde = [
+    "dep:serde",
+    "tutti-units/serde",
+    "tutti-buffers/serde",
+    "tutti-dsp-interpolation/serde",
+    "tutti-dsp-section/serde",
+]
 
 [dependencies]
 # `Hz`, `Resonance`, `Drive`, `Normalized`, `Mix`, `SampleRate`, `Samples`, `Db`, `Tail` and `Real`: the

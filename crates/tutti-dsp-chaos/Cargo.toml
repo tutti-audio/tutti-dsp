@@ -25,7 +25,8 @@ rustdoc-args = ["--cfg", "docsrs"]
 param = ["dep:tutti-param"]
 
 # `Serialize` and `Deserialize` of the range-checked parameters and of the maps and flows built from them. Off by default, and it enables no `std`.
-serde = ["dep:serde", "tutti-units/serde"]
+# It turns on that of each crate re-exported here.
+serde = ["dep:serde", "tutti-units/serde", "tutti-param?/serde"]
 
 [dependencies]
 # `Real`, the `f32` or `f64` the generators run in, and the `Unit` derive of the range-checked parameters.

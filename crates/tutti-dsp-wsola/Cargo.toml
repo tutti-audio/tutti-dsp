@@ -22,7 +22,8 @@ all-features = true
 rustdoc-args = ["--cfg", "docsrs"]
 
 [features]
-serde = ["dep:serde", "tutti-units/serde"]
+# It turns on that of each crate re-exported here.
+serde = ["dep:serde", "tutti-units/serde", "tutti-buffers/serde"]
 
 [dependencies]
 # `StretchFactor`, `Samples`, `Latency`, `Real` and the `Unit` derive of `GrainLength`: the arguments and

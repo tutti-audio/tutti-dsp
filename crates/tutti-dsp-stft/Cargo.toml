@@ -32,7 +32,14 @@ fft = [
 
 # `Serialize` and `Deserialize` of the geometry, its window, the pitch shift and, with `fft`, the
 # vocoder's `Transients`. Off by default, and it enables no `std`.
-serde = ["dep:serde", "tutti-units/serde", "tutti-dsp-window/serde"]
+# It turns on that of each crate re-exported here.
+serde = [
+    "dep:serde",
+    "tutti-units/serde",
+    "tutti-dsp-window/serde",
+    "tutti-buffers?/serde",
+    "tutti-spectrum/serde",
+]
 
 [dependencies]
 # `Samples`, `SampleRate`, `Hz`, `Latency`, `Radians` and `Real`: the quantities of
