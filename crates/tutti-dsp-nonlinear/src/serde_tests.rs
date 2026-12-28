@@ -78,7 +78,8 @@ fn a_shape_round_trips_in_every_form_and_refuses_a_second_order_that_does_not_ex
 fn the_range_checked_values_round_trip_and_refuse_a_value_outside_their_range() {
     let drive = ClipperDrive::new(Db::new(-12.0)).unwrap();
     assert_eq!(round_trip(&drive), drive);
-    for json in ["61.0", "-60.5", "\"12.0\""] {
+    // The last is silence, which is a level but no drive.
+    for json in ["61.0", "-60.5", "\"loud\"", "\"-inf\""] {
         assert!(refused::<ClipperDrive>(json), "{json}");
     }
     let drive = TubeDrive::new(Db::new(30.0)).unwrap();
