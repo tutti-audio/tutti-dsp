@@ -2,8 +2,8 @@ use assert_no_alloc::assert_no_alloc;
 use tutti_buffers::{ChannelCount, Planes, PlanesMut};
 use tutti_dsp_splice::{Entry, Splice};
 
-/// Jumping, composing and clearing allocate nothing, with both entries, jumps inside fades and
-/// blocks shorter and longer than the fade.
+/// Jumping, composing, also in place, and clearing allocate nothing, with both entries, jumps
+/// inside fades and blocks shorter and longer than the fade.
 #[test]
 fn the_per_block_calls_allocate_nothing() {
     let old = [0.5f32; 2 * 64];
@@ -22,6 +22,8 @@ fn the_per_block_calls_allocate_nothing() {
             let new = Planes::new(&new[..2 * frames], ChannelCount::STEREO).unwrap();
             let mut view = PlanesMut::new(&mut out[..2 * frames], ChannelCount::STEREO).unwrap();
             splice.compose(new, &mut view).unwrap();
+            splice.compose_in_place(&mut view).unwrap();
+            assert!(splice.is_fading() || frames >= 32);
             if block == 3 {
                 splice.clear();
             }

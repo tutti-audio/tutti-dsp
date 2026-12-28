@@ -32,14 +32,20 @@
 //!   out unchanged.
 //! - At a jump, produce [`FADE_LENGTH`] more frames of the old sound and give them to
 //!   [`jump`](Splice::jump).
+//! - For a longer or shorter fade, make the splice with
+//!   [`with_fade_length`](Splice::with_fade_length).
+//! - Where the new sound is already in the output buffer, use
+//!   [`compose_in_place`](Splice::compose_in_place).
 //! - If the new sound starts with a drum hit or another sharp start, pass [`Entry::Full`] so the
 //!   fade does not soften it.
 //!
-//! This is only for hiding jumps. It is not a fade you control, a volume envelope or a loop's
+//! This is only for hiding jumps, also the one to silence when a sound is stopped at once. You
+//! choose how long the fade is, not its shape or its level. It is not a volume envelope or a loop's
 //! crossfade.
 //!
-//! [`Splice::new`] allocates. No other call allocates, locks or waits, so they can run in an audio
-//! callback. The work for each frame depends only on the number of channels.
+//! [`Splice::new`] and [`Splice::with_fade_length`] allocate. No other call allocates, locks or
+//! waits, so they can run in an audio callback. The work for each frame depends only on the number
+//! of channels.
 //!
 //! The other crates whose types appear here are re-exported, such as [`tutti_units`], so your
 //! `Cargo.toml` does not have to list them.
