@@ -30,8 +30,8 @@
 //!
 //! - Pass all audio you play through [`compose`](Splice::compose). With no jump going on, it comes
 //!   out unchanged.
-//! - At a jump, produce [`FADE_LENGTH`] more frames of the old sound and give them to
-//!   [`jump`](Splice::jump).
+//! - At a jump, produce [`fade_length`](Splice::fade_length) more frames of the old sound
+//!   and give them to [`jump`](Splice::jump).
 //! - For a longer or shorter fade, make the splice with
 //!   [`with_fade_length`](Splice::with_fade_length).
 //! - Where the new sound is already in the output buffer, use

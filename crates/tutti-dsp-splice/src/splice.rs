@@ -74,7 +74,8 @@ pub enum Entry {
 /// # Stopping a sound at once
 ///
 /// A sound that has to stop in the middle, such as a note whose voice a new note takes, is a jump
-/// to silence. Give [`jump`](Self::jump) what the sound would have played next, and add the fade
+/// with [`Entry::Full`] to silence. With [`Entry::Faded`] whatever else is in the buffer would be
+/// faded in too. Give [`jump`](Self::jump) what the sound would have played next, and add the fade
 /// onto whatever plays now with [`compose_in_place`](Self::compose_in_place):
 ///
 /// ```
@@ -134,6 +135,8 @@ pub struct Splice<F> {
     /// What of 1 the new side gives up at each frame of the ring: the sum of the tails' gains,
     /// bar those a full entry set aside. As long as the fade.
     taken: Box<[f64]>,
+    /// The gain of a tail that starts at 1, at each of its frames: `(length - k) / length`.
+    falling_gains: Box<[f64]>,
     /// The ring's index of the next frame to compose.
     next: usize,
     /// The frames from `next` on that a tail reaches.
@@ -195,6 +198,9 @@ impl<F: Float> Splice<F> {
             channels,
             tails: vec![F::ZERO; channels.count() * length].into_boxed_slice(),
             taken: vec![0.0; length].into_boxed_slice(),
+            falling_gains: (0..length)
+                .map(|k| (length - k) as f64 / length as f64)
+                .collect(),
             next: 0,
             live: 0,
         }
@@ -213,8 +219,8 @@ impl<F: Float> Splice<F> {
         Samples::new(self.taken.len())
     }
 
-    /// Returns whether a tail is still fading: whether the next frame composed is anything but the
-    /// new sound.
+    /// Returns whether a tail is still fading: whether the next frame composed may be anything but
+    /// the new sound.
     ///
     /// # Examples
     ///
@@ -278,18 +284,18 @@ impl<F: Float> Splice<F> {
         }
         let current = 1.0 - self.taken[self.next];
         // The frames of the fade, in the two runs of the ring that they are written to.
-        let gain = |k: usize| current * ((length - k) as f64 / length as f64);
         for (ring, fade) in split_at_ring_end(self.next, length, length) {
+            let gains = &self.falling_gains[fade.clone()];
             for c in 0..self.channels.count() {
                 let tails = &mut self.tails[c * length..][ring.clone()];
                 let old = &old.plane(c)[fade.clone()];
-                for (index, (tail, &sample)) in tails.iter_mut().zip(old).enumerate() {
-                    *tail += F::from_design(gain(fade.start + index)) * sample;
+                for ((tail, &sample), &gain) in tails.iter_mut().zip(old).zip(gains) {
+                    *tail += F::from_design(current * gain) * sample;
                 }
             }
             if entry == Entry::Faded {
-                for (taken, k) in self.taken[ring].iter_mut().zip(fade) {
-                    *taken += gain(k);
+                for (taken, &gain) in self.taken[ring].iter_mut().zip(gains) {
+                    *taken += current * gain;
                 }
             }
         }
@@ -351,6 +357,12 @@ impl<F: Float> Splice<F> {
                 found: out.frames(),
             });
         }
+        if self.live == 0 {
+            for c in 0..self.channels.count() {
+                out.plane_mut(c).copy_from_slice(new.plane(c));
+            }
+            return Ok(());
+        }
         let faded = new.frames().get().min(self.live);
         for c in 0..self.channels.count() {
             let (new, out) = (new.plane(c), out.plane_mut(c));
@@ -394,6 +406,9 @@ impl<F: Float> Splice<F> {
                 expected: self.channels,
                 found: buffer.channels(),
             });
+        }
+        if self.live == 0 {
+            return Ok(());
         }
         let faded = buffer.frames().get().min(self.live);
         for c in 0..self.channels.count() {
