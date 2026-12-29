@@ -5,7 +5,9 @@
 
 Remove the click when playback jumps from one place in a sound to another.
 
-- Hide seeks, loop wraps, edits and missing audio with a fade of 64 frames.
+- Hide seeks, loop wraps, edits and missing audio with a short fade, 64 frames unless you choose
+  another length.
+- Stop a sound at once without a click, adding its fade onto what plays now.
 - Keep a sharp start sharp, such as the hit of a drum.
 - Jump as often as you like, on any number of channels.
 - Safe to run in a real-time audio callback: composing and jumping never allocate.

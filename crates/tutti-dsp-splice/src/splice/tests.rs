@@ -18,7 +18,7 @@ fn signal<F: Float>(channels: usize, frames: usize, signal: impl Fn(usize, usize
 
 fn jump<F: Float>(splice: &mut Splice<F>, entry: Entry, old: impl Fn(usize, usize) -> F) {
     let channels = splice.channels().count();
-    let old = signal(channels, FRAMES, old);
+    let old = signal(channels, splice.fade_length().get(), old);
     splice.jump(planes(&old, channels), entry).unwrap();
 }
 
@@ -47,9 +47,14 @@ fn mono() -> Splice<f64> {
     Splice::new(ChannelCount::MONO)
 }
 
-/// What is left of a tail `age` frames after its jump.
+/// What is left of a tail `age` frames after its jump, at the default length.
 fn fade(age: usize) -> f64 {
-    64usize.saturating_sub(age) as f64 / 64.0
+    fade_over(64, age)
+}
+
+/// What is left of a tail of `length` frames `age` frames after its jump.
+fn fade_over(length: usize, age: usize) -> f64 {
+    length.saturating_sub(age) as f64 / length as f64
 }
 
 fn assert_near(got: &[f64], want: impl Fn(usize) -> f64, case: &str) {
@@ -63,10 +68,12 @@ fn assert_near(got: &[f64], want: impl Fn(usize) -> f64, case: &str) {
 /// the gain of the side that plays after `j` jumps. Every gain is checked against the model: a
 /// side's tail starts at what is left of 1 by the tails before it and falls by a 64th of that a
 /// frame.
-fn check_gains(at: &[usize]) {
+fn check_gains(length: usize, at: &[usize]) {
+    let fade = |age| fade_over(length, age);
     let sides = at.len() + 1;
-    let frames = at.last().unwrap() + 80;
-    let mut splice = Splice::new(ChannelCount::try_from(sides).unwrap());
+    let frames = at.last().unwrap() + length + 16;
+    let channels = ChannelCount::try_from(sides).unwrap();
+    let mut splice = Splice::with_fade_length(channels, Samples::new(length));
     let unit = |side: usize| move |c: usize, _| if c == side { 1.0f64 } else { 0.0 };
     let mut out = vec![Vec::new(); sides];
     let mut composed = 0;
@@ -102,7 +109,7 @@ fn check_gains(at: &[usize]) {
             if n > 0 {
                 let moved = (got - gains[n - 1]).abs();
                 assert!(
-                    moved <= 4.0 / 64.0,
+                    moved <= 4.0 / length as f64,
                     "jumps at {at:?}: side {side} moves {moved} at frame {n}"
                 );
             }
@@ -136,17 +143,36 @@ fn a_lone_jump_is_a_linear_crossfade() {
 }
 
 /// Jumps at every spacing from 1 to 130 frames: the gains are the model's, sum to 1 and move at
-/// most 4/64 a frame.
+/// most 4 over the fade length a frame.
 #[test]
 fn every_spacing_keeps_the_gains() {
     for spacing in 1..=130 {
         let at: Vec<usize> = (0..12).map(|j| 5 + j * spacing).collect();
-        check_gains(&at);
+        check_gains(64, &at);
     }
     // Long enough at the close spacings for the tails to reach their steady sum.
     for spacing in 1..=8 {
         let at: Vec<usize> = (0..200).map(|j| 5 + j * spacing).collect();
-        check_gains(&at);
+        check_gains(64, &at);
+    }
+}
+
+/// The same at fade lengths other than the default: shorter than a block, not a power of two,
+/// and the longest an instrument takes.
+#[test]
+fn other_fade_lengths_keep_the_gains() {
+    for (length, spacings) in [
+        (1, [1, 2, 3]),
+        (7, [1, 3, 10]),
+        (100, [1, 33, 130]),
+        (256, [1, 90, 300]),
+    ] {
+        for spacing in spacings {
+            let at: Vec<usize> = (0..(3 * length / spacing).clamp(12, 300))
+                .map(|j| 5 + j * spacing)
+                .collect();
+            check_gains(length, &at);
+        }
     }
 }
 
@@ -161,7 +187,7 @@ fn random_spacings_keep_the_gains() {
                 t
             })
             .collect();
-        check_gains(&at);
+        check_gains(64, &at);
     }
 }
 
@@ -487,4 +513,112 @@ fn a_refused_call_does_nothing() {
 
     compose(&mut splice, 64, |_, _| 0.0, &mut out);
     assert_near(&out[0], fade, "after");
+}
+
+/// `compose_in_place` gives the bits that `compose` gives and leaves the ring as `compose` does,
+/// with both entries, jumps inside fades and blocks on both sides of the fade length.
+#[test]
+fn composing_in_place_gives_the_same_bits() {
+    let side = |j: usize, c: usize, n: usize| (n as f32 * 0.13 + (j * 3 + c) as f32).sin();
+    for length in [1, 5, 64, 100] {
+        let mut beside =
+            Splice::<f32>::with_fade_length(ChannelCount::STEREO, Samples::new(length));
+        let mut in_place = beside.clone();
+        for (j, frames) in [3, 200, 1, 64, 0, 99, 2, 300].into_iter().enumerate() {
+            let entry = if j % 3 == 1 {
+                Entry::Full
+            } else {
+                Entry::Faded
+            };
+            jump(&mut beside, entry, |c, n| side(j, c, n));
+            jump(&mut in_place, entry, |c, n| side(j, c, n));
+            let new = signal(2, frames, |c, n| side(j + 40, c, n));
+            let mut out = vec![0.0; 2 * frames];
+            let mut buffer = new.clone();
+            beside
+                .compose(
+                    planes(&new, 2),
+                    &mut PlanesMut::new(&mut out, ChannelCount::STEREO).unwrap(),
+                )
+                .unwrap();
+            in_place
+                .compose_in_place(&mut PlanesMut::new(&mut buffer, ChannelCount::STEREO).unwrap())
+                .unwrap();
+            let bits = |block: &[f32]| block.iter().map(|y| y.to_bits()).collect::<Vec<_>>();
+            assert_eq!(bits(&buffer), bits(&out), "length {length}, jump {j}");
+            assert_eq!(in_place.is_fading(), beside.is_fading());
+        }
+    }
+}
+
+/// A fade is running from a jump until its length has been composed, and not after a clear.
+#[test]
+fn a_splice_tells_whether_it_fades() {
+    let mut splice = Splice::<f64>::with_fade_length(ChannelCount::MONO, Samples::new(10));
+    assert_eq!(splice.fade_length(), Samples::new(10));
+    assert_eq!(mono().fade_length(), FADE_LENGTH);
+    assert!(!splice.is_fading());
+    jump(&mut splice, Entry::Full, |_, _| 1.0);
+    let mut out = [Vec::new()];
+    compose(&mut splice, 9, |_, _| 0.0, &mut out);
+    assert!(splice.is_fading());
+    compose(&mut splice, 1, |_, _| 0.0, &mut out);
+    assert!(!splice.is_fading());
+    jump(&mut splice, Entry::Faded, |_, _| 1.0);
+    splice.clear();
+    assert!(!splice.is_fading());
+}
+
+/// With a length of 0 a jump takes no frames and fades nothing.
+#[test]
+fn a_fade_of_no_length_fades_nothing() {
+    let mut splice = Splice::<f64>::with_fade_length(ChannelCount::MONO, Samples::new(0));
+    for entry in [Entry::Faded, Entry::Full] {
+        splice.jump(Planes::mono(&[]), entry).unwrap();
+        assert!(!splice.is_fading());
+        let mut out = [Vec::new()];
+        compose(&mut splice, 4, |_, n| n as f64, &mut out);
+        assert_near(&out[0], |n| n as f64, "no length");
+        let mut buffer = [5.0; 4];
+        splice
+            .compose_in_place(&mut PlanesMut::mono(&mut buffer))
+            .unwrap();
+        assert_eq!(buffer, [5.0; 4]);
+    }
+    assert_eq!(
+        splice.jump(Planes::mono(&[1.0]), Entry::Full),
+        Err(BlockMismatch::Frames {
+            expected: Samples::new(0),
+            found: Samples::new(1),
+        })
+    );
+}
+
+/// At a length of its own a jump takes exactly that many frames, and a buffer of another width is
+/// refused without moving the fade.
+#[test]
+fn a_refused_call_at_another_length_does_nothing() {
+    let mut splice = Splice::<f64>::with_fade_length(ChannelCount::MONO, Samples::new(4));
+    jump(&mut splice, Entry::Full, |_, _| 1.0);
+    for frames in [3, 5, 64] {
+        assert_eq!(
+            splice.jump(Planes::mono(&vec![9.0; frames]), Entry::Full),
+            Err(BlockMismatch::Frames {
+                expected: Samples::new(4),
+                found: Samples::new(frames),
+            })
+        );
+    }
+    let mut pair = [3.0; 8];
+    assert_eq!(
+        splice.compose_in_place(&mut PlanesMut::new(&mut pair, ChannelCount::STEREO).unwrap()),
+        Err(BlockMismatch::Output {
+            expected: ChannelCount::MONO,
+            found: ChannelCount::STEREO,
+        })
+    );
+    assert_eq!(pair, [3.0; 8]);
+    let mut out = [Vec::new()];
+    compose(&mut splice, 6, |_, _| 0.0, &mut out);
+    assert_near(&out[0], |n| fade_over(4, n), "after");
 }
