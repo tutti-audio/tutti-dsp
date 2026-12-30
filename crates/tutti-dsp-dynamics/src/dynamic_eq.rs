@@ -447,13 +447,17 @@ impl<F: Float> DynamicEq<F> {
         }
     }
 
-    /// Forgets the past: no movement, the filters empty.
+    /// Forgets the past, as if the processor had heard only silence: the gain at
+    /// [`rest`](Self::rest), the filters empty.
+    ///
+    /// The rest is that of the settings in force, so reset after the first
+    /// [`retarget`](Self::retarget) to start where they have it.
     ///
     /// The position in the design interval is kept, so [`advance`](Self::advance) still lines up.
     /// It does not allocate.
     pub fn reset(&mut self) {
         self.mean_square = OnePoleState::ZERO;
-        self.moved = OnePoleState::ZERO;
+        self.moved = OnePoleState::new(self.rest_movement());
         self.carried = F::ZERO;
         self.bell.reset();
         self.key.reset();

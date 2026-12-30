@@ -3,8 +3,9 @@
 
 use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
 use tutti_dsp_dynamics::{
-    CompressorCurve, Dynamics, DynamicsControls, DynamicsSignals, GAIN_RAMP, GainCurve, Gate,
-    GateControls, GateSignals, UpwardCompressorCurve, UpwardExpanderCurve,
+    CompressorCurve, DynamicEq, DynamicEqControls, DynamicEqSignals, DynamicMode, Dynamics,
+    DynamicsControls, DynamicsSignals, GAIN_RAMP, GainCurve, Gate, GateControls, GateSignals,
+    UpwardCompressorCurve, UpwardExpanderCurve,
 };
 use tutti_dsp_interpolation::{Modulation, Offset};
 use tutti_units::{Ballistics, CompressionRatio, Db, SampleRate, Samples, Seconds};
@@ -175,4 +176,57 @@ fn an_expander_that_silence_leaves_part_open_is_reset_part_open() {
         ratio: Some(ratio(1.1)),
         ..GateControls::default()
     });
+}
+
+#[test]
+fn an_upward_dynamic_eq_is_reset_at_its_lift() {
+    let zeros = [0.0; FRAMES];
+    let signals = DynamicEqSignals {
+        centre: still(&zeros),
+        q: still(&zeros),
+        threshold: still(&zeros),
+        attack: still(&zeros),
+        release: still(&zeros),
+        range: still(&zeros),
+    };
+    let controls = DynamicEqControls {
+        mode: DynamicMode::Upward,
+        threshold: Db::new(-40.0),
+        times: times(),
+        ratio: Some(ratio(2.0)),
+        range: Db::new(12.0),
+        ..DynamicEqControls::default()
+    };
+    // A tone at the centre of the band, which the lift shows on.
+    let tone: Vec<f32> = (0..FRAMES)
+        .map(|n| {
+            let turns = controls.centre.get() * n as f64 / f64::from(48_000);
+            (0.001 * (std::f64::consts::TAU * turns).sin()) as f32
+        })
+        .collect();
+    let run = |eq: &mut DynamicEq<f32>, input: &[f32]| {
+        let mut output = vec![0.0; FRAMES];
+        let mut block = Block::new(Planes::mono(input), PlanesMut::mono(&mut output)).unwrap();
+        eq.process(signals, block.input(), &mut block).unwrap();
+        output
+    };
+    let new = || {
+        let mut eq = DynamicEq::<f32>::new(ChannelCount::MONO, RATE, Samples::new(FRAMES)).unwrap();
+        eq.retarget(&controls).unwrap();
+        eq.jump_to_target();
+        eq
+    };
+    let mut silent = new();
+    for _ in 0..SILENT_BLOCKS {
+        run(&mut silent, &[0.0; FRAMES]);
+    }
+    assert!(silent.is_at_rest());
+    assert_eq!(silent.gain(), Db::new(12.0));
+
+    let mut reset = new();
+    run(&mut reset, &tone);
+    reset.reset();
+    assert!(reset.is_at_rest());
+    assert_eq!(reset.gain(), reset.rest());
+    assert_alike(&run(&mut reset, &tone), &run(&mut silent, &tone));
 }
