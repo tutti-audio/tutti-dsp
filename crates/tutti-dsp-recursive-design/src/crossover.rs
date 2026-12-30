@@ -842,12 +842,13 @@ impl<F: Real> Crossover<F> {
         self.stale = true;
     }
 
-    /// Silences every channel, as if the input had always been silent. The target of the ramp
-    /// stays.
+    /// Silences every channel, as if the input had always been silent. A moving split arrives at
+    /// its target.
     pub fn reset(&mut self) {
         self.states.fill(ChannelState::default());
         self.carried.forget();
         self.modulated = false;
+        self.jump_to_target();
     }
 
     /// Moves on by `frames` frames of silence, without touching the filters' state.
