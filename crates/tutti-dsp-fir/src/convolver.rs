@@ -288,9 +288,9 @@ impl<F: Float + FftFloat> PartitionedResponse<F> {
 
     /// Returns how long the output still sounds after the input stops, down to `floor`.
     ///
-    /// `floor` is in decibels relative to the input's peak. The figure includes the
-    /// [latency](Self::latency), and every frame past it is under the floor for every input. It
-    /// does not allocate.
+    /// `floor` is in decibels relative to the input's peak. Like every tail, the figure does not
+    /// count the [latency](Self::latency): that many frames and this many after the input stops,
+    /// every frame is under the floor for every input. It does not allocate.
     ///
     /// It bounds the exact convolution, and errs long for a response whose taps add up to less than 1. The
     /// rounding of the transforms, far below any floor in use, ends `len + 2 × partition` frames after the
@@ -316,26 +316,16 @@ impl<F: Float + FftFloat> PartitionedResponse<F> {
     #[must_use]
     pub fn tail(&self, floor: Db) -> Tail {
         // With `S(k) = sum_{m >= k} |h[m]|`, `n` is the first `k` with `S(k) <= floor * min(1, S(0))`,
-        // and the tail is `latency + n - 1`. Proof: let `|x| <= X` and `x[m] = 0` from frame `T` on.
-        // The convolution `j >= 0` frames after the last input is
-        // `y[T-1+j] = sum_{m >= j} h[m] x[T-1+j-m]`, at most `X S(j)` in magnitude, `S` never rises,
-        // and a latent convolver writes it `latency` frames later. So every frame from
-        // `T + latency + n - 1` on is at most `X S(n) <= floor * X`. The input of the signs of `h`
-        // reversed reaches the bound, so the tail is exact when `S(0) >= 1`. A response whose whole
-        // mass is under 1 is cut at `floor` of that mass, not of the input, which errs long.
+        // and the tail is `n - 1`. Proof: let `|x| <= X` and `x[m] = 0` from frame `T` on. The
+        // convolution `j >= 0` frames after the last input is `y[T-1+j] = sum_{m >= j} h[m]
+        // x[T-1+j-m]`, at most `X S(j)` in magnitude, `S` never rises, and a latent convolver writes
+        // it `latency` frames later. So every frame from `T + latency + n - 1` on is at most
+        // `X S(n) <= floor * X`. The input of the signs of `h` reversed reaches the bound, so the
+        // figure is exact when `S(0) >= 1`. A response whose whole mass is under 1 is cut at `floor`
+        // of that mass, not of the input, which errs long.
         //
         // The sums are made when the response is built, so this is a binary search.
-        // With `S(k) = sum_{m >= k} |h[m]|`, `n` is the first `k` with `S(k) <= floor * min(1, S(0))`,
-        // and the tail is `latency + n - 1`. Proof: let `|x| <= X` and `x[m] = 0` from frame `T` on.
-        // The convolution `j >= 0` frames after the last input is
-        // `y[T-1+j] = sum_{m >= j} h[m] x[T-1+j-m]`, at most `X S(j)` in magnitude, `S` never rises,
-        // and a latent convolver writes it `latency` frames later. So every frame from
-        // `T + latency + n - 1` on is at most `X S(n) <= floor * X`. The input of the signs of `h`
-        // reversed reaches the bound, so the tail is exact when `S(0) >= 1`. A response whose whole
-        // mass is under 1 is cut at `floor` of that mass, not of the input, which errs long.
-        //
-        // The sums are made when the response is built, so this is a binary search.
-        self.mass.tail(self.latency(), floor)
+        self.mass.tail(floor)
     }
 }
 

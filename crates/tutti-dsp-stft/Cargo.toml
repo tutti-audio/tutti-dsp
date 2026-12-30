@@ -27,6 +27,7 @@ fft = [
     "dep:libm",
     "dep:tutti-buffers",
     "dep:tutti-dsp-interpolation",
+    "dep:tutti-dsp-processor",
     "tutti-spectrum/fft",
 ]
 
@@ -42,6 +43,8 @@ serde = [
 ]
 
 [dependencies]
+# `StatefulProcessor`: how a runner skips the silence of the pitch shifter.
+tutti-dsp-processor = { workspace = true, optional = true }
 # `Samples`, `SampleRate`, `Hz`, `Latency`, `Radians` and `Real`: the quantities of
 # a geometry and the float the vocoder is generic over.
 tutti-units.workspace = true
@@ -65,6 +68,8 @@ thiserror.workspace = true
 serde = { workspace = true, optional = true }
 
 [dev-dependencies]
+# `check_stateful_processor`, run on the pitch shifter.
+tutti-dsp-processor = { workspace = true, features = ["check"] }
 # The `serde` feature's round trip.
 serde_json.workspace = true
 # The reference transform of the geometry's sine test.
@@ -86,4 +91,9 @@ required-features = ["fft"]
 [[test]]
 name = "realtime"
 path = "tests/realtime/main.rs"
+required-features = ["fft"]
+
+[[test]]
+name = "processor"
+path = "tests/processor/main.rs"
 required-features = ["fft"]

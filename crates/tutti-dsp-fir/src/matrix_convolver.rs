@@ -163,7 +163,7 @@ impl<F: Float + FftFloat> MatrixResponse<F> {
     }
 
     /// Returns how long the outputs still sound after the inputs stop, down to `floor` decibels
-    /// under the input's peak, the latency included.
+    /// under the input's peak. Like every tail, it does not count the latency.
     ///
     /// The paths into one output add up, so this can be longer than the tail of the longest path
     /// alone.
@@ -192,10 +192,9 @@ impl<F: Float + FftFloat> MatrixResponse<F> {
         // The paths into one output add, and each input may be the worst for its own path at once.
         // So an output's `S(k)` is the sum of its paths' (`S(k) = sum_i sum_{m >= k} |h_i[m]|`), and
         // the bound of `PartitionedResponse::tail` holds for that sum.
-        let latency = self.latency();
         self.mass
             .iter()
-            .map(|mass| mass.tail(latency, floor))
+            .map(|mass| mass.tail(floor))
             .fold(Tail::None, Tail::max)
     }
 }

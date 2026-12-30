@@ -71,6 +71,11 @@ struct Cursor {
     frames: usize,
     /// The output frames read out so far by [`Stft::process`], never past `finished`.
     read: usize,
+    /// The input position just past the last sample that is not zero, or 0 if there is none since
+    /// the stream was last silenced.
+    sound_end: usize,
+    /// The output position just past the last frame that took a sample that is not zero.
+    heard_end: usize,
 }
 
 impl Cursor {
@@ -382,6 +387,8 @@ impl<F: Float + FftFloat> Stft<F> {
                 finished: 0,
                 frames: 0,
                 read: 0,
+                sound_end: 0,
+                heard_end: 0,
             },
             clock: Clock::START,
         };
@@ -442,10 +449,108 @@ impl<F: Float + FftFloat> Stft<F> {
             finished: 0,
             frames: 0,
             read: 0,
+            sound_end: 0,
+            heard_end: 0,
         };
         self.clock.anchor = 0.0;
         self.clock.since = 0;
         self.clock.slip = 0.0;
+    }
+
+    /// Forgets the signal inside, keeping its place in time.
+    ///
+    /// The frames go on falling on the input samples they would have fallen on, so what follows
+    /// comes out as from a stream that had heard silence long enough for everything before to end.
+    /// [`reset`](Self::reset) starts the frames again from the next sample instead. A hook with
+    /// state of its own has to forget it too. It costs what `reset` does.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_buffers::ChannelCount;
+    /// use tutti_dsp_stft::{ColaGeometry, HopSize, Stft, StftGeometry, WindowLength};
+    /// use tutti_units::{SampleRate, Samples};
+    ///
+    /// let geometry = StftGeometry::new(
+    ///     SampleRate::HZ_48000,
+    ///     WindowLength::new(Samples::new(256)).unwrap(),
+    ///     HopSize::new(Samples::new(64)).unwrap(),
+    /// );
+    /// let mut stft = Stft::<f32>::new(ChannelCount::MONO, ColaGeometry::try_from(geometry)?);
+    /// stft.clear_sound();
+    /// assert!(stft.is_at_rest());
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn clear_sound(&mut self) {
+        self.skip_silent_input(0);
+        self.cursor.sound_end = 0;
+        self.cursor.heard_end = 0;
+    }
+
+    /// Returns `true` if silent input gives silent output from here on.
+    ///
+    /// It says `false` until a frame has run that took none of the last sound and all the output
+    /// of those that did has been read, by [`process`](Self::process). A hook with state of its
+    /// own has its own answer besides.
+    ///
+    /// See [`clear_sound`](Self::clear_sound) for an example.
+    #[must_use]
+    pub fn is_at_rest(&self) -> bool {
+        self.heard_end().is_some_and(|end| self.cursor.read >= end)
+    }
+
+    /// Moves a silent stream on by `frames` frames, in and out, without the transforms, and
+    /// returns how many windows went by.
+    ///
+    /// The stream is left bit for bit as [`process`](Self::process) would leave it after that
+    /// much silence. Call it only when [`is_at_rest`](Self::is_at_rest) is `true`: sound still
+    /// inside is lost otherwise. The hook is not called, so a hook with state of its own has to
+    /// move that on when the count is not 0. It allocates nothing and takes time proportional to
+    /// `frames`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_buffers::ChannelCount;
+    /// use tutti_dsp_stft::{ColaGeometry, HopSize, Stft, StftGeometry, WindowLength};
+    /// use tutti_units::{SampleRate, Samples};
+    ///
+    /// let geometry = StftGeometry::new(
+    ///     SampleRate::HZ_48000,
+    ///     WindowLength::new(Samples::new(256)).unwrap(),
+    ///     HopSize::new(Samples::new(64)).unwrap(),
+    /// );
+    /// let mut stft = Stft::<f32>::new(ChannelCount::MONO, ColaGeometry::try_from(geometry)?);
+    /// // A second goes by: 750 hops of 64 frames.
+    /// assert_eq!(stft.advance(Samples::new(48_000)), 750);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn advance(&mut self, frames: Samples) -> usize {
+        let mut left = frames.get();
+        let mut windows = 0;
+        while left > 0 {
+            if self.cursor.read == self.cursor.finished {
+                self.skip_silent_frame(0.0);
+                windows += 1;
+            }
+            let n = (self.cursor.finished - self.cursor.read).min(left);
+            self.cursor.read += n;
+            self.clock.since += n;
+            left -= n;
+        }
+        self.skip_silent_input(frames.get());
+        windows
+    }
+
+    /// The output position from which the finished rings hold nothing of the last sound and no
+    /// later frame takes it, once there is such a position.
+    pub(crate) fn heard_end(&self) -> Option<usize> {
+        let done = self.cursor.sound_end == 0
+            || self
+                .cursor
+                .last_start
+                .is_some_and(|start| start >= self.cursor.sound_end);
+        done.then_some(self.cursor.heard_end)
     }
 
     /// Restarts the stream at the first input frame given, with no silence ahead of it.
@@ -790,6 +895,10 @@ impl<F: Float + FftFloat> Stft<F> {
             for i in 0..count {
                 ring[(self.cursor.fed + i) & mask] = plane.map_or(F::ZERO, |p| p[i]);
             }
+            if let Some(last) = plane.and_then(|p| p.iter().rposition(|&x| x != F::ZERO)) {
+                let end = self.cursor.fed + last + 1;
+                self.cursor.sound_end = self.cursor.sound_end.max(end);
+            }
         }
         self.cursor.fed += count;
         feed.taken += count;
@@ -891,6 +1000,9 @@ impl<F: Float + FftFloat> Stft<F> {
     where
         H: FnMut(FrameContext, GridViewMut<'_, Complex<F>, Bin>),
     {
+        if start < self.cursor.sound_end {
+            self.cursor.heard_end = self.cursor.finished + self.geometry.length().get();
+        }
         let inputs = self.input.len();
         for c in 0..inputs {
             let ring = &self.input[c];

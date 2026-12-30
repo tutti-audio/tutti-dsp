@@ -127,10 +127,10 @@ fn the_latency_is_the_measured_delay_of_the_response() {
         assert_eq!(latency, if zero_latency { 0 } else { partition });
         assert!(y[..latency].iter().all(|&v| v == 0.0));
         assert_within(&y[latency..latency + 100], &h, 1e-13);
-        // With no floor the tail runs to the response's last tap, the latency included.
+        // With no floor the tail runs to the response's last tap, past the latency.
         assert_eq!(
             s.tail(Db::new(f64::NEG_INFINITY)),
-            Tail::Finite(Samples::new(latency + 99))
+            Tail::Finite(Samples::new(99))
         );
         // ... and the output is silent after it.
         assert!(y[latency + 100..].iter().all(|&v| v.abs() < 1e-13));
@@ -889,20 +889,22 @@ fn delayed(h: &[f64], latency: usize) -> Vec<f64> {
     [vec![0.0; latency], h.to_vec()].concat()
 }
 
-/// The worst input a peak of 1 allows rings under the floor from the frame the tail states, and no
-/// sooner: the tail is exact for a response whose mass is over 1.
+/// The worst input a peak of 1 allows rings under the floor from the frame the latency and the tail
+/// state, and no sooner: the tail is exact for a response whose mass is over 1.
 #[test]
 fn the_tail_covers_the_worst_input_and_is_no_longer() {
     for len in [8, 100, 1000] {
         let h = decaying(len);
         for zero_latency in [false, true] {
             let s = spectra::<f64>(&h, 32, zero_latency);
-            let system = delayed(&h, if zero_latency { 0 } else { 32 });
+            let latency = if zero_latency { 0 } else { 32 };
+            let system = delayed(&h, latency);
             for floor in [Db::new(-60.0), Db::new(-120.0)] {
                 let Tail::Finite(tail) = s.tail(floor) else {
                     panic!("a finite tail");
                 };
-                let tail = tail.get();
+                // Counted from the input, as the frames below are.
+                let tail = latency + tail.get();
                 let what = format!("{len} taps, zero latency {zero_latency}, {floor:?}");
                 let play = |x: &[f64]| {
                     let mut c =
@@ -931,12 +933,12 @@ fn the_tail_of_an_analytic_response() {
     let finite = |n| Tail::Finite(Samples::new(n));
     // A delta rings no further than it arrives, and a delayed one to its own frame.
     assert_eq!(tail(&[1.0], true, -120.0), Tail::None);
-    assert_eq!(tail(&[1.0], false, -120.0), finite(8));
+    assert_eq!(tail(&[1.0], false, -120.0), Tail::None);
     let mut late = vec![0.0; 40];
     late[29] = 1.0;
     late.push(0.0);
     assert_eq!(tail(&late, true, -120.0), finite(29));
-    assert_eq!(tail(&late, false, -120.0), finite(37));
+    assert_eq!(tail(&late, false, -120.0), finite(29));
     // Two taps: the second counts when it is over the floor. 0.5 is -6.02 dB.
     assert_eq!(tail(&[1.0, 0.5], true, -6.0), Tail::None);
     assert_eq!(tail(&[1.0, 0.5], true, -6.1), finite(1));

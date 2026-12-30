@@ -255,7 +255,7 @@ fn a_new_profile_applies_from_the_next_frames() {
 /// A reset starts the stream again: the run after it is the bits of a fresh denoiser's, state
 /// kept by the rule included.
 #[test]
-fn a_reset_is_a_fresh_denoiser() {
+fn a_restart_is_a_fresh_denoiser() {
     let input = noise(5_000, 2);
     let profile = profile_of(&noise(5_000, 6));
     let fresh_denoiser = || {
@@ -270,7 +270,7 @@ fn a_reset_is_a_fresh_denoiser() {
     };
     let mut used = fresh_denoiser();
     run(&mut used, &noise(3_000, 99), 400);
-    used.reset();
+    used.restart();
     assert_eq!(
         run(&mut used, &input, 400),
         run(&mut fresh_denoiser(), &input, 400)
@@ -440,7 +440,7 @@ fn a_finish_into_a_block_of_the_wrong_width_is_refused() {
 /// A finished or discarded denoiser that is reset is a fresh one, bit for bit: neither leaves a
 /// state the reset does not clear.
 #[test]
-fn a_reset_after_a_finish_or_a_discard_is_a_fresh_denoiser() {
+fn a_restart_after_a_finish_or_a_discard_is_a_fresh_denoiser() {
     let input = noise(4_000, 12);
     let profile = profile_of(&noise(4_000, 6));
     let fresh_denoiser = || {
@@ -458,7 +458,7 @@ fn a_reset_after_a_finish_or_a_discard_is_a_fresh_denoiser() {
 
     let mut finished = fresh_denoiser();
     run_to_the_end(&mut finished, &noise(3_000, 77));
-    finished.reset();
+    finished.restart();
     assert_eq!(run(&mut finished, &input, 400), want);
 
     let mut discarded = fresh_denoiser();
@@ -466,7 +466,7 @@ fn a_reset_after_a_finish_or_a_discard_is_a_fresh_denoiser() {
     discarded
         .discard(Planes::mono(&other), Samples::new(1_500))
         .unwrap();
-    discarded.reset();
+    discarded.restart();
     assert_eq!(run(&mut discarded, &input, 400), want);
 }
 
@@ -630,13 +630,13 @@ fn a_non_finite_sample_resets_the_tracker_and_nothing_latches() {
 
 /// `reset` clears the tracker with the stream: a reset denoiser is a fresh one, bit for bit.
 #[test]
-fn a_reset_tracking_denoiser_is_a_fresh_one() {
+fn a_restarted_tracking_denoiser_is_a_fresh_one() {
     let input: Vec<f64> = noise(8_000, 71).iter().map(|x| x * 0.1).collect();
     let mut fresh = tracking();
     let want = run(&mut fresh, &input, 500);
     let mut used = tracking();
     run(&mut used, &noise(6_000, 72), 500);
-    used.reset();
+    used.restart();
     assert!(
         used.noise()
             .profile()
@@ -743,7 +743,11 @@ fn the_tail_covers_the_ring_out_and_a_hop_less_does_not() {
     let mut longest = 0;
     for offset in 0..HOP {
         let mut runner = denoiser(subtraction(1.0, 0.0), &profile);
-        let tail = runner.tail().samples().unwrap().get();
+        let tail = runner
+            .tail(tutti_units::Db::new(-60.0))
+            .samples()
+            .unwrap()
+            .get();
         assert_eq!(tail, WINDOW - 1);
         let last = 2_048 + offset;
         let mut input = vec![0.0; 8 * WINDOW];

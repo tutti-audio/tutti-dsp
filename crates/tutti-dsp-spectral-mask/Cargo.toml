@@ -22,7 +22,7 @@ rustdoc-args = ["--cfg", "docsrs"]
 [features]
 # The processors that run the masks on audio through `Stft`. The STFT needs `std`, so the feature
 # makes the crate `std`.
-stft = ["dep:tutti-dsp-stft", "tutti-dsp-stft/fft", "dep:tutti-buffers", "dep:realfft", "tutti-dsp-analysis/fft"]
+stft = ["dep:tutti-dsp-stft", "dep:tutti-dsp-processor", "tutti-dsp-stft/fft", "dep:tutti-buffers", "dep:realfft", "tutti-dsp-analysis/fft"]
 
 # `Serialize` and `Deserialize` of the mask and gain-rule settings, the noise profile, the search
 # window, the range-checked values and, with `stft`, the `Part` an `Hpss` writes. Off by default, and it
@@ -42,6 +42,8 @@ serde = [
 param = ["dep:tutti-param"]
 
 [dependencies]
+# `StatefulProcessor`: how a runner skips the silence of the runners here.
+tutti-dsp-processor = { workspace = true, optional = true }
 # `Real`, the float of the masks and rules, and `Latency` of a processor.
 tutti-units.workspace = true
 # `Grid`, `GridView`, `Spectrum`, the typed views the masks read and write, and `Complex`.
@@ -64,6 +66,8 @@ tutti-buffers = { workspace = true, optional = true }
 realfft = { workspace = true, optional = true }
 
 [dev-dependencies]
+# `check_stateful_processor`, run on each implementation of the trait.
+tutti-dsp-processor = { workspace = true, features = ["check"] }
 # The oracles of the tests: `log`, `exp`, `sqrt` and `hypot` of plain `f64`, independent of `Real`.
 libm.workspace = true
 # The `serde` feature's round trip.
@@ -85,3 +89,8 @@ tutti-dsp-window.workspace = true
 [[test]]
 name = "realtime"
 path = "tests/realtime/main.rs"
+
+[[test]]
+name = "processor"
+path = "tests/processor/main.rs"
+required-features = ["stft"]

@@ -183,7 +183,8 @@ fn the_measured_decay_is_the_networks() {
 }
 
 /// The network says what the reverb is: eight lines through the identity and four all-passes of one
-/// half, and a tail of the slowest comb's echo train and the chain's, which the reverb reports.
+/// half, and a tail of the slowest comb's echo train and the chain's, which the reverb reports once
+/// its input gain is counted: the network has none.
 #[test]
 fn the_reverb_is_an_instance_of_the_network_model() {
     let reverb = at_target::<f32>(RATE, &FreeverbControls::DEFAULT);
@@ -196,7 +197,9 @@ fn the_reverb_is_an_instance_of_the_network_model() {
     assert_eq!(lengths, [1139, 1211, 1300, 1379, 1445, 1514, 1580, 1640]);
     let chain: Vec<usize> = chain.iter().map(|a| a.delay.get()).collect();
     assert_eq!(chain, [579, 464, 364, 248]);
-    assert_eq!(network.tail(TAIL_FLOOR), reverb.tail(TAIL_FLOOR));
+    let gain = Freeverb::<f32>::FIXED_GAIN.get();
+    let at_the_input = Db::new(TAIL_FLOOR.get() - 20.0 * gain.log10());
+    assert_eq!(network.tail(at_the_input), reverb.tail(TAIL_FLOOR));
     assert!(!network.is_lossless());
 }
 
@@ -222,7 +225,8 @@ fn the_tail_is_the_comb_echoes_plus_the_chain() {
         let chain = [579, 464, 364, 248].iter().map(|d| each * d).sum();
         ((trips + 1) * 1_640 - 1, chain)
     };
-    let (comb, chain) = tail_at(1e-3);
+    // The floor of -60 dB, seen from behind the input gain.
+    let (comb, chain) = tail_at(1e-3 / Freeverb::<f32>::FIXED_GAIN.get());
     // The comb's gain is the room's `0.84` rounded to the float's.
     let tail = |reverb: &Freeverb<f32>| reverb.tail(TAIL_FLOOR).samples().unwrap().get();
     assert_eq!(tail(&reverb), comb + chain);
@@ -238,7 +242,7 @@ fn the_tail_is_the_comb_echoes_plus_the_chain() {
     );
     // At 120 dB the shares are a thousandth of those at 60 dB and each train takes more trips.
     let deep = Db::new(-120.0);
-    let (deep_comb, deep_chain) = tail_at(1e-6);
+    let (deep_comb, deep_chain) = tail_at(1e-6 / Freeverb::<f32>::FIXED_GAIN.get());
     assert_eq!(
         reverb.tail(deep),
         Tail::Finite(Samples::new(deep_comb + deep_chain))

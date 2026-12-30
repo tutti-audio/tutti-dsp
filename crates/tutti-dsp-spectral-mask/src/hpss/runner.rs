@@ -1,11 +1,12 @@
 use alloc::vec;
 use alloc::vec::Vec;
 use core::fmt;
+use tutti_dsp_processor::StatefulProcessor;
 
 use tutti_buffers::{BlockMismatch, ChannelCount, Float, Planes, PlanesMut, StreamCounts};
 use tutti_dsp_stft::{ColaGeometry, FftFloat, Stft};
 use tutti_spectrum::{Bin, Complex, GridViewMut};
-use tutti_units::{Latency, Samples, Tail};
+use tutti_units::{Db, Latency, Samples, Tail};
 
 use super::{
     HpssConfig, KernelLength, MaskRule, SORTED_ROWS, mask_pair, median_across_frame, median_of,
@@ -284,13 +285,27 @@ impl<F: Float + FftFloat> Hpss<F> {
     ///
     /// The medians only choose the mask of the frame written, so they add no length. A mask that
     /// differs between bins spreads a frame's sound over its window, which the figure covers.
+    ///
+    /// The sound ends in exact silence, so `floor` makes no difference.
     #[must_use]
-    pub fn tail(&self) -> Tail {
+    pub fn tail(&self, _floor: Db) -> Tail {
         self.stft.tail()
     }
 
-    /// Restarts the stream from silence and clears the stored frames.
+    /// Forgets all that was heard, keeping the settings and the place in time.
+    ///
+    /// The windows go on falling on the input samples they would have fallen on, so what follows
+    /// comes out as from one that had heard silence long enough for everything before to end. It
+    /// is for a stream that goes on. After a finish or a discard, use
+    /// [`restart`](Self::restart).
     pub fn reset(&mut self) {
+        self.stft.clear_sound();
+        self.state.reset();
+    }
+
+    /// Starts a new stream, as one just built with these settings: the first window starts at
+    /// the next sample.
+    pub fn restart(&mut self) {
         self.stft.reset();
         self.state.reset();
     }
@@ -410,6 +425,8 @@ struct State<F> {
     spectra: Vec<Complex<F>>,
     /// The slot the next frame goes to.
     head: usize,
+    /// The rows of magnitudes in a row that are all zero.
+    quiet: usize,
     /// The percussive-enhanced magnitudes of the centre frame.
     percussive: Vec<F>,
     /// The harmonic-enhanced magnitudes of the centre frame.
@@ -437,6 +454,7 @@ impl<F: Float + FftFloat> State<F> {
             magnitudes: vec![F::ZERO; frames * bins],
             spectra: vec![zero; frames * channels * bins],
             head: 0,
+            quiet: frames,
             percussive: vec![F::ZERO; bins],
             harmonic: vec![F::ZERO; bins],
             // A median reads at most every frame of the ring, or every bin of a frame, whatever
@@ -450,6 +468,7 @@ impl<F: Float + FftFloat> State<F> {
         self.magnitudes.fill(F::ZERO);
         self.spectra.fill(Complex::new(F::ZERO, F::ZERO));
         self.head = 0;
+        self.quiet = self.longest.get();
     }
 
     /// One analysis frame: store it, and put the masked centre frame in its place.
@@ -488,6 +507,11 @@ impl<F: Float + FftFloat> State<F> {
                 .sum();
             *magnitude = F::from_design(sum);
         }
+        self.quiet = if magnitudes.iter().all(|&m| m == F::ZERO) {
+            self.quiet.saturating_add(1)
+        } else {
+            0
+        };
         true
     }
 
@@ -542,6 +566,38 @@ impl<F: Float + FftFloat> State<F> {
                 }
             }
         }
+    }
+}
+
+impl<F: Float + FftFloat> StatefulProcessor for Hpss<F> {
+    fn latency(&self) -> Latency {
+        Self::latency(self)
+    }
+
+    fn tail(&self, floor: Db) -> Tail {
+        Self::tail(self, floor)
+    }
+
+    fn is_ramping(&self) -> bool {
+        false
+    }
+
+    fn jump_to_target(&mut self) {}
+
+    fn is_at_rest(&self) -> bool {
+        let geometry = self.stft.geometry();
+        // Past a history of silent rows, a window more lets the last masked frame out.
+        let window = geometry.length().get().div_ceil(geometry.hop().get());
+        self.stft.is_at_rest() && self.state.quiet >= self.state.longest.get() + window
+    }
+
+    fn advance(&mut self, frames: Samples) {
+        // The stored frames are all silent by the time the processor is done.
+        self.stft.advance(frames);
+    }
+
+    fn reset(&mut self) {
+        Self::reset(self);
     }
 }
 

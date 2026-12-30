@@ -21,7 +21,7 @@ use crate::Curve;
 /// use tutti_units::{Samples, Tail};
 ///
 /// assert_eq!(Antialiasing::default(), Antialiasing::Off);
-/// assert_eq!(Antialiasing::SecondOrder.tail(None), Tail::Finite(Samples::new(2)));
+/// assert_eq!(Antialiasing::SecondOrder.tail(None), Tail::Finite(Samples::new(1)));
 /// ```
 ///
 /// Every [`Curve`] has the first order. Only the curves of [`SecondOrderCurve`] have the second.
@@ -38,9 +38,9 @@ pub enum Antialiasing {
     /// The curve at each sample: no delay, no tail and the most aliasing.
     #[default]
     Off,
-    /// The average between two inputs: half a frame of delay, one frame of tail.
+    /// The average between two inputs: half a frame of delay, and no tail past it.
     FirstOrder,
-    /// The method over three inputs: one frame of delay, two of tail and the least aliasing.
+    /// The method over three inputs: one frame of delay, one of tail and the least aliasing.
     ///
     /// It loses precision in `f32`: up to a drive of 100 the output is within 1e-4 of the `f64`
     /// one.
@@ -87,7 +87,8 @@ impl Antialiasing {
             .expect("the depth of an antialiasing filter is at most 2 frames")
     }
 
-    /// Returns how many frames of the signal the output rings after the input stops.
+    /// Returns how many frames of the signal the output rings after the input stops, past the
+    /// delay that [`latency`](Self::latency) counts.
     ///
     /// `factor` is how many times the signal's rate this runs at (`None`: its own), and the result
     /// is rounded up.
@@ -99,12 +100,14 @@ impl Antialiasing {
     /// use tutti_units::{Samples, Tail};
     ///
     /// assert_eq!(Antialiasing::Off.tail(None), Tail::None);
-    /// assert_eq!(Antialiasing::SecondOrder.tail(None), Tail::Finite(Samples::new(2)));
+    /// assert_eq!(Antialiasing::SecondOrder.tail(None), Tail::Finite(Samples::new(1)));
+    /// assert_eq!(Antialiasing::FirstOrder.tail(None), Tail::None);
     /// ```
     #[must_use]
     pub fn tail(self, factor: Option<OversamplingFactor>) -> Tail {
+        let delay = self.latency(factor).get().get();
         let factor = factor.map_or(1, OversamplingFactor::get);
-        match self.depth().div_ceil(factor) {
+        match self.depth().div_ceil(factor).saturating_sub(delay) {
             0 => Tail::None,
             frames => Tail::Finite(Samples::new(frames)),
         }

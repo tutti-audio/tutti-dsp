@@ -487,12 +487,12 @@ fn a_block_of_the_wrong_width_is_refused() {
 }
 
 #[test]
-fn a_reset_is_a_fresh_synthesizer() {
+fn a_restart_is_a_fresh_synthesizer() {
     let carrier = noise(3_000, 5);
     let modulator = two_pole(&noise(3_000, 6), 0.9, 1.0);
     let mut used = synthesizer(20);
     let _ = run(&mut used, &noise(2_000, 7), &noise(2_000, 8), 500);
-    used.reset();
+    used.restart();
     assert_eq!(
         run(&mut used, &carrier, &modulator, 500),
         run(&mut synthesizer(20), &carrier, &modulator, 500)
@@ -601,7 +601,11 @@ fn the_tail_covers_the_ring_out_and_a_hop_less_does_not() {
     let mut longest = 0;
     for offset in 0..HOP {
         let mut synth = synthesizer(30);
-        let tail = synth.tail().samples().unwrap().get();
+        let tail = synth
+            .tail(tutti_units::Db::new(-60.0))
+            .samples()
+            .unwrap()
+            .get();
         assert_eq!(tail, WINDOW - 1);
         let last = 2_048 + offset;
         let mut input = vec![0.0; 8 * WINDOW];

@@ -4,7 +4,7 @@ use tutti_buffers::{ChannelCount, Planes, PlanesMut};
 use tutti_dsp_fixtures::{impulse, noise, sine};
 use tutti_dsp_window::CosineWindow;
 use tutti_test_support::range_contract::{RangeContract, check_range_contract};
-use tutti_units::{Hz, SampleRate, Samples, StretchFactor, Tail};
+use tutti_units::{Db, Hz, SampleRate, Samples, StretchFactor, Tail};
 
 use super::*;
 use crate::testing::{RATE, measured_frequency};
@@ -420,9 +420,9 @@ fn the_read_only_takes_frames_the_overlap_add_has_finished() {
     }
 }
 
-/// `reset` restarts the stream: the same input gives the bits of a new shifter.
+/// `restart` starts a new stream: the same input gives the bits of a new shifter.
 #[test]
-fn reset_restarts_the_stream() {
+fn restart_starts_a_new_stream() {
     let input = noise(10_000, 3);
     let run = |shifter: &mut PitchShifter<f64>| {
         let mut out = vec![0.0; 2_000];
@@ -432,11 +432,42 @@ fn reset_restarts_the_stream() {
             .unwrap();
         out
     };
-    let mut fresh = PitchShifter::<f64>::new(ChannelCount::MONO, geometry(512, 128));
-    fresh.retarget(stretch(1.4), shift(-300.0));
-    let first = run(&mut fresh);
-    fresh.reset();
-    assert_eq!(run(&mut fresh), first);
+    let mut used = PitchShifter::<f64>::new(ChannelCount::MONO, geometry(512, 128));
+    used.retarget(stretch(1.4), shift(-300.0));
+    let first = run(&mut used);
+    used.restart();
+    assert_eq!(run(&mut used), first);
+}
+
+/// `reset` leaves what a long silence leaves: what follows has the bits of a shifter that ran the
+/// silence, and the windows stay on the input samples they were on.
+#[test]
+fn reset_forgets_the_sound_and_keeps_the_place() {
+    let input = noise(10_000, 3);
+    let run = |shifter: &mut PitchShifter<f64>, input: &[f64]| {
+        let mut out = vec![0.0; input.len()];
+        shifter
+            .process(Planes::mono(input), PlanesMut::mono(&mut out))
+            .unwrap();
+        out
+    };
+    let shifter = || {
+        let mut shifter = PitchShifter::<f64>::new(ChannelCount::MONO, geometry(512, 128));
+        shifter.retarget(stretch(1.0), shift(-300.0));
+        shifter
+    };
+    let (mut ran, mut reset) = (shifter(), shifter());
+    // Not a whole number of hops.
+    run(&mut ran, &input[..2_001]);
+    run(&mut reset, &input[..2_001]);
+    reset.reset();
+    run(&mut ran, &[0.0; 4_000]);
+    run(&mut reset, &[0.0; 4_000]);
+    assert_eq!(run(&mut reset, &input), run(&mut ran, &input));
+    reset.reset();
+    run(&mut ran, &[0.0; 4_000]);
+    run(&mut reset, &[0.0; 4_000]);
+    assert_eq!(run(&mut reset, &input), run(&mut ran, &input));
 }
 
 /// A finish is the stream fed a window of silence: its frames are those of a stream given the
@@ -662,8 +693,8 @@ fn a_shifters_impulse_response_is_exactly_zero_past_the_tail() {
         let mut tail_seen = Tail::Unknown;
         for at in 0..3 * hop {
             let (out, landing, shifter) = shifter_response(geometry, factor, cents, at);
-            tail_seen = shifter.tail();
-            let Tail::Finite(tail) = shifter.tail() else {
+            tail_seen = shifter.tail(Db::new(-90.0));
+            let Tail::Finite(tail) = shifter.tail(Db::new(-90.0)) else {
                 panic!("a finite tail");
             };
             let tail = tail.get();

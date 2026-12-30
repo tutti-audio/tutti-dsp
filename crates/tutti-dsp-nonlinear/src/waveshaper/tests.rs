@@ -1018,11 +1018,12 @@ fn the_delay_is_the_centroid_of_the_impulse_response() {
             "{order:?}: rings on"
         );
         assert!(y[ring] != 0.0, "{order:?}: {ring} frames of ring-out");
-        assert_eq!(
-            order.tail(None),
-            Tail::Finite(Samples::new(ring)),
-            "{order:?}"
-        );
+        // The tail is what rings past the one frame of latency.
+        let past = match ring - 1 {
+            0 => Tail::None,
+            frames => Tail::Finite(Samples::new(frames)),
+        };
+        assert_eq!(order.tail(None), past, "{order:?}");
         assert_eq!(
             order.latency(None),
             Latency::new(Samples::new(1)).unwrap(),
@@ -1045,9 +1046,10 @@ fn the_delay_is_the_centroid_of_the_impulse_response() {
         Antialiasing::SecondOrder.latency(Some(OversamplingFactor::X4)),
         Latency::ZERO
     );
+    // Its one frame at 2x is the latency, so nothing rings past it.
     assert_eq!(
         Antialiasing::SecondOrder.tail(Some(OversamplingFactor::X2)),
-        Tail::Finite(Samples::new(1))
+        Tail::None
     );
 }
 

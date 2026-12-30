@@ -5,10 +5,11 @@ use std::fmt;
 
 use tutti_buffers::{BlockMismatch, ChannelCount, Float, Planes, PlanesMut, StreamCounts};
 use tutti_dsp_interpolation::cubic_hermite;
-use tutti_units::{Cents, FrequencyRatio, Latency, Real, Samples, StretchFactor, Tail, Unit};
+use tutti_units::{Cents, Db, FrequencyRatio, Latency, Real, Samples, StretchFactor, Tail, Unit};
 
 use crate::stft::Feed;
 use crate::{ColaGeometry, FftFloat, Stft};
+use tutti_dsp_processor::StatefulProcessor;
 
 /// The finished output frames the cubic read looks ahead of its position: the frame after the
 /// one it reads, and the one after that.
@@ -210,7 +211,7 @@ impl<F: Float + FftFloat> PitchShifter<F> {
     /// output is exactly silent. It is an upper bound. Read it again after
     /// [`retarget`](Self::retarget).
     #[must_use]
-    pub fn tail(&self) -> Tail {
+    pub fn tail(&self, _floor: Db) -> Tail {
         let window = self.vocoder.stft.length() as f64;
         let reach = 0.5 * self.stretch.get() + (window + 1.0) / self.ratio;
         match reach.ceil() as usize - 1 {
@@ -269,8 +270,21 @@ impl<F: Float + FftFloat> PitchShifter<F> {
         self.vocoder.stft.set_rate(1.0 / stretch.get());
     }
 
-    /// Restarts the stream from silence, keeping the controls.
+    /// Forgets all that was heard, keeping the settings and the place in time.
+    ///
+    /// The windows go on falling on the input samples they would have fallen on, so what follows
+    /// comes out as from one that had heard silence long enough for everything before to end. It
+    /// is for a stream that goes on. After a finish or a discard, use
+    /// [`restart`](Self::restart).
     pub fn reset(&mut self) {
+        self.vocoder.stft.clear_sound();
+        self.vocoder.lock.silence();
+        self.steps.fill(self.ratio);
+    }
+
+    /// Starts a new stream, as one just built with these settings: the first window starts at
+    /// the next sample.
+    pub fn restart(&mut self) {
         self.vocoder.reset();
         self.read = 0.0;
         self.steps.fill(self.ratio);
@@ -428,7 +442,7 @@ impl<F: Float + FftFloat> PitchShifter<F> {
     /// output frame `k` is input frame `k`. The first window of output ramps in.
     /// [`discard`](Self::discard) skips the ramp cheaply.
     pub fn start_at_history(&mut self) {
-        self.reset();
+        self.restart();
         self.vocoder.stft.start_at_history();
     }
 
@@ -555,5 +569,44 @@ impl<F: Float + FftFloat> PitchShifter<F> {
             }
         }
         produced
+    }
+}
+
+/// The answers are for a stretch of 1, the only one at which a shifter takes and gives the same
+/// number of frames. At another it is never at rest, and its tail is [`Tail::Unknown`].
+impl<F: Float + FftFloat> StatefulProcessor for PitchShifter<F> {
+    fn latency(&self) -> Latency {
+        Self::latency(self)
+    }
+
+    fn tail(&self, floor: Db) -> Tail {
+        if self.stretch == StretchFactor::UNITY {
+            Self::tail(self, floor)
+        } else {
+            Tail::Unknown
+        }
+    }
+
+    fn is_ramping(&self) -> bool {
+        false
+    }
+
+    fn jump_to_target(&mut self) {}
+
+    fn is_at_rest(&self) -> bool {
+        let stft = &self.vocoder.stft;
+        // The read is between two output frames, and takes two more on either side.
+        self.stretch == StretchFactor::UNITY
+            && stft
+                .heard_end()
+                .is_some_and(|end| end == 0 || self.read >= (end + 2) as f64)
+    }
+
+    fn advance(&mut self, frames: Samples) {
+        Self::advance(self, frames);
+    }
+
+    fn reset(&mut self) {
+        Self::reset(self);
     }
 }

@@ -2,7 +2,6 @@ use core::num::NonZeroUsize;
 
 use tutti_dsp_delay_line::{AllPassFilter, AllPassForm};
 use tutti_dsp_fixtures::{dtft_magnitude, impulse, noise};
-use tutti_dsp_lti::TAIL_FLOOR;
 use tutti_units::AllPassCoefficient;
 
 use super::*;
@@ -83,29 +82,36 @@ fn one_level_is_the_lattice_all_pass() {
     }
 }
 
-/// The tail covers the ring-out: past it every frame of the response is under the floor, and it is not
-/// more than the response's last frame above the floor and the trips it adds.
+/// The tail is where the rest of the response's magnitudes add up to the floor: no input within
+/// full scale sounds over it later, and one frame sooner one could.
 #[test]
-fn the_tail_covers_the_ring_out() {
+fn the_tail_covers_whatever_the_input_left() {
     for levels in [
         vec![level(31, 0.5), level(13, 0.4)],
         vec![level(101, 0.8), level(29, -0.7), level(7, 0.6)],
     ] {
         let mut nest = NestedAllPass::<f64>::new(levels[0], &levels[1..]);
-        let Tail::Finite(tail) = nest.tail() else {
+        let floor = tutti_units::Db::new(-60.0);
+        let Tail::Finite(tail) = nest.tail(floor) else {
             panic!("finite")
         };
-        let h = response(&mut nest, 4 * tail.get() + 1_000);
-        // The floor under the largest echo, which is not the direct term.
-        let floor =
-            TAIL_FLOOR.to_amplitude().get() * h[1..].iter().fold(0.0f64, |m, y| m.max(y.abs()));
+        let (tail, floor) = (tail.get(), floor.to_amplitude().get());
+        let h = response(&mut nest, 8 * tail + 1_000);
+        let rest = |from: usize| h[from..].iter().map(|y| y.abs()).sum::<f64>();
         assert!(
-            h[tail.get()..].iter().all(|y| y.abs() < floor),
-            "{levels:?}: rings past {tail:?}"
+            rest(tail) <= floor && rest(tail - 1) > floor,
+            "{levels:?}: {tail}"
         );
-        let last = h.iter().rposition(|y| y.abs() >= floor).unwrap();
-        let trips: usize = levels.iter().map(|l| l.delay.get()).sum();
-        assert_eq!(tail.get(), last + 1 + trips);
+        // The input that winds the output up the most at the first frame the tail is over.
+        nest.reset();
+        let mut block: Vec<f64> = h[tail..].iter().rev().map(|y| y.signum()).collect();
+        let input = block.len();
+        block.resize(input + 2 * tail, 0.0);
+        nest.process(&mut block);
+        assert!(
+            block[input + tail..].iter().all(|y| y.abs() <= floor),
+            "{levels:?}: rings past {tail}"
+        );
     }
 }
 
@@ -128,5 +134,5 @@ fn a_non_finite_input_is_passed_on_and_the_next_block_is_silent() {
 #[test]
 fn a_nest_that_does_not_fall_to_the_floor_has_an_unbounded_tail() {
     let nest = NestedAllPass::<f64>::new(level(1, 0.999_999_9), &[]);
-    assert_eq!(nest.tail(), Tail::Unbounded);
+    assert_eq!(nest.tail(tutti_units::Db::new(-60.0)), Tail::Unbounded);
 }

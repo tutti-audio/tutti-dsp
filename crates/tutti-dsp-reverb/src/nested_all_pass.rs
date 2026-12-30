@@ -1,14 +1,14 @@
 use alloc::boxed::Box;
 use alloc::vec::Vec;
+use tutti_dsp_processor::StatefulProcessor;
 
 use tutti_dsp_delay_line::{DelayLine, InterpolationMode};
-use tutti_dsp_lti::TAIL_FLOOR;
-use tutti_units::{ReadPosition, Real, Samples, Tail};
+use tutti_units::{Db, Latency, ReadPosition, Real, Samples, Tail};
 
 use crate::AllPass;
 
 /// The most frames the impulse response is rendered for when the tail is measured: past it the
-/// all-pass is taken not to fall to the floor and its tail is [`Tail::Unbounded`].
+/// all-pass is taken not to die away and its tail is [`Tail::Unbounded`].
 const MEASURED_FRAMES: usize = 1 << 22;
 
 /// One level of the nest: the line that holds the level's `s = c v`, the coefficient `g` and
@@ -95,11 +95,12 @@ impl<F: Real> Level<F> {
 pub struct NestedAllPass<F> {
     /// The levels, outermost first: at least one.
     levels: Box<[Level<F>]>,
-    tail: Tail,
+    /// The tail at each step of the floor, or `None` if the response does not die away.
+    tail: Option<[usize; STEPS]>,
 }
 
 impl<F: Real> NestedAllPass<F> {
-    // Renders the impulse response once, in `f64`, to measure the [`tail`](Self::tail), so it takes a
+    // Renders the impulse response twice, in `f64`, to measure the [`tail`](Self::tail), so it takes a
     // time of the order of the tail times the number of levels. Allocates, so call it when setting up
     // and not from a real-time audio callback.
     /// Creates a silent nest of `outer` with the all-passes of `inner` inside it, each in the one
@@ -107,7 +108,7 @@ impl<F: Real> NestedAllPass<F> {
     ///
     /// A delay longer than [`MAX_CAPACITY`](tutti_dsp_delay_line::MAX_CAPACITY) is shortened to it.
     ///
-    /// It also measures the [`tail`](Self::tail) by running the echoes once, so it can take a
+    /// It also measures the [`tail`](Self::tail) by running the echoes twice, so it can take a
     /// while, and it allocates. Call it while setting up.
     ///
     /// See [`NestedAllPass`](Self#examples) for an example.
@@ -191,45 +192,93 @@ impl<F: Real> NestedAllPass<F> {
         self.levels.len()
     }
 
-    // Returns how long the all-pass rings after its input stops, until it is
-    // [`TAIL_FLOOR`] down. The result may be longer than the true ring-out
-    // but never shorter: the last frame of the unit impulse response (rendered at construction) that
-    // is above the floor under its largest echo, and one trip of every level after it, which covers the gap between two echoes.
-    // [`Tail::Unbounded`] for a response still above the floor after 4,194,304 frames.
-    /// Returns how long the all-pass rings after its input stops, until it is [`TAIL_FLOOR`] down.
+    /// Returns how long the all-pass can still sound after its input stops: the frames until it is
+    /// under `floor`, relative to full scale, whatever input within full scale it was given.
     ///
-    /// It may be longer than the truth, never shorter. [`Tail::Unbounded`] if it is still above the
-    /// floor after 4,194,304 frames.
+    /// The figure is where the magnitudes of the rest of the impulse response add up to no more
+    /// than the floor, taken at the 6 dB step at or under `floor`, so it depends on no state.
+    /// [`Tail::Unbounded`] if the response does not die away in 4,194,304 frames, and
+    /// [`Tail::Unknown`] for a floor under -144 dB.
     #[must_use]
-    pub fn tail(&self) -> Tail {
-        self.tail
+    pub fn tail(&self, floor: Db) -> Tail {
+        let Some(tail) = &self.tail else {
+            return Tail::Unbounded;
+        };
+        // The first step at or under the floor, counting the steps from 1.
+        let step = <f64 as Real>::ceil(floor.get() / STEP.get()).max(1.0) as usize;
+        tail.get(step - 1)
+            .map_or(Tail::Unknown, |&frames| Tail::Finite(Samples::new(frames)))
     }
 }
 
-/// The tail of the nest of `levels`: see [`NestedAllPass::tail`].
-fn measure_tail(levels: &[AllPass]) -> Tail {
-    let mut probe = NestedAllPass::<f64> {
+/// The steps of the floor a tail is measured at.
+const STEP: Db = Db::new(-6.0);
+/// The number of those steps, down to -144 dB.
+const STEPS: usize = 24;
+
+/// For each step of the floor, the frames after which the magnitudes of the rest of the impulse
+/// response add up to no more than it, or `None` if the response does not die away: see
+/// [`NestedAllPass::tail`].
+fn measure_tail(levels: &[AllPass]) -> Option<[usize; STEPS]> {
+    let probe = || NestedAllPass::<f64> {
         levels: levels.iter().map(Level::new).collect(),
-        tail: Tail::None,
+        tail: None,
     };
-    let trips: usize = probe.levels.iter().map(|l| l.line.capacity().get()).sum();
-    let floor = TAIL_FLOOR.to_amplitude().get();
-    // The floor is under the largest echo, as an all-pass's other tails count it: the direct term does
-    // not set it, and a coefficient near one spreads the echoes thin and long.
-    let (mut last, mut peak) = (0, 0.0f64);
-    for n in 0..MEASURED_FRAMES {
-        let y = <f64 as Real>::abs(probe.tick(if n == 0 { 1.0 } else { 0.0 }));
-        if n > 0 {
-            peak = peak.max(y);
+    let trips: usize = probe().levels.iter().map(|l| l.line.capacity().get()).sum();
+    // Far under the lowest step: the response is over once a whole round of it is under this.
+    let over = Db::new(-240.0).to_amplitude().get();
+    let (mut nest, mut total, mut frames, mut quiet) = (probe(), 0.0f64, 0, 0);
+    while quiet <= trips {
+        if frames == MEASURED_FRAMES {
+            return None;
         }
-        if n > 0 && y >= floor * peak {
-            last = n;
+        let y = <f64 as Real>::abs(nest.tick(if frames == 0 { 1.0 } else { 0.0 }));
+        total += y;
+        quiet = if y < over { quiet + 1 } else { 0 };
+        frames += 1;
+    }
+    let mut tail = [frames; STEPS];
+    let (mut nest, mut before, mut step) = (probe(), 0.0f64, 0);
+    for n in 0..frames {
+        // What the frames from `n` on add up to.
+        let rest = total - before;
+        while step < STEPS {
+            let floor = Db::new(STEP.get() * (step + 1) as f64);
+            if rest > floor.to_amplitude().get() {
+                break;
+            }
+            tail[step] = n;
+            step += 1;
         }
+        before += <f64 as Real>::abs(nest.tick(if n == 0 { 1.0 } else { 0.0 }));
     }
-    if last + trips >= MEASURED_FRAMES {
-        return Tail::Unbounded;
+    Some(tail)
+}
+
+impl<F: Real + Send> StatefulProcessor for NestedAllPass<F> {
+    fn latency(&self) -> Latency {
+        Latency::ZERO
     }
-    Tail::Finite(Samples::new(last + 1 + trips))
+
+    fn tail(&self, floor: Db) -> Tail {
+        Self::tail(self, floor)
+    }
+
+    fn is_ramping(&self) -> bool {
+        false
+    }
+
+    fn jump_to_target(&mut self) {}
+
+    fn is_at_rest(&self) -> bool {
+        self.levels.iter().all(|level| level.line.is_at_rest())
+    }
+
+    fn advance(&mut self, _frames: Samples) {}
+
+    fn reset(&mut self) {
+        Self::reset(self);
+    }
 }
 
 #[cfg(test)]
