@@ -445,8 +445,15 @@ impl<F: Float> Phaser<F> {
         }
     }
 
-    /// Silences the filters and the feedback. Settings and the LFO's position are kept.
+    /// Silences the filters and the feedback. Settings are kept and their glides end. The LFO's
+    /// position is kept.
     pub fn reset(&mut self) {
+        self.silence();
+        self.jump_to_target();
+    }
+
+    /// Empties what was heard, and leaves the settings on their way.
+    fn silence(&mut self) {
         self.states.fill(OrthogonalAllPassState::default());
         self.last.fill(F::ZERO);
         self.fed = (0.0, 0.0);

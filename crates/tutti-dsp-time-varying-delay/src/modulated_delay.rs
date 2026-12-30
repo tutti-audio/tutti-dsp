@@ -333,8 +333,14 @@ impl<F: Float> ModulatedDelay<F> {
         self.lines.iter().all(FeedbackLine::is_at_rest)
     }
 
-    /// Silences the lines. Settings and the LFO's position are kept.
+    /// Silences the lines. Settings are kept and their glides end. The LFO's position is kept.
     pub fn reset(&mut self) {
+        self.silence();
+        self.jump_to_target();
+    }
+
+    /// Empties what was heard, and leaves the settings on their way.
+    fn silence(&mut self) {
         for line in &mut self.lines {
             line.reset();
         }

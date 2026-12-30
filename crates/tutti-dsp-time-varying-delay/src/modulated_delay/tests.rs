@@ -757,7 +757,7 @@ fn advance_is_the_silent_frames_it_stands_for() {
         silent.jump_to_target();
         silent.retarget(&to);
         run(&mut silent, &heard, 100);
-        silent.reset();
+        silent.silence();
         run(&mut silent, &vec![0.0; 2 * n], 4_096);
         let want = run(&mut silent, &next, 2_000);
 
