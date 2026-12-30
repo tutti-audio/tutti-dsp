@@ -13,7 +13,8 @@ use tutti_units::{Db, Latency, Samples, Tail};
 /// every signal that moves a setting frame by frame. It is silent when all of them are zero.
 ///
 /// A processor is *done* with its input while [`is_at_rest`](Self::is_at_rest) says so, after
-/// [`reset`](Self::reset), and after silent input for [`tail`](Self::tail) frames: more silence
+/// [`reset`](Self::reset), and after silent input for [`latency`](Self::latency) and
+/// [`tail`](Self::tail) frames together: more silence
 /// then changes only positions in time and ramps, silent input gives silent output, and
 /// [`advance`](Self::advance) may stand for it. In most processors what was heard has then died
 /// away. Some keep a part of it through any silence, as a leveller keeps its gain.
@@ -69,7 +70,8 @@ pub trait StatefulProcessor: Send {
 
     /// Returns how long what was heard goes on showing after the input falls silent.
     ///
-    /// After that many silent frames, the processor gives what one that heard only silence gives,
+    /// A [`Tail`] does not count the latency: after [`latency`](Self::latency) and this many silent
+    /// frames together, the processor gives what one that heard only silence gives,
     /// ramps aside. `floor` says how near: a level in decibels relative to full scale, under 0 dB,
     /// that the difference stays under. It is for the settings in force and on their way. It may
     /// be longer than needed and must not be shorter.

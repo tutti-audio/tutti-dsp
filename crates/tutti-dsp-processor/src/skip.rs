@@ -29,7 +29,7 @@ pub enum Ran {
 /// Owns a [`StatefulProcessor`] and skips its blocks while there is nothing to hear.
 ///
 /// A block is skipped when its input is silent, no setting is ramping, and the processor is at
-/// rest or has had silence for its tail. It is then moved on with
+/// rest or has had silence for its latency and its tail together. It is then moved on with
 /// [`advance`](StatefulProcessor::advance). [`reset`](StatefulProcessor::reset) is never called.
 ///
 /// The silence is counted from the last sound and from the last change of a setting. The skipper
@@ -127,12 +127,14 @@ impl<P: StatefulProcessor> SilenceSkipper<P> {
     }
 
     fn is_done(&self) -> bool {
+        // A tail does not count the latency: what went in last has that long to come out first.
+        let latency = self.processor.latency().get().get();
         self.processor.is_at_rest()
             || self
                 .processor
                 .tail(self.floor)
                 .samples()
-                .is_some_and(|tail| self.silent >= tail.get())
+                .is_some_and(|tail| self.silent >= latency.saturating_add(tail.get()))
     }
 
     /// Changes the processor, and counts the silence again from here.

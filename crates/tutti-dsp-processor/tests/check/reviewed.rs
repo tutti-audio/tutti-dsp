@@ -297,6 +297,54 @@ fn tremolo(lie: Lie) {
     );
 }
 
+/// A delay that is all latency: it reports 100 frames of it and no tail, and never says it is at
+/// rest. What went in last comes out 100 frames later.
+struct Lookahead {
+    line: [f32; 100],
+    at: usize,
+}
+
+impl StatefulProcessor for Lookahead {
+    fn latency(&self) -> Latency {
+        Latency::from(100_u32)
+    }
+    fn tail(&self, _floor: Db) -> Tail {
+        Tail::None
+    }
+    fn is_ramping(&self) -> bool {
+        false
+    }
+    fn jump_to_target(&mut self) {}
+    fn is_at_rest(&self) -> bool {
+        false
+    }
+    fn advance(&mut self, _frames: Samples) {}
+    fn reset(&mut self) {
+        self.line = [0.0; 100];
+    }
+}
+
+#[test]
+fn latency_is_not_part_of_the_tail() {
+    check_stateful_processor(
+        || Lookahead {
+            line: [0.0; 100],
+            at: 0,
+        },
+        |delay, input, output| {
+            for (out, &x) in output.iter_mut().zip(input) {
+                *out = delay.line[delay.at];
+                delay.line[delay.at] = x;
+                delay.at = (delay.at + 1) % 100;
+            }
+        },
+        |_| {},
+        Samples::new(100),
+        FLOOR,
+        ResetsTo::Silence,
+    );
+}
+
 #[test]
 fn the_honest_three_pass() {
     one_pole(Lie::Nothing);

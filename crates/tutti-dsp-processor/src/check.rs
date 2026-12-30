@@ -55,7 +55,8 @@ pub enum ResetsTo {
 /// has left inside comes out while it is heard. They must agree within `floor`. This tests that:
 ///
 /// - sound comes out of the past at all;
-/// - [`tail`](StatefulProcessor::tail) frames after it, the processor gives what one that heard
+/// - [`latency`](StatefulProcessor::latency) and [`tail`](StatefulProcessor::tail) frames after
+///   it, the processor gives what one that heard
 ///   only silence gives, and silence for silence;
 /// - [`is_at_rest`](StatefulProcessor::is_at_rest) is `true` only when nothing is left;
 /// - [`reset`](StatefulProcessor::reset) gives what `resets_to` says, without moving positions in
@@ -75,7 +76,8 @@ pub enum ResetsTo {
 ///   one that heard silence: of its `is_at_rest` only this is tested, that the output is then
 ///   silent and `advance` may stand for silence. A tail that is [`Tail::Unbounded`] promises
 ///   nothing, and nothing of it is tested.
-/// - [`latency`](StatefulProcessor::latency) is not tested.
+/// - [`latency`](StatefulProcessor::latency) is not measured. One stated too long only makes the
+///   waits longer; one stated too short shows where the tail does not cover the rest.
 ///
 /// The signals are the same each run. A test runs a few million frames for a tail of a second.
 ///
@@ -143,7 +145,10 @@ pub fn check_stateful_processor<P: StatefulProcessor>(
         longest.get(),
         latency.get()
     );
-    let claimed = fresh.tail(floor).samples().map_or(0, Samples::get);
+    let claimed = fresh
+        .tail(floor)
+        .samples()
+        .map_or(0, |tail| latency.get().saturating_add(tail.get()));
     let mut harness = Harness {
         build,
         process,
@@ -308,7 +313,7 @@ where
                 return None;
             }
             if let Some(tail) = tail.samples() {
-                return Some(waited + tail.get());
+                return Some(waited + processor.latency().get().get() + tail.get());
             }
             if waited >= WAIT {
                 return None;

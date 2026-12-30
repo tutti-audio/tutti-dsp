@@ -7,6 +7,7 @@ use tutti_dsp_processor::{Input, Ran, SilenceSkipper, StatefulProcessor};
 /// What it was asked to do: a tail of 8 frames, and whether it is ramping.
 #[derive(Default)]
 struct Told {
+    latency: u32,
     ramping: bool,
     at_rest: bool,
     advanced: usize,
@@ -15,7 +16,7 @@ struct Told {
 
 impl StatefulProcessor for Told {
     fn latency(&self) -> Latency {
-        Latency::ZERO
+        Latency::from(self.latency)
     }
     fn tail(&self, _floor: Db) -> Tail {
         Tail::Finite(Samples::new(8))
@@ -76,4 +77,20 @@ fn a_rest_skips_at_once_but_not_a_ramp_or_a_sound() {
     assert_eq!(run(&mut skipper, Input::Sound), Ran::Processed);
     skipper.change(|told| told.ramping = true);
     assert_eq!(run(&mut skipper, Input::Silent), Ran::Processed);
+}
+
+/// What went in last comes out `latency` frames later, and only then does the tail begin.
+#[test]
+fn waits_for_the_latency_and_the_tail() {
+    let mut skipper = SilenceSkipper::new(
+        Told {
+            latency: 8,
+            ..Told::default()
+        },
+        Db::new(-120.0),
+    );
+    for _ in 0..4 {
+        assert_eq!(run(&mut skipper, Input::Silent), Ran::Processed);
+    }
+    assert_eq!(run(&mut skipper, Input::Silent), Ran::Skipped);
 }
