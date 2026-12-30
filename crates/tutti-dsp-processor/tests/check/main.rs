@@ -560,7 +560,7 @@ fn a_second_is_one_at_the_rate_stated() {
 }
 
 #[test]
-#[should_panic(expected = "under what an `f32` output can show")]
+#[should_panic(expected = "under what an `f32` output under full scale can show")]
 fn a_floor_finer_than_the_output() {
     check_stateful_processor(
         || SlowGain {
@@ -571,6 +571,121 @@ fn a_floor_finer_than_the_output() {
         |_, input, output| output.copy_from_slice(input),
     )
     .floor(Db::new(-200.0))
+    .run()
+    .unwrap();
+}
+
+/// The frames between the echoes of [`Echoes`].
+const ECHO: usize = 4_800;
+
+/// Which answer of [`Echoes`] goes by its output being quiet, which between two echoes it is.
+#[derive(Clone, Copy, PartialEq)]
+enum GoesByOutput {
+    Nothing,
+    Rest,
+    Tail,
+}
+
+/// An echo that halves at each trip.
+struct Echoes {
+    goes_by_output: GoesByOutput,
+    line: Vec<f32>,
+    at: usize,
+    quiet_in: usize,
+    quiet_out: usize,
+}
+
+impl StatefulProcessor for Echoes {
+    fn latency(&self) -> Latency {
+        Latency::ZERO
+    }
+    fn tail(&self, _floor: Db) -> Tail {
+        if self.goes_by_output == GoesByOutput::Tail && self.quiet_out >= 64 {
+            Tail::None
+        } else {
+            // Halved 17 times, what was full scale is under -90 dB.
+            Tail::Finite(Samples::new(18 * ECHO))
+        }
+    }
+    fn is_ramping(&self) -> bool {
+        false
+    }
+    fn jump_to_target(&mut self) {}
+    fn is_at_rest(&self) -> bool {
+        if self.goes_by_output == GoesByOutput::Rest {
+            self.quiet_in >= 64 && self.quiet_out >= 64
+        } else {
+            self.line.iter().all(|&y| y == 0.0)
+        }
+    }
+    fn advance(&mut self, _frames: Samples) {}
+    fn reset(&mut self) {
+        self.line.fill(0.0);
+        self.quiet_in = 64;
+        self.quiet_out = 64;
+    }
+}
+
+fn echoes(goes_by_output: GoesByOutput) -> Result<(), Failure> {
+    check_stateful_processor(
+        move || Echoes {
+            goes_by_output,
+            line: vec![0.0; ECHO],
+            at: 0,
+            quiet_in: 64,
+            quiet_out: 64,
+        },
+        |echo, input, output| {
+            for (out, &x) in output.iter_mut().zip(input) {
+                *out = echo.line[echo.at];
+                let back = x + 0.5 * *out;
+                echo.line[echo.at] = if back.abs() < 1e-5 { 0.0 } else { back };
+                echo.at = (echo.at + 1) % ECHO;
+                echo.quiet_in = if x == 0.0 { echo.quiet_in + 1 } else { 0 };
+                echo.quiet_out = if out.abs() < 1e-5 {
+                    echo.quiet_out + 1
+                } else {
+                    0
+                };
+            }
+        },
+    )
+    .longest(Samples::new(ECHO))
+    .run()
+}
+
+/// Dense sound never leaves the output quiet while there is more to come; a single burst does.
+#[test]
+fn an_answer_that_goes_by_a_quiet_output_fails() {
+    echoes(GoesByOutput::Nothing).unwrap();
+    let rest = failure(echoes(GoesByOutput::Rest));
+    assert!(rest.contains("`is_at_rest` is `true`"), "{rest}");
+    let tail = failure(echoes(GoesByOutput::Tail));
+    assert!(tail.contains("`tail` is too short"), "{tail}");
+}
+
+/// An honest ramp of a second is one at a rate that is not whole.
+#[test]
+fn a_second_at_a_rate_that_is_not_whole_is_rounded_up() {
+    let rate = SampleRate::new(44_100.5).expect("over zero");
+    check_stateful_processor(
+        || SlowGain {
+            gain: 1.0,
+            target: 1.0,
+            left: 0,
+        },
+        |slow, input, output| {
+            for (out, &x) in output.iter_mut().zip(input) {
+                slow.step();
+                *out = (f64::from(x) * slow.gain) as f32;
+            }
+        },
+    )
+    .changes(|slow| {
+        slow.target = 0.25;
+        slow.left = 44_101;
+    })
+    .sample_rate(rate)
     .run()
     .unwrap();
 }

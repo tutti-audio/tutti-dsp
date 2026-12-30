@@ -17,7 +17,7 @@ const QUIET: usize = 256;
 /// The levels a probe's noise is played at: as it is, and quiet enough to lie under what a
 /// detector has heard.
 const PROBE_LEVELS: [f32; 2] = [1.0, 0.01];
-/// The lowest floor: an `f32` output cannot be told apart much under it.
+/// The lowest floor: an `f32` output under full scale cannot be told apart much under it.
 const LOWEST_FLOOR: Db = Db::new(-140.0);
 /// The seconds waited for a tail that is [`Tail::Unknown`] to become a count.
 const UNKNOWN_SECONDS: usize = 10;
@@ -119,7 +119,8 @@ impl<P> fmt::Debug for ProcessorCheck<'_, P> {
 ///
 /// Two processors are built, taken to the same point by different roads, and then heard on the
 /// same probe. The past one of them is given is noise and then a full-scale constant, each as long
-/// as the longer of `longest`, the tail claimed and a quarter of a second. The probe is a moment
+/// as the longer of `longest`, the tail claimed and a quarter of a second; for `tail` and
+/// `is_at_rest` also a single block of noise after as much silence. The probe is a moment
 /// of silence and then noise, for `longest` or a second, whichever is more, so that what the past
 /// has left inside comes out while it is heard. It is played twice, as it is and 40 dB quieter.
 /// The two must agree within the floor. This tests that:
@@ -148,6 +149,9 @@ impl<P> fmt::Debug for ProcessorCheck<'_, P> {
 ///   silence. A tail that is [`Tail::Unbounded`] promises nothing, and nothing of it is tested.
 /// - [`latency`](StatefulProcessor::latency) is not measured. One stated too long only makes the
 ///   waits longer; one stated too short shows where the tail does not cover the rest.
+/// - The signal and every side-chain are given the same input, so an
+///   [`is_at_rest`](StatefulProcessor::is_at_rest) or a tail that goes by one of them alone can
+///   pass.
 /// - A setting that [`changes`](ProcessorCheck::changes) sets must not take effect at once and
 ///   move where the processor rests, such as the threshold of an upward compressor:
 ///   [`advance`](StatefulProcessor::advance) does not answer for that.
@@ -228,7 +232,8 @@ impl<'a, P: StatefulProcessor> ProcessorCheck<'a, P> {
     }
 
     /// Sets the level under which two outputs count as the same, in decibels relative to full
-    /// scale: under 0 and not under -140 dB, which is about what an `f32` output can show.
+    /// scale: under 0 and not under -140 dB, which is about what an `f32` output under full scale
+    /// can show.
     ///
     /// See [`check_stateful_processor`] for an example.
     pub fn floor(mut self, floor: Db) -> Self {
@@ -268,7 +273,7 @@ impl<'a, P: StatefulProcessor> ProcessorCheck<'a, P> {
         require!(floor.get() < 0.0, "a floor of {floor:?} passes everything");
         require!(
             floor.get() >= LOWEST_FLOOR.get(),
-            "a floor of {floor:?} is under what an `f32` output can show: use {LOWEST_FLOOR:?} or more"
+            "a floor of {floor:?} is under what an `f32` output under full scale can show: use {LOWEST_FLOOR:?} or more"
         );
         let fresh = (self.build)();
         let latency = fresh.latency().get().get();
@@ -276,8 +281,9 @@ impl<'a, P: StatefulProcessor> ProcessorCheck<'a, P> {
             .tail(floor)
             .samples()
             .map_or(0, |tail| latency.saturating_add(tail.get()));
-        // A second of frames at the rate, the fraction dropped.
-        let frames_per_second = self.rate.get() as usize;
+        // A second of frames at the rate, a part of a frame counted as one.
+        let whole = self.rate.get() as usize;
+        let frames_per_second = whole + usize::from((whole as f64) < self.rate.get());
         let longest = self.longest.get().max(latency);
         let unknown_frames = UNKNOWN_SECONDS.saturating_mul(frames_per_second);
         let mut harness = Harness {
@@ -298,9 +304,9 @@ impl<'a, P: StatefulProcessor> ProcessorCheck<'a, P> {
         harness.tail_leaves_nothing()?;
         harness.rest_leaves_nothing()?;
         harness.reset_gives(self.resets_to)?;
-        let before = harness.done(&[]);
+        let before = harness.done(Past::Sound, &[]);
         let changed = harness.change_steps();
-        let after = harness.done(changed);
+        let after = harness.done(Past::Sound, changed);
         if let (Some(before), Some(after)) = (before, after) {
             harness.advance_is_silence(Step::Silence(before.max(after)))?;
         }
@@ -315,6 +321,9 @@ enum Past {
     Nothing,
     /// The noise and the constant.
     Sound,
+    /// Silence, then a block of noise, as long in all: a single burst with nothing before it, which
+    /// a processor may not have brought to its output yet.
+    Burst,
     /// As many frames of silence.
     Silence,
 }
@@ -367,6 +376,11 @@ impl<P: StatefulProcessor> Harness<'_, P> {
             Past::Sound => {
                 let heard = self.past();
                 self.run(&mut processor, &heard);
+            }
+            Past::Burst => {
+                let mut burst = vec![0.0; 2 * self.heard - BLOCK];
+                burst.extend(noise(BLOCK, 0x1F12_3BB5));
+                self.run(&mut processor, &burst);
             }
             Past::Silence => {
                 self.run(&mut processor, &vec![0.0; 2 * self.heard]);
@@ -469,11 +483,11 @@ impl<P: StatefulProcessor> Harness<'_, P> {
         Ok(())
     }
 
-    /// The silent frames after the past and `steps` at which the tail has run out, or `None` if
+    /// The silent frames after `past` and `steps` at which the tail has run out, or `None` if
     /// the processor never gives a count. It is asked as a skipper asks it: again as the silence
     /// goes by, against all the silent frames so far.
-    fn done(&mut self, steps: &[Step]) -> Option<usize> {
-        let mut processor = self.after(Past::Sound, steps);
+    fn done(&mut self, past: Past, steps: &[Step]) -> Option<usize> {
+        let mut processor = self.after(past, steps);
         let mut silent = 0;
         loop {
             let frames = match silent_frames_left(&processor, self.floor, silent) {
@@ -513,29 +527,37 @@ impl<P: StatefulProcessor> Harness<'_, P> {
     }
 
     fn tail_leaves_nothing(&mut self) -> Result<(), Failure> {
-        for first in [&[], self.change_steps()] {
-            let Some(done) = self.done(first) else {
+        let change = self.change_steps();
+        for (past, first) in [Past::Sound, Past::Burst]
+            .map(|past| [(past, &[][..]), (past, change)])
+            .concat()
+        {
+            let Some(done) = self.done(past, first) else {
                 continue;
             };
             let mut steps = first.to_vec();
             steps.extend([Step::Silence(done), Step::Jump]);
             self.agree(
-                (Past::Sound, &steps),
+                (past, &steps),
                 (Past::Silence, &steps),
                 "`tail` is too short",
             )?;
-            self.quiet(Past::Sound, &steps)?;
+            self.quiet(past, &steps)?;
         }
         Ok(())
     }
 
     fn rest_leaves_nothing(&mut self) -> Result<(), Failure> {
-        for first in [&[], self.change_steps()] {
-            let done = self.done(first);
+        let change = self.change_steps();
+        for (past, first) in [Past::Sound, Past::Burst]
+            .map(|past| [(past, &[][..]), (past, change)])
+            .concat()
+        {
+            let done = self.done(past, first);
             let limit = done
                 .unwrap_or(self.unknown_frames)
                 .saturating_add(self.frames_per_second);
-            let mut processor = self.after(Past::Sound, first);
+            let mut processor = self.after(past, first);
             let mut silent = 0;
             // Stop at the first block at which it says it is at rest: the hardest to be right at.
             while !processor.is_at_rest() && silent < limit {
@@ -559,21 +581,21 @@ impl<P: StatefulProcessor> Harness<'_, P> {
                     let processed = [&steps[..], &[Step::Silence(frames)]].concat();
                     let skipped = [&steps[..], &[Step::Advance(frames)]].concat();
                     self.agree(
-                        (Past::Sound, &processed),
-                        (Past::Sound, &skipped),
+                        (past, &processed),
+                        (past, &skipped),
                         "`advance` is not what processing silence is, at rest",
                     )?;
                 }
-                self.quiet(Past::Sound, &steps)?;
+                self.quiet(past, &steps)?;
                 continue;
             }
             steps.push(Step::Jump);
             self.agree(
-                (Past::Sound, &steps),
+                (past, &steps),
                 (Past::Silence, &steps),
                 "`is_at_rest` is `true` with something heard left",
             )?;
-            self.quiet(Past::Sound, &steps)?;
+            self.quiet(past, &steps)?;
         }
         Ok(())
     }
@@ -611,7 +633,7 @@ impl<P: StatefulProcessor> Harness<'_, P> {
                 "`reset` is not what a new processor is",
             )?;
             let changed = self.change_steps();
-            if at_rest && self.done(changed).is_some() {
+            if at_rest && self.done(Past::Sound, changed).is_some() {
                 self.agree(
                     (Past::Silence, &silent),
                     (Past::Sound, &heard),
@@ -622,7 +644,7 @@ impl<P: StatefulProcessor> Harness<'_, P> {
         if at_rest {
             // A processor at rest may be advanced, however it got there.
             self.advance_is_silence(Step::Reset)?;
-        } else if let Some(frames) = self.done(&heard) {
+        } else if let Some(frames) = self.done(Past::Sound, &heard) {
             // What a skipper does after a reset: it processes silence until the tail has run.
             let run_out = [Step::Change, Step::Reset, Step::Silence(frames), Step::Jump];
             // The one that heard only silence runs as long, for the positions in time.
