@@ -111,6 +111,41 @@ fn fdn_reverb() {
     .unwrap();
 }
 
+#[cfg(feature = "fft")]
+#[test]
+fn shimmer() {
+    use tutti_dsp_reverb::Shimmer;
+    use tutti_dsp_stft::{ColaGeometry, HopSize, PitchShift, StftGeometry, WindowLength};
+
+    let window = StftGeometry::new(
+        RATE,
+        WindowLength::new(Samples::new(1_024)).unwrap(),
+        HopSize::new(Samples::new(256)).unwrap(),
+    );
+    let geometry = ColaGeometry::try_from(window).expect("overlaps to a constant");
+    check_stateful_processor(
+        || {
+            let mut shimmer =
+                Shimmer::<f32>::new(&lines(), RATE, PitchShift::new(1_200.0).unwrap(), geometry)
+                    .expect("a layout");
+            shimmer.retarget(&fdn_controls(0.3, 0.5)).expect("in range");
+            shimmer.set_amount(Mix::new(0.3).unwrap());
+            shimmer.jump_to_target();
+            shimmer
+        },
+        |shimmer, input, output| {
+            left(input, output, |block| {
+                shimmer.process(block).expect("stereo")
+            })
+        },
+    )
+    .changes(|shimmer| shimmer.retarget(&fdn_controls(0.5, 1.0)).expect("in range"))
+    .longest(Samples::new(4_000))
+    .floor(FLOOR)
+    .run()
+    .unwrap();
+}
+
 #[test]
 fn plate_reverb() {
     let controls = |seconds: f64, damping: f64| PlateControls {

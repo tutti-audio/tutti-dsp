@@ -288,28 +288,36 @@ fn the_tail_of_unmixed_lines_is_the_energy_bound() {
     assert!(stated > comb, "{stated:?} {comb:?}");
 }
 
-/// The shifted part is silent for the first window of the shifter's output, which analysis frames
-/// from before the stream would have covered, though the feedback is loud from the first frame;
-/// the same after a reset.
+/// The shifted part of a new shimmer is silent for the first window of the shifter's output, which
+/// analysis frames from before the stream would have covered, though the feedback is loud from the
+/// first frame. A reset keeps the stream's frames where they are: it then gives what one that ran
+/// silence gives.
 #[test]
 fn the_shifted_part_starts_after_the_first_window() {
-    let mut shimmer = shimmer(1_200.0, 1.0, &controls(1.0));
-    let x = noise(4_096, 6);
-    for _ in 0..2 {
-        let out: Vec<f64> = x
-            .iter()
+    fn feed(shimmer: &mut Shimmer<f64>, x: &[f64]) -> Vec<f64> {
+        x.iter()
             .enumerate()
             .map(|(i, &v)| {
                 let mut f = [v; LINES];
                 shimmer.feedback.frame(i % 32, &mut f);
                 f[0]
             })
-            .collect();
-        // 384 frames of the shifter's output at an octave up, a chunk late.
-        assert!(out[..32 + 384].iter().all(|&y| y == 0.0));
-        assert!(energy(&out) > 1.0);
-        shimmer.reset();
+            .collect()
     }
+    let x = noise(4_096, 6);
+    let mut reset = shimmer(1_200.0, 1.0, &controls(1.0));
+    let out = feed(&mut reset, &x);
+    // 384 frames of the shifter's output at an octave up, a chunk late.
+    assert!(out[..32 + 384].iter().all(|&y| y == 0.0));
+    assert!(energy(&out) > 1.0);
+    reset.reset();
+    let mut silent = shimmer(1_200.0, 1.0, &controls(1.0));
+    feed(&mut silent, &vec![0.0; 4_096]);
+    let (after, expected) = (feed(&mut reset, &x), feed(&mut silent, &x));
+    for (frame, (y, z)) in after.iter().zip(&expected).enumerate() {
+        assert!((y - z).abs() < 1e-9, "frame {frame}: {y} against {z}");
+    }
+    assert!(energy(&after) > 1.0);
 }
 
 /// What goes back into the lines is `(1 - amount) d + amount s / G`: `d` the feedback of

@@ -1,5 +1,6 @@
 use alloc::boxed::Box;
 use alloc::vec;
+use tutti_dsp_processor::StatefulProcessor;
 
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float, Planes, PlanesMut};
 use tutti_dsp_interpolation::Ramp;
@@ -155,8 +156,6 @@ struct Feedback<F: Float + FftFloat> {
     at: usize,
     /// The frames of the shifter's output still to be silenced after a reset.
     mute: usize,
-    /// `mute` after a reset.
-    lead_in: usize,
     /// Whether a NaN or an infinity has been in the feedback since the last reset.
     poisoned: bool,
     /// The frames of exactly zero feedback in a row, counted up to `rest_after`.
@@ -296,7 +295,6 @@ impl<F: Float + FftFloat> Shimmer<F> {
                 delayed: vec![F::ZERO; lines * delay].into_boxed_slice(),
                 at: 0,
                 mute: bounds.lead_in,
-                lead_in: bounds.lead_in,
                 poisoned: false,
                 silent: rest_after,
                 rest_after,
@@ -625,11 +623,12 @@ impl<F: Float + FftFloat> Shimmer<F> {
 
 impl<F: Float + FftFloat> Feedback<F> {
     fn reset(&mut self) {
-        self.shifter.restart();
+        // The shifter's frames stay where they are, as under silence; so does what is left of
+        // the lead-in.
+        self.shifter.reset();
         self.taken.fill(F::ZERO);
         self.shifted.fill(F::ZERO);
         self.delayed.fill(F::ZERO);
-        self.mute = self.lead_in;
         self.poisoned = false;
         self.silent = self.rest_after;
         self.moved = false;
@@ -700,6 +699,36 @@ impl<F: Float + FftFloat> Feedback<F> {
             plane[..muted].fill(F::ZERO);
         }
         self.mute -= muted;
+    }
+}
+
+impl<F: Float + FftFloat> StatefulProcessor for Shimmer<F> {
+    fn latency(&self) -> Latency {
+        Self::latency(self)
+    }
+
+    fn tail(&self, floor: Db) -> Tail {
+        Self::tail(self, floor)
+    }
+
+    fn is_ramping(&self) -> bool {
+        self.reverb.is_ramping() || self.feedback.amount.is_moving()
+    }
+
+    fn jump_to_target(&mut self) {
+        Self::jump_to_target(self);
+    }
+
+    fn is_at_rest(&self) -> bool {
+        Self::is_at_rest(self)
+    }
+
+    fn advance(&mut self, frames: Samples) {
+        Self::advance(self, frames);
+    }
+
+    fn reset(&mut self) {
+        Self::reset(self);
     }
 }
 
