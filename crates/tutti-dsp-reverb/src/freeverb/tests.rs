@@ -782,9 +782,9 @@ fn advance_of_any_count_returns() {
     r.advance(Samples::new(usize::MAX / 2));
 }
 
-/// `reset` clears the signal alone: a reverb that ran sound, was reset and skipped is one that ran
-/// as many frames of silence, bit for bit, wherever in a chunk the reset falls and with its
-/// controls moving.
+/// `reset` keeps the frames the chunks fall on: a reverb that ran sound, was reset and skipped is
+/// one that ran as many frames of silence with its glides ended at the same frame, bit for bit,
+/// wherever in a chunk the reset falls.
 #[test]
 fn reset_keeps_the_frames_the_chunks_fall_on() {
     let x: Vec<f64> = noise(3_000, 6).to_vec();
@@ -797,7 +797,10 @@ fn reset_keeps_the_frames_the_chunks_fall_on() {
             r
         };
         let mut ran = moving();
-        run(&mut ran, &vec![0.0; sound + skipped], 480);
+        run(&mut ran, &vec![0.0; sound], 480);
+        // A reset ends the glides, so they end here too.
+        ran.jump_to_target();
+        run(&mut ran, &vec![0.0; skipped], 480);
         let mut reset = moving();
         run(&mut reset, &x[..sound], 480);
         reset.reset();
@@ -869,4 +872,17 @@ fn the_tail_after_a_thaw_covers_what_the_freeze_left() {
         let (l, r) = run(&mut reverb, x, 512);
         vec![l, r]
     });
+}
+
+#[test]
+fn a_reset_ends_the_glide_under_way() {
+    let changed = controls(0.9, 0.1);
+    let mut glided = Freeverb::<f32>::new(RATE);
+    glided.retarget(&changed);
+    glided.reset();
+    let mut there = Freeverb::<f32>::new(RATE);
+    there.retarget(&changed);
+    there.jump_to_target();
+    let x: Vec<f32> = noise(4096, 3).iter().map(|&v| v as f32).collect();
+    assert_eq!(run(&mut glided, &x, 128), run(&mut there, &x, 128));
 }

@@ -366,7 +366,10 @@ impl<F: Float> Freeverb<F> {
         self.set_combs();
     }
 
-    /// Silences the reverb. The settings and their glides are kept.
+    /// Silences the reverb, as silence long enough for it to die away would.
+    ///
+    /// The settings stay, and a glide under way ends at the values it was heading for. A frozen
+    /// reverb stays frozen, and empty.
     pub fn reset(&mut self) {
         for comb in self.combs.iter_mut().flatten() {
             comb.reset();
@@ -375,6 +378,7 @@ impl<F: Float> Freeverb<F> {
             all_pass.reset();
         }
         self.fed = Fed::default();
+        self.jump_to_target();
     }
 
     // Moves the reverb on by `frames` frames without running them: the count of chunks and the ramps
