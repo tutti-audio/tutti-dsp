@@ -1,11 +1,12 @@
 use alloc::vec;
 use alloc::vec::Vec;
 use core::fmt;
+use tutti_dsp_processor::StatefulProcessor;
 
 use tutti_buffers::{BlockMismatch, ChannelCount, Float, Planes, PlanesMut, StreamCounts};
 use tutti_dsp_stft::{ColaGeometry, FftFloat, Stft};
 use tutti_spectrum::{Bin, Complex, GridError, GridViewMut, Spectrum, SpectrumMut};
-use tutti_units::{Latency, Samples, Tail};
+use tutti_units::{Db, Latency, Samples, Tail};
 
 use super::{GainRule, NoiseProfile, NoiseSource};
 use crate::hpss::MaskError;
@@ -186,8 +187,10 @@ impl<F: Float + FftFloat, R: GainRule, N: NoiseSource<F>> Denoiser<F, R, N> {
     /// A gain only scales the bins of one frame, so what a rule remembers of earlier frames adds no
     /// length. A gain that differs between bins spreads a frame's sound over its window, which the
     /// figure covers.
+    ///
+    /// The sound ends in exact silence, so `floor` makes no difference.
     #[must_use]
-    pub fn tail(&self) -> Tail {
+    pub fn tail(&self, _floor: Db) -> Tail {
         self.stft.tail()
     }
 
@@ -375,6 +378,44 @@ impl<F: Float + FftFloat, R: GainRule> Denoiser<F, R, NoiseProfile<F>> {
     /// See [`NoiseProfile::from_magnitudes`] for an example.
     pub fn set_profile(&mut self, profile: &NoiseProfile<F>) -> Result<(), MaskError> {
         self.state.noise.copy_from(profile)
+    }
+}
+
+/// Only a denoiser on a fixed [`NoiseProfile`] is a `StatefulProcessor`. An estimator that
+/// follows what it hears learns from silence too, so no count of silent frames and no rest would
+/// be true. A [`GainRule`] of your own must have nothing left to carry after one silent frame, as
+/// the crate's own rules have.
+impl<F, R> StatefulProcessor for Denoiser<F, R, NoiseProfile<F>>
+where
+    F: Float + FftFloat,
+    R: GainRule + Send,
+    NoiseProfile<F>: Send,
+{
+    fn latency(&self) -> Latency {
+        Self::latency(self)
+    }
+
+    fn tail(&self, floor: Db) -> Tail {
+        Self::tail(self, floor)
+    }
+
+    fn is_ramping(&self) -> bool {
+        false
+    }
+
+    fn jump_to_target(&mut self) {}
+
+    fn is_at_rest(&self) -> bool {
+        self.stft.is_at_rest()
+    }
+
+    fn advance(&mut self, frames: Samples) {
+        // The rule has nothing to carry: the last frame it saw was silent.
+        self.stft.advance(frames);
+    }
+
+    fn reset(&mut self) {
+        Self::reset(self);
     }
 }
 

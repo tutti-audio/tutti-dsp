@@ -1190,6 +1190,7 @@ dependencies = [
  "tutti-buffers",
  "tutti-dsp-analysis",
  "tutti-dsp-fixtures",
+ "tutti-dsp-processor",
  "tutti-dsp-stft",
  "tutti-dsp-window",
  "tutti-param",

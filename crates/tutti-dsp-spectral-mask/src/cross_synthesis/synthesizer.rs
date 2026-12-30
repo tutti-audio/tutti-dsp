@@ -1,11 +1,12 @@
 use alloc::vec;
 use alloc::vec::Vec;
 use core::fmt;
+use tutti_dsp_processor::StatefulProcessor;
 
 use tutti_buffers::{BlockMismatch, ChannelCount, Float, Planes, PlanesMut, StreamCounts};
 use tutti_dsp_stft::{ColaGeometry, FftFloat, Stft};
 use tutti_spectrum::{Bin, Complex, GridViewMut, Spectrum, SpectrumMut};
-use tutti_units::{Latency, Samples, Tail};
+use tutti_units::{Db, Latency, Samples, Tail};
 
 use super::{CrossSynthesisError, EnvelopeTransfer, Lifter};
 
@@ -160,8 +161,10 @@ impl<F: Float + FftFloat> CrossSynthesizer<F> {
     ///
     /// The gains only scale the carrier's bins and nothing is remembered between frames. A gain
     /// that differs between bins spreads a frame's sound over its window, which the figure covers.
+    ///
+    /// The sound ends in exact silence, so `floor` makes no difference.
     #[must_use]
-    pub fn tail(&self) -> Tail {
+    pub fn tail(&self, _floor: Db) -> Tail {
         self.stft.tail()
     }
 
@@ -308,5 +311,33 @@ impl<F: Float + FftFloat> State<F> {
                 *value = Complex::new(value.re * gain, value.im * gain);
             }
         }
+    }
+}
+
+impl<F: Float + FftFloat> StatefulProcessor for CrossSynthesizer<F> {
+    fn latency(&self) -> Latency {
+        Self::latency(self)
+    }
+
+    fn tail(&self, floor: Db) -> Tail {
+        Self::tail(self, floor)
+    }
+
+    fn is_ramping(&self) -> bool {
+        false
+    }
+
+    fn jump_to_target(&mut self) {}
+
+    fn is_at_rest(&self) -> bool {
+        self.stft.is_at_rest()
+    }
+
+    fn advance(&mut self, frames: Samples) {
+        self.stft.advance(frames);
+    }
+
+    fn reset(&mut self) {
+        Self::reset(self);
     }
 }

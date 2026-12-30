@@ -601,7 +601,11 @@ fn the_tail_covers_the_ring_out_and_a_hop_less_does_not() {
     let mut longest = 0;
     for offset in 0..HOP {
         let mut synth = synthesizer(30);
-        let tail = synth.tail().samples().unwrap().get();
+        let tail = synth
+            .tail(tutti_units::Db::new(-60.0))
+            .samples()
+            .unwrap()
+            .get();
         assert_eq!(tail, WINDOW - 1);
         let last = 2_048 + offset;
         let mut input = vec![0.0; 8 * WINDOW];

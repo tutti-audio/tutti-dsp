@@ -527,7 +527,11 @@ fn the_tail_covers_the_ring_out_and_a_hop_less_does_not() {
     for offset in 0..HOP {
         let rule = MaskRule::Binary(Margin::NONE);
         let mut percussive = runner(config(9, rule), Part::Percussive);
-        let tail = percussive.tail().samples().unwrap().get();
+        let tail = percussive
+            .tail(tutti_units::Db::new(-60.0))
+            .samples()
+            .unwrap()
+            .get();
         assert_eq!(tail, WINDOW - 1);
         let last = 2_048 + offset;
         let mut input = vec![0.0; 8 * WINDOW];
