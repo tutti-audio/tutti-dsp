@@ -1,6 +1,7 @@
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
 use tutti_dsp_interpolation::Modulation;
 use tutti_dsp_oscillator::{Oscillator, OscillatorStep, OscillatorWave};
+use tutti_dsp_processor::StatefulProcessor;
 use tutti_units::{Db, Hz, Latency, SampleRate, Samples, Tail};
 
 use crate::per_frame::{CHUNK, LastOffset};
@@ -228,6 +229,32 @@ impl RingModulator {
         self.carrier = carrier;
         Ok(())
     }
+}
+
+impl StatefulProcessor for RingModulator {
+    fn latency(&self) -> Latency {
+        Self::latency(self)
+    }
+
+    fn tail(&self, floor: Db) -> Tail {
+        Self::tail(self, floor)
+    }
+
+    fn is_ramping(&self) -> bool {
+        false
+    }
+
+    fn jump_to_target(&mut self) {}
+
+    fn is_at_rest(&self) -> bool {
+        true
+    }
+
+    fn advance(&mut self, frames: Samples) {
+        Self::advance(self, frames);
+    }
+
+    fn reset(&mut self) {}
 }
 
 #[cfg(test)]
