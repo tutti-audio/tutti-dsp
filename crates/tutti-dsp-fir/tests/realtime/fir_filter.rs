@@ -29,7 +29,7 @@ fn a_fir_filter_processes_blocks_without_allocating() {
             )
             .unwrap();
             filter.process(&mut block).unwrap();
-            let _ = (filter.latency(), filter.tail());
+            let _ = (filter.latency(), filter.tail(tutti_units::Db::new(-60.0)));
             // The NaN is in channel 1, so it reaches channel 1 of the output.
             nan_seen |= output[100..].iter().any(|y| y.is_nan());
         }

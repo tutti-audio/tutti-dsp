@@ -146,6 +146,10 @@ pub use remez::{Equiripple, MAX_ITERATIONS, RemezBand, RemezDesign, RemezLength,
 pub use stopband::Stopband;
 #[cfg(feature = "fft")]
 pub use swap::{ConvolveError, ConvolverShape, ResponseRefused, Responses};
+/// [`StatefulProcessor`](tutti_dsp_processor::StatefulProcessor), how a runner skips the silence of
+/// a processor, re-exported.
+pub use tutti_dsp_processor;
+
 #[cfg(feature = "fft")]
 pub use tutti_spectrum::FftFloat;
 

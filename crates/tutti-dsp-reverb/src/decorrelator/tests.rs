@@ -161,7 +161,7 @@ fn any_cut_gives_the_same_bits_and_a_wrong_width_is_refused() {
 #[test]
 fn the_tail_is_the_latest_tap_and_a_non_finite_input_leaves() {
     let mut d = fresh_decorrelator(2, 5);
-    let Tail::Finite(tail) = d.tail() else {
+    let Tail::Finite(tail) = d.tail(tutti_units::Db::new(-60.0)) else {
         panic!("finite")
     };
     let latest = (0..2)

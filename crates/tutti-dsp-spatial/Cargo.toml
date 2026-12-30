@@ -44,6 +44,8 @@ fft = ["dep:tutti-dsp-fir", "dep:realfft"]
 # `Pan`, `Amplitude`, `Direction`, `Metres`, `Speed`, `Hz`, `SampleRate`, `Samples`, `Latency`, `Tail`
 # and `Real`: the arguments and answers of a panner, a distance and an ambisonic coder.
 tutti-units.workspace = true
+# `StatefulProcessor`: how a runner skips the silence of a processor.
+tutti-dsp-processor.workspace = true
 # `ChannelCount`, `Block`, `BlockMismatch`, `AmbisonicFormat` and `SoundSystem`: what a processor reads,
 # writes and refuses, and the formats and layouts it is told by name.
 tutti-buffers.workspace = true
@@ -77,6 +79,8 @@ thiserror.workspace = true
 serde = { workspace = true, optional = true }
 
 [dev-dependencies]
+# `check_stateful_processor`, run on each implementation of the trait.
+tutti-dsp-processor = { workspace = true, features = ["check"] }
 # The flush-to-zero the benches run under, as a graph does.
 flush-denormals.workspace = true
 # The `serde` feature's round trip.

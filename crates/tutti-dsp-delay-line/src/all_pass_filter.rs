@@ -1,6 +1,7 @@
 use core::num::NonZeroUsize;
+use tutti_dsp_processor::StatefulProcessor;
 
-use tutti_units::{AllPassCoefficient, Db, ReadPosition, Real, Tail};
+use tutti_units::{AllPassCoefficient, Db, Latency, ReadPosition, Real, Samples, Tail};
 
 use crate::InterpolationMode;
 use crate::loop_line::LoopLine;
@@ -385,6 +386,32 @@ impl<F: Real> AllPassFilter<F> {
         } else {
             own
         })
+    }
+}
+
+impl<F: Real> StatefulProcessor for AllPassFilter<F> {
+    fn latency(&self) -> Latency {
+        Latency::ZERO
+    }
+
+    fn tail(&self, floor: Db) -> Tail {
+        Self::tail(self, floor)
+    }
+
+    fn is_ramping(&self) -> bool {
+        false
+    }
+
+    fn jump_to_target(&mut self) {}
+
+    fn is_at_rest(&self) -> bool {
+        Self::is_at_rest(self)
+    }
+
+    fn advance(&mut self, _frames: Samples) {}
+
+    fn reset(&mut self) {
+        Self::reset(self);
     }
 }
 

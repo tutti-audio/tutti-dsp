@@ -1,11 +1,12 @@
 use core::marker::PhantomData;
+use tutti_dsp_processor::StatefulProcessor;
 
 use num_complex::Complex64;
 use tutti_buffers::{AmbisonicOrder, Block, BlockMismatch, Float, MAX_CHANNELS};
 use tutti_dsp_lti::TAIL_FLOOR;
 use tutti_dsp_recursive_design::{AnalogFilter, Bessel, BesselOrder, FilterType, NormalizedBy};
 use tutti_dsp_section::{SecondOrder, cascade_tail};
-use tutti_units::{Hz, Latency, Real, SampleRate, Speed, Tail, Unit};
+use tutti_units::{Db, Hz, Latency, Real, SampleRate, Samples, Speed, Tail, Unit};
 
 use super::degree_of;
 
@@ -383,7 +384,7 @@ fn prototype(degree: AmbisonicOrder) -> AnalogFilter {
 /// The state and the coefficients are `f64` whatever the audio is: a near field's poles are within
 /// `speed / (radius rate)` of `z = 1`, and in `f32` a second-order denominator there rounds to a
 /// wrong DC gain or to a pole outside the unit circle.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 struct State {
     s1: f64,
     s2: f64,
@@ -394,6 +395,17 @@ impl State {
 
     fn is_finite(&self) -> bool {
         self.s1.is_finite() && self.s2.is_finite()
+    }
+}
+
+/// A tail measured to [`TAIL_FLOOR`], counted on to a deeper `floor` as an exponential decay is.
+fn tail_extended_to(tail: Tail, floor: Db) -> Tail {
+    let times = f64::max(floor.get() / TAIL_FLOOR.get(), 1.0);
+    match tail {
+        Tail::Finite(frames) => Tail::Finite(Samples::new(<f64 as Real>::ceil(
+            frames.get() as f64 * times,
+        ) as usize)),
+        other => other,
     }
 }
 
@@ -502,13 +514,15 @@ impl<F: Float> NearFieldCompensator<F> {
     /// Returns how long the output keeps sounding after the input stops: the longest tail of the
     /// order's filters.
     ///
-    /// Each is as [`NearFieldFilter::tail`] gives it.
+    /// Each is as [`NearFieldFilter::tail`] gives it, which is measured to [`TAIL_FLOOR`]. A deeper
+    /// `floor` counts for longer, by as many times as it is deeper in decibels.
     #[must_use]
-    pub fn tail(&self) -> Tail {
-        self.filters[..=usize::from(self.order.get())]
+    pub fn tail(&self, floor: Db) -> Tail {
+        let measured = self.filters[..=usize::from(self.order.get())]
             .iter()
             .map(NearFieldFilter::tail)
-            .fold(Tail::None, Tail::max)
+            .fold(Tail::None, Tail::max);
+        tail_extended_to(measured, floor)
     }
 
     /// Filters each channel of the input of `block` into the same channel of its output.
@@ -585,5 +599,38 @@ impl From<NearFieldFilterForm> for NearFieldFilter {
         )
     }
 }
+
+impl<F: Float> StatefulProcessor for NearFieldCompensator<F> {
+    fn latency(&self) -> Latency {
+        Self::latency(self)
+    }
+
+    fn tail(&self, floor: Db) -> Tail {
+        Self::tail(self, floor)
+    }
+
+    fn is_ramping(&self) -> bool {
+        false
+    }
+
+    fn jump_to_target(&mut self) {}
+
+    fn is_at_rest(&self) -> bool {
+        self.state
+            .iter()
+            .flatten()
+            .all(|&state| state == State::ZERO)
+    }
+
+    fn advance(&mut self, _frames: Samples) {
+        // Done with its input, what is left in the filters is under the floor.
+        Self::reset(self);
+    }
+
+    fn reset(&mut self) {
+        Self::reset(self);
+    }
+}
+
 #[cfg(test)]
 mod tests;

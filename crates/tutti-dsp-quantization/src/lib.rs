@@ -99,6 +99,10 @@ pub use noise_shaping::{NoiseShaping, NoiseShapingError, SigmaDeltaOrder};
 pub use quantizer::Quantizer;
 pub use uniform::{quantization_step, quantize};
 
+/// [`StatefulProcessor`](tutti_dsp_processor::StatefulProcessor), how a runner skips the silence of
+/// a processor, re-exported.
+pub use tutti_dsp_processor;
+
 /// The channel counts and sample views this crate takes, re-exported.
 pub use tutti_buffers;
 

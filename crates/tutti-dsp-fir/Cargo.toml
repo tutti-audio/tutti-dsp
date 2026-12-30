@@ -51,8 +51,12 @@ realfft = { workspace = true, optional = true }
 tutti-spectrum = { workspace = true, optional = true, features = ["fft"] }
 # `Cepstrum`, the real cepstrum the minimum-phase conversion folds.
 tutti-dsp-analysis = { workspace = true, optional = true }
+# `StatefulProcessor`: how a runner skips the silence of a processor.
+tutti-dsp-processor.workspace = true
 
 [dev-dependencies]
+# `check_stateful_processor`, run on each implementation of the trait.
+tutti-dsp-processor = { workspace = true, features = ["check"] }
 # The flush-to-zero the benches run under, as a graph does.
 flush-denormals.workspace = true
 # The `serde` feature's round trip.

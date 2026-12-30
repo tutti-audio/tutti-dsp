@@ -1,5 +1,6 @@
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
 use tutti_dsp_interpolation::{Modulation, db_to_gain};
+use tutti_dsp_processor::StatefulProcessor;
 use tutti_dsp_section::{DesignError, OnePoleState};
 use tutti_units::{Ballistics, Db, Latency, SampleRate, Samples, Seconds, Tail};
 
@@ -185,9 +186,9 @@ struct Aim<F> {
 /// while the loudness is under the gate, or before the first reading.
 ///
 /// There is no latency, so the gain lags the programme. The output is silent as soon as the input
-/// is, but the gain keeps moving, and [`tail`](Self::tail) says for how long. A frame that is not
-/// finite after the loudness filter counts for nothing. Only [`new`](Self::new) and cloning
-/// allocate.
+/// is, but the gain keeps moving, and [`gain_tail`](Self::gain_tail) says for how long. A frame
+/// that is not finite after the loudness filter counts for nothing. Only [`new`](Self::new) and
+/// cloning allocate.
 #[derive(Clone, Debug)]
 pub struct Leveller<F: Float> {
     rate: SampleRate,
@@ -280,8 +281,8 @@ impl<F: Float> Leveller<F> {
     /// # Current implementation
     ///
     /// A gain above its aim is at rest only once it has landed, for as long as
-    /// [`tail`](Self::tail) says. The call costs a pass over the filter states and the window, and
-    /// does not allocate.
+    /// [`gain_tail`](Self::gain_tail) says. The call costs a pass over the filter states and the
+    /// window, and does not allocate.
     ///
     /// # Examples
     ///
@@ -498,7 +499,7 @@ impl<F: Float> Leveller<F> {
     /// use tutti_dsp_lti::TAIL_FLOOR;
     /// use tutti_units::Tail;
     ///
-    /// let Tail::Finite(frames) = leveller.tail(TAIL_FLOOR) else { panic!() };
+    /// let Tail::Finite(frames) = leveller.gain_tail(TAIL_FLOOR) else { panic!() };
     /// assert!(frames.get() >= 3 * 48_000);
     /// ```
     // The aim changes at each hop of 100 ms while a hop of the programme is in the window, and
@@ -513,7 +514,7 @@ impl<F: Float> Leveller<F> {
     // cut together, the farthest a gain can be from its aim (more after controls left it outside
     // them), with the most boost as the lift at rest. A gain that is nearer its aim takes less.
     #[must_use]
-    pub fn tail(&self, floor: Db) -> Tail {
+    pub fn gain_tail(&self, floor: Db) -> Tail {
         if self.modulated {
             return Tail::Unknown;
         }
@@ -656,6 +657,38 @@ impl<F: Float> Leveller<F> {
             start = end;
         }
         Ok(())
+    }
+}
+
+/// A leveller keeps the gain it arrived at, so no count of silent frames makes it what one that
+/// heard only silence is: its tail is [`Tail::Unknown`], and
+/// [`gain_tail`](Leveller::gain_tail) says how long the gain keeps moving. A runner goes by
+/// [`is_at_rest`](StatefulProcessor::is_at_rest), and `reset` leaves it as new.
+impl<F: Float> StatefulProcessor for Leveller<F> {
+    fn latency(&self) -> Latency {
+        Self::latency(self)
+    }
+
+    fn tail(&self, _floor: Db) -> Tail {
+        Tail::Unknown
+    }
+
+    fn is_ramping(&self) -> bool {
+        false
+    }
+
+    fn jump_to_target(&mut self) {}
+
+    fn is_at_rest(&self) -> bool {
+        Self::is_at_rest(self)
+    }
+
+    fn advance(&mut self, frames: Samples) {
+        Self::advance(self, frames);
+    }
+
+    fn reset(&mut self) {
+        Self::reset(self);
     }
 }
 

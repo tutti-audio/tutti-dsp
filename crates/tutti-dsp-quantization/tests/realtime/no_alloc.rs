@@ -97,7 +97,11 @@ fn a_bit_crusher_allocates_nothing() {
             )
             .unwrap();
             crusher.process(&mut block).unwrap();
-            let _ = (crusher.tail(), crusher.latency(), crusher.width());
+            let _ = (
+                crusher.tail(tutti_units::Db::new(-60.0)),
+                crusher.latency(),
+                crusher.width(),
+            );
         }
         crusher.reset();
         crusher.advance(Samples::new(1_000));

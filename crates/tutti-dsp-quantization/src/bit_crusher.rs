@@ -1,8 +1,9 @@
 use alloc::boxed::Box;
 use alloc::vec;
+use tutti_dsp_processor::StatefulProcessor;
 
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
-use tutti_units::{BitDepth, HoldFactor, Latency, Real, Samples, Tail};
+use tutti_units::{BitDepth, Db, HoldFactor, Latency, Real, Samples, Tail};
 
 use crate::uniform::{crush, levels};
 
@@ -163,14 +164,14 @@ impl<F: Float> BitCrusher<F> {
     /// ```
     /// use tutti_buffers::ChannelCount;
     /// use tutti_dsp_quantization::{BitCrusher, BitCrusherControls};
-    /// use tutti_units::{BitDepth, HoldFactor, Samples, Tail};
+    /// use tutti_units::{BitDepth, Db, HoldFactor, Samples, Tail};
     ///
     /// let mut crusher = BitCrusher::<f32>::new(ChannelCount::MONO, BitCrusherControls::DEFAULT);
     /// crusher.retarget(&BitCrusherControls {
     ///     bits: BitDepth::new(4.0).unwrap(),
     ///     hold: HoldFactor::new(8.0).unwrap(),
     /// });
-    /// assert_eq!(crusher.tail(), Tail::Finite(Samples::new(8)));
+    /// assert_eq!(crusher.tail(Db::new(-60.0)), Tail::Finite(Samples::new(8)));
     /// ```
     pub fn retarget(&mut self, controls: &BitCrusherControls) {
         self.controls = *controls;
@@ -263,8 +264,10 @@ impl<F: Float> BitCrusher<F> {
     /// It is the number of frames a value is repeated for, at the current settings.
     ///
     /// See [`retarget`](Self::retarget) for an example.
+    ///
+    /// The sound ends in exact silence, so `floor` makes no difference.
     #[must_use]
-    pub fn tail(&self) -> Tail {
+    pub fn tail(&self, _floor: Db) -> Tail {
         Tail::Finite(hold_frames(self.controls.hold))
     }
 
@@ -308,6 +311,34 @@ impl<F: Float> BitCrusher<F> {
             self.since = end;
         }
         Ok(())
+    }
+}
+
+impl<F: Float> StatefulProcessor for BitCrusher<F> {
+    fn latency(&self) -> Latency {
+        Self::latency(self)
+    }
+
+    fn tail(&self, floor: Db) -> Tail {
+        Self::tail(self, floor)
+    }
+
+    fn is_ramping(&self) -> bool {
+        false
+    }
+
+    fn jump_to_target(&mut self) {}
+
+    fn is_at_rest(&self) -> bool {
+        self.captured.iter().all(|&x| x == F::ZERO)
+    }
+
+    fn advance(&mut self, frames: Samples) {
+        Self::advance(self, frames);
+    }
+
+    fn reset(&mut self) {
+        Self::reset(self);
     }
 }
 

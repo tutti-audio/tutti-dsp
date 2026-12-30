@@ -424,7 +424,7 @@ fn the_tail_covers_the_ring_out() {
             RATE,
         )
     };
-    let Tail::Finite(tail) = fresh_compensator().tail() else {
+    let Tail::Finite(tail) = fresh_compensator().tail(tutti_units::Db::new(-60.0)) else {
         panic!("a stable filter has a finite tail");
     };
     for burst in [1usize, 256] {

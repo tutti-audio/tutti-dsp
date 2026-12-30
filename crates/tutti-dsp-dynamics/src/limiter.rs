@@ -1,6 +1,7 @@
 use alloc::boxed::Box;
 use alloc::vec;
 use alloc::vec::Vec;
+use tutti_dsp_processor::StatefulProcessor;
 
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float, MaxBlock, Planes};
 use tutti_dsp_delay_line::DelayLine;
@@ -279,6 +280,8 @@ pub struct Limiter<F: Float> {
     detector: Option<TruePeak<F>>,
     /// Whether an offset of the last call moved a control.
     modulated: bool,
+    /// The silent frames processed since the envelope or the settings last moved.
+    quiet: usize,
 }
 
 impl<F: Float> Limiter<F> {
@@ -406,6 +409,7 @@ impl<F: Float> Limiter<F> {
             spread: late - early,
             detector,
             modulated: false,
+            quiet: 0,
         };
         limiter.retarget_clamped(&LimiterControls::DEFAULT);
         limiter
@@ -529,6 +533,39 @@ impl<F: Float> Limiter<F> {
         }
         self.least = F::ONE;
         self.modulated = false;
+        self.quiet = usize::MAX;
+    }
+
+    /// Returns `true` if more silence would change nothing: the delay holds only silence and the
+    /// gain has stopped moving.
+    ///
+    /// It is for frames with no per-frame changes.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_buffers::ChannelCount;
+    /// use tutti_dsp_dynamics::{Limiter, Lookahead};
+    /// use tutti_units::SampleRate;
+    ///
+    /// let limiter = Limiter::<f32>::new(ChannelCount::MONO, SampleRate::HZ_48000, Lookahead::DEFAULT);
+    /// assert!(limiter.is_at_rest());
+    /// ```
+    #[must_use]
+    pub fn is_at_rest(&self) -> bool {
+        if self.modulated || !self.lines.iter().all(DelayLine::is_at_rest) {
+            return false;
+        }
+        // Nothing processed yet.
+        if self.envelope.get() == F::INFINITY {
+            return true;
+        }
+        let mut envelope = self.envelope;
+        self.design
+            .release
+            .step(&mut envelope, self.design.curve.below());
+        // Every window of the delay and the average has been over the gain as it stands.
+        envelope == self.envelope && self.quiet > self.delay + self.ramp.length()
     }
 
     /// Returns the deepest cut since the last call, in dB and at least 0, and clears it.
@@ -647,6 +684,15 @@ impl<F: Float> Limiter<F> {
     /// Takes the controls whose curve is `curve`, whose threshold and ceiling are in range, and
     /// whose release is at least [`MIN_RELEASE`](LimiterControls::MIN_RELEASE).
     fn adopt(&mut self, curve: LimiterCurve, threshold: Db, ceiling: Db, release: Seconds) {
+        let design = &self.design;
+        if (
+            design.base_threshold,
+            design.base_ceiling,
+            design.base_release,
+        ) != (threshold.get(), ceiling.get(), release)
+        {
+            self.quiet = 0;
+        }
         self.design = Design {
             curve: curve.in_float(),
             base_threshold: threshold.get(),
@@ -764,6 +810,9 @@ impl<F: Float> Limiter<F> {
                 Some(detector) => group_peaks(detector, &input.slice(start..end), peaks),
             }
 
+            let silent = peaks.iter().all(|&peak| peak == F::ZERO);
+            let before = self.envelope;
+
             // The recursive half: the envelope, the sliding minimum and the ramp, one frame at a
             // time.
             if self.modulated {
@@ -780,6 +829,14 @@ impl<F: Float> Limiter<F> {
                     *g = self.gain_frame(target, self.design.release);
                 }
             }
+
+            // The envelope moves one way over silence, so the same at both ends is the same all
+            // along.
+            self.quiet = if silent && self.envelope == before {
+                self.quiet.saturating_add(n)
+            } else {
+                0
+            };
 
             for (c, line) in self.lines.iter_mut().enumerate() {
                 let xs = &input.plane(c)[start..end];
@@ -851,6 +908,32 @@ fn group_peaks<F: Float>(detector: &mut TruePeak<F>, input: &Planes<'_, F>, peak
         for (p, group) in peaks.iter_mut().zip(groups) {
             *p = group.iter().fold(*p, |peak, &x| peak.max(level(x)));
         }
+    }
+}
+
+impl<F: Float> StatefulProcessor for Limiter<F> {
+    fn latency(&self) -> Latency {
+        Self::latency(self)
+    }
+
+    fn tail(&self, floor: Db) -> Tail {
+        Self::tail(self, floor)
+    }
+
+    fn is_ramping(&self) -> bool {
+        false
+    }
+
+    fn jump_to_target(&mut self) {}
+
+    fn is_at_rest(&self) -> bool {
+        Self::is_at_rest(self)
+    }
+
+    fn advance(&mut self, _frames: Samples) {}
+
+    fn reset(&mut self) {
+        Self::reset(self);
     }
 }
 

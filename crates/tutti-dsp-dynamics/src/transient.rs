@@ -1,5 +1,6 @@
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
 use tutti_dsp_interpolation::{Modulation, Ramp, db_to_gain};
+use tutti_dsp_processor::StatefulProcessor;
 use tutti_dsp_section::OnePoleState;
 use tutti_units::{Amplitude, Db, Latency, SampleRate, Samples, Tail};
 
@@ -200,8 +201,8 @@ impl<F: Float> TransientShaper<F> {
 
     /// Moves the shaper on by `frames` of silence without processing them, in constant time.
     ///
-    /// The envelopes have to be at 0, as after [`reset`](Self::reset) with only silence since.
-    /// Falling envelopes are not moved on.
+    /// Call it while [`is_at_rest`](Self::is_at_rest) is `true`, after [`reset`](Self::reset), or
+    /// after silence for [`tail`](Self::tail) frames. Falling envelopes are not moved on.
     ///
     /// # Examples
     ///
@@ -226,6 +227,18 @@ impl<F: Float> TransientShaper<F> {
         self.attack.advance(frames);
         self.sustain.advance(frames);
         self.modulated = false;
+    }
+
+    /// Returns `true` if more silence would change nothing but a glide: both envelopes have
+    /// stopped falling.
+    ///
+    /// It is for frames with no per-frame changes. See [`TransientShaper`] for an example.
+    #[must_use]
+    pub fn is_at_rest(&self) -> bool {
+        let (mut fast, mut slow) = (self.fast_level, self.slow_level);
+        self.fast.step(&mut fast, F::ZERO);
+        self.slow.step(&mut slow, F::ZERO);
+        !self.modulated && fast == self.fast_level && slow == self.slow_level
     }
 
     /// Finishes a glide of the amounts at once.
@@ -441,6 +454,36 @@ impl<F: Float> TransientShaper<F> {
             scale_by_gains(&input, &mut output, chunk, gains);
         });
         Ok(())
+    }
+}
+
+impl<F: Float> StatefulProcessor for TransientShaper<F> {
+    fn latency(&self) -> Latency {
+        Self::latency(self)
+    }
+
+    fn tail(&self, floor: Db) -> Tail {
+        Self::tail(self, floor)
+    }
+
+    fn is_ramping(&self) -> bool {
+        Self::is_ramping(self)
+    }
+
+    fn jump_to_target(&mut self) {
+        Self::jump_to_target(self);
+    }
+
+    fn is_at_rest(&self) -> bool {
+        Self::is_at_rest(self)
+    }
+
+    fn advance(&mut self, frames: Samples) {
+        Self::advance(self, frames);
+    }
+
+    fn reset(&mut self) {
+        Self::reset(self);
     }
 }
 

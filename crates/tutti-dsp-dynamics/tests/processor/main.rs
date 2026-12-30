@@ -2,8 +2,10 @@
 
 use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
 use tutti_dsp_dynamics::{
-    CompressorCurve, Dynamics, DynamicsControls, DynamicsSignals, GainCurve, KeyFilter,
-    UpwardCompressorCurve,
+    ChannelWeight, ChannelWeights, CompressorCurve, Dynamics, DynamicsControls, DynamicsSignals,
+    GainCurve, Gate, GateControls, GateSignals, KeyFilter, Leveller, LevellerControls,
+    LevellerSignals, Limiter, LimiterControls, LimiterSignals, Lookahead, TransientControls,
+    TransientShaper, TransientSignals, TransientTimes, UpwardCompressorCurve,
 };
 use tutti_dsp_interpolation::{Modulation, Offset};
 use tutti_dsp_processor::{Input, Ran, ResetsTo, SilenceSkipper, check_stateful_processor};
@@ -145,4 +147,166 @@ fn a_skipper_runs_what_a_change_moves() {
     }
     assert!(skipped > 5_000, "{skipped} blocks skipped");
     assert!(difference < 1e-6, "{difference}");
+}
+
+const FLOOR: Db = Db::new(-90.0);
+const RATE: SampleRate = SampleRate::HZ_48000;
+const ZEROS: [f32; 64] = [0.0; 64];
+
+/// A per-frame signal that moves nothing.
+const STILL: Modulation<'static, f32> = Modulation {
+    law: Offset::Linear,
+    frames: &ZEROS,
+};
+
+fn mono<'a>(input: &'a [f32], output: &'a mut [f32]) -> Block<'a, f32> {
+    Block::new(Planes::mono(input), PlanesMut::mono(output)).expect("same length")
+}
+
+fn times(attack: f64, release: f64) -> Ballistics {
+    Ballistics::new(Seconds::new(attack), Seconds::new(release)).unwrap()
+}
+
+#[test]
+fn gate() {
+    let controls = |range: f64| GateControls {
+        threshold: Db::new(-20.0),
+        times: times(0.002, 0.05),
+        hold: Seconds::new(0.01),
+        range: Db::new(range),
+        ..GateControls::default()
+    };
+    check_stateful_processor(
+        || {
+            let mut gate = Gate::<f32>::new(ChannelCount::MONO, RATE, Samples::new(960));
+            gate.retarget(&controls(-40.0)).expect("in range");
+            gate.jump_to_target();
+            gate
+        },
+        |gate, input, output| {
+            let signals = GateSignals {
+                threshold: STILL,
+                attack: STILL,
+                release: STILL,
+                hold: STILL,
+                range: STILL,
+            };
+            gate.process(signals, Planes::mono(input), &mut mono(input, output))
+                .expect("mono");
+        },
+    )
+    .changes(|gate| gate.retarget(&controls(-12.0)).expect("in range"))
+    .floor(FLOOR)
+    .run()
+    .unwrap();
+}
+
+#[test]
+fn limiter() {
+    let build = || Limiter::<f32>::new(ChannelCount::MONO, RATE, Lookahead::DEFAULT);
+    let latency = build().latency().get();
+    for true_peak in [false, true] {
+        let controls = |release: f64| LimiterControls {
+            threshold: Db::new(-12.0),
+            ceiling: Db::new(-6.0),
+            release: Seconds::new(release),
+        };
+        check_stateful_processor(
+            || {
+                let mut limiter = if true_peak {
+                    Limiter::<f32>::true_peak(ChannelCount::MONO, RATE, Lookahead::DEFAULT)
+                        .expect("a design")
+                } else {
+                    build()
+                };
+                limiter.retarget(&controls(0.05)).expect("in range");
+                limiter
+            },
+            |limiter, input, output| {
+                let signals = LimiterSignals {
+                    threshold: STILL,
+                    ceiling: STILL,
+                    release: STILL,
+                };
+                limiter
+                    .process(signals, &mut mono(input, output))
+                    .expect("mono");
+            },
+        )
+        // The release does not move where the gain rests.
+        .changes(|limiter| limiter.retarget(&controls(0.02)).expect("in range"))
+        .longest(Samples::new(latency.get() + 64))
+        .floor(FLOOR)
+        .run()
+        .unwrap();
+    }
+}
+
+/// Silence does not bring its gain back, so `reset` gives what a new one gives.
+#[test]
+fn leveller() {
+    let controls = |attack: f64| LevellerControls {
+        times: times(attack, 0.3),
+        ..LevellerControls::default()
+    };
+    let weights = ChannelWeights::new([ChannelWeight::Unity]).expect("one channel");
+    check_stateful_processor(
+        || {
+            let mut leveller = Leveller::<f32>::new(RATE, &weights).expect("a design");
+            leveller.retarget(&controls(0.2)).expect("in range");
+            leveller
+        },
+        |leveller, input, output| {
+            let signals = LevellerSignals {
+                target: STILL,
+                max_boost: STILL,
+                max_cut: STILL,
+                gate: STILL,
+                attack: STILL,
+                release: STILL,
+            };
+            leveller
+                .process(signals, &mut mono(input, output))
+                .expect("mono");
+        },
+    )
+    .changes(|leveller| leveller.retarget(&controls(0.1)).expect("in range"))
+    .floor(Db::new(-60.0))
+    .resets_to(ResetsTo::New)
+    .run()
+    .unwrap();
+}
+
+#[test]
+fn transient_shaper() {
+    let controls = |attack: f64, sustain: f64| TransientControls {
+        attack: Db::new(attack),
+        sustain: Db::new(sustain),
+    };
+    check_stateful_processor(
+        || {
+            let mut shaper = TransientShaper::<f32>::new(
+                ChannelCount::MONO,
+                RATE,
+                TransientTimes::default(),
+                Samples::new(960),
+            );
+            shaper.retarget(&controls(6.0, -3.0)).expect("in range");
+            shaper.jump_to_target();
+            shaper
+        },
+        |shaper, input, output| {
+            let signals = TransientSignals {
+                attack: STILL,
+                sustain: STILL,
+            };
+            shaper
+                .process(signals, &mut mono(input, output))
+                .expect("mono");
+        },
+    )
+    .changes(|shaper| shaper.retarget(&controls(-6.0, 9.0)).expect("in range"))
+    .floor(FLOOR)
+    .run()
+    .unwrap();
 }

@@ -1,6 +1,7 @@
 use alloc::boxed::Box;
 use alloc::vec;
 use core::marker::PhantomData;
+use tutti_dsp_processor::StatefulProcessor;
 
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
 use tutti_dsp_interpolation::Modulation;
@@ -377,6 +378,34 @@ fn clear_if_not_finite(
     if !InPhase::is_finite(i_state) || !Quadrature::is_finite(q_state) {
         *i_state = Default::default();
         *q_state = Default::default();
+    }
+}
+
+impl<F: Float> StatefulProcessor for FrequencyShifter<F> {
+    fn latency(&self) -> Latency {
+        Self::latency(self)
+    }
+
+    fn tail(&self, floor: Db) -> Tail {
+        Self::tail(self, floor)
+    }
+
+    fn is_ramping(&self) -> bool {
+        false
+    }
+
+    fn jump_to_target(&mut self) {}
+
+    fn is_at_rest(&self) -> bool {
+        self.states.iter().all(|&s| s == Pair::default())
+    }
+
+    fn advance(&mut self, frames: Samples) {
+        Self::advance(self, frames);
+    }
+
+    fn reset(&mut self) {
+        Self::reset(self);
     }
 }
 

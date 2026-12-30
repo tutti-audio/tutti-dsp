@@ -159,7 +159,10 @@ fn the_latency_and_tail_are_the_firs() {
     let fir = low_pass();
     let filter = FirFilter::<f32>::new(ChannelCount::STEREO, &fir);
     assert_eq!(filter.latency(), fir.latency());
-    assert_eq!(filter.tail(), fir.tail(TAIL_FLOOR));
+    assert_eq!(
+        filter.tail(tutti_units::Db::new(-60.0)),
+        fir.tail(TAIL_FLOOR)
+    );
     assert_eq!(filter.width(), ChannelCount::STEREO);
 }
 

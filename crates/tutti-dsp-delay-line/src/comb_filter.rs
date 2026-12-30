@@ -1,7 +1,8 @@
 use core::num::NonZeroUsize;
+use tutti_dsp_processor::StatefulProcessor;
 
 use tutti_dsp_section::{OnePole, OnePoleState};
-use tutti_units::{Bipolar, Db, Feedback, ReadPosition, Real, Samples, Tail};
+use tutti_units::{Bipolar, Db, Feedback, Latency, ReadPosition, Real, Samples, Tail};
 
 use crate::InterpolationMode;
 use crate::loop_line::LoopLine;
@@ -521,6 +522,32 @@ impl<F: Real> CombFilter<F> {
             Some(frames) => Tail::Finite(frames),
             None => Tail::Unknown,
         }
+    }
+}
+
+impl<F: Real> StatefulProcessor for CombFilter<F> {
+    fn latency(&self) -> Latency {
+        Latency::ZERO
+    }
+
+    fn tail(&self, floor: Db) -> Tail {
+        Self::tail(self, floor)
+    }
+
+    fn is_ramping(&self) -> bool {
+        false
+    }
+
+    fn jump_to_target(&mut self) {}
+
+    fn is_at_rest(&self) -> bool {
+        Self::is_at_rest(self)
+    }
+
+    fn advance(&mut self, _frames: Samples) {}
+
+    fn reset(&mut self) {
+        Self::reset(self);
     }
 }
 

@@ -301,7 +301,7 @@ fn a_leveller_runs_without_allocating() {
                 leveller.gain(),
                 leveller.short_term(),
                 leveller.latency(),
-                leveller.tail(TAIL_FLOOR),
+                leveller.gain_tail(TAIL_FLOOR),
             );
         }
         leveller.reset();
