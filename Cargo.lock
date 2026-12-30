@@ -931,6 +931,7 @@ dependencies = [
  "serde_json",
  "thiserror",
  "tutti-buffers",
+ "tutti-dsp-processor",
  "tutti-dsp-window",
  "tutti-test-support",
  "tutti-units",

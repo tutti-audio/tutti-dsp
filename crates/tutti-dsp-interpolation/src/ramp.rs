@@ -1,6 +1,7 @@
 use core::iter::FusedIterator;
 
-use tutti_units::{Real, Samples};
+use tutti_dsp_processor::StatefulProcessor;
+use tutti_units::{Db, Latency, Real, Samples, Tail};
 
 use crate::Lerp;
 
@@ -434,6 +435,56 @@ impl<T: Lerp> Iterator for RampBlock<T> {
 impl<T: Lerp> ExactSizeIterator for RampBlock<T> {}
 
 impl<T: Lerp> FusedIterator for RampBlock<T> {}
+
+/// A ramp is the state of a processor whose one setting moves in a straight line, such as a volume:
+/// no latency and no tail, at rest once it has arrived.
+///
+/// [`advance`](Self::advance) moves it as reading the frames would, and
+/// [`reset`](StatefulProcessor::reset) takes it to its target.
+///
+/// # Examples
+///
+/// ```
+/// use tutti_dsp_interpolation::Ramp;
+/// use tutti_dsp_interpolation::tutti_units::Samples;
+/// use tutti_dsp_processor::StatefulProcessor;
+///
+/// let mut level = Ramp::new(0.0_f64).with_steps(Samples::new(16));
+/// level.retarget(1.0);
+/// assert!(level.is_ramping() && !level.is_at_rest());
+/// StatefulProcessor::advance(&mut level, Samples::new(16));
+/// assert!(level.is_at_rest());
+/// assert_eq!(level.now(), 1.0);
+/// ```
+impl<T: Lerp + Send> StatefulProcessor for Ramp<T> {
+    fn latency(&self) -> Latency {
+        Latency::ZERO
+    }
+
+    fn tail(&self, _floor: Db) -> Tail {
+        Tail::None
+    }
+
+    fn is_ramping(&self) -> bool {
+        self.is_moving()
+    }
+
+    fn jump_to_target(&mut self) {
+        Self::jump_to_target(self);
+    }
+
+    fn is_at_rest(&self) -> bool {
+        !self.is_moving()
+    }
+
+    fn advance(&mut self, frames: Samples) {
+        Self::advance(self, frames);
+    }
+
+    fn reset(&mut self) {
+        Self::jump_to_target(self);
+    }
+}
 
 #[cfg(test)]
 mod tests;
