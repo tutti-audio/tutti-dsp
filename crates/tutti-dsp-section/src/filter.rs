@@ -4,6 +4,7 @@ use core::array::from_fn;
 use core::cell::Cell;
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float, Planes, PlanesMut};
 use tutti_dsp_interpolation::Ramp;
+use tutti_dsp_processor::StatefulProcessor;
 use tutti_units::{Db, Latency, Samples, Tail};
 
 use crate::Section;
@@ -600,6 +601,41 @@ pub(crate) fn all_at_rest<S: Section>(states: &[S::State]) -> bool {
 fn reset_non_finite<S: Section>(state: &mut S::State) {
     if !S::is_finite(state) {
         *state = S::State::default();
+    }
+}
+
+impl<S> StatefulProcessor for Filter<S>
+where
+    S: Section + Send,
+    S::Sample: Send,
+    S::State: Send,
+{
+    fn latency(&self) -> Latency {
+        Self::latency(self)
+    }
+
+    fn tail(&self, floor: Db) -> Tail {
+        Self::tail(self, floor)
+    }
+
+    fn is_ramping(&self) -> bool {
+        Self::is_ramping(self)
+    }
+
+    fn jump_to_target(&mut self) {
+        Self::jump_to_target(self);
+    }
+
+    fn is_at_rest(&self) -> bool {
+        Self::is_at_rest(self)
+    }
+
+    fn advance(&mut self, frames: Samples) {
+        Self::advance(self, frames);
+    }
+
+    fn reset(&mut self) {
+        Self::reset(self);
     }
 }
 

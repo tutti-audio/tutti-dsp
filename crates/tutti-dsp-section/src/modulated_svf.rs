@@ -1,5 +1,6 @@
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
 use tutti_dsp_interpolation::{Lerp, Modulation, Offset, Ramp, lerp_step, step_distance};
+use tutti_dsp_processor::StatefulProcessor;
 use tutti_units::{Db, Hz, Latency, Real, SampleRate, Samples, Tail};
 
 use crate::svf::Tone;
@@ -430,6 +431,36 @@ impl<F: Float> ModulatedSvf<F> {
         }
         self.modulated = !still;
         Ok(())
+    }
+}
+
+impl<F: Float> StatefulProcessor for ModulatedSvf<F> {
+    fn latency(&self) -> Latency {
+        Self::latency(self)
+    }
+
+    fn tail(&self, floor: Db) -> Tail {
+        Self::tail(self, floor)
+    }
+
+    fn is_ramping(&self) -> bool {
+        self.base.is_moving()
+    }
+
+    fn jump_to_target(&mut self) {
+        Self::jump_to_target(self);
+    }
+
+    fn is_at_rest(&self) -> bool {
+        Self::is_at_rest(self)
+    }
+
+    fn advance(&mut self, frames: Samples) {
+        Self::advance(self, frames);
+    }
+
+    fn reset(&mut self) {
+        Self::reset(self);
     }
 }
 

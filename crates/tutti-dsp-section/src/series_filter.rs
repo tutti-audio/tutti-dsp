@@ -3,6 +3,7 @@ use alloc::vec;
 use core::array::from_fn;
 use core::cell::Cell;
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float, PlanesMut};
+use tutti_dsp_processor::StatefulProcessor;
 use tutti_units::{Db, Latency, Samples, Tail};
 
 use crate::carried::Carried;
@@ -431,6 +432,41 @@ impl<S: Section> SeriesFilter<S> {
         };
         in_groups(signal, &mut ramped);
         Ok(())
+    }
+}
+
+impl<S> StatefulProcessor for SeriesFilter<S>
+where
+    S: Section + Send,
+    S::Sample: Send,
+    S::State: Send,
+{
+    fn latency(&self) -> Latency {
+        Self::latency(self)
+    }
+
+    fn tail(&self, floor: Db) -> Tail {
+        Self::tail(self, floor)
+    }
+
+    fn is_ramping(&self) -> bool {
+        Self::is_ramping(self)
+    }
+
+    fn jump_to_target(&mut self) {
+        Self::jump_to_target(self);
+    }
+
+    fn is_at_rest(&self) -> bool {
+        Self::is_at_rest(self)
+    }
+
+    fn advance(&mut self, frames: Samples) {
+        Self::advance(self, frames);
+    }
+
+    fn reset(&mut self) {
+        Self::reset(self);
     }
 }
 
