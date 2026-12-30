@@ -1,4 +1,5 @@
 use alloc::boxed::Box;
+use tutti_dsp_processor::StatefulProcessor;
 
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
 use tutti_dsp_interpolation::{Lerp, Modulation, Offset, lerp_step, step_distance};
@@ -582,6 +583,36 @@ impl<F: Float> ModalBank<F> {
 }
 
 mod membrane;
+
+impl<F: Float> StatefulProcessor for ModalBank<F> {
+    fn latency(&self) -> Latency {
+        Self::latency(self)
+    }
+
+    fn tail(&self, floor: Db) -> Tail {
+        Self::tail(self, floor)
+    }
+
+    fn is_ramping(&self) -> bool {
+        self.bank.is_ramping()
+    }
+
+    fn jump_to_target(&mut self) {
+        Self::jump_to_target(self);
+    }
+
+    fn is_at_rest(&self) -> bool {
+        Self::is_at_rest(self)
+    }
+
+    fn advance(&mut self, frames: Samples) {
+        Self::advance(self, frames);
+    }
+
+    fn reset(&mut self) {
+        Self::reset(self);
+    }
+}
 
 #[cfg(test)]
 mod tests;

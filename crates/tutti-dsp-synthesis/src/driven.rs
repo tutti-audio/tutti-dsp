@@ -74,6 +74,10 @@ impl<B: Body> Driven<B> {
         self.filter.reset();
     }
 
+    pub(crate) fn is_ramping(&self) -> bool {
+        self.controls.is_moving()
+    }
+
     pub(crate) fn is_at_rest(&self) -> bool
     where
         <B::Sections as Section>::State: PartialEq,

@@ -1,5 +1,6 @@
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
 use tutti_dsp_interpolation::{Lerp, Modulation, Offset, lerp, lerp_step, step_distance};
+use tutti_dsp_processor::StatefulProcessor;
 use tutti_dsp_section::{Parallel, Svf, SvfCoefficients};
 
 use crate::driven::{Body, Driven};
@@ -773,6 +774,36 @@ impl<F: Float> FormantFilter<F> {
             (by != 0.0).then_some((mix.law, by))
         };
         self.bank.process(mix.is_zero(frames), read, block)
+    }
+}
+
+impl<F: Float> StatefulProcessor for FormantFilter<F> {
+    fn latency(&self) -> Latency {
+        Self::latency(self)
+    }
+
+    fn tail(&self, floor: Db) -> Tail {
+        Self::tail(self, floor)
+    }
+
+    fn is_ramping(&self) -> bool {
+        self.bank.is_ramping()
+    }
+
+    fn jump_to_target(&mut self) {
+        Self::jump_to_target(self);
+    }
+
+    fn is_at_rest(&self) -> bool {
+        Self::is_at_rest(self)
+    }
+
+    fn advance(&mut self, frames: Samples) {
+        Self::advance(self, frames);
+    }
+
+    fn reset(&mut self) {
+        Self::reset(self);
     }
 }
 
