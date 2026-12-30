@@ -233,7 +233,7 @@ fn reset_keeps_the_frames_the_captures_fall_on() {
 fn the_tail_covers_the_ring_out() {
     for factor in [1.0, 2.0, 5.0, 16.0] {
         let c = crusher(ChannelCount::MONO, 8.0, factor);
-        let Tail::Finite(tail) = c.tail() else {
+        let Tail::Finite(tail) = c.tail(tutti_units::Db::new(-60.0)) else {
             panic!("a finite hold has a finite tail");
         };
         assert_eq!(c.latency(), Latency::ZERO);
