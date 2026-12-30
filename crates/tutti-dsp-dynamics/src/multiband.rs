@@ -369,9 +369,15 @@ impl<F: Float> Multiband<F> {
     /// multiband.advance(Samples::new(48_000)); // a second of silence, skipped
     /// ```
     pub fn advance(&mut self, frames: Samples) {
-        self.crossover.advance(frames);
         if frames == Samples::ZERO {
             return;
+        }
+        // Filters still ringing under the floor end where the silence takes them; a bank at rest,
+        // or gliding, is left to the bit.
+        let is_settling = !self.is_ramping() && !self.is_at_rest();
+        self.crossover.advance(frames);
+        if is_settling {
+            self.crossover.reset();
         }
         self.split_modulated = self.crossover.is_modulated();
         for (((compressor, bypass), audible), deepest) in self

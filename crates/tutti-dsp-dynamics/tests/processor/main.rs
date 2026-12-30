@@ -518,3 +518,52 @@ fn transient_shaper() {
     .run()
     .unwrap();
 }
+
+/// In `f64` the crossover's filters are far from 0 when the tail has run, where an `f32` bank has
+/// underflowed to it.
+#[test]
+fn a_multiband_in_f64_is_at_rest_after_advance() {
+    let design = CrossoverDesign::new(&[Hz::new(300.0)], RATE).expect("under Nyquist");
+    let mut multiband = Multiband::<f64>::new(
+        ChannelCount::MONO,
+        design,
+        Samples::new(960),
+        Samples::new(32),
+    )
+    .expect("an interval in range");
+    let mut controls = MultibandControls::new(design);
+    for band in &mut controls.bands {
+        band.compressor.times = times(0.001, 0.001);
+    }
+    multiband.retarget(&controls).expect("two bands");
+    multiband.jump_to_target();
+    let zeros64 = [0.0f64; 64];
+    let still64 = Modulation {
+        law: Offset::Linear,
+        frames: &zeros64[..],
+    };
+    let band = DynamicsSignals {
+        threshold: still64,
+        makeup: still64,
+        attack: still64,
+        release: still64,
+    };
+    let signals = MultibandSignals {
+        splits: [still64; MAX_SPLITS],
+        bands: [band; CrossoverDesign::MAX_BANDS],
+    };
+    let run = |multiband: &mut Multiband<f64>, input: [f64; 64]| {
+        let mut output = [0.0; 64];
+        let mut block =
+            Block::new(Planes::mono(&input), PlanesMut::mono(&mut output)).expect("same length");
+        multiband.process(signals, &mut block).expect("mono");
+    };
+    run(&mut multiband, [0.5; 64]);
+    let tail = multiband.tail(FLOOR).samples().expect("a finite tail");
+    for _ in 0..tail.get().div_ceil(64) {
+        run(&mut multiband, [0.0; 64]);
+    }
+    assert!(!multiband.is_at_rest());
+    multiband.advance(Samples::new(1));
+    assert!(multiband.is_at_rest());
+}
