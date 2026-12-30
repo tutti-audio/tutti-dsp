@@ -787,8 +787,8 @@ fn a_forgotten_line_is_a_reset_one() {
             same(&added, &plain);
             let mut groups = [[1.0; TRIP]; 2];
             let mut others = groups;
-            forgotten.exchange(&mut groups, |old, x| (x + 0.5 * old, old - x));
-            reset.exchange(&mut others, |old, x| (x + 0.5 * old, old - x));
+            forgotten.exchange::<_, true>(&mut groups, |old, x| (x + 0.5 * old, old - x));
+            reset.exchange::<_, true>(&mut others, |old, x| (x + 0.5 * old, old - x));
             assert_eq!(groups, others);
             same(&forgotten, &reset);
             forgotten.forget();
@@ -796,4 +796,19 @@ fn a_forgotten_line_is_a_reset_one() {
             same(&forgotten, &reset);
         }
     }
+}
+
+/// `reset` ends what a `forget` began: what is pushed after it is read as ever.
+#[test]
+fn a_reset_ends_a_forget() {
+    let mut line = DelayLine::<f64>::new(Samples::new(4));
+    for x in [7.0, 8.0, 9.0] {
+        line.push(x);
+    }
+    line.forget();
+    line.reset();
+    for x in 1..=5 {
+        line.push(f64::from(x));
+    }
+    assert_eq!(line.read_whole(Samples::new(4)), 1.0);
 }

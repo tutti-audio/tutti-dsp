@@ -255,11 +255,25 @@ impl<F: Real> DelayLine<F> {
     /// assert_eq!(line.read_whole(Samples::new(1)), 5.0);
     /// ```
     #[inline]
+    pub fn push(&mut self, x: F) {
+        self.push_in::<true>(x);
+    }
+
+    /// [`push`](Self::push) on a line that is [whole](Self::settle), without the upkeep of the
+    /// mark: it stays whole.
+    #[inline]
+    pub(crate) fn push_whole(&mut self, x: F) {
+        debug_assert!(self.cursor_offset >= self.buffer.len(), "the line is whole");
+        self.push_in::<false>(x);
+    }
+
+    /// The push. `MARKED` moves the mark of [`forget`](Self::forget) on with the cursor.
+    #[inline]
     #[expect(
         clippy::eq_op,
         reason = "`x - x` is 0 for a finite `x` and NaN for a NaN or an infinity, the one test of is_finite"
     )]
-    pub fn push(&mut self, x: F) {
+    fn push_in<const MARKED: bool>(&mut self, x: F) {
         self.pushed += x - x;
         // A word under `negligible` is 0: under flush-to-zero a loop through an interpolated read
         // may sustain a cycle near the smallest normal float, and the line is at rest only at 0.
@@ -278,10 +292,12 @@ impl<F: Real> DelayLine<F> {
         self.write += 1;
         if self.write == self.buffer.len() {
             self.write = 0;
-            self.cursor_offset = self
-                .cursor_offset
-                .wrapping_add(self.buffer.len())
-                .min(2 * self.buffer.len());
+            if MARKED {
+                self.cursor_offset = self
+                    .cursor_offset
+                    .wrapping_add(self.buffer.len())
+                    .min(2 * self.buffer.len());
+            }
         }
     }
 
@@ -291,6 +307,9 @@ impl<F: Real> DelayLine<F> {
     /// *digital waveguide*) partway along. A `delay` past the capacity adds to the oldest value.
     ///
     /// The sum stays in the line. After the next [`push`](Self::push) it is at `delay + 1`.
+    ///
+    /// The first `add` after a [`forget`](Self::forget) that reaches back past what was pushed
+    /// since writes 0 to every value in between, which takes time in proportion to `delay`.
     ///
     /// A NaN or an infinity in `x` is noted by [`is_finite`](Self::is_finite). A finite `x` whose
     /// sum overflows is noted only once that value is read and pushed again.
@@ -343,8 +362,10 @@ impl<F: Real> DelayLine<F> {
     /// they are carried from one to the next, and no step waits on another of its group. `step`
     /// keeps a non-finite `old` non-finite. The line is left as that many calls of `read_whole`
     /// and [`push`](Self::push) leave it.
+    ///
+    /// `MARKED` is for a line that may not be [whole](Self::settle).
     #[inline]
-    pub(crate) fn exchange<const N: usize>(
+    pub(crate) fn exchange<const N: usize, const MARKED: bool>(
         &mut self,
         groups: &mut [[F; N]],
         step: impl Fn(F, F) -> (F, F),
@@ -359,7 +380,8 @@ impl<F: Real> DelayLine<F> {
         let negligible = negligible::<F>();
         let mut write = self.write;
         let mut silent = self.silent;
-        let kept = self.since_forget();
+        let kept = if MARKED { self.since_forget() } else { len };
+        debug_assert!(MARKED || self.cursor_offset >= len, "the line is whole");
         let mut old: [F; N] = core::array::from_fn(|k| {
             if N - 1 - k < kept {
                 self.buffer[wrap(write + len - N + k)]
@@ -408,7 +430,9 @@ impl<F: Real> DelayLine<F> {
             }
         }
         self.write = write;
-        self.set_since_forget(kept.saturating_add(N * groups.len()));
+        if MARKED {
+            self.set_since_forget(kept.saturating_add(N * groups.len()));
+        }
         self.silent = silent;
     }
 
@@ -698,7 +722,8 @@ impl<F: Real> DelayLine<F> {
     ///
     /// Every read then gives 0 until something else goes in, as after [`reset`](Self::reset), and
     /// the line [is at rest](Self::is_at_rest). No part of the buffer is written, so the audio
-    /// thread can call it for a line of seconds. It forgets any NaN or infinity seen too.
+    /// thread can call it for a line of seconds. It forgets any NaN or infinity seen too. An
+    /// [`add`](Self::add) afterwards may write the zeros that this leaves out.
     ///
     /// # Examples
     ///
@@ -718,6 +743,18 @@ impl<F: Real> DelayLine<F> {
         self.pushed = F::ZERO;
         self.silent = self.buffer.len();
         self.set_since_forget(0);
+    }
+
+    /// Returns `true` once every frame a read reaches was pushed after the last
+    /// [`forget`](Self::forget). The mark is then put where [`push_whole`](Self::push_whole) may
+    /// leave it: a line that was never forgotten is there already.
+    pub(crate) fn settle(&mut self) -> bool {
+        let whole = self.since_forget() >= self.buffer.len();
+        if whole {
+            // Added to the cursor, wherever it is, this is more than any read reaches.
+            self.cursor_offset = self.buffer.len();
+        }
+        whole
     }
 
     /// The frames pushed since the last [`forget`](Self::forget), or more than any read reaches.

@@ -318,7 +318,10 @@ impl<F: Real> FeedbackLine<F> {
         }
     }
 
-    /// Forgets everything in the line without writing to it (see [`DelayLine::forget`]).
+    /// Forgets everything in the line without writing to the buffer (see [`DelayLine::forget`]).
+    ///
+    /// A line read by cubic or Lagrange interpolation also clears its record of the frames'
+    /// largest magnitudes, one value for each 256 frames of its length.
     ///
     /// # Examples
     ///

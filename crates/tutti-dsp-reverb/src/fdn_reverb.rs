@@ -1019,17 +1019,20 @@ impl<F: Float> FdnReverb<F> {
     // Moves the reverb on by `frames` frames without running them: the modulation's phase, the
     // count of chunks, the ramps and the lines' lengths are where `frames` frames of silent input
     // through [`process`](Self::process) would leave them, bit for bit. The lines and the shelves
-    // are not touched: a caller that skips a silent stretch has just [reset](Self::reset) them
-    // or has them silent. Constant time: the chunks are counted, and only the last two are designed.
+    // are emptied, without writing to the lines: a line holds sound from longer ago than its
+    // length, which a larger size would play. Constant time: the chunks are counted, only the last
+    // two are designed, and a line is forgotten in a few steps.
     //
     // The modulation's phase is a fixed-point count of `2^-64` cycles, a whole step a chunk: it is
     // within `1e-5` cycles of the exact phase after `2^40` chunks, at a rate of up to 5 Hz and a
     // sample rate of 8 kHz or more.
     /// Moves the settings on by `frames` frames of silence without processing any audio.
     ///
-    /// Use it to skip silent input, when the lines are silent or have just been
-    /// [reset](Self::reset). The result is exactly that of processing the silence, in constant
-    /// time.
+    /// Use it to skip silent input once the tail has run out. Nothing heard before sounds again,
+    /// whatever settings follow: processed silence would leave older sound in the lines for a
+    /// larger size to play. On a reverb that is [reset](Self::reset) or
+    /// [at rest](Self::is_at_rest), the result is exactly that of processing the silence. It takes
+    /// constant time.
     ///
     /// The wavering's position is kept to within `1e-5` of a cycle for `2^40` steps of 32 frames,
     /// at up to 5 Hz and at 8 kHz or more.
@@ -1076,6 +1079,13 @@ impl<F: Float> FdnReverb<F> {
                 ramp.advance(Samples::new(1));
             }
             self.begin_chunk(false);
+        }
+        if frames != Samples::ZERO {
+            for line in &mut self.lines {
+                line.forget();
+            }
+            self.stores.fill([FirstOrderState::default(); 2]);
+            self.forget();
         }
         starts
     }

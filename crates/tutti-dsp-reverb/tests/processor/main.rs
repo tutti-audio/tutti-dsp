@@ -111,6 +111,44 @@ fn fdn_reverb() {
     .unwrap();
 }
 
+/// What a reverb heard before a skip never sounds again, also with a larger size set after it.
+#[test]
+fn a_larger_size_after_a_skip_plays_nothing_old() {
+    let lengths = [20_011, 22_013, 24_001, 26_003].map(|n| NonZeroUsize::new(n).unwrap());
+    let mut reverb =
+        FdnReverb::<f32>::new(&FdnLayout::new(lengths.to_vec()), RATE).expect("a layout");
+    let controls = |size: f64| FdnControls {
+        size: Mix::new(size).unwrap(),
+        ..fdn_controls(0.05, 1.0)
+    };
+    reverb.retarget(&controls(0.0)).expect("in range");
+    reverb.jump_to_target();
+    // Runs `frames` frames of `level` and returns the largest magnitude that comes out.
+    let run = |reverb: &mut FdnReverb<f32>, level: f32, frames: usize| {
+        let mut peak = 0.0f32;
+        for start in (0..frames).step_by(64) {
+            let n = 64.min(frames - start);
+            let input = [level; 64];
+            let mut output = [0.0f32; 64];
+            left(&input[..n], &mut output[..n], |block| {
+                reverb.process(block).expect("stereo")
+            });
+            peak = output[..n].iter().fold(peak, |p, y| p.max(y.abs()));
+        }
+        peak
+    };
+    run(&mut reverb, 1.0, 96_000);
+    let tail = reverb.tail(FLOOR).samples().expect("a finite tail").get();
+    run(&mut reverb, 0.0, tail);
+    reverb.advance(Samples::new(48_000));
+    assert!(reverb.is_at_rest());
+    reverb.retarget(&controls(1.0)).expect("in range");
+    reverb.jump_to_target();
+    assert_eq!(run(&mut reverb, 0.0, 96_000), 0.0);
+    // What comes in after the skip comes out as ever.
+    assert!(run(&mut reverb, 1.0, 96_000) > 0.0);
+}
+
 #[cfg(feature = "fft")]
 #[test]
 fn shimmer() {
