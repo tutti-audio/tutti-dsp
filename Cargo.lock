@@ -806,6 +806,7 @@ dependencies = [
  "tutti-dsp-interpolation",
  "tutti-dsp-lti",
  "tutti-dsp-nonlinear",
+ "tutti-dsp-processor",
  "tutti-dsp-section",
  "tutti-test-support",
  "tutti-units",

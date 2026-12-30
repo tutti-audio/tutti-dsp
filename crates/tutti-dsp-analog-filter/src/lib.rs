@@ -150,6 +150,10 @@ pub use saturated_svf::{
 /// The complex numbers this crate's frequency responses are given in, re-exported.
 pub use num_complex;
 
+/// [`StatefulProcessor`](tutti_dsp_processor::StatefulProcessor), how a runner skips the silence of
+/// a processor, re-exported.
+pub use tutti_dsp_processor;
+
 /// The channel counts and sample views this crate takes, re-exported.
 pub use tutti_buffers;
 
