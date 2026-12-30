@@ -603,8 +603,9 @@ impl<F: Float> Freeverb<F> {
 
     /// The tail for a loop gain and a damping, the one [`network`](Self::network) gives: the combs'
     /// bound and the all-passes' in turn, each to the share of `floor` that the others leave it
-    /// (see [`Network::tail`]). The input gain [`FIXED_GAIN`](Self::FIXED_GAIN) is not credited:
-    /// the network model has none. The answer is kept with what it was worked out from.
+    /// (see [`Network::tail`]). The input reaches the network through
+    /// [`FIXED_GAIN`](Self::FIXED_GAIN), so what the network may still give is that much larger
+    /// than the floor. The answer is kept with what it was worked out from.
     fn ring(&self, loop_gain: f64, damping: f64, floor: Db) -> Tail {
         if let Some(memo) = self.memo.get()
             && memo.loop_gain == loop_gain
@@ -626,6 +627,9 @@ impl<F: Float> Freeverb<F> {
     /// The combs' tail, with the chain's absolute sum over the floor, and the all-passes' tails,
     /// with the combs' absolute sum over theirs.
     fn figure(&self, loop_gain: f64, damping: f64, floor: Db) -> Tail {
+        // The floor at the network's input, which hears the input scaled by the fixed gain.
+        let gain = Self::FIXED_GAIN.get();
+        let floor = Db::new(floor.get() - 20.0 * <f64 as Real>::log10(gain));
         let absorption = Absorption::new(
             PerTripDecay::clamped(loop_gain),
             Pole::new(damping).unwrap_or(Pole::ZERO),
