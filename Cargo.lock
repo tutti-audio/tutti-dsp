@@ -1223,6 +1223,7 @@ dependencies = [
  "tutti-buffers",
  "tutti-dsp-fixtures",
  "tutti-dsp-interpolation",
+ "tutti-dsp-processor",
  "tutti-dsp-window",
  "tutti-spectrum",
  "tutti-test-support",

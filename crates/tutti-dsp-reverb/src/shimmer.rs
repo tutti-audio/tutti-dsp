@@ -276,7 +276,11 @@ impl<F: Float + FftFloat> Shimmer<F> {
         reverb.set_loop_delay(Samples::new(delay + bounds.spread));
         reverb.bound_by_energy();
         // Past the latency and the tail of the shifter, all it was given has come out.
-        let rest_after = delay + shifter.tail().samples().map_or(0, Samples::get);
+        let rest_after = delay
+            + shifter
+                .tail(tutti_dsp_lti::TAIL_FLOOR)
+                .samples()
+                .map_or(0, Samples::get);
         let half = F::from_design(0.5);
         Ok(Self {
             reverb,
@@ -619,7 +623,7 @@ impl<F: Float + FftFloat> Shimmer<F> {
 
 impl<F: Float + FftFloat> Feedback<F> {
     fn reset(&mut self) {
-        self.shifter.reset();
+        self.shifter.restart();
         self.taken.fill(F::ZERO);
         self.shifted.fill(F::ZERO);
         self.delayed.fill(F::ZERO);
