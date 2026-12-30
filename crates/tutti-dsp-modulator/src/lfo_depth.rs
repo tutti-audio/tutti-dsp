@@ -80,6 +80,10 @@ impl LfoDepth {
         self.glide.jump_to_target();
     }
 
+    pub(crate) fn is_ramping(&self) -> bool {
+        self.depth.is_moving() || self.glide.is_moving()
+    }
+
     /// Moves the LFO and the depth ramp on by `frames` frames, as `frames` frames of processing
     /// would, in constant time.
     pub(crate) fn advance(&mut self, frames: Samples) {

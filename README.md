@@ -39,6 +39,7 @@ fn main() {
 | Echo and ping-pong delay, comb and all-pass filters, raw delay lines | [`tutti-dsp-delay-line`](crates/tutti-dsp-delay-line) |
 | Chorus, flanger, vibrato and phaser | [`tutti-dsp-time-varying-delay`](crates/tutti-dsp-time-varying-delay) |
 | Reverb: room, plate and spring sounds | [`tutti-dsp-reverb`](crates/tutti-dsp-reverb) |
+| Knowing when a processor has died away, so it can be skipped | [`tutti-dsp-processor`](crates/tutti-dsp-processor) |
 | Compressor, limiter, gate, multiband, dynamic EQ, transient shaper, auto-wah and loudness meters | [`tutti-dsp-dynamics`](crates/tutti-dsp-dynamics) |
 | Distortion and saturation: waveshaping, wavefolding, diode clipper, tube stage, magnetic hysteresis | [`tutti-dsp-nonlinear`](crates/tutti-dsp-nonlinear) |
 | Tremolo, auto-pan, ring modulator and frequency shifter | [`tutti-dsp-modulator`](crates/tutti-dsp-modulator) |

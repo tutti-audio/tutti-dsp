@@ -162,6 +162,10 @@ pub use tutti_buffers;
 /// re-exported.
 pub use tutti_dsp_interpolation;
 
+/// [`StatefulProcessor`](tutti_dsp_processor::StatefulProcessor), how a runner skips the silence of
+/// a modulator, re-exported.
+pub use tutti_dsp_processor;
+
 /// The LFO shapes this crate takes, re-exported.
 pub use tutti_dsp_oscillator;
 

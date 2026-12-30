@@ -878,6 +878,7 @@ dependencies = [
  "tutti-dsp-fixtures",
  "tutti-dsp-interpolation",
  "tutti-dsp-lti",
+ "tutti-dsp-processor",
  "tutti-dsp-recursive-design",
  "tutti-dsp-section",
  "tutti-test-support",
@@ -957,6 +958,7 @@ dependencies = [
  "tutti-dsp-interpolation",
  "tutti-dsp-lti",
  "tutti-dsp-oscillator",
+ "tutti-dsp-processor",
  "tutti-dsp-recursive-design",
  "tutti-dsp-section",
  "tutti-dsp-spatial",
@@ -1050,6 +1052,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "tutti-dsp-processor"
+version = "0.1.0"
+dependencies = [
+ "tutti-units",
+]
+
+[[package]]
 name = "tutti-dsp-quantization"
 version = "0.1.0"
 dependencies = [
@@ -1107,6 +1116,7 @@ dependencies = [
  "tutti-dsp-fixtures",
  "tutti-dsp-interpolation",
  "tutti-dsp-lti",
+ "tutti-dsp-processor",
  "tutti-dsp-section",
  "tutti-dsp-stft",
  "tutti-test-support",

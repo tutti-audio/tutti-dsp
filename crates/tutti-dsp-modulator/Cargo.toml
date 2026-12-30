@@ -53,8 +53,12 @@ tutti-dsp-recursive-design.workspace = true
 tutti-dsp-lti.workspace = true
 # `Serialize` and `Deserialize`, behind the `serde` feature.
 serde = { workspace = true, optional = true }
+# `StatefulProcessor`: how a runner skips the silence of a modulator.
+tutti-dsp-processor.workspace = true
 
 [dev-dependencies]
+# `check_stateful_processor`, run on each implementation of the trait.
+tutti-dsp-processor = { workspace = true, features = ["check"] }
 # The flush-to-zero the benches run under, as a graph does.
 flush-denormals.workspace = true
 # The `serde` feature's round trip.

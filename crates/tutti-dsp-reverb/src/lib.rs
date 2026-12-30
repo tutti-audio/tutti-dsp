@@ -168,6 +168,10 @@ pub use tutti_dsp_section;
 #[cfg(feature = "fft")]
 pub use tutti_dsp_stft;
 
+/// [`StatefulProcessor`](tutti_dsp_processor::StatefulProcessor), how a runner skips the silence of
+/// a reverb, re-exported.
+pub use tutti_dsp_processor;
+
 /// The units this crate's methods take and return, re-exported.
 pub use tutti_units;
 
