@@ -1,5 +1,5 @@
-//! A processor that is new or reset starts where silence leaves it, but never louder than its
-//! input: a cut and a closed gate are there from the first frame, a lift comes in with silence.
+//! A processor that is new or reset starts where silence leaves it, but with no lift: a cut
+//! and a closed gate are there from the first frame, a lift comes in with silence.
 
 use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
 use tutti_dsp_dynamics::{

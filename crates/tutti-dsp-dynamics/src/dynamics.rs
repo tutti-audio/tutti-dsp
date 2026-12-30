@@ -338,10 +338,12 @@ impl<F: Float, C: GainCurve> Dynamics<F, C> {
     /// does not allocate.
     ///
     /// The rest is 0 dB for a compressor whose threshold is above silence, and a cut for a curve
-    /// that cuts silence, which then starts cut. A curve that lifts silence starts at 0 dB: a
-    /// processor never starts louder than its input (the makeup aside), also when it is reset
-    /// while a loud sound plays. Silence then brings the lift in, and
-    /// [`is_at_rest`](Self::is_at_rest) is `false` until it has.
+    /// that cuts silence, which then starts cut. A curve that lifts silence starts at 0 dB, so that
+    /// a loud sound that is playing at the reset does not meet a lift. Silence then brings the lift
+    /// in, and [`is_at_rest`](Self::is_at_rest) is `false` until it has.
+    ///
+    /// This is about where the gain starts. The makeup is added to it, and a key filter starts
+    /// empty: with a short attack, a lift can come in while the filter fills with a loud sound.
     ///
     /// # Examples
     ///

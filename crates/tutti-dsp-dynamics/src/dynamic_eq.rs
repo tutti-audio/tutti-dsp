@@ -452,9 +452,12 @@ impl<F: Float> DynamicEq<F> {
     ///
     /// The rest is that of the settings in force, so reset after the first
     /// [`retarget`](Self::retarget) to start where they have it. An
-    /// [`Upward`](DynamicMode::Upward) band starts at 0 dB: it never starts louder than its input,
-    /// also when it is reset while a loud sound plays. Silence then brings the lift in, and
+    /// [`Upward`](DynamicMode::Upward) band starts at 0 dB, so that a loud sound that is playing at
+    /// the reset does not meet a lift. Silence then brings the lift in, and
     /// [`is_at_rest`](Self::is_at_rest) is `false` until it has.
+    ///
+    /// The detector starts empty too: with a short attack, a lift can come in during the first
+    /// cycles of a loud sound, until the detector has measured it.
     ///
     /// The position in the design interval is kept, so [`advance`](Self::advance) still lines up.
     /// It does not allocate.
