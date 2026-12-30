@@ -109,7 +109,7 @@ fn hysteresis() {
     )
     .changes(|stage| {
         stage.retarget(&HysteresisControls {
-            drive: HysteresisDrive::new(Db::new(12.0)).unwrap(),
+            drive: HysteresisDrive::new(Db::new(3.0)).unwrap(),
         });
     })
     .floor(FLOOR)

@@ -87,7 +87,9 @@ fn cross_synthesizer() {
                 .expect("an even window")
         },
         |synthesizer, input, output| {
-            let modulator: Vec<f32> = input.iter().map(|x| -0.5 * x).collect();
+            // Not in proportion to the carrier: that would make the output the carrier times a
+            // gain, which needs no window and leaves no tail.
+            let modulator: Vec<f32> = input.iter().map(|x| x * x * x).collect();
             let given = [input, &modulator].concat();
             let mut heard = vec![0.0f32; 2 * input.len()];
             synthesizer

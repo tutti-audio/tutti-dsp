@@ -195,6 +195,16 @@ fn check(fault: Fault) {
         .unwrap();
 }
 
+/// A change to what is already set tests nothing with it: a ramp to the same gain.
+#[test]
+fn a_change_that_changes_nothing_is_refused() {
+    let result = check_stateful_processor(|| Toy::new(Fault::Nothing), Toy::process)
+        .changes(|toy| toy.retarget(1.0))
+        .floor(Db::new(-60.0))
+        .run();
+    assert!(failure(result).contains("changes nothing"));
+}
+
 /// The check of a `Toy` that silence lifts, told that it resets to `resets_to`.
 fn check_lifting(fault: Fault, resets_to: ResetsTo) {
     check_stateful_processor(

@@ -1041,6 +1041,7 @@ dependencies = [
 name = "tutti-dsp-processor"
 version = "0.1.0"
 dependencies = [
+ "flush-denormals",
  "tutti-units",
 ]
 

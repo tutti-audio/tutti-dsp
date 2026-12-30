@@ -139,7 +139,10 @@ fn shimmer() {
             })
         },
     )
-    .changes(|shimmer| shimmer.retarget(&fdn_controls(0.5, 1.0)).expect("in range"))
+    .changes(|shimmer| {
+        shimmer.retarget(&fdn_controls(0.5, 1.0)).expect("in range");
+        shimmer.set_amount(Mix::new(0.8).unwrap());
+    })
     .longest(Samples::new(4_000))
     .floor(FLOOR)
     .run()
