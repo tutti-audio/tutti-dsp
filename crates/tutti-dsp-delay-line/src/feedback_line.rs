@@ -317,6 +317,27 @@ impl<F: Real> FeedbackLine<F> {
             peaks.clear();
         }
     }
+
+    /// Forgets everything in the line without writing to it (see [`DelayLine::forget`]).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_delay_line::{FeedbackLine, InterpolationMode};
+    /// use tutti_units::{ReadPosition, Samples};
+    ///
+    /// let mut line = FeedbackLine::<f32>::new(Samples::new(4), InterpolationMode::Linear);
+    /// line.push(1.0);
+    /// line.forget();
+    /// assert!(line.is_at_rest());
+    /// assert_eq!(line.read(ReadPosition::from_samples(Samples::new(0))), 0.0);
+    /// ```
+    pub fn forget(&mut self) {
+        self.line.forget();
+        if let Some(peaks) = &mut self.peaks {
+            peaks.clear();
+        }
+    }
 }
 
 /// The largest magnitude of each stretch of the frames pushed, newest first from the open one.

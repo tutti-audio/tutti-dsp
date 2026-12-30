@@ -140,3 +140,49 @@ fn delay() {
     .run()
     .unwrap();
 }
+
+/// What a delay heard before a skip never sounds again, also with a longer time set after it.
+#[test]
+fn nothing_heard_before_a_skip_sounds_again() {
+    let layout = DelayLayout::new(ChannelCount::MONO, DelayTime::DEFAULT).unwrap();
+    let controls = |seconds: f64| DelayControls {
+        time: Seconds::new(seconds),
+        feedback: Feedback::new(0.0).unwrap(),
+        ..DelayControls::DEFAULT
+    };
+    let mut delay = Delay::<f32>::new(&layout, SampleRate::HZ_48000, Samples::new(960));
+    delay.retarget(&controls(0.01), None);
+    delay.jump_to_target();
+    // Runs `frames` frames of `level` and returns the largest magnitude that comes out.
+    let run = |delay: &mut Delay<f32>, level: f32, frames: usize| {
+        let zeros = [0.0f32; 64];
+        let mut peak = 0.0f32;
+        for start in (0..frames).step_by(64) {
+            let n = 64.min(frames - start);
+            let still = Modulation {
+                law: Offset::Linear,
+                frames: &zeros[..n],
+            };
+            let signals = DelaySignals {
+                time: still,
+                feedback: still,
+            };
+            let (input, mut output) = ([level; 64], [0.0f32; 64]);
+            delay
+                .process(signals, &mut mono(&input[..n], &mut output[..n]))
+                .expect("mono");
+            peak = output[..n].iter().fold(peak, |p, y| p.max(y.abs()));
+        }
+        peak
+    };
+    run(&mut delay, 1.0, 48_000);
+    let tail = delay.tail(FLOOR).samples().expect("a finite tail").get();
+    run(&mut delay, 0.0, tail);
+    delay.advance(Samples::new(48_000));
+    assert!(delay.is_at_rest());
+    delay.retarget(&controls(0.5), None);
+    delay.jump_to_target();
+    assert_eq!(run(&mut delay, 0.0, 48_000), 0.0);
+    // What comes in after the skip is delayed as ever.
+    assert_eq!(run(&mut delay, 1.0, 48_000), 1.0);
+}

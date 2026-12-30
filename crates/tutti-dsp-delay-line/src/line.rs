@@ -196,6 +196,9 @@ pub struct DelayLine<F> {
     /// The words written one after another that are exactly 0, up to the buffer's length: the line
     /// is at rest when it reaches that.
     silent: usize,
+    /// What [`since_forget`](Self::since_forget) adds to the write cursor. It changes at a
+    /// [`forget`](Self::forget) and where the cursor wraps, so that a push costs nothing for it.
+    cursor_offset: usize,
 }
 
 /// The largest capacity of a [`DelayLine`]: 2^24 frames, which is 87 s at 192 kHz.
@@ -224,6 +227,7 @@ impl<F: Real> DelayLine<F> {
             end: ReadPosition::from_samples(capacity),
             pushed: F::ZERO,
             silent: capacity.get() + SPARE,
+            cursor_offset: capacity.get() + SPARE,
         }
     }
 
@@ -274,6 +278,10 @@ impl<F: Real> DelayLine<F> {
         self.write += 1;
         if self.write == self.buffer.len() {
             self.write = 0;
+            self.cursor_offset = self
+                .cursor_offset
+                .wrapping_add(self.buffer.len())
+                .min(2 * self.buffer.len());
         }
     }
 
@@ -317,6 +325,13 @@ impl<F: Real> DelayLine<F> {
         }
         let k = delay.get().min(self.capacity.get());
         let len = self.buffer.len();
+        // A value from before a `forget` is put to 0 before anything is added to it, and so are
+        // the ones between it and the newest that was not.
+        for age in self.since_forget()..=k {
+            let i = self.write + len - 1 - age;
+            self.buffer[if i >= len { i - len } else { i }] = F::ZERO;
+        }
+        self.set_since_forget(self.since_forget().max(k + 1));
         let i = self.write + len - 1 - k;
         self.buffer[if i >= len { i - len } else { i }] += x;
     }
@@ -344,7 +359,14 @@ impl<F: Real> DelayLine<F> {
         let negligible = negligible::<F>();
         let mut write = self.write;
         let mut silent = self.silent;
-        let mut old: [F; N] = core::array::from_fn(|k| self.buffer[wrap(write + len - N + k)]);
+        let kept = self.since_forget();
+        let mut old: [F; N] = core::array::from_fn(|k| {
+            if N - 1 - k < kept {
+                self.buffer[wrap(write + len - N + k)]
+            } else {
+                F::ZERO
+            }
+        });
         for group in groups.iter_mut() {
             let mut stored = [F::ZERO; N];
             for ((x, stored), old) in group.iter_mut().zip(&mut stored).zip(old) {
@@ -386,6 +408,7 @@ impl<F: Real> DelayLine<F> {
             }
         }
         self.write = write;
+        self.set_since_forget(kept.saturating_add(N * groups.len()));
         self.silent = silent;
     }
 
@@ -395,6 +418,9 @@ impl<F: Real> DelayLine<F> {
         let len = self.buffer.len();
         debug_assert!(k < len, "{k} frames back in a line of {len}");
         // `write < len` and `k < len`, so the sum is below `2 len`: one subtraction wraps it.
+        if k >= self.since_forget() {
+            return F::ZERO;
+        }
         let i = self.write + len - 1 - k;
         self.buffer[if i >= len { i - len } else { i }]
     }
@@ -539,7 +565,7 @@ impl<F: Real> DelayLine<F> {
     #[must_use]
     pub fn read_whole_chunk<const N: usize>(&self, back: Samples) -> [F; N] {
         let oldest = back.get().saturating_add(N.saturating_sub(1));
-        if oldest > self.capacity.get() {
+        if oldest > self.capacity.get() || oldest >= self.since_forget() {
             return core::array::from_fn(|k| {
                 self.read_whole(Samples::new(back.get().saturating_add(N - 1 - k)))
             });
@@ -665,6 +691,45 @@ impl<F: Real> DelayLine<F> {
         self.write = 0;
         self.pushed = F::ZERO;
         self.silent = self.buffer.len();
+        self.set_since_forget(self.buffer.len());
+    }
+
+    /// Forgets everything in the line, in a few steps whatever its length.
+    ///
+    /// Every read then gives 0 until something else goes in, as after [`reset`](Self::reset), and
+    /// the line [is at rest](Self::is_at_rest). No part of the buffer is written, so the audio
+    /// thread can call it for a line of seconds. It forgets any NaN or infinity seen too.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_delay_line::DelayLine;
+    /// use tutti_units::Samples;
+    ///
+    /// let mut line = DelayLine::<f32>::new(Samples::new(96_000));
+    /// line.push(1.0);
+    /// line.forget();
+    /// assert!(line.is_at_rest());
+    /// line.push(0.5);
+    /// assert_eq!(line.read_whole(Samples::new(0)), 0.5);
+    /// assert_eq!(line.read_whole(Samples::new(1)), 0.0);
+    /// ```
+    pub fn forget(&mut self) {
+        self.pushed = F::ZERO;
+        self.silent = self.buffer.len();
+        self.set_since_forget(0);
+    }
+
+    /// The frames pushed since the last [`forget`](Self::forget), or more than any read reaches.
+    /// A read of anything older gives 0: its value is left in the buffer.
+    #[inline]
+    fn since_forget(&self) -> usize {
+        self.write.wrapping_add(self.cursor_offset)
+    }
+
+    #[inline]
+    fn set_since_forget(&mut self, frames: usize) {
+        self.cursor_offset = frames.min(self.buffer.len()).wrapping_sub(self.write);
     }
 
     /// Returns `true` if every value in the line is exactly 0.
@@ -672,9 +737,9 @@ impl<F: Real> DelayLine<F> {
     /// Reads then give exactly 0 until something else goes in, so you can skip silent input. The
     /// check is one comparison, not a search.
     ///
-    /// A new or [reset](Self::reset) line is at rest. So is one that was pushed zeros over its
-    /// whole buffer. Values quieter than [`negligible`] are pushed as 0, so a fading loop gets
-    /// there.
+    /// A new, [reset](Self::reset) or [forgotten](Self::forget) line is at rest. So is one that was
+    /// pushed zeros over its whole buffer. Values quieter than [`negligible`] are pushed as 0, so a
+    /// fading loop gets there.
     ///
     /// # Examples
     ///

@@ -309,12 +309,15 @@ impl<F: Float> Delay<F> {
         self.jump_to_target();
     }
 
-    /// Moves the gliding settings forward by `frames` frames without processing any audio.
+    /// Moves on over `frames` frames of silent input without processing them, and silences the
+    /// echoes.
     ///
-    /// Use it when you skip silent input while the delay is [at rest](Self::is_at_rest). The
-    /// settings end up where processing that much silence would have left them, in constant time.
+    /// Use it when you skip silent input after the echoes have died away. The gliding settings end
+    /// up where processing that much silence would have left them. Nothing from before sounds
+    /// again, also with a longer time set afterwards. The lines are not written, so it takes the
+    /// same short time for a line of any length.
     ///
-    /// Do not use it while echoes are still sounding.
+    /// Do not use it while echoes are still sounding: they are lost.
     ///
     /// # Examples
     ///
@@ -331,11 +334,21 @@ impl<F: Float> Delay<F> {
     /// assert!(delay.is_at_rest());
     /// ```
     pub fn advance(&mut self, frames: Samples) {
+        if frames == Samples::ZERO {
+            return;
+        }
         for time in &mut self.time {
             time.advance(frames);
         }
         self.feedback.advance(frames);
         self.cross.advance(frames);
+        // What is older than the tail is still in the lines, and a longer time would read it.
+        for line in &mut self.lines {
+            line.forget();
+        }
+        self.taps.fill(F::ZERO);
+        self.driving = false;
+        self.fed = Fed::default();
     }
 
     /// Moves every setting to its target at once, with no glide.

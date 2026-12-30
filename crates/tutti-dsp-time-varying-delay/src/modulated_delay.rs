@@ -346,7 +346,7 @@ impl<F: Float> ModulatedDelay<F> {
     /// Empties what was heard, and leaves the settings on their way.
     fn silence(&mut self) {
         for line in &mut self.lines {
-            line.reset();
+            line.forget();
         }
         self.driving = false;
         self.fed = Fed::default();

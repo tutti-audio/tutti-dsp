@@ -315,11 +315,12 @@ impl<F: Float> Distance<F> {
         self.distance.jump_to_target();
     }
 
-    /// Moves the glide on by `frames` frames without processing audio, in constant time.
+    /// Moves the glide on by `frames` frames without processing audio, and silences the lines, in
+    /// constant time.
     ///
     /// Use it to skip silence: for a source whose lines are silent, as after
-    /// [`reset`](Self::reset), it is the same as processing that much silence. It does not move on
-    /// a source that is still sounding.
+    /// [`reset`](Self::reset), it is the same as processing that much silence. What was still on
+    /// its way is lost, and nothing from before sounds again, wherever the source moves.
     ///
     /// # Examples
     ///
@@ -342,11 +343,12 @@ impl<F: Float> Distance<F> {
     /// ```
     pub fn advance(&mut self, frames: Samples) {
         self.distance.advance(frames);
-        // The lines take the silence too, so that nothing old is read should the source move off.
+        if frames == Samples::ZERO {
+            return;
+        }
+        // Nothing old is read should the source move off.
         for (line, air) in self.lines.iter_mut().zip(&mut self.air) {
-            for _ in 0..frames.get().min(line.capacity().get()) {
-                line.push(F::ZERO);
-            }
+            line.forget();
             *air = OnePoleState::ZERO;
         }
     }

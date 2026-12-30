@@ -741,3 +741,59 @@ fn a_chunk_read_is_the_single_reads_at_every_distance_and_write_position() {
         }
     }
 }
+
+/// A forgotten line gives, by every way of reading it and writing to it, what a reset one gives:
+/// across every position of the cursor, and with one forget after another.
+#[test]
+fn a_forgotten_line_is_a_reset_one() {
+    const CAPACITY: usize = 6;
+    const TRIP: usize = CAPACITY + 1;
+    let same = |forgotten: &DelayLine<f64>, reset: &DelayLine<f64>| {
+        assert_eq!(forgotten.is_at_rest(), reset.is_at_rest());
+        assert_eq!(forgotten.is_finite(), reset.is_finite());
+        for d in 0..=CAPACITY + 1 {
+            let at = Samples::new(d);
+            assert_eq!(forgotten.read_whole(at), reset.read_whole(at), "{d}");
+            assert_eq!(
+                forgotten.read_whole_chunk::<3>(at),
+                reset.read_whole_chunk::<3>(at),
+                "{d}"
+            );
+            for mode in MODES {
+                let at = read_position(d as f64 + 0.3);
+                assert_eq!(forgotten.read(at, mode), reset.read(at, mode), "{d}");
+            }
+        }
+    };
+    for before in 0..3 * (CAPACITY + SPARE) {
+        for after in [0, 1, 3, CAPACITY, CAPACITY + SPARE + 1] {
+            let mut forgotten = DelayLine::<f64>::new(Samples::new(CAPACITY));
+            let mut reset = forgotten.clone();
+            for i in 0..before {
+                forgotten.push(1.0 + i as f64);
+            }
+            forgotten.forget();
+            reset.reset();
+            same(&forgotten, &reset);
+            for i in 0..after {
+                forgotten.push(0.5 + i as f64);
+                reset.push(0.5 + i as f64);
+                same(&forgotten, &reset);
+            }
+            // A value added behind what was pushed since, then a whole trip of a loop.
+            let (mut added, mut plain) = (forgotten.clone(), reset.clone());
+            added.add(Samples::new(after.min(CAPACITY - 1) + 1), 0.25);
+            plain.add(Samples::new(after.min(CAPACITY - 1) + 1), 0.25);
+            same(&added, &plain);
+            let mut groups = [[1.0; TRIP]; 2];
+            let mut others = groups;
+            forgotten.exchange(&mut groups, |old, x| (x + 0.5 * old, old - x));
+            reset.exchange(&mut others, |old, x| (x + 0.5 * old, old - x));
+            assert_eq!(groups, others);
+            same(&forgotten, &reset);
+            forgotten.forget();
+            reset.reset();
+            same(&forgotten, &reset);
+        }
+    }
+}
