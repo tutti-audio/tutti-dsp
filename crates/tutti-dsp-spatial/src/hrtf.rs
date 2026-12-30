@@ -484,7 +484,7 @@ impl<F: Float + FftFloat> HrtfBinaural<F> {
         self.blend = Ramp::new(1.0).with_steps(self.steps);
     }
 
-    /// Silences the filters. The source keeps its direction and target.
+    /// Silences the filters, and moves the source to its target direction at once.
     ///
     /// Each filter keeps its place in its partition, which [`advance`](Self::advance) moves on over
     /// skipped frames.
@@ -494,6 +494,7 @@ impl<F: Float + FftFloat> HrtfBinaural<F> {
                 ear.reset();
             }
         }
+        self.jump_to_target();
     }
 
     /// Moves on by `frames` frames of silence without processing them.

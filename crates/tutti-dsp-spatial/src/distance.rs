@@ -343,12 +343,13 @@ impl<F: Float> Distance<F> {
         self.distance.advance(frames);
     }
 
-    /// Silences the delay lines and air filters. The distance keeps its target.
+    /// Silences the delay lines and air filters, and ends the glide at the target distance.
     pub fn reset(&mut self) {
         for (line, air) in self.lines.iter_mut().zip(&mut self.air) {
             line.reset();
             *air = OnePoleState::ZERO;
         }
+        self.jump_to_target();
     }
 
     /// Returns the processing delay, which is none: the delay is the effect.
