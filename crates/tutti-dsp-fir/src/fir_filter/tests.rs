@@ -312,3 +312,23 @@ fn a_filter_of_no_taps_is_silent() {
     let y = run(&mut filter, &[1.0; 100], &[7]);
     assert_eq!(y, [0.0; 100]);
 }
+
+/// Every channel has its own line: sound in either one of a pair keeps the filter from rest.
+#[test]
+fn sound_in_any_channel_keeps_it_from_rest() {
+    let frames = 16;
+    for heard in 0..2 {
+        let mut filter = FirFilter::<f32>::new(ChannelCount::STEREO, &low_pass());
+        assert!(filter.is_at_rest());
+        let mut input = vec![0.0; 2 * frames];
+        input[heard * frames..(heard + 1) * frames].fill(1.0);
+        let mut output = vec![0.0; 2 * frames];
+        let mut block = Block::new(
+            Planes::new(&input, ChannelCount::STEREO).unwrap(),
+            PlanesMut::new(&mut output, ChannelCount::STEREO).unwrap(),
+        )
+        .unwrap();
+        filter.process(&mut block).unwrap();
+        assert!(!filter.is_at_rest(), "channel {heard}");
+    }
+}

@@ -514,8 +514,9 @@ impl<F: Float> NearFieldCompensator<F> {
     /// Returns how long the output keeps sounding after the input stops: the longest tail of the
     /// order's filters.
     ///
-    /// Each is as [`NearFieldFilter::tail`] gives it, which is measured to [`TAIL_FLOOR`]. A deeper
-    /// `floor` counts for longer, by as many times as it is deeper in decibels.
+    /// Each is as [`NearFieldFilter::tail`] gives it, which is measured to [`TAIL_FLOOR`], -60 dB.
+    /// A deeper `floor` counts for longer, by as many times as it is deeper in decibels. A
+    /// shallower one gets the figure for -60 dB.
     #[must_use]
     pub fn tail(&self, floor: Db) -> Tail {
         let measured = self.filters[..=usize::from(self.order.get())]

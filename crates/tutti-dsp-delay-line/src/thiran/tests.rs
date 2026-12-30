@@ -343,3 +343,89 @@ fn a_design_that_is_not_stable_in_its_float_is_refused() {
     assert_eq!(filter.coefficients(), before);
     assert_eq!(filter.delay(), span(4.2));
 }
+
+/// What [`Ring`] finds for the delay `d` of order `n`, rounded as a filter in `F` runs it, or
+/// `None` where the filter is refused.
+fn ring<F: Real + Into<f64>>(n: u8, d: f64) -> Option<Ring> {
+    ThiranAllPass::<F>::new(order(n), span(d)).ok()?;
+    let a = design_in::<F>(usize::from(n), d).map(Into::into);
+    Some(Ring::of(&a[..usize::from(n)], 0.0))
+}
+
+/// [`ThiranAllPass::tail`] takes the ends of the delays that filled the memory for all between
+/// them: neither figure falls as a delay moves away from the order.
+fn assert_figures_rise_away_from_the_order<F: Real + Into<f64>>() {
+    for n in 1..=16u8 {
+        let base = f64::from(n);
+        let below = (1..400).map(|i| base - f64::from(i) / 400.0);
+        let above = (0..600).map(|i| base + f64::from(i * i) / 2_000.0);
+        for side in [below.collect::<Vec<_>>(), above.collect()] {
+            let (mut radius, mut weight) = (0.0, 0.0);
+            for d in side {
+                let Some(ring) = ring::<F>(n, d) else {
+                    continue;
+                };
+                assert!(ring.radius >= radius - 1e-8, "order {n} at {d}: the radius");
+                assert!(ring.weight >= weight - 1e-8, "order {n} at {d}: the weight");
+                (radius, weight) = (ring.radius, ring.weight);
+            }
+        }
+    }
+}
+
+#[test]
+fn the_figures_of_the_tail_rise_away_from_the_order() {
+    assert_figures_rise_away_from_the_order::<f32>();
+    assert_figures_rise_away_from_the_order::<f64>();
+}
+
+/// A delay changed with sound inside counts until the filter is silenced or changed while silent:
+/// the tail is longer than either delay's own.
+#[test]
+fn a_delay_changed_with_sound_inside_lengthens_the_tail() {
+    let floor = Db::new(-90.0);
+    let frames = |filter: &ThiranAllPass<f64>| filter.tail(floor).samples().expect("a figure");
+    for (n, from, to) in [
+        (1, 0.2, 1.3),
+        (3, 3.6, 2.7),
+        (8, 7.4, 8.1),
+        (16, 15.1, 16.5),
+    ] {
+        let (old, new) = (frames(&thiran(n, from)), frames(&thiran(n, to)));
+        let mut filter = thiran(n, from);
+        filter.tick(1.0);
+        filter.retarget(span(to)).unwrap();
+        let changed = frames(&filter);
+        assert!(
+            changed > old.max(new),
+            "order {n}: {changed:?} {old:?} {new:?}"
+        );
+        // A change back keeps it: both have been in the memory.
+        filter.retarget(span(from)).unwrap();
+        assert!(frames(&filter) >= changed, "order {n}");
+        filter.reset();
+        assert_eq!(frames(&filter), old, "order {n}");
+        filter.retarget(span(to)).unwrap();
+        assert_eq!(frames(&filter), new, "order {n}: changed while silent");
+    }
+}
+
+/// What [`ThiranAllPass::retarget`] warns of: a filter stable at both delays, swung between them
+/// each frame, grows without end.
+#[test]
+fn swinging_the_delay_each_frame_makes_the_memory_grow() {
+    let mut filter = thiran(4, 3.001);
+    let mut peak = 0.0f64;
+    for frame in 0..4_000 {
+        let delay = if frame % 2 == 0 { 3.001 } else { 6.0 };
+        filter.retarget(span(delay)).unwrap();
+        // A full-scale input whose sign has no period of the swing's.
+        let x = if (frame * frame + frame / 3) % 7 < 3 {
+            1.0
+        } else {
+            -1.0
+        };
+        peak = peak.max(filter.tick(x).abs());
+    }
+    assert!(peak > 1e12, "{peak}");
+}

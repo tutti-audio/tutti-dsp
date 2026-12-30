@@ -1032,3 +1032,38 @@ fn a_true_peak_limiter_holds_its_ceiling_past_the_loudest_it_reads() {
         assert!(f64::from(peak) <= ceiling, "{level:e}: {peak}");
     }
 }
+
+/// With a release far shorter than the look-ahead, the envelope has recovered and the delay is
+/// empty while the windows still run over the cut gains: the limiter is at rest only when it is
+/// done with those too, and is then as one that heard silence.
+#[test]
+fn it_is_at_rest_only_when_its_windows_are_past_the_cut() {
+    let cut = controls(-20.0, -1.0, LimiterControls::MIN_RELEASE.get());
+    let new = || {
+        let mut l = Limiter::<f32>::new(ChannelCount::MONO, RATE, lookahead(0.1));
+        l.retarget(&cut).unwrap();
+        l
+    };
+    let mut heard = new();
+    let x: Vec<f32> = loud(8_192).iter().map(|&v| v as f32).collect();
+    run(&mut heard, ChannelCount::MONO, &x);
+    let mut silent_frames = 0;
+    while !heard.is_at_rest() {
+        run(&mut heard, ChannelCount::MONO, &[0.0; 64]);
+        silent_frames += 64;
+        assert!(silent_frames < 48_000, "never at rest");
+    }
+    let mut fresh = new();
+    run(
+        &mut fresh,
+        ChannelCount::MONO,
+        &vec![0.0; x.len() + silent_frames],
+    );
+    // Quiet enough that the gain stays where it rests.
+    let probe: Vec<f32> = x.iter().map(|&v| v * 0.001).collect();
+    let after = run(&mut heard, ChannelCount::MONO, &probe);
+    let expected = run(&mut fresh, ChannelCount::MONO, &probe);
+    for (frame, (a, b)) in after.iter().zip(&expected).enumerate() {
+        assert!((a - b).abs() <= 1e-6, "frame {frame}: {a} against {b}");
+    }
+}

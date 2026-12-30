@@ -553,10 +553,7 @@ impl<F: Float + FftFloat> HrtfBinaural<F> {
         let frames = block.frames().get();
         let (input, mut output) = block.split();
         let x = input.plane(0);
-        self.silent = match x.iter().rposition(|&x| x != F::ZERO) {
-            Some(last) => x.len() - 1 - last,
-            None => self.silent.saturating_add(x.len()),
-        };
+        self.silent = silent_run(x, self.silent);
         let mut heard = [F::ZERO; CHUNK];
         let mut sum = [[F::ZERO; CHUNK]; 2];
         let mut start = 0;
@@ -625,6 +622,17 @@ impl<F: Float + FftFloat> StatefulProcessor for HrtfBinaural<F> {
 
     fn reset(&mut self) {
         Self::reset(self);
+    }
+}
+
+/// The frames of silent input in a row after `x`, which followed `before` of them.
+///
+/// Kept out of line: inside `process` it slowed the convolutions there by a fifth.
+#[inline(never)]
+fn silent_run<F: Float>(x: &[F], before: usize) -> usize {
+    match x.iter().rposition(|&x| x != F::ZERO) {
+        Some(last) => x.len() - 1 - last,
+        None => before.saturating_add(x.len()),
     }
 }
 

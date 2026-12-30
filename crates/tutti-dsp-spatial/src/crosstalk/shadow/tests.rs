@@ -219,3 +219,17 @@ fn a_gain_that_rounds_to_one_still_decays() {
     let last = y[4095].abs().max(y[8191].abs());
     assert!(last < 1.0, "{last}");
 }
+
+/// Each ear has its own delay line: what is left in either keeps the canceller from rest.
+#[test]
+fn what_is_left_in_either_line_keeps_it_from_rest() {
+    for heard in 0..2 {
+        let mut c = canceller::<f32>(9, 0.5);
+        assert!(c.is_at_rest());
+        // One frame of sound and a few of silence: it is still on its way round the loop.
+        let mut x = vec![0.0; 2 * 4];
+        x[heard * 4] = 1.0;
+        run(&mut c, &x, 4);
+        assert!(!c.is_at_rest(), "ear {heard}");
+    }
+}

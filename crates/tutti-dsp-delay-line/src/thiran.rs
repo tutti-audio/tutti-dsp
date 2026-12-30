@@ -139,24 +139,40 @@ pub struct ThiranAllPass<F> {
     a: [F; MAX_ORDER],
     /// The transposed direct form II state.
     s: [F; MAX_ORDER],
-    ring: Ring,
+    filled: Delays,
 }
 
-/// What [`ThiranAllPass::tail`] counts with: it holds for the coefficients in force, and for the
-/// memory that earlier ones have left.
+/// The least and the most of the delays that have been in force since the memory was last empty,
+/// the one in force now included.
+#[derive(Clone, Copy, Debug)]
+struct Delays {
+    least: f64,
+    most: f64,
+}
+
+impl Delays {
+    fn only(delay: f64) -> Self {
+        Self {
+            least: delay,
+            most: delay,
+        }
+    }
+}
+
+/// What [`ThiranAllPass::tail`] counts with, of one set of coefficients.
 #[derive(Clone, Copy, Debug)]
 struct Ring {
     /// Every pole is within this radius. 1 if no smaller one was found.
     radius: f64,
     /// The sum of the absolute values of the numerator, 1 included.
     weight: f64,
-    /// What a change of coefficients may have added to the memory, as a natural logarithm.
-    left: f64,
 }
 
 impl Ring {
-    /// Of the coefficients `a`, which are of a stable filter.
-    fn of(a: &[f64]) -> Self {
+    /// Of the coefficients `a`, which are of a stable filter, with a radius of at least `within`.
+    /// It searches for the radius, at many times the cost of a design, so nothing on the path of
+    /// the sound calls it.
+    fn of(a: &[f64], within: f64) -> Self {
         let inside = |radius: f64| {
             let mut scaled = [0.0; MAX_ORDER];
             let mut power = 1.0;
@@ -166,8 +182,15 @@ impl Ring {
             }
             reflection_margin(&scaled[..a.len()]) > 0.0
         };
-        let (mut low, mut high) = (0.0, 1.0);
+        let (mut low, mut high) = (within, 1.0);
+        if within > 0.0 && inside(within) {
+            high = within;
+        }
+        // Until the radius is found to a thousandth of its distance from the circle, from above.
         for _ in 0..30 {
+            if high - low <= 1e-3 * (1.0 - high) {
+                break;
+            }
             let middle = 0.5 * (low + high);
             if inside(middle) {
                 high = middle;
@@ -178,36 +201,31 @@ impl Ring {
         Self {
             radius: high,
             weight: 1.0 + a.iter().map(|&a| <f64 as Real>::abs(a)).sum::<f64>(),
-            left: 0.0,
         }
     }
 
-    /// Of `self`, for a memory that `earlier` coefficients may have filled.
-    fn after(self, earlier: Self, order: usize) -> Self {
-        // The sum of the whole response is at most `weight / (1 - radius)^order`.
-        let filled = <f64 as Real>::ln(earlier.weight)
-            - order as f64 * <f64 as Real>::ln(f64::max(1.0 - earlier.radius, 1e-9));
-        Self {
-            radius: f64::max(self.radius, earlier.radius),
-            weight: f64::max(self.weight, earlier.weight),
-            left: f64::max(earlier.left, filled),
-        }
+    /// What the coefficients may have left in the memory, as a natural logarithm: the sum of the
+    /// whole response is at most `weight / (1 - radius)^order`.
+    fn filled(self, order: usize) -> f64 {
+        <f64 as Real>::ln(self.weight)
+            - order as f64 * <f64 as Real>::ln(f64::max(1.0 - self.radius, 1e-9))
     }
 
     /// The count of frames of silence after which the output is below `floor` of the peak of the
-    /// input, or `None` if the poles give no count.
+    /// input, or `None` if the poles give no count. `left` is what a change of coefficients may
+    /// have added to the memory, as a natural logarithm.
     ///
     /// The `order` poles are within `r`, so the response of the feedback after `n` frames is at
     /// most `C(n + order - 1, order - 1) r^n`, and the numerator adds `order` frames and its
     /// weight.
-    fn frames(&self, order: usize, floor: Db) -> Option<usize> {
+    fn frames(&self, order: usize, floor: Db, left: f64) -> Option<usize> {
         if self.radius >= 1.0 {
             return None;
         }
         let log = |x: f64| <f64 as Real>::ln(x);
         // A pure delay has its poles at 0, which the logarithm has no figure for.
         let radius = f64::max(self.radius, 1e-9);
-        let room = log(floor.to_amplitude().get()) - log(self.weight) - self.left;
+        let room = log(floor.to_amplitude().get()) - log(self.weight) - left;
         let is_below = |n: usize| {
             let ratio = radius * (n + order) as f64 / (n + 1) as f64;
             let term: f64 = (1..order)
@@ -255,6 +273,11 @@ fn design(n: usize, d: f64) -> [f64; MAX_ORDER] {
     a
 }
 
+/// The coefficients of [`design`] rounded to `F`, which are the ones a filter runs with.
+fn design_in<F: Real>(n: usize, d: f64) -> [F; MAX_ORDER] {
+    design(n, d).map(F::from_design)
+}
+
 /// The product of `1 - k_i^2` over the reflection coefficients `k_i` of `A(z) = 1 + a_1 z^-1 +
 /// ... + a_N z^-N`, taken by the step-down recursion (Schur-Cohn): 0 unless every `|k_i| < 1`,
 /// which is when every pole is inside the unit circle. It is the recursion's margin: it falls
@@ -295,11 +318,7 @@ impl<F: Real> ThiranAllPass<F> {
             a: [F::ZERO; MAX_ORDER],
             s: [F::ZERO; MAX_ORDER],
             // `retarget` sets it, and finds the memory empty.
-            ring: Ring {
-                radius: 0.0,
-                weight: 1.0,
-                left: 0.0,
-            },
+            filled: Delays::only(delay.get()),
         };
         filter.retarget(delay)?;
         Ok(filter)
@@ -324,6 +343,9 @@ impl<F: Real> ThiranAllPass<F> {
     }
 
     /// Changes the delay, keeping the filter's memory. The change causes a brief transient.
+    ///
+    /// Swinging between delays far apart every few frames can make the memory grow without end at
+    /// an order of 4 or more. Move in small steps.
     ///
     /// # Errors
     ///
@@ -354,21 +376,19 @@ impl<F: Real> ThiranAllPass<F> {
         if d <= f64::from(order) - 1.0 {
             return Err(ThiranError::TooShort { order, delay: d });
         }
-        let rounded = design(n, d).map(F::from_design);
+        let rounded = design_in::<F>(n, d);
         let epsilon: f64 = F::EPSILON.into();
         let margin = reflection_margin(&rounded.map(Into::into)[..n]);
         if margin < STABILITY_EPSILONS * epsilon {
             return Err(ThiranError::Unstable { order, delay: d });
         }
-        let mut wide = [0.0; MAX_ORDER];
-        for (wide, &a) in wide.iter_mut().zip(&rounded) {
-            *wide = a.into();
-        }
-        let ring = Ring::of(&wide[..n]);
-        self.ring = if self.is_at_rest() {
-            ring
+        self.filled = if self.is_at_rest() {
+            Delays::only(d)
         } else {
-            ring.after(self.ring, n)
+            Delays {
+                least: f64::min(self.filled.least, d),
+                most: f64::max(self.filled.most, d),
+            }
         };
         self.a = rounded;
         self.delay = delay;
@@ -378,7 +398,7 @@ impl<F: Real> ThiranAllPass<F> {
     /// Silences the filter. The delay is kept.
     pub fn reset(&mut self) {
         self.s = [F::ZERO; MAX_ORDER];
-        self.ring.left = 0.0;
+        self.filled = Delays::only(self.delay.get());
     }
 
     /// Returns how long the all-pass keeps sounding after its input stops: its *tail*.
@@ -386,7 +406,12 @@ impl<F: Real> ThiranAllPass<F> {
     /// `floor` is the level it must fall to, in decibels below the input's peak. The figure is from
     /// a bound on the poles, so it is longer than the real tail, by many times at a high order, and
     /// never shorter. A delay changed while something was still in the filter counts for longer
-    /// until [`reset`](Self::reset). It returns [`Tail::Unknown`] if the poles give no figure.
+    /// until [`reset`](Self::reset); the figure does not cover a memory that
+    /// [swinging the delay](Self::retarget) has made grow. It returns [`Tail::Unknown`] if the
+    /// poles give no figure.
+    ///
+    /// The bound on the poles is worked out in this call, not in [`retarget`](Self::retarget): at
+    /// order 16 it takes some microseconds.
     ///
     /// # Examples
     ///
@@ -403,8 +428,25 @@ impl<F: Real> ThiranAllPass<F> {
     /// ```
     #[must_use]
     pub fn tail(&self, floor: Db) -> Tail {
-        self.ring
-            .frames(usize::from(self.order.get()), floor)
+        let n = usize::from(self.order.get());
+        let ring = |delay, within| Ring::of(&design_in::<F>(n, delay).map(Into::into)[..n], within);
+        let Delays { least, most } = self.filled;
+        // The radius and the weight do not fall as a delay moves away from the order, to either
+        // side, so the two ends bound every delay between them.
+        let (worst, left) = if least < most {
+            let one = ring(least, 0.0);
+            // Searched from the first one's radius, which mostly settles it in one step.
+            let other = ring(most, one.radius);
+            let worst = Ring {
+                radius: other.radius,
+                weight: f64::max(one.weight, other.weight),
+            };
+            (worst, worst.filled(n))
+        } else {
+            (ring(least, 0.0), 0.0)
+        };
+        worst
+            .frames(n, floor, left)
             .map_or(Tail::Unknown, |frames| Tail::Finite(Samples::new(frames)))
     }
 

@@ -667,3 +667,23 @@ fn f32_audio_has_the_radius_ratio_at_dc_for_distant_radii() {
         }
     }
 }
+
+/// A floor deeper than the one the filters' tails are measured to counts for as many times longer
+/// as it is deeper.
+#[test]
+fn a_deeper_floor_counts_for_longer() {
+    let compensator = NearFieldCompensator::<f32>::new(
+        order(3),
+        radius(1.0),
+        radius(2.0),
+        Speed::SOUND_IN_AIR_20C,
+        RATE,
+    );
+    let frames = |db: f64| {
+        let tail = compensator.tail(tutti_units::Db::new(db));
+        tail.samples().expect("a finite tail").get()
+    };
+    let measured = frames(TAIL_FLOOR.get());
+    assert_eq!(frames(TAIL_FLOOR.get() * 2.0), measured * 2);
+    assert_eq!(frames(TAIL_FLOOR.get() * 1.5), (measured * 3).div_ceil(2));
+}

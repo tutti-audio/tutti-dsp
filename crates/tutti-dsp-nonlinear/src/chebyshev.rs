@@ -160,14 +160,20 @@ impl ChebyshevCurve {
 
     /// The weights in `F`, crossed once.
     pub(crate) fn in_float<F: Real>(&self) -> ChebyshevIn<F> {
-        let mut curve = ChebyshevIn {
-            weights: self.weights.map(F::from_design),
-            count: usize::from(self.count.get()),
-            at_zero: F::ZERO,
-        };
-        // Summed as every value is, so that what is taken away is what silence reads, exactly.
-        curve.at_zero = curve.value(F::ZERO);
-        curve
+        let weights = self.weights.map(F::from_design);
+        let count = usize::from(self.count.get());
+        // `T_n(0)` is 0 for an odd `n` and -1, 1, -1, ... for the even ones, so this is the sum
+        // silence reads, term for term, without the recurrence that would double the cost of
+        // `apply`.
+        let at_zero = (2..=count).step_by(2).fold(F::ZERO, |sum, n| {
+            let weight = weights[n - 1];
+            sum + if n % 4 == 0 { weight } else { -weight }
+        });
+        ChebyshevIn {
+            weights,
+            count,
+            at_zero,
+        }
     }
 }
 
