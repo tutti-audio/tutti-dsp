@@ -195,7 +195,9 @@ pub use geometry::{ColaGeometry, HopSize, StftGeometry, StftWindow, WindowLength
 #[cfg(feature = "fft")]
 pub use pitch::{PitchShift, PitchShifter};
 #[cfg(feature = "fft")]
-pub use placed::{Frame, HopOffset, PlaceError, Placed, PlacedVocoder, TransientError, Transients};
+pub use placed::{
+    Frame, HopOffset, PlaceError, Placed, PlacedReads, PlacedVocoder, TransientError, Transients,
+};
 #[cfg(feature = "fft")]
 pub use stft::{Stft, analyze};
 #[cfg(feature = "fft")]

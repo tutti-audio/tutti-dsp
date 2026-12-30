@@ -9,6 +9,10 @@ use crate::{ColaGeometry, FftFloat, Stft};
 /// The transients a vocoder can have ahead of it at once.
 const AHEAD: usize = 8;
 
+mod reads;
+
+pub use reads::PlacedReads;
+
 /// Whether a [`PlacedVocoder`] keeps a sharp attack whole.
 ///
 /// A transient is a sudden onset, such as a drum hit. A phase vocoder smears one unless it is told
@@ -210,6 +214,8 @@ struct Position {
 /// [`Transients::Off`] an attack can land anywhere within `window / (2 * speed) + window / 2` of
 /// where the path puts it.
 ///
+/// To load what a stretch of output reads, ask [`PlacedReads`].
+///
 /// # What if attacks are very close together?
 ///
 /// Transients less than a window apart in the recording are one group. Each keeps its distance from
@@ -293,6 +299,18 @@ impl<F: Float + FftFloat> PlacedVocoder<F> {
     #[must_use]
     pub fn width(&self) -> ChannelCount {
         self.stft.width()
+    }
+
+    /// Returns what it may read for a stretch of output, as it now treats transients.
+    ///
+    /// See [`PlacedReads`] for an example.
+    #[must_use]
+    pub fn reads(&self) -> PlacedReads {
+        PlacedReads {
+            length: self.stft.length() as i64,
+            hop: self.stft.hop() as i64,
+            transients: self.transients,
+        }
     }
 
     /// Returns the window length.
