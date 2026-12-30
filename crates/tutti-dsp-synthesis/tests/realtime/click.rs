@@ -12,7 +12,7 @@ fn a_click_is_triggered_and_played_without_allocating() {
         click.process(&mut block);
         click.trigger(ClickKind::Normal);
         click.advance(Samples::new(64));
-        let _ = click.tail();
+        let _ = click.tail(tutti_units::Db::new(-60.0));
         click.process(&mut block);
         click.reset();
         let _: f32 = click.tick();

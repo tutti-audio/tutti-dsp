@@ -37,6 +37,8 @@ serde = [
 fft = ["dep:realfft"]
 
 [dependencies]
+# `StatefulProcessor`: how a runner skips the silence of a processor.
+tutti-dsp-processor.workspace = true
 # `Hz`, `Amplitude`, `FrequencyRatio`, `ModulationIndex`, `Samples`, `SampleSpan`, `Seconds`, `Db`,
 # the exact phase types and `Real`: the quantities of every synthesizer here.
 tutti-units.workspace = true
@@ -65,6 +67,8 @@ thiserror.workspace = true
 serde = { workspace = true, optional = true }
 
 [dev-dependencies]
+# `check_stateful_processor`, run on each implementation of the trait.
+tutti-dsp-processor = { workspace = true, features = ["check"] }
 # The flush-to-zero the benches run under, as a graph does.
 flush-denormals.workspace = true
 # `sincos` of the wavetable oracle, which `Real` lacks.

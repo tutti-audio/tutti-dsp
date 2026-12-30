@@ -1,5 +1,6 @@
 use tutti_dsp_oscillator::{Oscillator, OscillatorStep, OscillatorWave};
-use tutti_units::{Gain, Hz, Real, SampleRate, Samples, Seconds, Tail};
+use tutti_dsp_processor::StatefulProcessor;
+use tutti_units::{Db, Gain, Hz, Latency, Real, SampleRate, Samples, Seconds, Tail};
 
 /// The pitch and loudness of one kind of click.
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -116,7 +117,7 @@ struct Sounding {
 ///
 /// let mut click = Click::new(SampleRate::HZ_48000, ClickControls::DEFAULT);
 /// // 30 ms at 48 kHz.
-/// assert_eq!(click.tail(), Tail::Finite(Samples::new(1_440)));
+/// assert_eq!(click.tail(tutti_units::Db::new(-60.0)), Tail::Finite(Samples::new(1_440)));
 ///
 /// let mut block = [0.0f32; 512];
 /// let (before, after) = block.split_at_mut(100);
@@ -191,8 +192,10 @@ impl Click {
     ///
     /// It is the longer of the length in the current settings and that of a click still sounding.
     /// Every frame after it is exactly 0.
+    ///
+    /// The sound ends in exact silence, so `floor` makes no difference.
     #[must_use]
-    pub fn tail(&self) -> Tail {
+    pub fn tail(&self, _floor: Db) -> Tail {
         let sounding = self.sounding.map_or(Samples::ZERO, |click| click.frames);
         let frames = self.length().get().max(sounding.get());
         if frames == 0 {
@@ -276,6 +279,34 @@ impl Click {
     /// Silences a sounding click. The settings stay.
     pub fn reset(&mut self) {
         self.sounding = None;
+    }
+}
+
+impl StatefulProcessor for Click {
+    fn latency(&self) -> Latency {
+        Latency::ZERO
+    }
+
+    fn tail(&self, floor: Db) -> Tail {
+        Self::tail(self, floor)
+    }
+
+    fn is_ramping(&self) -> bool {
+        false
+    }
+
+    fn jump_to_target(&mut self) {}
+
+    fn is_at_rest(&self) -> bool {
+        self.sounding.is_none()
+    }
+
+    fn advance(&mut self, frames: Samples) {
+        Self::advance(self, frames);
+    }
+
+    fn reset(&mut self) {
+        Self::reset(self);
     }
 }
 

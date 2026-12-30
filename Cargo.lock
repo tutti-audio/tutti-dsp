@@ -1244,6 +1244,7 @@ dependencies = [
  "tutti-dsp-interpolation",
  "tutti-dsp-noise",
  "tutti-dsp-oscillator",
+ "tutti-dsp-processor",
  "tutti-dsp-section",
  "tutti-dsp-window",
  "tutti-test-support",

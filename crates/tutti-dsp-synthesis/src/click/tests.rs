@@ -70,7 +70,10 @@ fn each_kind_has_its_own_pitch_and_level() {
 #[test]
 fn every_frame_after_the_tail_is_zero() {
     let mut click = Click::new(RATE, ClickControls::DEFAULT);
-    assert_eq!(click.tail(), Tail::Finite(Samples::new(1_440)));
+    assert_eq!(
+        click.tail(tutti_units::Db::new(-60.0)),
+        Tail::Finite(Samples::new(1_440))
+    );
     click.trigger(ClickKind::Accent);
     let out = render(&mut click, 4_000);
     assert!(out[1_440..].iter().all(|&y| y == 0.0));
@@ -91,10 +94,16 @@ fn a_shorter_retarget_leaves_the_sounding_click_and_its_tail() {
         },
         ..ClickControls::DEFAULT
     });
-    assert_eq!(click.tail(), Tail::Finite(Samples::new(1_440)));
+    assert_eq!(
+        click.tail(tutti_units::Db::new(-60.0)),
+        Tail::Finite(Samples::new(1_440))
+    );
     out.extend(render(&mut click, 1_340));
     assert_figure(&out, 1_000.0, 0.7);
-    assert_eq!(click.tail(), Tail::Finite(Samples::new(240)));
+    assert_eq!(
+        click.tail(tutti_units::Db::new(-60.0)),
+        Tail::Finite(Samples::new(240))
+    );
     click.trigger(ClickKind::Normal);
     let next = render(&mut click, 480);
     // 240 frames under a 480-frame release: the envelope is under a half throughout.
@@ -167,7 +176,10 @@ fn values_that_are_not_finite_are_silence() {
         let out = render(&mut click, 1_500);
         assert!(out.iter().all(|&y| y == 0.0), "{controls:?}");
     }
-    assert_eq!(Click::new(RATE, no_length(0.0)).tail(), Tail::None);
+    assert_eq!(
+        Click::new(RATE, no_length(0.0)).tail(tutti_units::Db::new(-60.0)),
+        Tail::None
+    );
     // Envelope times that are not finite are none: the click is a plain burst.
     let mut click = Click::new(
         RATE,

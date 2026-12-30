@@ -168,6 +168,10 @@ pub use tutti_dsp_window;
 /// The units this crate's methods take and return, re-exported.
 pub use tutti_units;
 
+/// [`StatefulProcessor`](tutti_dsp_processor::StatefulProcessor), how a runner skips the silence of
+/// a processor, re-exported.
+pub use tutti_dsp_processor;
+
 // The README's examples are compiled as tests.
 #[cfg(doctest)]
 #[doc = include_str!("../README.md")]
