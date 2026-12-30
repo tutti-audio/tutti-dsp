@@ -783,8 +783,7 @@ fn the_tail_covers_the_recovery_of_the_gain_and_is_close_to_it() {
                 let measured = gain
                     .iter()
                     .rposition(|g| (g - 1.0).abs() > bound)
-                    .map_or(0, |n| n + 1)
-                    + latency;
+                    .map_or(0, |n| n + 1);
                 let what = format!("true peak {true_peak}, release {release}, {floor:?}");
                 assert!(measured <= tail, "{what}: {measured} > {tail}");
                 assert!(tail <= measured + 4, "{what}: {tail} vs {measured}");
@@ -793,8 +792,8 @@ fn the_tail_covers_the_recovery_of_the_gain_and_is_close_to_it() {
     }
 }
 
-/// A longer release and a longer lookahead each give a longer tail, and the tail starts at the
-/// lookahead's frames.
+/// A longer release and a longer lookahead each give a longer tail, and the tail does not count the
+/// lookahead's own frames, which are the latency.
 #[test]
 fn a_longer_release_or_lookahead_gives_a_longer_tail() {
     let tail = |ahead: f64, release: f64| {
@@ -805,14 +804,14 @@ fn a_longer_release_or_lookahead_gives_a_longer_tail() {
     let base = tail(0.002, 0.01);
     assert!(tail(0.002, 0.02) > base);
     assert!(tail(0.004, 0.01) > base);
-    // The delay and one frame, the release under the average of `D + 1` frames (summed here term by
+    // One frame, the release under the average of `D + 1` frames (summed here term by
     // term), and one frame for the step that crosses the floor.
     for delay in [96usize, 192] {
         let tau = 480.0;
         let spread = (0..=delay).map(|j| (j as f64 / tau).exp()).sum::<f64>() / (delay + 1) as f64;
         let floor = TAIL_FLOOR.to_amplitude().get();
         let release = ((spread / floor).ln() * tau).ceil() as usize + 1;
-        let want = delay + 1 + release;
+        let want = 1 + release;
         assert_eq!(
             tail(delay as f64 / 48_000.0 - 1e-9, 0.01),
             want,

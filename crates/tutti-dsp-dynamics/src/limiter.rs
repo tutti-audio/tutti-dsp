@@ -470,8 +470,8 @@ impl<F: Float> Limiter<F> {
     /// assert!(long.get() > short.get());
     /// ```
     // How long after the signal's last peak the gain takes to come within `floor` of where it
-    // rests, counted as the delay line's length and one frame, then the frames the
-    // release takes under the moving average. The average of an envelope that recovers by `decay` a
+    // rests, past the latency: one frame, then the frames the release takes under the moving
+    // average. The average of an envelope that recovers by `decay` a
     // frame, over `r` frames, is `M = (1 / r) sum decay^-j, j < r` times as far from rest as the
     // envelope under its newest frame, so it takes `ceil(ln(floor / M) / ln(decay))` frames and one
     // more, and never more than `r - 1` frames past what the envelope alone takes (see
@@ -479,8 +479,8 @@ impl<F: Float> Limiter<F> {
     // limiter reads a peak over a few frames, which the figure adds.
     //
     // A gain that has to fall takes no time beyond the ramp ahead of the peak, which is within the
-    // latency. The distance is the gain's, at the moment of the peak, from its rest; a smaller peak
-    // takes less. The figure is for offsets of zero: after a call in which an offset moved a control
+    // latency. The latency itself is not counted, as no tail counts it. The distance is the
+    // gain's, at the moment of the peak, from its rest; a smaller peak takes less. The figure is for offsets of zero: after a call in which an offset moved a control
     // ([`LimiterSignals`]) it is [`Tail::Unknown`], until a call whose offsets are all zero or a
     // [`reset`](Self::reset), since the offsets set the release frame by frame. The tail is of the
     // gain and not of the output, which is silent [`latency`](Self::latency) frames after the signal
@@ -490,7 +490,7 @@ impl<F: Float> Limiter<F> {
         if self.modulated {
             return Tail::Unknown;
         }
-        let ahead = self.delay + 1;
+        let ahead = 1;
         let alone = pole_tail(self.design.release, floor);
         let decay: f64 = self.design.release.decay().into();
         let length = self.ramp.length();

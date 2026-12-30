@@ -4,7 +4,7 @@ use alloc::boxed::Box;
 use alloc::vec;
 use core::fmt;
 
-use tutti_units::{Db, Latency, Samples, Tail};
+use tutti_units::{Db, Samples, Tail};
 
 /// `S(k) = Σ_{m ≥ k} |h[m]|` at every frame `k` of a response of `L` frames, and `S(L) = 0`; for an
 /// output that several responses are summed into, the sum of their `S`. It never rises with `k`.
@@ -44,16 +44,16 @@ impl Mass {
         Self(mass.into_boxed_slice())
     }
 
-    /// The tail of a runner of latency `latency` over the response, to `floor`: the latency and the
-    /// last frame `k` whose `S(k)` is above `floor × min(1, S(0))`. A binary search.
-    pub(crate) fn tail(&self, latency: Latency, floor: Db) -> Tail {
+    /// The tail of a runner over the response, to `floor`: the last frame `k` whose `S(k)` is above
+    /// `floor × min(1, S(0))`, the runner's latency not counted. A binary search.
+    pub(crate) fn tail(&self, floor: Db) -> Tail {
         let total = self.0[0];
         let threshold = floor.to_amplitude().get() * total.min(1.0);
         // The sums are rounded: each is raised by the most that rounding can have taken off it, so
         // that the tail errs long.
         let up = 1.0 + self.0.len() as f64 * f64::EPSILON;
         let above = self.0.partition_point(|&s| s * up > threshold);
-        match latency.get().get() + above.saturating_sub(1) {
+        match above.saturating_sub(1) {
             0 => Tail::None,
             n => Tail::Finite(Samples::new(n)),
         }
