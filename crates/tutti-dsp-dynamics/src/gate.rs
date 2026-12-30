@@ -1,5 +1,6 @@
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float, Planes, PlanesMut};
 use tutti_dsp_interpolation::{Modulation, Ramp, RampBlock, db_to_gain};
+use tutti_dsp_processor::StatefulProcessor;
 use tutti_dsp_section::OnePoleState;
 use tutti_units::{Ballistics, CompressionRatio, Db, Latency, SampleRate, Samples, Seconds, Tail};
 
@@ -420,11 +421,37 @@ impl<F: Float> Gate<F> {
 
     /// Returns `true` while the range is still gliding to its new value.
     ///
-    /// A program that skips silence should stay awake while it is `true`. There is no shortcut that
-    /// skips a gliding gate. [`reset`](Self::reset) ends the glide at once.
+    /// A program that skips silence should stay awake while it is `true`. [`reset`](Self::reset)
+    /// ends the glide at once.
     #[must_use]
     pub fn is_range_ramping(&self) -> bool {
         self.range.is_moving()
+    }
+
+    /// Moves the gate on by `frames` of silent key without processing them, in constant time.
+    ///
+    /// Only call it when the gate is where silence leaves it: while
+    /// [`is_at_rest`](Self::is_at_rest) is `true`, after [`reset`](Self::reset), or after silence
+    /// for [`tail`](Self::tail) frames. The range goes on along its glide.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_buffers::ChannelCount;
+    /// use tutti_dsp_dynamics::Gate;
+    /// use tutti_units::{SampleRate, Samples};
+    ///
+    /// let mut gate = Gate::<f32>::new(ChannelCount::MONO, SampleRate::HZ_48000, Samples::new(960));
+    /// gate.reset();
+    /// gate.advance(Samples::new(48_000)); // a second of silence, skipped
+    /// assert!(gate.is_at_rest());
+    /// ```
+    pub fn advance(&mut self, frames: Samples) {
+        if frames == Samples::ZERO {
+            return;
+        }
+        self.range.advance(frames);
+        self.modulated = false;
     }
 
     /// Ends a glide of the range at once.
@@ -752,6 +779,36 @@ impl<F: Float> Gate<F> {
             }
             scale_by_gains(input, output, chunk, gains);
         });
+    }
+}
+
+impl<F: Float> StatefulProcessor for Gate<F> {
+    fn latency(&self) -> Latency {
+        Self::latency(self)
+    }
+
+    fn tail(&self, floor: Db) -> Tail {
+        Self::tail(self, floor)
+    }
+
+    fn is_ramping(&self) -> bool {
+        self.range.is_moving()
+    }
+
+    fn jump_to_target(&mut self) {
+        Self::jump_to_target(self);
+    }
+
+    fn is_at_rest(&self) -> bool {
+        Self::is_at_rest(self)
+    }
+
+    fn advance(&mut self, frames: Samples) {
+        Self::advance(self, frames);
+    }
+
+    fn reset(&mut self) {
+        Self::reset(self);
     }
 }
 

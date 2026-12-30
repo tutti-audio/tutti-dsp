@@ -397,7 +397,7 @@ fn frames_to_rest_within(gain: &[f64], rest: f64, bound: f64) -> usize {
 }
 
 fn tail_frames(l: &Leveller<f64>, floor: Db) -> usize {
-    l.tail(floor).samples().expect("a finite tail").get()
+    l.gain_tail(floor).samples().expect("a finite tail").get()
 }
 
 /// A gain that rises toward a louder aim stops when the window empties, inside the tail; one that is
@@ -451,7 +451,7 @@ fn the_tail_covers_the_gain_after_silence_and_is_close_to_it_for_a_fall() {
 fn the_tail_is_the_window_or_the_attack_pole_whichever_is_longer() {
     let tail = |attack: f64, release: f64| {
         let l = leveller::<f64>(&controls(-23.0, attack, release));
-        l.tail(TAIL_FLOOR).samples().unwrap().get()
+        l.gain_tail(TAIL_FLOOR).samples().unwrap().get()
     };
     assert_eq!(tail(0.0, 0.0), 31 * 4_800);
     assert_eq!(tail(0.05, 0.0), 31 * 4_800);
@@ -520,7 +520,7 @@ fn a_leveller_at_rest_skipped_gives_the_bits_of_rendering_silence() {
             run(&mut ran, &lead);
             ran.retarget(&then).unwrap();
             assert!(!ran.is_at_rest(), "{name}");
-            let cap = 31 * 4_800 + silence_frames(ran.tail(exact_floor::<f64>())) + 4_800;
+            let cap = 31 * 4_800 + silence_frames(ran.gain_tail(exact_floor::<f64>())) + 4_800;
             let rest = frames_until_rest(&mut ran, cap);
             assert!(rest.is_some(), "{name}: not at rest in {cap}");
             let mut skipped = ran.clone();
@@ -548,7 +548,7 @@ fn a_silent_frame_changes_nothing_of_a_leveller_at_rest() {
             let mut l = leveller::<f64>(&first);
             run(&mut l, &lead);
             l.retarget(&then).unwrap();
-            let cap = 31 * 4_800 + silence_frames(l.tail(exact_floor::<f64>())) + 4_800;
+            let cap = 31 * 4_800 + silence_frames(l.gain_tail(exact_floor::<f64>())) + 4_800;
             assert!(frames_until_rest(&mut l, cap).is_some(), "{name}");
             while l.meter.window().frames_to_hop() == 1 {
                 run(&mut l, &[0.0]);
@@ -778,17 +778,18 @@ fn a_leveller_that_was_driven_skips_as_it_runs() {
     flush_denormals::with_no_denormals(|| {
         let base = controls(-23.0, 0.3, 0.5);
         let mut ran = leveller::<f64>(&base);
-        let figure = ran.tail(TAIL_FLOOR);
+        let figure = ran.gain_tail(TAIL_FLOOR);
         let lead = tone(6.0, -40.0);
         let mut drive = Drive::zeros(lead.len());
         drive.target.fill(4.0);
         drive.max_boost.fill(10.0);
         drive.release.fill(-1.0);
         drive.render(&mut ran, &lead, usize::MAX);
-        assert_eq!(ran.tail(TAIL_FLOOR), Tail::Unknown);
-        let cap = 31 * 4_800 + silence_frames(leveller::<f64>(&base).tail(exact_floor::<f64>()));
+        assert_eq!(ran.gain_tail(TAIL_FLOOR), Tail::Unknown);
+        let cap =
+            31 * 4_800 + silence_frames(leveller::<f64>(&base).gain_tail(exact_floor::<f64>()));
         assert!(frames_until_rest(&mut ran, cap + 4_800).is_some());
-        assert_eq!(ran.tail(TAIL_FLOOR), figure);
+        assert_eq!(ran.gain_tail(TAIL_FLOOR), figure);
         let mut skipped = ran.clone();
         run(&mut ran, &vec![0.0; 15_046]);
         skipped.advance(Samples::new(15_046));
@@ -829,7 +830,7 @@ fn a_signal_resumed_after_the_tail_is_within_the_floor_of_one_that_rested() {
             leveller::<f64>(&c),
             [&programme, &programme[..48_000], &programme[..48_000]],
             (Db::new(-100.0), Rested::Longer(480_000)),
-            Leveller::tail,
+            Leveller::gain_tail,
             |l, input, _| run(l, input),
         );
     }
