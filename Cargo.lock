@@ -1270,6 +1270,7 @@ dependencies = [
  "tutti-dsp-interpolation",
  "tutti-dsp-lti",
  "tutti-dsp-oscillator",
+ "tutti-dsp-processor",
  "tutti-dsp-section",
  "tutti-units",
 ]

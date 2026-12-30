@@ -1,6 +1,7 @@
 use alloc::boxed::Box;
 use alloc::vec;
 use core::num::NonZeroUsize;
+use tutti_dsp_processor::StatefulProcessor;
 
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
 use tutti_dsp_interpolation::Ramp;
@@ -597,7 +598,7 @@ impl<F: Float> Phaser<F> {
         for glide in &mut self.glides {
             glide.advance(frames);
         }
-        self.reset();
+        self.silence();
     }
 
     /// Returns zero: the sweep is the effect.
@@ -866,6 +867,38 @@ fn loop_ring(stages: usize, pole: f64, gain: f64, floor: Db) -> Tail {
     }
     // `as` saturates.
     Tail::Finite(Samples::new(<f64 as Real>::ceil(best.max(0.0)) as usize))
+}
+
+impl<F: Float> StatefulProcessor for Phaser<F> {
+    fn latency(&self) -> Latency {
+        Self::latency(self)
+    }
+
+    fn tail(&self, floor: Db) -> Tail {
+        Self::tail(self, floor)
+    }
+
+    fn is_ramping(&self) -> bool {
+        self.depth.is_moving()
+            || self.feedback.is_moving()
+            || self.glides.iter().any(Ramp::is_moving)
+    }
+
+    fn jump_to_target(&mut self) {
+        Self::jump_to_target(self);
+    }
+
+    fn is_at_rest(&self) -> bool {
+        Self::is_at_rest(self)
+    }
+
+    fn advance(&mut self, frames: Samples) {
+        Self::advance(self, frames);
+    }
+
+    fn reset(&mut self) {
+        Self::reset(self);
+    }
 }
 
 #[cfg(test)]

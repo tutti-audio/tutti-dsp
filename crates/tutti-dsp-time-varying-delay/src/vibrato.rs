@@ -1,5 +1,6 @@
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float, Planes, PlanesMut};
 use tutti_dsp_interpolation::Modulation;
+use tutti_dsp_processor::StatefulProcessor;
 use tutti_units::{Cents, Db, Feedback, Hz, Latency, Samples, Seconds, Tail};
 
 use crate::modulated_delay::{FrameControls, moved_centre};
@@ -190,7 +191,7 @@ impl<F: Float> Vibrato<F> {
         self.delay.is_at_rest()
     }
 
-    /// Silences the lines. Settings and the LFO's position are kept.
+    /// Silences the lines. Settings are kept and their glides end. The LFO's position is kept.
     pub fn reset(&mut self) {
         self.delay.reset();
     }
@@ -335,6 +336,36 @@ fn drive<F: Float>(
             rate: step,
         }
     });
+}
+
+impl<F: Float> StatefulProcessor for Vibrato<F> {
+    fn latency(&self) -> Latency {
+        Self::latency(self)
+    }
+
+    fn tail(&self, floor: Db) -> Tail {
+        Self::tail(self, floor)
+    }
+
+    fn is_ramping(&self) -> bool {
+        self.delay.is_ramping()
+    }
+
+    fn jump_to_target(&mut self) {
+        Self::jump_to_target(self);
+    }
+
+    fn is_at_rest(&self) -> bool {
+        Self::is_at_rest(self)
+    }
+
+    fn advance(&mut self, frames: Samples) {
+        Self::advance(self, frames);
+    }
+
+    fn reset(&mut self) {
+        Self::reset(self);
+    }
 }
 
 #[cfg(test)]

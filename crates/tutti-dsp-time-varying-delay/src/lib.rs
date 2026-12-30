@@ -131,6 +131,10 @@ pub use phaser::{Phaser, PhaserControls, SweepRange, SweepRangeError};
 pub use sweep::{Sweep, VibratoError};
 pub use vibrato::{Vibrato, VibratoSignals};
 
+/// [`StatefulProcessor`](tutti_dsp_processor::StatefulProcessor), how a runner skips the silence of
+/// a processor, re-exported.
+pub use tutti_dsp_processor;
+
 /// The channel counts and sample views this crate takes, re-exported.
 pub use tutti_buffers;
 
