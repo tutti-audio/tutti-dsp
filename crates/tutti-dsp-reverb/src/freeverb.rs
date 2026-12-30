@@ -5,6 +5,7 @@ use core::num::NonZeroUsize;
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
 use tutti_dsp_delay_line::{AllPassFilter, AllPassForm, CombFilter, CombForm};
 use tutti_dsp_interpolation::Ramp;
+use tutti_dsp_processor::StatefulProcessor;
 use tutti_dsp_section::{OnePole, Pole};
 use tutti_units::{
     AllPassCoefficient, Bipolar, Db, Feedback, Gain, Latency, Mix, Normalized, PerTripDecay, Real,
@@ -776,6 +777,39 @@ impl<F: Float> Freeverb<F> {
             }
         }
         Ok(())
+    }
+}
+
+/// Each method is the one of the same name on [`Freeverb`].
+/// [`is_ramping`](StatefulProcessor::is_ramping) is `true` while the feedback, the damping or the
+/// input's level glides. As on [`Freeverb::is_at_rest`], rest says nothing of a glide.
+impl<F: Float> StatefulProcessor for Freeverb<F> {
+    fn latency(&self) -> Latency {
+        Self::latency(self)
+    }
+
+    fn tail(&self, floor: Db) -> Tail {
+        Self::tail(self, floor)
+    }
+
+    fn is_ramping(&self) -> bool {
+        self.feedback.is_moving() || self.damp.is_moving() || self.gate.is_moving()
+    }
+
+    fn jump_to_target(&mut self) {
+        Self::jump_to_target(self);
+    }
+
+    fn is_at_rest(&self) -> bool {
+        Self::is_at_rest(self)
+    }
+
+    fn advance(&mut self, frames: Samples) {
+        Self::advance(self, frames);
+    }
+
+    fn reset(&mut self) {
+        Self::reset(self);
     }
 }
 
