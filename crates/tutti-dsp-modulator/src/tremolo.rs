@@ -1,6 +1,7 @@
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
 use tutti_dsp_interpolation::Modulation;
 use tutti_dsp_oscillator::LfoWave;
+use tutti_dsp_processor::StatefulProcessor;
 use tutti_units::{Bipolar, Db, Hz, Latency, SampleRate, Samples, Tail};
 
 use crate::lfo_depth::LfoDepth;
@@ -311,6 +312,40 @@ impl Tremolo {
 #[inline]
 fn gain_of(d: f64, u: f64) -> f64 {
     1.0 - (d.abs() - d * u) * 0.5
+}
+
+/// A tremolo keeps nothing it has heard, so it is always at rest. [`reset`] ends its glides and
+/// leaves the wave where it is; [`Tremolo::restart`] is what goes back to the start of the wave.
+///
+/// [`reset`]: StatefulProcessor::reset
+impl StatefulProcessor for Tremolo {
+    fn latency(&self) -> Latency {
+        Self::latency(self)
+    }
+
+    fn tail(&self, floor: Db) -> Tail {
+        Self::tail(self, floor)
+    }
+
+    fn is_ramping(&self) -> bool {
+        self.swing.is_ramping()
+    }
+
+    fn jump_to_target(&mut self) {
+        Self::jump_to_target(self);
+    }
+
+    fn is_at_rest(&self) -> bool {
+        true
+    }
+
+    fn advance(&mut self, frames: Samples) {
+        Self::advance(self, frames);
+    }
+
+    fn reset(&mut self) {
+        Self::jump_to_target(self);
+    }
 }
 
 #[cfg(test)]
