@@ -607,10 +607,11 @@ impl<F: Float> Hysteresis<F> {
         self.gain = self.drive.now();
     }
 
-    /// Demagnetizes the material. The drive, its glide and the position in the 16-frame step are
-    /// kept.
+    /// Demagnetizes the material. The drive is kept and its glide ends. The position in the
+    /// 16-frame step is kept.
     pub fn reset(&mut self) {
         self.state.fill((F::ZERO, F::ZERO));
+        self.jump_to_target();
     }
 
     /// Moves the glide on by `frames` of silence without processing them, in constant time.

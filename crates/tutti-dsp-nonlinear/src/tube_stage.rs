@@ -487,10 +487,11 @@ impl<F: Float> TubeStage<F> {
         self.gain = self.design(self.drive.now());
     }
 
-    /// Discharges the output capacitor. The drive, its glide and the position in the 16-frame step
-    /// are kept.
+    /// Discharges the output capacitor. The drive is kept and its glide ends. The position in the
+    /// 16-frame step is kept.
     pub fn reset(&mut self) {
         self.state.fill(FirstOrderState::default());
+        self.jump_to_target();
     }
 
     /// Moves the glide on by `frames` of silence without processing them, in constant time.

@@ -220,8 +220,9 @@ impl<F: Float> Waveshaper<F> {
         self.drive.jump_to_target();
     }
 
-    /// Forgets the past inputs. The drive keeps its value.
+    /// Forgets the past inputs. The drive keeps its setting, and a glide ends at it.
     pub fn reset(&mut self) {
+        self.drive.jump_to_target();
         for history in &mut self.history {
             history.clear();
         }

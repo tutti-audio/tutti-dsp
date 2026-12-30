@@ -84,6 +84,7 @@ impl<F: Float, S: Shape<F>> Shaped<F, S> {
     }
 
     pub(crate) fn reset(&mut self) {
+        self.drive.jump_to_target();
         for history in &mut self.history {
             history.clear();
         }
