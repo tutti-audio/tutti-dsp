@@ -1,5 +1,6 @@
 use alloc::boxed::Box;
 use alloc::vec;
+use tutti_dsp_processor::StatefulProcessor;
 
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float, MAX_CHANNELS};
 use tutti_dsp_interpolation::{Modulation, Position, Ramp, RampBlock, Steps};
@@ -851,6 +852,36 @@ impl<F: Float> Delay<F> {
                 ys[c][i] = line.read(delay_at(c, i));
             }
         }
+    }
+}
+
+impl<F: Float> StatefulProcessor for Delay<F> {
+    fn latency(&self) -> Latency {
+        Self::latency(self)
+    }
+
+    fn tail(&self, floor: Db) -> Tail {
+        Self::tail(self, floor)
+    }
+
+    fn is_ramping(&self) -> bool {
+        self.time.iter().any(Ramp::is_moving) || self.feedback.is_moving() || self.cross.is_moving()
+    }
+
+    fn jump_to_target(&mut self) {
+        Self::jump_to_target(self);
+    }
+
+    fn is_at_rest(&self) -> bool {
+        Self::is_at_rest(self)
+    }
+
+    fn advance(&mut self, frames: Samples) {
+        Self::advance(self, frames);
+    }
+
+    fn reset(&mut self) {
+        Self::reset(self);
     }
 }
 
