@@ -280,8 +280,8 @@ impl<F: Float> Delay<F> {
 
     /// Silences the echoes.
     ///
-    /// Settings and their glides are kept. [`tail`](Self::tail) no longer counts earlier feedback
-    /// settings and signals.
+    /// Settings stay, and their glides end at their targets. [`tail`](Self::tail) no longer counts
+    /// earlier feedback settings and signals.
     ///
     /// # Examples
     ///
@@ -302,6 +302,7 @@ impl<F: Float> Delay<F> {
         self.taps.fill(F::ZERO);
         self.driving = false;
         self.fed = Fed::default();
+        self.jump_to_target();
     }
 
     /// Moves the gliding settings forward by `frames` frames without processing any audio.

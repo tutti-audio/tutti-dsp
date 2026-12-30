@@ -164,8 +164,9 @@ impl<F: Float> Comb<F> {
         self.gain.jump_to_target();
     }
 
-    /// Silences every channel. Gain and damping targets are kept.
+    /// Silences every channel. Settings stay, and the gain's glide ends at its target.
     pub fn reset(&mut self) {
+        self.gain.jump_to_target();
         for filter in &mut self.filters {
             filter.reset();
         }
