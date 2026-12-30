@@ -69,7 +69,6 @@ fn main() {
 | Looking for | Use |
 |---|---|
 | Playing a sample at any speed, with loops | [`tutti-dsp-sample`](crates/tutti-dsp-sample) |
-| Playing samples too large to keep in memory | [`tutti-dsp-paging`](crates/tutti-dsp-paging) |
 | No click when playback jumps | [`tutti-dsp-splice`](crates/tutti-dsp-splice) |
 | Faster or slower at the same pitch | [`tutti-dsp-wsola`](crates/tutti-dsp-wsola) |
 

@@ -73,7 +73,7 @@
 //! - [`Interpolation`]: how to work out the values between two stored samples.
 //! - [`BandLimit`]: the high-quality choice, for playing faster than recorded.
 //!
-//! For a recording too large to keep in memory (see [`tutti_dsp_paging`] for the loading):
+//! For a recording too large to keep in memory (see [`tutti_audio_paging`] for the loading):
 //!
 //! - [`FrameAccess`]: a sample that may not have all its frames.
 //! - [`SampleReader::read_from`]: play from one, marking the frames that were not there.
@@ -114,7 +114,7 @@
 //!
 //! The crate is `no_std` (with `alloc`) and has no `unsafe` code.
 //!
-//! [`tutti_dsp_paging`]: https://github.com/tutti-audio/tutti-dsp/tree/main/crates/tutti-dsp-paging
+//! [`tutti_audio_paging`]: https://github.com/tutti-audio/tutti-stream/tree/main/crates/tutti-audio-paging
 #![forbid(unsafe_code)]
 #![cfg_attr(not(test), no_std)]
 #![deny(missing_docs)]
