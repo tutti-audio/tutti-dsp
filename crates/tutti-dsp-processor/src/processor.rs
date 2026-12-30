@@ -110,9 +110,15 @@ pub trait StatefulProcessor: Send {
 
     /// Moves on over `frames` frames of silent input without processing them.
     ///
-    /// Positions in time and ramps end up where processing the silence would put them. What the
-    /// past left, once it is under the floor of the tail, may be put to its end, and is where
-    /// [`is_at_rest`](Self::is_at_rest) would otherwise stay `false`.
+    /// A processor is skipped only once it is done with its input: at rest, or after its latency
+    /// and its tail. `advance` then leaves it so that nothing it heard before the skip ever sounds
+    /// again, whatever settings come after. What moves with time by itself (a modulator's phase, a
+    /// ramp, a detector's release, a loudness window) stands where `frames` frames of silence
+    /// leave it: a ramp still under way goes on by `frames`, and what a filter holds is emptied.
+    ///
+    /// So for what was heard, `advance` may differ from processing the silence: after processed
+    /// silence a delay that is made longer can still read old sound, and after `advance` it reads
+    /// silence.
     ///
     /// Call it only when the processor is done with its input (see [`StatefulProcessor`]). Called
     /// earlier it does not panic, but the past may then resume where it stopped, or be lost.

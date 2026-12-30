@@ -742,6 +742,20 @@ impl<F: Float> PlateReverb<F> {
             }
             self.begin_chunk(false);
         }
+        if frames != Samples::ZERO {
+            self.bandwidth = OnePoleState::ZERO;
+            for filter in &mut self.input {
+                StatefulProcessor::advance(filter, frames);
+            }
+            for h in &mut self.halves {
+                StatefulProcessor::advance(&mut h.lattice1, frames);
+                StatefulProcessor::advance(&mut h.lattice2, frames);
+                h.delay1.forget();
+                h.delay2.forget();
+                h.damped = OnePoleState::ZERO;
+            }
+            self.fed = Fed::default();
+        }
     }
 
     // Whether every state the next frame reads is exactly 0: the bandwidth filter, the four input

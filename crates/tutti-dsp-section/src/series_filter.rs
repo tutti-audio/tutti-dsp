@@ -189,19 +189,16 @@ impl<S: Section> SeriesFilter<S> {
         self.jump_to_target();
     }
 
-    /// Moves any glide on by `frames` samples without processing audio.
+    /// Moves any glide on by `frames` samples without processing audio, and empties the states.
     ///
     /// See [`Filter::advance`](crate::Filter::advance) for an example.
     pub fn advance(&mut self, frames: Samples) {
         if frames == Samples::ZERO {
             return;
         }
-        self.k = if self.from == self.target {
-            self.n
-        } else {
-            let frames = u32::try_from(frames.get()).unwrap_or(u32::MAX);
-            self.k.saturating_add(frames).min(self.n)
-        };
+        self.advance_ramp(frames);
+        self.states.fill(S::State::default());
+        self.carried.forget();
     }
 
     /// Returns `true` while a glide is under way.
@@ -278,6 +275,19 @@ impl<S: Section> SeriesFilter<S> {
         })
     }
 
+    /// Moves the ramp on by `frames` frames.
+    fn advance_ramp(&mut self, frames: Samples) {
+        if frames == Samples::ZERO {
+            return;
+        }
+        self.k = if self.from == self.target {
+            self.n
+        } else {
+            let frames = u32::try_from(frames.get()).unwrap_or(u32::MAX);
+            self.k.saturating_add(frames).min(self.n)
+        };
+    }
+
     /// Takes the next `frames` frames of the ramp: the step before them and how many of them are
     /// still blending.
     fn take(&mut self, frames: Samples) -> (u32, usize) {
@@ -288,7 +298,7 @@ impl<S: Section> SeriesFilter<S> {
             let left = self.n.saturating_sub(k).saturating_sub(1);
             usize::try_from(left).map_or(frames.get(), |left| left.min(frames.get()))
         };
-        self.advance(frames);
+        self.advance_ramp(frames);
         (k, blended)
     }
 }

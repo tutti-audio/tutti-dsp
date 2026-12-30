@@ -257,7 +257,11 @@ impl<F: Float> StatefulProcessor for EarlyReflections<F> {
         self.line.is_at_rest()
     }
 
-    fn advance(&mut self, _frames: Samples) {}
+    fn advance(&mut self, frames: Samples) {
+        if frames != Samples::ZERO {
+            self.line.forget();
+        }
+    }
 
     fn reset(&mut self) {
         Self::reset(self);

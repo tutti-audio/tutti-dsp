@@ -592,8 +592,16 @@ impl<F: Float + FftFloat> StatefulProcessor for Hpss<F> {
     }
 
     fn advance(&mut self, frames: Samples) {
-        // The stored frames are all silent by the time the processor is done.
         self.stft.advance(frames);
+        // The count of silent frames did not go on with the skipped ones. Once, at the first of
+        // them, the frames kept for the medians are emptied and the count is put where silence
+        // takes it.
+        if frames != Samples::ZERO && !StatefulProcessor::is_at_rest(self) {
+            self.state.reset();
+            let geometry = self.stft.geometry();
+            let window = geometry.length().get().div_ceil(geometry.hop().get());
+            self.state.quiet = self.state.longest.get() + window;
+        }
     }
 
     fn reset(&mut self) {

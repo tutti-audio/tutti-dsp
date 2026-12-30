@@ -541,6 +541,16 @@ impl<F: Real> DelayLine<F> {
         sum
     }
 
+    /// The frame a read of the whole capacity gives, with no look at the mark: for a line that
+    /// holds nothing forgotten.
+    #[inline]
+    pub(crate) fn oldest_unmarked(&self) -> F {
+        debug_assert!(self.cursor_offset >= self.buffer.len(), "the line is whole");
+        let len = self.buffer.len();
+        let i = self.write + len - 1 - self.capacity.get();
+        self.buffer[if i >= len { i - len } else { i }]
+    }
+
     /// Returns the value stored a whole number of frames back.
     ///
     /// A `delay` past the capacity reads the capacity.

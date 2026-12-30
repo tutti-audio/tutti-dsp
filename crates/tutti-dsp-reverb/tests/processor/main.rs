@@ -310,3 +310,52 @@ fn nested_all_pass() {
     .run()
     .unwrap();
 }
+
+/// A node that skips calls `advance` alone, and the shimmer comes to rest by it: also at a floor
+/// that the feedback has not died out to zero under.
+#[cfg(feature = "fft")]
+#[test]
+fn a_skipped_shimmer_comes_to_rest() {
+    use tutti_dsp_processor::StatefulProcessor;
+    use tutti_dsp_reverb::Shimmer;
+    use tutti_dsp_stft::{ColaGeometry, HopSize, PitchShift, StftGeometry, WindowLength};
+
+    let window = StftGeometry::new(
+        RATE,
+        WindowLength::new(Samples::new(1_024)).unwrap(),
+        HopSize::new(Samples::new(256)).unwrap(),
+    );
+    let geometry = ColaGeometry::try_from(window).expect("overlaps to a constant");
+    let mut shimmer =
+        Shimmer::<f32>::new(&lines(), RATE, PitchShift::new(1_200.0).unwrap(), geometry)
+            .expect("a layout");
+    shimmer.set_amount(Mix::new(0.5).unwrap());
+    shimmer.jump_to_target();
+    let run = |shimmer: &mut Shimmer<f32>, level: f32| {
+        let (input, mut output) = ([level; 64], [0.0f32; 64]);
+        left(&input, &mut output, |block| {
+            shimmer.process(block).expect("stereo")
+        });
+    };
+    for _ in 0..100 {
+        run(&mut shimmer, 0.5);
+    }
+    let tail = shimmer
+        .tail(Db::new(-30.0))
+        .samples()
+        .expect("a figure")
+        .get();
+    for _ in 0..tail.div_ceil(64) {
+        run(&mut shimmer, 0.0);
+    }
+    StatefulProcessor::advance(&mut shimmer, Samples::new(64 * 4_000));
+    assert!(shimmer.is_at_rest());
+    // Nothing is left in the delayed feedback or the shifter to play.
+    for _ in 0..500 {
+        let (input, mut output) = ([0.0f32; 64], [1.0f32; 64]);
+        left(&input, &mut output, |block| {
+            shimmer.process(block).expect("stereo")
+        });
+        assert_eq!(output, [0.0; 64]);
+    }
+}

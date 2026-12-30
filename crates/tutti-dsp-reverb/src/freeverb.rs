@@ -408,6 +408,15 @@ impl<F: Float> Freeverb<F> {
     /// ```
     pub fn advance(&mut self, frames: Samples) {
         let starts = self.chunks.advance(frames.get());
+        if frames != Samples::ZERO {
+            for comb in self.combs.iter_mut().flatten() {
+                StatefulProcessor::advance(comb, frames);
+            }
+            for all_pass in self.all_passes.iter_mut().flatten() {
+                StatefulProcessor::advance(all_pass, frames);
+            }
+            self.fed = Fed::default();
+        }
         if starts == 0 {
             return;
         }

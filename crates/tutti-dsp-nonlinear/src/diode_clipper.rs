@@ -625,8 +625,9 @@ impl<F: Float> DiodeClipper<F> {
 
     /// Moves the glides on by `frames` of silence without processing them, in constant time.
     ///
-    /// Call it for skipped frames: [`reset`](Self::reset) and then this leave the clipper as that
-    /// much silent input leaves one whose capacitor is at rest.
+    /// Call it for skipped frames: it discharges the capacitor, so that nothing heard before
+    /// sounds again. [`reset`](Self::reset) and then this leave the clipper as that much silent
+    /// input leaves one whose capacitor is at rest.
     ///
     /// # Examples
     ///
@@ -656,6 +657,8 @@ impl<F: Float> DiodeClipper<F> {
         // A glide goes one way, so its ends bound the steps between them.
         self.note_prewarps([before, self.step.g.into()]);
         self.into = (self.into + n % CHUNK) % CHUNK;
+        self.state.fill((F::ZERO, F::ZERO));
+        self.last_sound = None;
     }
 
     /// Returns no latency: each output depends on that frame's input.

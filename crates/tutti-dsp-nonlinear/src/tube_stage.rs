@@ -497,8 +497,9 @@ impl<F: Float> TubeStage<F> {
 
     /// Moves the glide on by `frames` of silence without processing them, in constant time.
     ///
-    /// Call it for skipped frames: [`reset`](Self::reset) and then this leave the stage as that
-    /// much silent input leaves one whose capacitor is at rest.
+    /// Call it for skipped frames: it discharges the capacitor, so that nothing heard before
+    /// sounds again. [`reset`](Self::reset) and then this leave the stage as that much silent
+    /// input leaves one whose capacitor is at rest.
     ///
     /// # Examples
     ///
@@ -524,6 +525,7 @@ impl<F: Float> TubeStage<F> {
             self.gain = self.design(drive.value_at(last));
         }
         self.into = (self.into + n % CHUNK) % CHUNK;
+        self.state.fill(FirstOrderState::default());
     }
 
     /// Returns no latency.

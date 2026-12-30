@@ -163,9 +163,10 @@ impl<S: Section> Filter<S> {
 
     /// Moves any glide on by `frames` samples without processing audio.
     ///
-    /// A node that skips a silent filter calls this for the samples it skipped. After a
-    /// [`reset`](Self::reset), it matches processing that much silence. It does not move on a
-    /// filter that is still ringing.
+    /// A node that skips a silent filter calls this for the samples it skipped, once the ringing
+    /// has died away. It empties the states, so that nothing heard before sounds again, and after
+    /// a [`reset`](Self::reset) it matches processing that much silence. On a filter that is still
+    /// ringing, what is left is lost.
     ///
     /// # Examples
     ///
@@ -186,7 +187,12 @@ impl<S: Section> Filter<S> {
     /// # Ok::<(), tutti_dsp_section::DesignError>(())
     /// ```
     pub fn advance(&mut self, frames: Samples) {
+        if frames == Samples::ZERO {
+            return;
+        }
         self.coefficients.advance(frames);
+        self.states.fill(S::State::default());
+        self.carried.forget();
     }
 
     /// Returns `true` while a glide is under way.

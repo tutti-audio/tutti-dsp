@@ -153,6 +153,13 @@ impl StatefulProcessor for Toy {
     }
 
     fn advance(&mut self, frames: Samples) {
+        if frames != Samples::ZERO {
+            self.last = 0.0;
+        }
+        // What is left of the way to the lift, once under the floor, is put to its end.
+        if frames != Samples::ZERO && 2.0 - self.lift < 1e-2 {
+            self.lift = 2.0;
+        }
         if self.fault != Fault::AdvanceKeepsGlide {
             for _ in 0..frames.get() {
                 self.step_glide();
@@ -344,6 +351,9 @@ impl StatefulProcessor for Countdown {
         self.silent >= DELAY
     }
     fn advance(&mut self, frames: Samples) {
+        if frames != Samples::ZERO {
+            self.line.fill(0.0);
+        }
         self.silent = self.silent.saturating_add(frames.get());
     }
     fn reset(&mut self) {
@@ -447,7 +457,17 @@ impl StatefulProcessor for Compressor {
     fn is_at_rest(&self) -> bool {
         self.silent >= AHEAD && (!self.honest || self.envelope == 0.0)
     }
-    fn advance(&mut self, _frames: Samples) {}
+    fn advance(&mut self, frames: Samples) {
+        if frames == Samples::ZERO {
+            return;
+        }
+        self.line = [0.0; AHEAD];
+        self.silent = self.silent.saturating_add(frames.get());
+        self.envelope *= 0.999_f64.powf(frames.get() as f64);
+        if self.envelope < 1e-6 {
+            self.envelope = 0.0;
+        }
+    }
     fn reset(&mut self) {
         self.line = [0.0; AHEAD];
         self.silent = AHEAD;
@@ -628,7 +648,13 @@ impl StatefulProcessor for Echoes {
             self.line.iter().all(|&y| y == 0.0)
         }
     }
-    fn advance(&mut self, _frames: Samples) {}
+    fn advance(&mut self, frames: Samples) {
+        if frames != Samples::ZERO {
+            self.line.fill(0.0);
+            self.quiet_in = self.quiet_in.saturating_add(frames.get());
+            self.quiet_out = self.quiet_out.saturating_add(frames.get());
+        }
+    }
     fn reset(&mut self) {
         self.line.fill(0.0);
         self.quiet_in = 64;

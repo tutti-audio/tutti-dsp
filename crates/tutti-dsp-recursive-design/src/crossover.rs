@@ -851,10 +851,10 @@ impl<F: Real> Crossover<F> {
         self.jump_to_target();
     }
 
-    /// Moves on by `frames` frames of silence, without touching the filters' state.
+    /// Moves on by `frames` frames of silence without processing them, and empties the filters.
     ///
-    /// Call it for frames that are skipped, on a crossover that [is at rest](Self::is_at_rest). Its
-    /// cost does not depend on `frames`.
+    /// Call it for frames that are skipped, once the filters have died away. Nothing heard before
+    /// sounds again. Its cost does not depend on `frames`.
     ///
     /// # Examples
     ///
@@ -907,6 +907,8 @@ impl<F: Real> Crossover<F> {
         }
         self.frame = self.frame.wrapping_add(n as u64);
         self.modulated = self.offsets.is_some();
+        self.states.fill(ChannelState::default());
+        self.carried.forget();
     }
 
     /// Returns whether the last call ran with an offset that was not 0, after which

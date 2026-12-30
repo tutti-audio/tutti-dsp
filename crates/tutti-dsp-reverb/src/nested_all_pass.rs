@@ -303,7 +303,13 @@ impl<F: Real + Send> StatefulProcessor for NestedAllPass<F> {
         self.levels.iter().all(|level| level.line.is_at_rest())
     }
 
-    fn advance(&mut self, _frames: Samples) {}
+    fn advance(&mut self, frames: Samples) {
+        if frames != Samples::ZERO {
+            for level in &mut self.levels {
+                level.line.forget();
+            }
+        }
+    }
 
     fn reset(&mut self) {
         Self::reset(self);
