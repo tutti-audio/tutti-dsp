@@ -51,8 +51,12 @@ tutti-dsp-section.workspace = true
 thiserror.workspace = true
 # `Serialize` and `Deserialize`, behind the `serde` feature.
 serde = { workspace = true, optional = true }
+# `StatefulProcessor`: how a runner skips the silence of a processor.
+tutti-dsp-processor.workspace = true
 
 [dev-dependencies]
+# `check_stateful_processor`, run on each implementation of the trait.
+tutti-dsp-processor = { workspace = true, features = ["check"] }
 # The `serde` feature's round trip.
 serde_json.workspace = true
 # The wide signal, the seeded noise and the comparison the tests share.
