@@ -161,8 +161,8 @@ fn the_tail_counts_what_an_earlier_series_left() {
     }
 }
 
-/// The figure from the states counts down as frames run, is the design's again once the states are
-/// all 0, and a reset forgets it.
+/// The figure from the states is counted from the last sound, so silence does not shorten it; it is
+/// the design's again once the states are all 0, and a reset forgets it.
 #[test]
 fn the_figure_of_an_earlier_design_ends_with_its_states() {
     let svf = |q| {
@@ -179,7 +179,7 @@ fn the_figure_of_an_earlier_design_ends_with_its_states() {
     let mut filter = fed(96_000);
     let stated = frames(filter.tail(TAIL_FLOOR));
     run(&mut filter, &[0.0; 100]);
-    assert_eq!(frames(filter.tail(TAIL_FLOOR)), stated - 100);
+    assert_eq!(frames(filter.tail(TAIL_FLOOR)), stated);
     run(&mut filter, &vec![0.0; 100_000]);
     run(&mut filter, &[0.0; 1]);
     assert!(filter.is_at_rest());
@@ -233,4 +233,25 @@ fn the_tail_counts_what_modulation_left_in_the_states() {
     let design = frames(SvfCoefficients::<f64>::from(controls.design(RATE)).tail(TAIL_FLOOR));
     assert!(rung > design, "{rung} is within {design}");
     assert!(rung <= stated, "{rung} against {stated}");
+}
+
+/// A skipper compares the figure with all the silent frames since the last sound, so it is the whole
+/// of them: one that goes to sleep where it says leaves nothing over the floor.
+#[test]
+fn the_tail_after_a_change_is_counted_from_the_last_sound() {
+    let biquad = |f, q| SecondOrder::lowpass(hz(f), Q::new(q).unwrap(), RATE).unwrap();
+    for db in [-20.0, -60.0] {
+        let floor = Db::new(db);
+        let mut filter = Filter::new(ChannelCount::MONO, biquad(100.0, 200.0), Samples::new(1));
+        run(&mut filter, &sine(100.0, 1.0, 48_000));
+        filter.retarget(biquad(105.0, 2.0));
+        filter.jump_to_target();
+        let mut silent = 0;
+        while frames(filter.tail(floor)) > silent {
+            run(&mut filter, &[0.0; 64]);
+            silent += 64;
+        }
+        let over = rung(&run(&mut filter, &vec![0.0; 100_000]), floor, 1.0);
+        assert_eq!(over, 0, "{floor:?}: asleep at {silent}");
+    }
 }

@@ -961,3 +961,32 @@ fn each_channel_of_a_clipper_is_a_mono_clipper() {
         }
     }
 }
+
+/// A cutoff passed through while silence runs holds the state back as one in force does: the tail
+/// counts it, also after the cutoff has moved up again.
+#[test]
+fn the_tail_counts_a_cutoff_passed_through_in_silence() {
+    let rate = SampleRate::HZ_48000;
+    let controls = |cutoff: f64| DiodeClipperControls {
+        cutoff: Hz::new(cutoff),
+        drive: ClipperDrive::new(Db::new(20.0)).unwrap(),
+    };
+    let floor = Db::new(-60.0);
+    let mut c = DiodeClipper::<f64>::new(ChannelCount::MONO, rate, Samples::new(1));
+    c.retarget(&controls(278.9)).unwrap();
+    c.jump_to_target();
+    run(&mut c, &[1.0; 100]);
+    c.retarget(&controls(27.6)).unwrap();
+    run(&mut c, &[0.0; 256]);
+    c.retarget(&controls(300.0)).unwrap();
+    // As a skipper asks: the whole tail, against all the silent frames so far.
+    let mut silent = 320;
+    run(&mut c, &[0.0; 64]);
+    while c.tail(floor).samples().expect("a figure").get() > silent {
+        run(&mut c, &[0.0; 64]);
+        silent += 64;
+    }
+    let after = run(&mut c, &[0.0; 4_096]);
+    let most = after.iter().fold(0.0f64, |most, y| most.max(y.abs()));
+    assert!(most <= floor.to_amplitude().get(), "{most} after {silent}");
+}

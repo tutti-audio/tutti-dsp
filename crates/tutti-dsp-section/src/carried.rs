@@ -41,9 +41,12 @@ const WAYS: usize = 8;
 pub struct Carried {
     peak: f64,
     changed: bool,
-    frames: u64,
-    /// The figure from the states for one floor, and the frames processed when it was worked out.
-    asked: Cell<Option<(Db, u64, Tail)>>,
+    /// The frames processed since the last input that was not 0.
+    silent: u64,
+    /// The length of the block being counted, for `silent`.
+    block: u64,
+    /// The figure from the states for one floor, counted from the last sound.
+    asked: Cell<Option<(Db, Tail)>>,
 }
 
 impl Carried {
@@ -73,10 +76,11 @@ impl Carried {
         if at_rest {
             self.forget();
         }
-        self.frames = self.frames.wrapping_add(frames.get() as u64);
+        self.block = frames.get() as u64;
+        self.silent = self.silent.saturating_add(self.block);
     }
 
-    /// Records the input of one channel of the block. NaN and infinity are not counted.
+    /// Records the input of one channel of the block, whole. NaN and infinity are not counted.
     ///
     /// See [`Carried`] for an example.
     pub fn input<F: Real>(&mut self, x: &[F]) {
@@ -97,13 +101,20 @@ impl Carried {
         if peak > self.peak && peak <= f64::MAX {
             self.peak = peak;
         }
+        // Looked for from the end, so sound costs a few comparisons. Sound also makes new states,
+        // which a figure already worked out has not counted.
+        if let Some(last) = x.iter().rposition(|&v| v != F::ZERO) {
+            let since = self.block.saturating_sub(last as u64 + 1);
+            self.silent = self.silent.min(since);
+            self.asked.set(None);
+        }
     }
 
-    /// Returns the tail to `floor`.
+    /// Returns the tail to `floor`, counted from the frame the input fell silent.
     ///
     /// With no change since the states were zero, it is `design`'s own answer. Otherwise it is the
-    /// longer of two, each at half the floor: `design`'s, and what is left of the answer `states`
-    /// gives for an output level.
+    /// longer of two, each at half the floor: `design`'s, and the answer `states` gives for an
+    /// output level, which counts from the states as they are, after the silent frames so far.
     ///
     /// See [`Carried`] for an example.
     pub fn tail(
@@ -116,24 +127,22 @@ impl Carried {
             return design(floor);
         }
         let half = Db::new(floor.get() - HALF_DB);
-        let (at, figure) = match self.asked.get() {
-            Some((asked, at, figure)) if asked == floor => (at, figure),
+        let whole = match self.asked.get() {
+            Some((asked, whole)) if asked == floor => whole,
             _ => {
                 let level = half.to_amplitude().get() * self.peak;
-                let figure = states(level);
-                self.asked.set(Some((floor, self.frames, figure)));
-                (self.frames, figure)
+                let silent = usize::try_from(self.silent).unwrap_or(usize::MAX);
+                let whole = match states(level) {
+                    Tail::Finite(frames) => {
+                        Tail::Finite(Samples::new(frames.get().saturating_add(silent)))
+                    }
+                    other => other,
+                };
+                self.asked.set(Some((floor, whole)));
+                whole
             }
         };
-        let since = usize::try_from(self.frames.wrapping_sub(at)).unwrap_or(usize::MAX);
-        let left = match figure {
-            Tail::Finite(frames) if frames.get() > since => {
-                Tail::Finite(Samples::new(frames.get() - since))
-            }
-            Tail::Finite(_) => Tail::None,
-            other => other,
-        };
-        design(half).max(left)
+        design(half).max(whole)
     }
 }
 

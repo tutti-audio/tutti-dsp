@@ -1680,8 +1680,9 @@ fn the_tail_after_driven_frames_covers_what_they_fed_the_lines() {
 }
 
 /// A cubic read at rest at a low feedback is bounded through its response; after driven frames that
-/// fed its lines at a high one, the figure is the limit's at that feedback until they are silent: by
-/// `reset`, by `advance`, or by running to exact rest.
+/// fed its lines at a high one and took the delay to the line's 8 frames, the figure is the limit's
+/// at that feedback and trip until they are silent: by `reset`, by `advance`, or by running to exact
+/// rest.
 #[test]
 fn what_driven_frames_fed_is_forgotten_when_the_lines_are_silent() {
     let s = sweep(0.0005, 0.0, 1.0, 0.5);
@@ -1693,7 +1694,7 @@ fn what_driven_frames_fed_is_forgotten_when_the_lines_are_silent() {
         drive.feedback.1.fill(1.0);
         drive.run(&mut delay, &[0.5; 64], 64);
         run(&mut delay, &[0.0; 1], 1);
-        assert_eq!(delay.tail(TAIL_FLOOR), limited(4, 0.99, TAIL_FLOOR));
+        assert_eq!(delay.tail(TAIL_FLOOR), limited(8, 0.99, TAIL_FLOOR));
         assert_eq!(
             own,
             Tail::Finite(echo_train_to_input(4.0, 3, 4, 0.5, TAIL_FLOOR))
@@ -1705,7 +1706,7 @@ fn what_driven_frames_fed_is_forgotten_when_the_lines_are_silent() {
     assert_eq!(delay.tail(TAIL_FLOOR), own);
     let (mut delay, own) = driven();
     delay.advance(Samples::ZERO);
-    assert_eq!(delay.tail(TAIL_FLOOR), limited(4, 0.99, TAIL_FLOOR));
+    assert_eq!(delay.tail(TAIL_FLOOR), limited(8, 0.99, TAIL_FLOOR));
     delay.advance(Samples::new(1));
     assert_eq!(delay.tail(TAIL_FLOOR), own);
     let (mut delay, own) = driven();
@@ -2120,4 +2121,36 @@ fn the_tail_of_a_sweep_that_has_stopped_is_still_that_of_a_moving_read() {
         run(&mut delay, &vec![0.0; 1_000_000], 4_096);
         assert_eq!(delay.tail(TAIL_FLOOR), rest);
     }
+}
+
+/// A centre moved further off and back in silence: the echoes went round slowly meanwhile, and
+/// still sound after as many short passes as a delay that stayed near would need.
+#[test]
+fn the_tail_counts_a_delay_that_was_longer_for_a_while() {
+    let near = sweep(0.001, 0.000_2, 0.7, 0.97);
+    let far = sweep(0.09, 0.000_2, 0.7, 0.97);
+    let mut delay = fresh_delay(ChannelCount::MONO, 0.1, quarter(), &near);
+    let loud: Vec<f64> = (0..4_800)
+        .map(|i| if (i / 20) % 2 == 0 { 1.0 } else { -0.7 })
+        .collect();
+    run(&mut delay, &loud, 64);
+    delay.retarget(&far);
+    run(&mut delay, &[0.0; 48_000], 64);
+    delay.retarget(&near);
+    // As a skipper asks, which counts from the change.
+    let mut silent = 0;
+    loop {
+        run(&mut delay, &[0.0; 64], 64);
+        silent += 64;
+        let tail = delay.tail(TAIL_FLOOR).samples().unwrap().get();
+        if !StatefulProcessor::is_ramping(&delay) && tail <= silent {
+            break;
+        }
+    }
+    let after = run(&mut delay, &[0.0; 100_000], 64);
+    let most = after.iter().fold(0.0f64, |most, y| most.max(y.abs()));
+    assert!(
+        most <= TAIL_FLOOR.to_amplitude().get(),
+        "{most} after {silent}"
+    );
 }

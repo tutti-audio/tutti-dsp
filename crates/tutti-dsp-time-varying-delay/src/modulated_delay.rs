@@ -65,6 +65,9 @@ struct Fed {
     gain: f64,
     /// Whether the delay of one moved, or could have.
     moved: bool,
+    /// The furthest back one could have read, in frames: a pass of the echoes took up to this
+    /// long, also where the delay has since been made shorter.
+    reach: f64,
 }
 
 // **A moving delay is a pitch change.** The delay the LFO sweeps is the effect, but a
@@ -542,7 +545,7 @@ impl<F: Float> ModulatedDelay<F> {
     /// the worst case is given, [`tail_ceiling`](Self::tail_ceiling) at full feedback. It is long,
     /// thousands of times the line.
     ///
-    /// Until the lines are silent, earlier and higher feedback counts too.
+    /// Until the lines are silent, an earlier higher feedback or longer delay counts too.
     ///
     /// # Examples
     ///
@@ -628,7 +631,6 @@ impl<F: Float> ModulatedDelay<F> {
         let larger = |a: f64, b: f64| a.max(b);
         let centre = larger(self.centre.now().get().span().get(), centre_to.span().get());
         let depth = larger(self.depth.now(), depth_to);
-        let reach = (centre + depth).min(self.capacity.span().get());
         let gain = larger(self.feedback.now().into(), feedback_to);
         // Silent lines carry nothing of what fed them.
         let fed = if self.is_at_rest() {
@@ -637,6 +639,7 @@ impl<F: Float> ModulatedDelay<F> {
             self.fed
         };
         let gain = larger(gain, fed.gain);
+        let reach = larger(centre + depth, fed.reach).min(self.capacity.span().get());
         // What a moving delay fed into the lines was not fed by a delay at rest.
         let moving = fed.moved || depth > 0.0 || self.centre.now().get() != centre_to;
         echo_train_to_input_limited(reach, SPREAD, self.mode.taps(), gain, moving, floor)
@@ -879,6 +882,14 @@ impl<F: Float> ModulatedDelay<F> {
             || depth > 0.0
             || self.depth.now() > 0.0
             || centre != self.centre.now().get();
+        // A signal can take the delay anywhere in the lines.
+        let reached = if self.driving {
+            self.capacity.span().get()
+        } else {
+            let now = self.centre.now().get();
+            centre.max(now).span().get() + depth.max(self.depth.now())
+        };
+        self.fed.reach = self.fed.reach.max(reached);
         for line in &mut self.lines {
             if !line.is_finite() {
                 line.reset();

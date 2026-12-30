@@ -1544,15 +1544,21 @@ fn a_band_made_milder_counts_what_it_was_ringing() {
     run(&mut e, &tone);
     let asked = e.tail_at(&mild, floor);
     e.retarget(&mild).unwrap();
+    let mut silent = 0;
     let tail = loop {
         match e.tail(floor) {
-            Tail::Unknown => drop(run(&mut e, &[0.0; 64])),
+            Tail::Unknown => {
+                run(&mut e, &[0.0; 64]);
+                silent += 64;
+            }
             tail => break tail,
         }
     };
-    // What `tail_at` said before the change counts the states too.
+    // What `tail_at` said before the change counts the states too: it falls short only by the
+    // silence run since, after which the states are asked again.
     assert!(
-        asked.samples().expect("a finite tail") >= tail.samples().expect("a finite tail"),
+        asked.samples().expect("a finite tail").get() + silent
+            >= tail.samples().expect("a finite tail").get(),
         "{asked:?} against {tail:?}"
     );
     run(
