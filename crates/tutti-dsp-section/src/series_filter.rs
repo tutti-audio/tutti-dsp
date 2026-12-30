@@ -181,10 +181,11 @@ impl<S: Section> SeriesFilter<S> {
         self.k = self.n;
     }
 
-    /// Returns every channel to silence. The design is kept.
+    /// Returns every channel to silence. The design is kept, and a glide ends at it.
     pub fn reset(&mut self) {
         self.states.fill(S::State::default());
         self.carried.forget();
+        self.jump_to_target();
     }
 
     /// Moves any glide on by `frames` samples without processing audio.

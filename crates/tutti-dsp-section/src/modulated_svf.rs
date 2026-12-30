@@ -288,9 +288,13 @@ impl<F: Float> ModulatedSvf<F> {
         self.base.jump_to_target();
     }
 
-    /// Returns every channel to silence. The settings are kept.
+    /// Returns every channel to silence and forgets what the signals said. The settings are kept,
+    /// and a glide ends at them. The position in the stream is kept.
     pub fn reset(&mut self) {
         self.filter.reset();
+        self.base.jump_to_target();
+        self.offsets = None;
+        self.modulated = false;
     }
 
     /// Moves any glide on by `frames` samples without processing audio.
