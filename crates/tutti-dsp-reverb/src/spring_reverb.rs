@@ -583,8 +583,9 @@ impl<F: Float> SpringReverb<F> {
         })
     }
 
-    /// Silences the springs. The settings and their glides are kept.
+    /// Silences the springs. Glides end at their targets, and the settings are kept.
     pub fn reset(&mut self) {
+        self.jump_to_target();
         for s in &mut self.springs {
             s.line.reset();
             for f in s.low.iter_mut().chain(&mut s.high) {

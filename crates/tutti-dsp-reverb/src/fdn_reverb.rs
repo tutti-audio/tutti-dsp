@@ -957,8 +957,10 @@ impl<F: Float> FdnReverb<F> {
         }
     }
 
-    /// Silences the reverb. The settings, their glides and the wavering carry on.
+    /// Silences the reverb. Glides end at their targets, and the settings and the wavering carry
+    /// on.
     pub fn reset(&mut self) {
+        self.jump_to_target();
         for line in &mut self.lines {
             line.reset();
         }

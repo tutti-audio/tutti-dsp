@@ -919,8 +919,10 @@ impl<F: Float> PlateReverb<F> {
         }
     }
 
-    /// Silences the plate. The settings, their glides and the wavering carry on.
+    /// Silences the plate. Glides end at their targets, and the settings and the wavering carry
+    /// on.
     pub fn reset(&mut self) {
+        self.jump_to_target();
         self.bandwidth = OnePoleState::ZERO;
         for filter in &mut self.input {
             filter.reset();

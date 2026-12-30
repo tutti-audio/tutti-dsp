@@ -464,8 +464,10 @@ impl<F: Float + FftFloat> Shimmer<F> {
         self.feedback.share = self.feedback.amount.target();
     }
 
-    /// Silences the reverb, the delayed feedback and the shifter. The settings are kept.
+    /// Silences the reverb, the delayed feedback and the shifter. Glides end at their targets, and
+    /// the settings are kept.
     pub fn reset(&mut self) {
+        self.jump_to_target();
         self.reverb.reset();
         self.feedback.reset();
     }
