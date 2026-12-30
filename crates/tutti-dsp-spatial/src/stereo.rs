@@ -1,6 +1,7 @@
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
 use tutti_dsp_interpolation::Ramp;
-use tutti_units::{Latency, Samples, StereoWidth, Tail};
+use tutti_dsp_processor::StatefulProcessor;
+use tutti_units::{Db, Latency, Samples, StereoWidth, Tail};
 
 /// Converts a stereo pair between left/right and mid/side.
 ///
@@ -193,8 +194,10 @@ impl<F: Float> StereoWidening<F> {
     }
 
     /// Returns how long the output keeps sounding after the input stops: not at all.
+    ///
+    /// The sound ends in exact silence, so `floor` makes no difference.
     #[must_use]
-    pub const fn tail(&self) -> Tail {
+    pub const fn tail(&self, _floor: Db) -> Tail {
         Tail::None
     }
 
@@ -226,6 +229,36 @@ impl<F: Float> StereoWidening<F> {
             *o_r = mid - w * side;
         }
         Ok(())
+    }
+}
+
+impl<F: Float + Send> StatefulProcessor for StereoWidening<F> {
+    fn latency(&self) -> Latency {
+        Self::latency(self)
+    }
+
+    fn tail(&self, floor: Db) -> Tail {
+        Self::tail(self, floor)
+    }
+
+    fn is_ramping(&self) -> bool {
+        self.width.is_moving()
+    }
+
+    fn jump_to_target(&mut self) {
+        Self::jump_to_target(self);
+    }
+
+    fn is_at_rest(&self) -> bool {
+        true
+    }
+
+    fn advance(&mut self, frames: Samples) {
+        Self::advance(self, frames);
+    }
+
+    fn reset(&mut self) {
+        Self::jump_to_target(self);
     }
 }
 

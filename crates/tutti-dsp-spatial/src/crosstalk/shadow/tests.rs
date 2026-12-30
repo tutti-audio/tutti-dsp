@@ -114,7 +114,7 @@ fn any_cut_renders_the_same_bits() {
 fn the_tail_covers_the_ring_out() {
     for (d, g) in [(4usize, 0.5f64), (9, 0.9)] {
         let c = canceller::<f32>(d, g);
-        let Tail::Finite(tail) = c.tail() else {
+        let Tail::Finite(tail) = c.tail(tutti_units::Db::new(-60.0)) else {
             panic!("a finite tail")
         };
         let frames = 2 * (tail.get() + 40);

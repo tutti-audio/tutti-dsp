@@ -1,5 +1,6 @@
 use tutti_buffers::{AmbisonicFormat, Block, BlockMismatch, ChannelCount, Float, MAX_CHANNELS};
-use tutti_units::{Direction, Latency, Real, Samples, Tail};
+use tutti_dsp_processor::StatefulProcessor;
+use tutti_units::{Db, Direction, Latency, Real, Samples, Tail};
 
 use super::glide::Glide;
 use super::{AmbisonicFormatError, NonFiniteAngle, degree_of, scale};
@@ -307,8 +308,10 @@ impl AmbisonicEncoder {
     }
 
     /// Returns how long the output keeps sounding after the input stops: not at all.
+    ///
+    /// The sound ends in exact silence, so `floor` makes no difference.
     #[must_use]
-    pub fn tail(&self) -> Tail {
+    pub fn tail(&self, _floor: Db) -> Tail {
         Tail::None
     }
 
@@ -336,6 +339,36 @@ impl AmbisonicEncoder {
             }
         });
         Ok(())
+    }
+}
+
+impl StatefulProcessor for AmbisonicEncoder {
+    fn latency(&self) -> Latency {
+        Self::latency(self)
+    }
+
+    fn tail(&self, floor: Db) -> Tail {
+        Self::tail(self, floor)
+    }
+
+    fn is_ramping(&self) -> bool {
+        self.glide.is_moving()
+    }
+
+    fn jump_to_target(&mut self) {
+        Self::jump_to_target(self);
+    }
+
+    fn is_at_rest(&self) -> bool {
+        true
+    }
+
+    fn advance(&mut self, frames: Samples) {
+        Self::advance(self, frames);
+    }
+
+    fn reset(&mut self) {
+        Self::jump_to_target(self);
     }
 }
 

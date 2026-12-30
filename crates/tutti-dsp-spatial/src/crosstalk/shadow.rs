@@ -1,10 +1,10 @@
 use alloc::boxed::Box;
 use alloc::vec;
+use tutti_dsp_processor::StatefulProcessor;
 
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
-use tutti_dsp_lti::TAIL_FLOOR;
 use tutti_dsp_section::ring_summed;
-use tutti_units::{Latency, Samples, Tail, Unit};
+use tutti_units::{Db, Latency, Samples, Tail, Unit};
 
 /// How loud the far ear hears a loudspeaker compared with the near ear, from 0 up to but not 1.
 ///
@@ -210,13 +210,11 @@ impl<F: Float> ShadowCanceller<F> {
     /// Returns how long the output keeps sounding after the input stops.
     ///
     /// The pulses fall by `g` every `delay` frames. The tail ends when all that remain add up to
-    /// less than [`TAIL_FLOOR`] of the input's peak, even for an input of one sign, which adds them
-    /// together.
+    /// less than `floor` of the input's peak, even for an input of one sign, which adds them
+    /// together. [`TAIL_FLOOR`](tutti_dsp_lti::TAIL_FLOOR) is the usual floor.
     #[must_use]
-    pub fn tail(&self) -> Tail {
-        let hops = ring_summed(self.gain.get(), TAIL_FLOOR)
-            .to_samples_ceil()
-            .get();
+    pub fn tail(&self, floor: Db) -> Tail {
+        let hops = ring_summed(self.gain.get(), floor).to_samples_ceil().get();
         Tail::Finite(Samples::new(
             hops.saturating_add(1).saturating_mul(self.delay),
         ))
@@ -255,6 +253,35 @@ impl<F: Float> ShadowCanceller<F> {
             self.reset();
         }
         Ok(())
+    }
+}
+
+impl<F: Float> StatefulProcessor for ShadowCanceller<F> {
+    fn latency(&self) -> Latency {
+        Self::latency(self)
+    }
+
+    fn tail(&self, floor: Db) -> Tail {
+        Self::tail(self, floor)
+    }
+
+    fn is_ramping(&self) -> bool {
+        false
+    }
+
+    fn jump_to_target(&mut self) {}
+
+    fn is_at_rest(&self) -> bool {
+        self.left.iter().chain(&self.right).all(|&x| x == F::ZERO)
+    }
+
+    fn advance(&mut self, _frames: Samples) {
+        // Done with its input, what goes round the loop is under the floor.
+        Self::reset(self);
+    }
+
+    fn reset(&mut self) {
+        Self::reset(self);
     }
 }
 

@@ -26,7 +26,11 @@ fn the_stereo_processors_run_without_allocating() {
             polarity.process(&mut block).unwrap();
             widening.retarget(StereoWidth::new(f64::from(round % 12)).unwrap());
             widening.process(&mut block).unwrap();
-            let _ = (widening.tail(), widening.latency(), polarity.tail());
+            let _ = (
+                widening.tail(tutti_units::Db::new(-60.0)),
+                widening.latency(),
+                polarity.tail(),
+            );
             for law in [PanLaw::Linear, PanLaw::SquareRoot, PanLaw::Sine] {
                 let _ = pan_gains::<f32>(Pan::new(f64::from(round % 3) - 1.0).unwrap(), law);
             }
