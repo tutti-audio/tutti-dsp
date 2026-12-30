@@ -351,13 +351,7 @@ impl<F: Float> Gate<F> {
     /// The rest is that of the settings in force, so reset after the first
     /// [`retarget`](Self::retarget) to start where they have it.
     pub fn reset(&mut self) {
-        self.open = OnePoleState::new(self.rest_fraction());
-        // Silence that opens the gate starts its hold again on each frame.
-        self.hold_left = if self.design.silence_opens {
-            self.design.hold
-        } else {
-            0
-        };
+        self.open_to_rest();
         self.range.jump_to_target();
         self.key.reset();
         self.modulated = false;
@@ -407,6 +401,17 @@ impl<F: Float> Gate<F> {
         self.rest_fraction().into()
     }
 
+    /// Puts the gate and its hold where silence leaves them under the set controls.
+    fn open_to_rest(&mut self) {
+        self.open = OnePoleState::new(self.rest_fraction());
+        // Silence that opens the gate starts its hold again on each frame.
+        self.hold_left = if self.design.silence_opens {
+            self.design.hold
+        } else {
+            0
+        };
+    }
+
     fn rest_fraction(&self) -> F {
         let d = &self.design;
         if d.silence_opens {
@@ -450,7 +455,14 @@ impl<F: Float> Gate<F> {
         if frames == Samples::ZERO {
             return;
         }
+        // A gain still on its way is put where the silence ends; one at rest, or gliding, is left
+        // to the bit.
+        let is_settling = !self.range.is_moving() && !self.is_at_rest();
         self.range.advance(frames);
+        if is_settling {
+            self.open_to_rest();
+            self.key.reset();
+        }
         self.modulated = false;
     }
 

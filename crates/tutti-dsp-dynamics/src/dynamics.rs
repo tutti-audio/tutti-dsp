@@ -8,8 +8,8 @@ use tutti_units::{Ballistics, Db, Latency, SampleRate, Samples, Seconds, Tail};
 
 use crate::Follower;
 use crate::common::{
-    MAX_MAKEUP, MAX_THRESHOLD, UNDER_FLOOR, clamp_db, finite_db_gain, for_chunks, level_db, moved,
-    ramp_tail, scale_by_gains,
+    MAX_MAKEUP, MAX_THRESHOLD, UNDER_FLOOR, clamp_db, finite_db_gain, for_chunks, has_arrived,
+    level_db, moved, ramp_tail, scale_by_gains,
 };
 use crate::curve::GainCurve;
 use crate::error::{ControlsError, within};
@@ -476,8 +476,19 @@ impl<F: Float, C: GainCurve> Dynamics<F, C> {
         if frames == Samples::ZERO {
             return;
         }
+        // A gain still on its way is put where the silence ends; one at rest, or gliding, is left
+        // to the bit.
+        let is_settling = !self.makeup.is_moving() && !self.is_at_rest();
         self.makeup.advance(frames);
         self.deepest = self.deepest.max(self.change.get().abs());
+        if is_settling {
+            let rest = self.rest_change();
+            if has_arrived(self.change.get(), rest) {
+                self.change = OnePoleState::new(rest);
+                self.carried = F::ZERO;
+            }
+            self.key.reset();
+        }
         self.modulated = false;
     }
 

@@ -224,8 +224,15 @@ impl<F: Float> TransientShaper<F> {
         if frames == Samples::ZERO {
             return;
         }
+        // A gain still on its way is put where the silence ends; one at rest, or gliding, is left
+        // to the bit.
+        let is_settling = !self.is_ramping() && !self.is_at_rest();
         self.attack.advance(frames);
         self.sustain.advance(frames);
+        if is_settling {
+            self.fast_level = OnePoleState::ZERO;
+            self.slow_level = OnePoleState::ZERO;
+        }
         self.modulated = false;
     }
 

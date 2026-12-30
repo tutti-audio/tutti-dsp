@@ -451,6 +451,12 @@ impl<F: Float> EnvelopeFilter<F> {
         if frames == Samples::ZERO {
             return;
         }
+        // A gain still on its way is put where the silence ends; one at rest, or gliding, is left
+        // to the bit.
+        let is_settling = !self.is_ramping() && !self.is_at_rest();
+        if is_settling {
+            self.level = OnePoleState::ZERO;
+        }
         // Silence after a reset leaves the level at 0, so every design it passes is the same one:
         // the first of them takes the controls and the rest change nothing.
         let to_design = Samples::new((self.interval - self.phase) % self.interval);
@@ -460,6 +466,10 @@ impl<F: Float> EnvelopeFilter<F> {
             self.ramps_on(Samples::new(frames.get() - to_design.get()));
         } else {
             self.ramps_on(frames);
+        }
+        // A reset would end a glide at once: it waits for the glide.
+        if is_settling && !self.filter.is_ramping() {
+            self.filter.reset();
         }
         self.phase = (self.phase + frames.get() % self.interval) % self.interval;
         // A skip that reaches the next stride leaves the design of this one behind, and the
