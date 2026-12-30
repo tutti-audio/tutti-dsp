@@ -55,7 +55,7 @@ fn run<F: Float + FftFloat>(width: ChannelCount, convert: fn(f64) -> F) {
                 total += counts.produced.get();
             }
             if round == 3 {
-                vocoder.reset();
+                vocoder.restart();
             }
         }
     });
@@ -175,7 +175,7 @@ fn transforming_allocates_nothing() {
                 .unwrap();
             produced += counts.produced.get();
             if round == 3 {
-                stft.reset();
+                stft.restart();
             }
         }
         let needed = stft.input_needed(Samples::new(frames));

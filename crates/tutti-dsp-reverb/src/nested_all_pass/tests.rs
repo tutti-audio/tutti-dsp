@@ -115,6 +115,20 @@ fn the_tail_covers_whatever_the_input_left() {
     }
 }
 
+/// At a low floor the frames of a slow decay that are each far under the floor add up to more than
+/// it: the response is summed here from its far end.
+#[test]
+fn the_tail_is_long_enough_at_a_low_floor() {
+    let mut nest = NestedAllPass::<f64>::new(level(39, -0.95), &[level(29, 0.98)]);
+    let floor = tutti_units::Db::new(-138.0);
+    let Tail::Finite(tail) = nest.tail(floor) else {
+        panic!("finite")
+    };
+    let h = response(&mut nest, 3 * tail.get());
+    let rest: f64 = h[tail.get()..].iter().rev().map(|y| y.abs()).sum();
+    assert!(rest <= floor.to_amplitude().get(), "{tail:?}: {rest:e}");
+}
+
 /// A NaN is passed on in the block that wrote it, and the next block starts from silence.
 #[test]
 fn a_non_finite_input_is_passed_on_and_the_next_block_is_silent() {

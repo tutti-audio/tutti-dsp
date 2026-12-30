@@ -343,3 +343,131 @@ fn a_design_that_is_not_stable_in_its_float_is_refused() {
     assert_eq!(filter.coefficients(), before);
     assert_eq!(filter.delay(), span(4.2));
 }
+
+/// What [`PoleBound`] finds for the delay `d` of order `n`, rounded as a filter in `F` runs it, or
+/// `None` where the filter is refused.
+fn bound<F: Real + Into<f64>>(n: u8, d: f64) -> Option<PoleBound> {
+    ThiranAllPass::<F>::new(order(n), span(d)).ok()?;
+    let a = design_in::<F>(usize::from(n), d).map(Into::into);
+    Some(PoleBound::new(&a[..usize::from(n)], 0.0))
+}
+
+/// [`ThiranAllPass::tail`] takes the ends of the delays that filled the memory for all between
+/// them: neither figure falls as a delay moves away from the order.
+fn assert_figures_rise_away_from_the_order<F: Real + Into<f64>>() {
+    for n in 1..=16u8 {
+        let base = f64::from(n);
+        let below = (1..400).map(|i| base - f64::from(i) / 400.0);
+        let above = (0..600).map(|i| base + f64::from(i * i) / 2_000.0);
+        for side in [below.collect::<Vec<_>>(), above.collect()] {
+            let (mut radius, mut weight) = (0.0, 0.0);
+            for d in side {
+                let Some(found) = bound::<F>(n, d) else {
+                    continue;
+                };
+                assert!(
+                    found.radius >= radius - 1e-8,
+                    "order {n} at {d}: the radius"
+                );
+                assert!(
+                    found.weight >= weight - 1e-8,
+                    "order {n} at {d}: the weight"
+                );
+                (radius, weight) = (found.radius, found.weight);
+            }
+        }
+    }
+}
+
+#[test]
+fn the_figures_of_the_tail_rise_away_from_the_order() {
+    assert_figures_rise_away_from_the_order::<f32>();
+    assert_figures_rise_away_from_the_order::<f64>();
+}
+
+/// A delay changed with sound inside counts until the filter is silenced or changed while silent:
+/// the tail is longer than either delay's own.
+#[test]
+fn a_delay_changed_with_sound_inside_lengthens_the_tail() {
+    let floor = Db::new(-90.0);
+    let frames = |filter: &ThiranAllPass<f64>| filter.tail(floor).samples().expect("a figure");
+    for (n, from, to) in [
+        (1, 0.2, 1.3),
+        (3, 3.6, 2.7),
+        (8, 7.4, 8.1),
+        (16, 15.1, 16.5),
+    ] {
+        let (old, new) = (frames(&thiran(n, from)), frames(&thiran(n, to)));
+        let mut filter = thiran(n, from);
+        filter.tick(1.0);
+        filter.retarget(span(to)).unwrap();
+        let changed = frames(&filter);
+        assert!(
+            changed > old.max(new),
+            "order {n}: {changed:?} {old:?} {new:?}"
+        );
+        // A change back keeps it: both have been in the memory.
+        filter.retarget(span(from)).unwrap();
+        assert!(frames(&filter) >= changed, "order {n}");
+        filter.reset();
+        assert_eq!(frames(&filter), old, "order {n}");
+        filter.retarget(span(to)).unwrap();
+        assert_eq!(frames(&filter), new, "order {n}: changed while silent");
+    }
+}
+
+/// What [`ThiranAllPass::retarget`] warns of: a filter stable at both delays, swung between them
+/// each frame, grows without end.
+#[test]
+fn swinging_the_delay_each_frame_makes_the_memory_grow() {
+    let mut filter = thiran(4, 3.001);
+    let mut peak = 0.0f64;
+    for frame in 0..4_000 {
+        let delay = if frame % 2 == 0 { 3.001 } else { 6.0 };
+        filter.retarget(span(delay)).unwrap();
+        // A full-scale input whose sign has no period of the swing's.
+        let x = if (frame * frame + frame / 3) % 7 < 3 {
+            1.0
+        } else {
+            -1.0
+        };
+        peak = peak.max(filter.tick(x).abs());
+    }
+    assert!(peak > 1e12, "{peak}");
+}
+
+/// Silence may leave the memory short of 0 for ever, and a skipper then asks for the tail at every
+/// block it skips: `advance` empties it.
+#[test]
+fn a_skipped_filter_is_at_rest() {
+    let mut filter = ThiranAllPass::<f32>::new(order(4), span(4.2)).unwrap();
+    filter.tick(1.0);
+    StatefulProcessor::advance(&mut filter, Samples::new(0));
+    assert!(!filter.is_at_rest());
+    StatefulProcessor::advance(&mut filter, Samples::new(64));
+    assert!(filter.is_at_rest());
+}
+
+/// The tail that is kept is for one floor, one delay and one memory.
+#[test]
+fn the_tail_kept_is_dropped_with_what_it_was_for() {
+    let floor = Db::new(-60.0);
+    let new_at = |d: f64| ThiranAllPass::<f64>::new(order(8), span(d)).unwrap();
+    let (near, far) = (new_at(8.0).tail(floor), new_at(12.0).tail(floor));
+    assert_ne!(near, far);
+    let mut filter = new_at(8.0);
+    assert_eq!(filter.tail(floor), near);
+    assert_eq!(
+        filter.tail(Db::new(-120.0)),
+        new_at(8.0).tail(Db::new(-120.0))
+    );
+    assert_eq!(filter.tail(floor), near);
+    filter.retarget(span(12.0)).unwrap();
+    assert_eq!(filter.tail(floor), far);
+    // With a memory, the delay it was filled at still counts, until a reset.
+    filter.tick(1.0);
+    filter.retarget(span(8.0)).unwrap();
+    assert_ne!(filter.tail(floor), near);
+    filter.reset();
+    assert_eq!(filter.tail(floor), near);
+}

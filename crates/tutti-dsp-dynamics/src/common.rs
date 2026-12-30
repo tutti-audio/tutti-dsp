@@ -6,6 +6,17 @@ use tutti_dsp_interpolation::db_to_gain;
 use tutti_dsp_section::{ModulatedSvf, SvfCoefficients, SvfControls};
 use tutti_units::{Db, SampleRate, Samples, Seconds, Tail};
 
+/// How near its resting point, in dB, a lift has to be for `advance` to put it there. What a tail
+/// at -90 dB or lower leaves is nearer than this; a lift that a new or reset processor has not
+/// reached is farther, and stays on its way.
+pub(crate) const ARRIVED_DB: f64 = 0.001;
+
+/// Whether silence that has run a tail out leaves `gain`, in dB, at `rest`: a cut is taken there
+/// from anywhere, a lift only from near it.
+pub(crate) fn has_arrived<F: Float>(gain: F, rest: F) -> bool {
+    rest <= F::ZERO || (gain - rest).abs() <= F::from_design(ARRIVED_DB)
+}
+
 // What the processors share: the chunk a pass over a block takes, the decibel conversions in
 // the graph's float, and the scaling of a block by a gain a frame.
 

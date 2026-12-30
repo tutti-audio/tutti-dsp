@@ -26,6 +26,8 @@ rustdoc-args = ["--cfg", "docsrs"]
 serde = ["dep:serde", "tutti-units/serde", "tutti-dsp-window/serde", "tutti-buffers/serde"]
 
 [dependencies]
+# `StatefulProcessor`, which a ramp answers.
+tutti-dsp-processor.workspace = true
 # `Samples`, `Normalized` and `ReadPosition`, and `Real`, the float math the ramp is generic over.
 tutti-units.workspace = true
 # `BlockMismatch`, what a signal shorter than its block is refused with.
@@ -38,6 +40,8 @@ thiserror.workspace = true
 serde = { workspace = true, optional = true }
 
 [dev-dependencies]
+# `check_stateful_processor`, run on the ramp.
+tutti-dsp-processor = { workspace = true, features = ["check"] }
 # The flush-to-zero the benches run under, as a graph does.
 flush-denormals.workspace = true
 # The `serde` feature's round trip.

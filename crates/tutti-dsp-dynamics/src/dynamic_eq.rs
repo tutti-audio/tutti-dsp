@@ -11,8 +11,8 @@ use tutti_units::{
 
 use crate::Follower;
 use crate::common::{
-    CHUNK, LastDesign, MAX_KNEE, MAX_THRESHOLD, Stride, UNDER_FLOOR, clamp_db, level_db, moved,
-    ramp_tail,
+    CHUNK, LastDesign, MAX_KNEE, MAX_THRESHOLD, Stride, UNDER_FLOOR, clamp_db, has_arrived,
+    level_db, moved, ramp_tail,
 };
 use crate::curve::{CompressorCurve, gain_reduction, ratio_in, upward_gain_lift};
 use crate::error::{ControlsError, within};
@@ -522,10 +522,26 @@ impl<F: Float> DynamicEq<F> {
         if frames == Samples::ZERO {
             return;
         }
+        // A gain still on its way is put where the silence ends; one at rest, or gliding, is left
+        // to the bit.
+        let is_settling = !self.is_ramping() && !self.is_at_rest();
         self.phase = (self.phase + frames.get() % self.interval) % self.interval;
+        if is_settling {
+            self.mean_square = OnePoleState::ZERO;
+            let rest = self.rest_movement();
+            if has_arrived(self.moved.get(), rest) {
+                self.moved = OnePoleState::new(rest);
+                self.carried = F::ZERO;
+            }
+            self.key.reset();
+        }
         // New settings are taken up, as a processed frame would.
         self.design_bell();
         self.bell.advance(frames);
+        // A reset would end a glide at once: it waits for the glide.
+        if is_settling && !self.bell.is_ramping() {
+            self.bell.reset();
+        }
         self.tuning.advance(frames);
         // A skip that reaches the next stride leaves the designs of this one behind, and the
         // strides it enters had offsets of zero.

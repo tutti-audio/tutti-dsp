@@ -217,7 +217,7 @@ impl<F: Float + FftFloat, R: GainRule, N: NoiseSource<F>> Denoiser<F, R, N> {
     /// is for a stream that goes on. After a finish or a discard, use
     /// [`restart`](Self::restart).
     pub fn reset(&mut self) {
-        self.stft.clear_sound();
+        self.stft.reset();
         self.state.rule.reset();
         self.state.noise.reset();
     }
@@ -225,7 +225,7 @@ impl<F: Float + FftFloat, R: GainRule, N: NoiseSource<F>> Denoiser<F, R, N> {
     /// Starts a new stream, as one just built with these settings: the first window starts at
     /// the next sample.
     pub fn restart(&mut self) {
-        self.stft.reset();
+        self.stft.restart();
         self.state.rule.reset();
         self.state.noise.reset();
     }

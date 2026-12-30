@@ -9,7 +9,7 @@ use crate::AllPass;
 
 /// The most frames the impulse response is rendered for when the tail is measured: past it the
 /// all-pass is taken not to die away and its tail is [`Tail::Unbounded`].
-const MEASURED_FRAMES: usize = 1 << 22;
+const MEASURED_FRAMES: usize = 5 << 20;
 
 /// One level of the nest: the line that holds the level's `s = c v`, the coefficient `g` and
 /// `c = sqrt(1 - g^2)`: the normalized lattice of `AllPassFilter`.
@@ -197,7 +197,7 @@ impl<F: Real> NestedAllPass<F> {
     ///
     /// The figure is where the magnitudes of the rest of the impulse response add up to no more
     /// than the floor, taken at the 6 dB step at or under `floor`, so it depends on no state.
-    /// [`Tail::Unbounded`] if the response does not die away in 4,194,304 frames, and
+    /// [`Tail::Unbounded`] if the response does not die away in 5,242,880 frames, and
     /// [`Tail::Unknown`] for a floor under -144 dB.
     #[must_use]
     pub fn tail(&self, floor: Db) -> Tail {
@@ -216,6 +216,28 @@ const STEP: Db = Db::new(-6.0);
 /// The number of those steps, down to -144 dB.
 const STEPS: usize = 24;
 
+/// A sum of magnitudes that keeps what each addition rounds off. The tail is read from the
+/// difference of two such sums, and at a low floor that difference is far smaller than what a plain
+/// sum of millions of terms loses, which made a tail too short.
+#[derive(Clone, Copy, Default)]
+struct Sum {
+    sum: f64,
+    lost: f64,
+}
+
+impl Sum {
+    fn add(&mut self, term: f64) {
+        let sum = self.sum + term;
+        // Exact for the larger term first; the sum of magnitudes is that one from the second term on.
+        self.lost += if self.sum >= term {
+            (self.sum - sum) + term
+        } else {
+            (term - sum) + self.sum
+        };
+        self.sum = sum;
+    }
+}
+
 /// For each step of the floor, the frames after which the magnitudes of the rest of the impulse
 /// response add up to no more than it, or `None` if the response does not die away: see
 /// [`NestedAllPass::tail`].
@@ -225,23 +247,26 @@ fn measure_tail(levels: &[AllPass]) -> Option<[usize; STEPS]> {
         tail: None,
     };
     let trips: usize = probe().levels.iter().map(|l| l.line.capacity().get()).sum();
-    // Far under the lowest step: the response is over once a whole round of it is under this.
-    let over = Db::new(-240.0).to_amplitude().get();
-    let (mut nest, mut total, mut frames, mut quiet) = (probe(), 0.0f64, 0, 0);
+    // Far under the lowest step: the response is taken as over once a whole round of it is under this.
+    let over = Db::new(-300.0).to_amplitude().get();
+    let (mut nest, mut total, mut frames, mut quiet) = (probe(), Sum::default(), 0, 0);
     while quiet <= trips {
         if frames == MEASURED_FRAMES {
             return None;
         }
         let y = <f64 as Real>::abs(nest.tick(if frames == 0 { 1.0 } else { 0.0 }));
-        total += y;
+        total.add(y);
         quiet = if y < over { quiet + 1 } else { 0 };
         frames += 1;
     }
+    // What is left past the frames rendered: under `over` a frame, falling by 300 dB in no more than
+    // those frames, so less than `over` for each of them.
+    let unrendered = over * frames as f64;
     let mut tail = [frames; STEPS];
-    let (mut nest, mut before, mut step) = (probe(), 0.0f64, 0);
+    let (mut nest, mut before, mut step) = (probe(), Sum::default(), 0);
     for n in 0..frames {
         // What the frames from `n` on add up to.
-        let rest = total - before;
+        let rest = (total.sum - before.sum) + (total.lost - before.lost) + unrendered;
         while step < STEPS {
             let floor = Db::new(STEP.get() * (step + 1) as f64);
             if rest > floor.to_amplitude().get() {
@@ -250,7 +275,11 @@ fn measure_tail(levels: &[AllPass]) -> Option<[usize; STEPS]> {
             tail[step] = n;
             step += 1;
         }
-        before += <f64 as Real>::abs(nest.tick(if n == 0 { 1.0 } else { 0.0 }));
+        before.add(<f64 as Real>::abs(nest.tick(if n == 0 {
+            1.0
+        } else {
+            0.0
+        })));
     }
     Some(tail)
 }

@@ -83,6 +83,9 @@ struct Fed {
     gain: f64,
     /// Whether the delay of one moved, or could have.
     moved: bool,
+    /// The longest delay one could have read at: a pass of the echoes took up to this long, also
+    /// where the delay has since been made shorter.
+    longest: ReadPosition,
 }
 
 /// An echo effect: plays its input again after a delay, and again, a little quieter each time.
@@ -484,8 +487,8 @@ impl<F: Float> Delay<F> {
     /// of where a gliding value is and where it is going.
     ///
     /// It also remembers the past. Until the delay is [at rest](Self::is_at_rest) or reset, a
-    /// higher feedback used earlier still counts, and a delay time that has moved is still treated
-    /// as moving.
+    /// higher feedback or a longer delay time used earlier still counts, and a delay time that has
+    /// moved is still treated as moving.
     ///
     /// Some settings make the figure much longer:
     ///
@@ -630,6 +633,12 @@ impl<F: Float> Delay<F> {
             Feedback::clamped(larger(&self.feedback, feedback_to)),
             Feedback::clamped(larger(&self.cross, cross_to)),
         );
+        // Silent lines carry nothing of what fed them.
+        let fed = if self.is_at_rest() {
+            Fed::default()
+        } else {
+            self.fed
+        };
         let longest = if sync == DelaySync::Synced {
             self.end
         } else {
@@ -637,7 +646,8 @@ impl<F: Float> Delay<F> {
                 .flat_map(|c| [self.time[c].now().get(), time_to(c)])
                 .max()
                 .unwrap_or(ReadPosition::ZERO)
-        };
+        }
+        .max(fed.longest);
         let whole = longest.frames();
         let frames = if ReadPosition::from_samples(whole) < longest {
             whole.get() + 1
@@ -645,12 +655,6 @@ impl<F: Float> Delay<F> {
             whole.get()
         };
         let gain = Feedback::clamped(feedback.get() + cross.get()).get();
-        // Silent lines carry nothing of what fed them.
-        let fed = if self.is_at_rest() {
-            Fed::default()
-        } else {
-            self.fed
-        };
         let gain = f64::max(gain, fed.gain);
         let moving = sync == DelaySync::Synced
             || fed.moved
@@ -702,6 +706,11 @@ impl<F: Float> Delay<F> {
             self.fed = Fed::default();
         }
         let from: (f64, f64) = (self.feedback.now().into(), self.cross.now().into());
+        let from_longest = self.time[..w]
+            .iter()
+            .map(|time| time.now().get())
+            .max()
+            .unwrap_or(ReadPosition::ZERO);
         let times: [RampBlock<Position>; MAX_CHANNELS] =
             core::array::from_fn(|c| self.time[c].block(frames));
         let feedback = self.feedback.block(frames);
@@ -732,6 +741,17 @@ impl<F: Float> Delay<F> {
             );
             self.fed.gain = self.fed.gain.max(fb.into() + cf.into());
             self.fed.moved |= !at_zero || !free || times[..w].iter().any(|t| t.blended().get() > 0);
+            // The ramps are straight lines here too. A signal or the tempo can take the delay
+            // anywhere up to the longest the lines hold.
+            let reached = if free && at_zero {
+                self.time[..w]
+                    .iter()
+                    .map(|time| time.now().get())
+                    .fold(from_longest, ReadPosition::max)
+            } else {
+                self.end
+            };
+            self.fed.longest = self.fed.longest.max(reached);
         }
         if at_zero && !moving {
             // Nothing moves and nothing is driven: every control is a constant of the loop.

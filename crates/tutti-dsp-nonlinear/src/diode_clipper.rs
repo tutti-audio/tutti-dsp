@@ -345,8 +345,9 @@ const LET_GO: f64 = 0.1;
 struct LastSound {
     /// The largest state of any channel.
     state: f64,
-    /// The prewarp of the step then in force.
-    prewarp: f64,
+    /// The lowest and the highest prewarp any step has had from that block on, silent ones
+    /// included: a setting that was passed through counts as one in force.
+    prewarps: [f64; 2],
     /// The silent frames that block ended with.
     silent_frames: usize,
 }
@@ -647,10 +648,13 @@ impl<F: Float> DiodeClipper<F> {
         let drive = self.drive.block(frames);
         // The first frame of the skip that starts a chunk, and the last one that does.
         let first = (CHUNK - self.into) % CHUNK;
+        let before: f64 = self.step.g.into();
         if first < n {
             let last = first + (n - 1 - first) / CHUNK * CHUNK;
             self.step = self.design(cutoff.value_at(last), drive.value_at(last));
         }
+        // A glide goes one way, so its ends bound the steps between them.
+        self.note_prewarps([before, self.step.g.into()]);
         self.into = (self.into + n % CHUNK) % CHUNK;
     }
 
@@ -717,7 +721,7 @@ impl<F: Float> DiodeClipper<F> {
     //   which no input within full scale takes `|p|` past; with `g` over 1 an input that
     //   alternates each frame winds `p` up to it;
     // - the frames from the state the last sound left, what an earlier drive or cutoff left in it
-    //   included, at the cutoffs from the one then, through the one in force, to that of
+    //   included, at every cutoff in force since then, the one in force now and that of
     //   `controls`.
     #[must_use]
     pub fn tail_at(&self, controls: &DiodeClipperControls, floor: Db) -> Tail {
@@ -753,13 +757,14 @@ impl<F: Float> DiodeClipper<F> {
         let ramped = self.design(self.cutoff.now(), self.drive.now());
         let now = [self.step.g.into(), ramped.g.into()];
         // Counted from where the sound stopped, not from the state as it is now: the figure then
-        // does not shorten as silence goes by, and since a state only falls in silence, it holds
-        // from every later state too.
-        let (from, then, silent_frames) = self
-            .last_sound
-            .map_or((0.0, to, 0), |s| (s.state, s.prewarp, s.silent_frames));
-        let low = now.into_iter().chain([then]).fold(to, <f64 as Real>::min);
-        let high = now.into_iter().chain([then]).fold(to, <f64 as Real>::max);
+        // does not shorten as silence goes by. It is worked out over every prewarp since, those
+        // of settings passed through too.
+        let (from, then, silent_frames) = self.last_sound.map_or((0.0, [to; 2], 0), |s| {
+            (s.state, s.prewarps, s.silent_frames)
+        });
+        let prewarps = now.into_iter().chain(then);
+        let low = prewarps.clone().fold(to, <f64 as Real>::min);
+        let high = prewarps.fold(to, <f64 as Real>::max);
         let later = |tail: Tail| match tail {
             Tail::Finite(frames) => Tail::Finite(Samples::new(frames.get() + silent_frames)),
             other => other,
@@ -808,6 +813,17 @@ impl<F: Float> DiodeClipper<F> {
         tail
     }
 
+    /// Widens the prewarps since the last sound to take in `prewarps`.
+    fn note_prewarps(&mut self, prewarps: [f64; 2]) {
+        if let Some(last) = &mut self.last_sound {
+            let [low, high] = &mut last.prewarps;
+            for g in prewarps {
+                *low = <f64 as Real>::min(*low, g);
+                *high = <f64 as Real>::max(*high, g);
+            }
+        }
+    }
+
     /// The largest state of any channel.
     fn largest_state(&self) -> f64 {
         self.state.iter().fold(0.0, |p, state| {
@@ -842,10 +858,16 @@ impl<F: Float> DiodeClipper<F> {
         let (input, mut output) = block.split();
         let frames = frames.get();
         let mut start = 0;
+        // The step in force, unless the block starts with a new one.
+        let mut used: Option<[f64; 2]> = None;
         while start < frames {
             if self.into == 0 {
                 self.step = self.design(cutoff.value_at(start), drive.value_at(start));
             }
+            let g: f64 = self.step.g.into();
+            used = Some(used.map_or([g, g], |[low, high]| {
+                [<f64 as Real>::min(low, g), <f64 as Real>::max(high, g)]
+            }));
             let end = (start + CHUNK - self.into).min(frames);
             let step = self.step;
             let (pairs, last) = self.state.as_chunks_mut::<2>();
@@ -868,12 +890,17 @@ impl<F: Float> DiodeClipper<F> {
             .iter()
             .filter_map(|plane| plane.iter().rposition(|&x| x != F::ZERO))
             .max();
-        if let Some(last) = frames_with_sound {
-            self.last_sound = Some(LastSound {
-                state: self.largest_state(),
-                prewarp: self.step.g.into(),
-                silent_frames: frames - 1 - last,
-            });
+        // A block of no frames has used no step.
+        if let Some(used) = used {
+            if let Some(last) = frames_with_sound {
+                self.last_sound = Some(LastSound {
+                    state: self.largest_state(),
+                    prewarps: used,
+                    silent_frames: frames - 1 - last,
+                });
+            } else {
+                self.note_prewarps(used);
+            }
         }
         Ok(())
     }

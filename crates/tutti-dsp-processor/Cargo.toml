@@ -22,9 +22,11 @@ rustdoc-args = ["--cfg", "docsrs"]
 [features]
 # `check_stateful_processor`, the test a processor's author runs on it; turn it on in
 # dev-dependencies.
-check = []
+check = ["dep:flush-denormals"]
 
 [dependencies]
+# The check renders with denormals flushed to zero, as a graph does.
+flush-denormals = { workspace = true, optional = true }
 # `Samples`, `Latency`, `Tail` and `Db`: the arguments and answers of the trait.
 tutti-units.workspace = true
 

@@ -52,7 +52,7 @@ use lock::PhaseLock;
 /// # What happens to bad input?
 ///
 /// A NaN or infinity reaches the output only for the frames that contain it. The phase history is
-/// then dropped, so no [`reset`](Self::reset) is needed.
+/// then dropped, so no [`restart`](Self::restart) is needed.
 ///
 /// # Allocation
 ///
@@ -176,9 +176,22 @@ impl<F: Float + FftFloat> PhaseVocoder<F> {
         self.stft.set_rate((1.0 / stretch.get()).min(length / hop));
     }
 
-    /// Restarts the stream from silence, keeping the stretch.
-    pub fn reset(&mut self) {
+    /// Restarts the stream from silence, keeping the stretch: the first window starts at the next
+    /// input sample.
+    ///
+    /// [`reset`](Self::reset) keeps the place in time instead.
+    pub fn restart(&mut self) {
         self.lock.reset();
+        self.stft.restart();
+    }
+
+    /// Forgets all that was heard, keeping the stretch and the place in time.
+    ///
+    /// The frames go on falling on the input samples they would have fallen on, as from a stream
+    /// that had heard silence long enough for everything before to end. It is for a stream that
+    /// goes on. After the end of one, use [`restart`](Self::restart).
+    pub fn reset(&mut self) {
+        self.lock.silence();
         self.stft.reset();
     }
 
@@ -228,7 +241,7 @@ impl<F: Float + FftFloat> PhaseVocoder<F> {
     /// It works as [`Stft::start_at_history`]: feed from one window before the place you want to
     /// hear. The first window of output ramps in.
     pub fn start_at_history(&mut self) {
-        self.reset();
+        self.restart();
         self.stft.start_at_history();
     }
 

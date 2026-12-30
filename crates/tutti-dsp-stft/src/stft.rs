@@ -14,7 +14,7 @@ use crate::{ColaGeometry, FftFloat, StftGeometry};
 /// What the engine tells a hook about the frame in hand, beyond its index.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct FrameContext {
-    /// The frame's position in the stream, counted from the last reset.
+    /// The frame's position in the stream, counted from the last restart.
     pub index: FrameIndex,
     /// The whole samples the frame's window moved from the last frame's, once there is one.
     pub analysis_hop: Option<usize>,
@@ -67,7 +67,7 @@ struct Cursor {
     last_start: Option<usize>,
     /// The output frames finished: the first output frame the next frame adds to.
     finished: usize,
-    /// The frames run since the last reset.
+    /// The frames run since the last restart.
     frames: usize,
     /// The output frames read out so far by [`Stft::process`], never past `finished`.
     read: usize,
@@ -314,7 +314,7 @@ impl<F: Float + FftFloat> Stft<F> {
 
     /// Back to no frame run: the overlap-add and the finished output are cleared.
     pub(crate) fn clear(&mut self) {
-        self.reset();
+        self.restart();
     }
 
     /// The finished output frames not read yet.
@@ -392,7 +392,7 @@ impl<F: Float + FftFloat> Stft<F> {
             },
             clock: Clock::START,
         };
-        stft.reset();
+        stft.restart();
         stft
     }
 
@@ -432,8 +432,10 @@ impl<F: Float + FftFloat> Stft<F> {
         }
     }
 
-    /// Restarts the stream from silence.
-    pub fn reset(&mut self) {
+    /// Restarts the stream from silence: the first window starts at the next sample.
+    ///
+    /// [`reset`](Self::reset) keeps the place in time instead.
+    pub fn restart(&mut self) {
         for ring in self
             .input
             .iter_mut()
@@ -461,8 +463,8 @@ impl<F: Float + FftFloat> Stft<F> {
     ///
     /// The frames go on falling on the input samples they would have fallen on, so what follows
     /// comes out as from a stream that had heard silence long enough for everything before to end.
-    /// [`reset`](Self::reset) starts the frames again from the next sample instead. A hook with
-    /// state of its own has to forget it too. It costs what `reset` does.
+    /// [`restart`](Self::restart) starts the frames again from the next sample instead. A hook with
+    /// state of its own has to forget it too. It costs what `restart` does.
     ///
     /// # Examples
     ///
@@ -477,11 +479,11 @@ impl<F: Float + FftFloat> Stft<F> {
     ///     HopSize::new(Samples::new(64)).unwrap(),
     /// );
     /// let mut stft = Stft::<f32>::new(ChannelCount::MONO, ColaGeometry::try_from(geometry)?);
-    /// stft.clear_sound();
+    /// stft.reset();
     /// assert!(stft.is_at_rest());
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
-    pub fn clear_sound(&mut self) {
+    pub fn reset(&mut self) {
         self.skip_silent_input(0);
         self.cursor.sound_end = 0;
         self.cursor.heard_end = 0;
@@ -493,7 +495,7 @@ impl<F: Float + FftFloat> Stft<F> {
     /// of those that did has been read, by [`process`](Self::process). A hook with state of its
     /// own has its own answer besides.
     ///
-    /// See [`clear_sound`](Self::clear_sound) for an example.
+    /// See [`reset`](Self::reset) for an example.
     #[must_use]
     pub fn is_at_rest(&self) -> bool {
         self.heard_end().is_some_and(|end| self.cursor.read >= end)
@@ -563,7 +565,7 @@ impl<F: Float + FftFloat> Stft<F> {
     /// is the same as a stream that had run all along. [`discard`](Self::discard) skips the ramp
     /// cheaply, and has an example.
     pub fn start_at_history(&mut self) {
-        self.reset();
+        self.restart();
         self.cursor.fed = 0;
     }
 
@@ -631,8 +633,8 @@ impl<F: Float + FftFloat> Stft<F> {
 
     /// Fills `output` from `input`, calling `hook` on each frame it needs.
     ///
-    /// The hook gets the frame's number, counted from the last [`reset`](Self::reset), and one row
-    /// of bins per channel. What it changes is what comes out.
+    /// The hook gets the frame's number, counted from the last [`restart`](Self::restart), and one
+    /// row of bins per channel. What it changes is what comes out.
     ///
     /// The call takes input as the output needs it. Extra input is kept, up to about three windows.
     /// [`consumed`](StreamCounts::consumed) says how far to move the input before the next call. If
@@ -1179,7 +1181,7 @@ impl<F: Float + FftFloat> Stft<F> {
         self.cursor.finished
     }
 
-    /// The frames run since the last reset.
+    /// The frames run since the last restart.
     pub(crate) fn frames_run(&self) -> usize {
         self.cursor.frames
     }

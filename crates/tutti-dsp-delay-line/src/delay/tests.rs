@@ -1925,3 +1925,34 @@ fn the_tail_after_a_time_ramp_is_still_that_of_a_moving_read() {
     through(&mut delay, &vec![0.0; 1_000_000]);
     assert_eq!(delay.tail(TAIL_FLOOR), rest);
 }
+
+/// A delay made longer and shorter again in silence: the echoes went round slowly meanwhile, and
+/// still sound after as many short passes as a delay that was short all along would need.
+#[test]
+fn the_tail_counts_a_delay_that_was_longer_for_a_while() {
+    use tutti_dsp_processor::StatefulProcessor;
+    let (short, long) = (controls(0.003, 0.97, 0.0), controls(0.2, 0.97, 0.0));
+    let mono = mono(InterpolationMode::Linear);
+    let mut rig = Rig::at_rest(&mono, &short, SampleRate::HZ_48000);
+    let loud = (0..4_800).map(|i| if (i / 20) % 2 == 0 { 1.0 } else { -0.7 });
+    rig.run(&[loud.collect()]);
+    rig.retarget(&long);
+    rig.run(&[vec![0.0; 48_000]]);
+    rig.retarget(&short);
+    // As a skipper asks, which counts from the change.
+    let mut silent = 0;
+    loop {
+        rig.run(&[vec![0.0; 64]]);
+        silent += 64;
+        let tail = rig.delay.tail(TAIL_FLOOR).samples().unwrap().get();
+        if !StatefulProcessor::is_ramping(&rig.delay) && tail <= silent {
+            break;
+        }
+    }
+    let after = rig.run(&[vec![0.0; 100_000]]);
+    let most = after[0].iter().fold(0.0f32, |most, y| most.max(y.abs()));
+    assert!(
+        f64::from(most) <= TAIL_FLOOR.to_amplitude().get(),
+        "{most} after {silent}"
+    );
+}

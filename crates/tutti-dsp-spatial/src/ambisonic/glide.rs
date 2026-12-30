@@ -45,11 +45,12 @@ impl<const N: usize> Glide<N> {
         self.blend.advance(frames);
     }
 
-    /// Moves to the target now.
+    /// Whether the blend has not yet reached the target.
     pub(super) fn is_moving(&self) -> bool {
         self.blend.is_moving()
     }
 
+    /// Moves to the target now.
     pub(super) fn jump_to_target(&mut self) {
         self.from = self.target;
         self.blend = Ramp::new(1.0).with_steps(self.steps);

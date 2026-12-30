@@ -277,15 +277,14 @@ impl<F: Float + FftFloat> PitchShifter<F> {
     /// is for a stream that goes on. After a finish or a discard, use
     /// [`restart`](Self::restart).
     pub fn reset(&mut self) {
-        self.vocoder.stft.clear_sound();
-        self.vocoder.lock.silence();
+        self.vocoder.reset();
         self.steps.fill(self.ratio);
     }
 
     /// Starts a new stream, as one just built with these settings: the first window starts at
     /// the next sample.
     pub fn restart(&mut self) {
-        self.vocoder.reset();
+        self.vocoder.restart();
         self.read = 0.0;
         self.steps.fill(self.ratio);
     }

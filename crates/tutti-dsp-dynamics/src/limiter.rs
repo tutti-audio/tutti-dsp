@@ -513,6 +513,41 @@ impl<F: Float> Limiter<F> {
         }
     }
 
+    /// Moves the limiter on by `frames` of silence without processing them.
+    ///
+    /// Call it only when the tail has run out. It puts the delay lines and the gain where that
+    /// silence leaves them, so [`is_at_rest`](Self::is_at_rest) is `true` after it.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_buffers::ChannelCount;
+    /// use tutti_dsp_dynamics::{Limiter, Lookahead};
+    /// use tutti_units::{SampleRate, Samples};
+    ///
+    /// let rate = SampleRate::HZ_48000;
+    /// let mut limiter = Limiter::<f32>::new(ChannelCount::MONO, rate, Lookahead::DEFAULT);
+    /// limiter.advance(Samples::new(48_000));
+    /// assert!(limiter.is_at_rest());
+    /// ```
+    pub fn advance(&mut self, frames: Samples) {
+        if frames == Samples::ZERO || self.is_at_rest() {
+            return;
+        }
+        for line in &mut self.lines {
+            line.reset();
+        }
+        self.ramp.clear();
+        if let Some(detector) = &mut self.detector {
+            detector.oversampler.reset();
+        }
+        if self.envelope.get() != F::INFINITY {
+            self.rest();
+        }
+        self.modulated = false;
+        self.quiet = usize::MAX;
+    }
+
     /// Empties the delay and puts the gain where silence would leave it.
     ///
     /// The gain rests where a quiet sound puts it under the settings now. A limiter that has
@@ -930,7 +965,9 @@ impl<F: Float> StatefulProcessor for Limiter<F> {
         Self::is_at_rest(self)
     }
 
-    fn advance(&mut self, _frames: Samples) {}
+    fn advance(&mut self, frames: Samples) {
+        Self::advance(self, frames);
+    }
 
     fn reset(&mut self) {
         Self::reset(self);

@@ -261,11 +261,10 @@ impl<F: Float> BitCrusher<F> {
 
     /// Returns how long the output can keep sounding after the input stops.
     ///
-    /// It is the number of frames a value is repeated for, at the current settings.
+    /// It is the number of frames a value is repeated for, at the current settings. The sound ends
+    /// in exact silence, so `floor` makes no difference.
     ///
     /// See [`retarget`](Self::retarget) for an example.
-    ///
-    /// The sound ends in exact silence, so `floor` makes no difference.
     #[must_use]
     pub fn tail(&self, _floor: Db) -> Tail {
         Tail::Finite(hold_frames(self.controls.hold))

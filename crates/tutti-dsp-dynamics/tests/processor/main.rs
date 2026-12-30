@@ -10,11 +10,74 @@ use tutti_dsp_dynamics::{
     TransientShaper, TransientSignals, TransientTimes, UpwardCompressorCurve,
 };
 use tutti_dsp_interpolation::{Modulation, Offset};
-use tutti_dsp_processor::{Input, Ran, ResetsTo, SilenceSkipper, check_stateful_processor};
+use tutti_dsp_processor::{
+    Input, ProcessorCheck, Ran, ResetsTo, SilenceSkipper, StatefulProcessor,
+    check_stateful_processor,
+};
 use tutti_dsp_recursive_design::{CrossoverDesign, MAX_SPLITS};
 use tutti_units::{
     Ballistics, CompressionRatio, Db, Hz, Q, SampleRate, Samples, Seconds, Semitones,
 };
+
+/// [`check_stateful_processor`], after a comparison it does not make: a processor moved over
+/// silence with `advance` once its tail has run out is as one that ran that silence, and at rest.
+fn check_both<'a, P: StatefulProcessor + 'a>(
+    build: impl Fn() -> P + 'a,
+    process: impl Fn(&mut P, &[f32], &mut [f32]) + 'a,
+) -> ProcessorCheck<'a, P> {
+    advances_as_it_runs(&build, &process);
+    check_stateful_processor(build, process)
+}
+
+fn advances_as_it_runs<P: StatefulProcessor>(
+    build: &impl Fn() -> P,
+    process: &impl Fn(&mut P, &[f32], &mut [f32]),
+) {
+    let run = |processor: &mut P, input: &[f32]| {
+        let mut output = vec![0.0; input.len()];
+        for (input, output) in input.chunks(64).zip(output.chunks_mut(64)) {
+            process(processor, input, output);
+        }
+        output
+    };
+    let sound: Vec<f32> = (0..24_000_u32)
+        .map(|i| (i.wrapping_mul(7919) % 1_000) as f32 / 500.0 - 1.0)
+        .collect();
+    let done = || {
+        let mut processor = build();
+        run(&mut processor, &sound);
+        let mut silent = 0;
+        while !processor
+            .tail(FLOOR)
+            .samples()
+            .is_some_and(|tail| silent >= processor.latency().get().get() + tail.get())
+        {
+            assert!(silent < 480_000, "the tail never runs out");
+            run(&mut processor, &[0.0; 64]);
+            silent += 64;
+        }
+        processor
+    };
+    let most = FLOOR.to_amplitude().get() as f32;
+    for frames in [1, 1_000, 48_000] {
+        let mut ran = done();
+        run(&mut ran, &vec![0.0; frames]);
+        let mut advanced = done();
+        advanced.advance(Samples::new(frames));
+        assert!(
+            advanced.is_at_rest(),
+            "not at rest after `advance` over {frames} frames"
+        );
+        let ran = run(&mut ran, &sound[..4_800]);
+        let advanced = run(&mut advanced, &sound[..4_800]);
+        for (at, (a, b)) in ran.iter().zip(&advanced).enumerate() {
+            assert!(
+                (a - b).abs() <= most,
+                "after {frames} frames, frame {at}: {a} run, {b} advanced"
+            );
+        }
+    }
+}
 
 /// A processor with times of 1 and 20 ms and a key filter, checked with its makeup changed.
 fn check<C: GainCurve + Copy + Send>(curve: C, resets_to: ResetsTo) {
@@ -25,7 +88,7 @@ fn check<C: GainCurve + Copy + Send>(curve: C, resets_to: ResetsTo) {
         controls.key_filter = KeyFilter::high_pass(Hz::new(200.0));
         controls
     };
-    check_stateful_processor(
+    check_both(
         || {
             let mut dynamics = Dynamics::<f32, C>::new(
                 ChannelCount::MONO,
@@ -181,7 +244,7 @@ fn gate() {
         range: Db::new(range),
         ..GateControls::default()
     };
-    check_stateful_processor(
+    check_both(
         || {
             let mut gate = Gate::<f32>::new(ChannelCount::MONO, RATE, Samples::new(960));
             gate.retarget(&controls(-40.0)).expect("in range");
@@ -221,7 +284,7 @@ fn dynamic_eq() {
             times: times(0.005, 0.05),
             ..DynamicEqControls::default()
         };
-        check_stateful_processor(
+        check_both(
             || {
                 let mut eq = DynamicEq::<f32>::new(ChannelCount::MONO, RATE, Samples::new(32))
                     .expect("an interval in range");
@@ -258,7 +321,7 @@ fn envelope_filter() {
         q: Q::new(4.0).unwrap(),
         times: times(0.005, 0.02),
     };
-    check_stateful_processor(
+    check_both(
         || {
             let mut filter = EnvelopeFilter::<f32>::new(
                 ChannelCount::MONO,
@@ -300,7 +363,7 @@ fn limiter() {
             ceiling: Db::new(-6.0),
             release: Seconds::new(release),
         };
-        check_stateful_processor(
+        check_both(
             || {
                 let mut limiter = if true_peak {
                     Limiter::<f32>::true_peak(ChannelCount::MONO, RATE, Lookahead::DEFAULT)
@@ -380,7 +443,7 @@ fn multiband() {
         }
         controls
     };
-    check_stateful_processor(
+    check_both(
         || {
             let mut multiband = Multiband::<f32>::new(
                 ChannelCount::MONO,
@@ -428,7 +491,7 @@ fn transient_shaper() {
         attack: Db::new(attack),
         sustain: Db::new(sustain),
     };
-    check_stateful_processor(
+    check_both(
         || {
             let mut shaper = TransientShaper::<f32>::new(
                 ChannelCount::MONO,
@@ -454,4 +517,53 @@ fn transient_shaper() {
     .floor(FLOOR)
     .run()
     .unwrap();
+}
+
+/// In `f64` the crossover's filters are far from 0 when the tail has run, where an `f32` bank has
+/// underflowed to it.
+#[test]
+fn a_multiband_in_f64_is_at_rest_after_advance() {
+    let design = CrossoverDesign::new(&[Hz::new(300.0)], RATE).expect("under Nyquist");
+    let mut multiband = Multiband::<f64>::new(
+        ChannelCount::MONO,
+        design,
+        Samples::new(960),
+        Samples::new(32),
+    )
+    .expect("an interval in range");
+    let mut controls = MultibandControls::new(design);
+    for band in &mut controls.bands {
+        band.compressor.times = times(0.001, 0.001);
+    }
+    multiband.retarget(&controls).expect("two bands");
+    multiband.jump_to_target();
+    let zeros64 = [0.0f64; 64];
+    let still64 = Modulation {
+        law: Offset::Linear,
+        frames: &zeros64[..],
+    };
+    let band = DynamicsSignals {
+        threshold: still64,
+        makeup: still64,
+        attack: still64,
+        release: still64,
+    };
+    let signals = MultibandSignals {
+        splits: [still64; MAX_SPLITS],
+        bands: [band; CrossoverDesign::MAX_BANDS],
+    };
+    let run = |multiband: &mut Multiband<f64>, input: [f64; 64]| {
+        let mut output = [0.0; 64];
+        let mut block =
+            Block::new(Planes::mono(&input), PlanesMut::mono(&mut output)).expect("same length");
+        multiband.process(signals, &mut block).expect("mono");
+    };
+    run(&mut multiband, [0.5; 64]);
+    let tail = multiband.tail(FLOOR).samples().expect("a finite tail");
+    for _ in 0..tail.get().div_ceil(64) {
+        run(&mut multiband, [0.0; 64]);
+    }
+    assert!(!multiband.is_at_rest());
+    multiband.advance(Samples::new(1));
+    assert!(multiband.is_at_rest());
 }

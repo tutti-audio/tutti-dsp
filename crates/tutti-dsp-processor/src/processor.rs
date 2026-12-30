@@ -110,7 +110,9 @@ pub trait StatefulProcessor: Send {
 
     /// Moves on over `frames` frames of silent input without processing them.
     ///
-    /// Positions in time and ramps end up where processing the silence would put them.
+    /// Positions in time and ramps end up where processing the silence would put them. What the
+    /// past left, once it is under the floor of the tail, may be put to its end, and is where
+    /// [`is_at_rest`](Self::is_at_rest) would otherwise stay `false`.
     ///
     /// Call it only when the processor is done with its input (see [`StatefulProcessor`]). Called
     /// earlier it does not panic, but the past may then resume where it stopped, or be lost.

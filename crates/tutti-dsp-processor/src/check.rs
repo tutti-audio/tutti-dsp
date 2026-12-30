@@ -101,6 +101,9 @@ impl<P> fmt::Debug for ProcessorCheck<'_, P> {
 /// Returns a check of the answers of a [`StatefulProcessor`], which [`run`](ProcessorCheck::run)
 /// carries out by running it.
 ///
+/// Everything runs with denormals flushed to zero (`flush_denormals::with_no_denormals`), as a
+/// graph renders: a processor that comes to rest only so passes.
+///
 /// `build` makes the processor, with its settings in place and nothing heard. It must make the
 /// same one each time. `process` runs a block of at most 64 frames: `input` and `output` have the
 /// same length, one value for each frame. Give the input to every channel and every side-chain the
@@ -213,7 +216,8 @@ pub fn check_stateful_processor<'a, P: StatefulProcessor>(
 }
 
 impl<'a, P: StatefulProcessor> ProcessorCheck<'a, P> {
-    /// Sets other settings during the check: ones that ramp, if the processor has any.
+    /// Sets other settings during the check: ones that ramp, if the processor has any. A change
+    /// that cannot be heard once it has arrived is refused.
     ///
     /// See [`check_stateful_processor`] for an example.
     pub fn changes(mut self, change: impl FnMut(&mut P) + 'a) -> Self {
@@ -263,12 +267,16 @@ impl<'a, P: StatefulProcessor> ProcessorCheck<'a, P> {
     /// # Errors
     ///
     /// Returns the first answer that is not true. It also fails if the floor is not under 0 dB or
-    /// is under -140 dB, if nothing is heard during the past, and if the processor gives no tail
-    /// and is never at rest, for then nothing says when it is done: use settings under which the
-    /// sound ends.
+    /// is under -140 dB, if nothing is heard during the past, if [`changes`](Self::changes) sets
+    /// nothing new, and if the processor gives no tail and is never at rest, for then nothing says
+    /// when it is done: use settings under which the sound ends.
     ///
     /// See [`check_stateful_processor`] for an example.
-    pub fn run(mut self) -> Result<(), Failure> {
+    pub fn run(self) -> Result<(), Failure> {
+        flush_denormals::with_no_denormals(|| self.run_flushed())
+    }
+
+    fn run_flushed(mut self) -> Result<(), Failure> {
         let floor = self.floor;
         require!(floor.get() < 0.0, "a floor of {floor:?} passes everything");
         require!(
@@ -503,6 +511,18 @@ impl<P: StatefulProcessor> Harness<'_, P> {
     }
 
     fn ramps(&mut self) -> Result<(), Failure> {
+        if self.is_changed {
+            // Jumped to its end, so that a ramp to what was set already counts as nothing too.
+            let unchanged = self.agree(
+                (Past::Sound, &[]),
+                (Past::Sound, &[Step::Change, Step::Jump]),
+                "",
+            );
+            require!(
+                unchanged.is_err(),
+                "`changes` changes nothing that can be heard: nothing is tested with it"
+            );
+        }
         let mut processor = self.after(Past::Sound, &[Step::Change]);
         if !processor.is_ramping() {
             self.agree(
