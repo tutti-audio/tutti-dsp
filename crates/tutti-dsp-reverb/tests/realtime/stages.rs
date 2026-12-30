@@ -31,7 +31,7 @@ fn early_reflections_process_without_allocating() {
             )
             .unwrap();
             stage.process(&mut block).unwrap();
-            let _ = (stage.tail(), stage.latency());
+            let _ = (stage.tail(tutti_units::Db::new(-60.0)), stage.latency());
         }
         stage.reset();
     });
@@ -58,7 +58,7 @@ fn the_decorrelator_processes_without_allocating() {
             )
             .unwrap();
             d.process(&mut block).unwrap();
-            let _ = (d.tail(), d.latency());
+            let _ = (d.tail(tutti_units::Db::new(-60.0)), d.latency());
         }
         d.reset();
     });

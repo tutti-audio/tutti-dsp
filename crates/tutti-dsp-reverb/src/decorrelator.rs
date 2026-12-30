@@ -1,9 +1,10 @@
 use alloc::boxed::Box;
 use alloc::vec::Vec;
+use tutti_dsp_processor::StatefulProcessor;
 
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
 use tutti_dsp_delay_line::DelayLine;
-use tutti_units::{Latency, Real, SampleRate, Samples, Tail};
+use tutti_units::{Db, Latency, Real, SampleRate, Samples, Tail};
 
 use crate::{VelvetDensity, VelvetLength, VelvetNoise, VelvetNoiseError};
 use rand_core::{Rng, SeedableRng};
@@ -183,8 +184,10 @@ impl<F: Float> Decorrelator<F> {
     }
 
     /// Returns how long it rings after its input stops: just past the latest impulse.
+    ///
+    /// The sound ends in exact silence, so `floor` makes no difference.
     #[must_use]
-    pub fn tail(&self) -> Tail {
+    pub fn tail(&self, _floor: Db) -> Tail {
         if self.channels.is_empty() {
             Tail::None
         } else {
@@ -260,6 +263,34 @@ impl<F: Float> Decorrelator<F> {
             }
         }
         Ok(())
+    }
+}
+
+impl<F: Float> StatefulProcessor for Decorrelator<F> {
+    fn latency(&self) -> Latency {
+        Self::latency(self)
+    }
+
+    fn tail(&self, floor: Db) -> Tail {
+        Self::tail(self, floor)
+    }
+
+    fn is_ramping(&self) -> bool {
+        false
+    }
+
+    fn jump_to_target(&mut self) {}
+
+    fn is_at_rest(&self) -> bool {
+        self.channels
+            .iter()
+            .all(|channel| channel.line.is_at_rest())
+    }
+
+    fn advance(&mut self, _frames: Samples) {}
+
+    fn reset(&mut self) {
+        Self::reset(self);
     }
 }
 

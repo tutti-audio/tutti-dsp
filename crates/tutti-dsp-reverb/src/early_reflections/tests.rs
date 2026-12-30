@@ -91,7 +91,7 @@ fn the_input_channels_are_averaged() {
 fn the_tail_is_the_last_tap_and_the_width_is_the_highest_channel() {
     let mut er = EarlyReflections::<f64>::new(&[tap(2.0, 1.0, 0), tap(9.5, 1.0, 3)]).unwrap();
     assert_eq!(
-        (er.tail(), er.width().count()),
+        (er.tail(tutti_units::Db::new(-60.0)), er.width().count()),
         (Tail::Finite(Samples::new(11)), 4)
     );
     let y = run(&mut er, &impulse(40), 1, 40);
@@ -108,7 +108,10 @@ fn the_tail_is_the_last_tap_and_the_width_is_the_highest_channel() {
             .all(|c| c.iter().all(|&s| s == 0.0))
     );
     let none = EarlyReflections::<f64>::new(&[]).unwrap();
-    assert_eq!((none.tail(), none.width().count()), (Tail::None, 1));
+    assert_eq!(
+        (none.tail(tutti_units::Db::new(-60.0)), none.width().count()),
+        (Tail::None, 1)
+    );
 }
 
 /// A tap that cannot run is refused with its index, and a block of another width is refused whole.

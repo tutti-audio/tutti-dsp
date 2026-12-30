@@ -1,8 +1,9 @@
 use alloc::boxed::Box;
+use tutti_dsp_processor::StatefulProcessor;
 
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float, MAX_CHANNELS};
 use tutti_dsp_delay_line::{DelayLine, InterpolationMode};
-use tutti_units::{Latency, ReadPosition, SampleSpan, Samples, Tail};
+use tutti_units::{Db, Latency, ReadPosition, SampleSpan, Samples, Tail};
 
 use crate::Tap;
 use crate::chunk::{CHUNK, mix_down};
@@ -187,8 +188,10 @@ impl<F: Float> EarlyReflections<F> {
     }
 
     /// Returns how long it rings after its input stops: just past the last echo.
+    ///
+    /// The sound ends in exact silence, so `floor` makes no difference.
     #[must_use]
-    pub fn tail(&self) -> Tail {
+    pub fn tail(&self, _floor: Db) -> Tail {
         match self.taps.last() {
             None => Tail::None,
             Some(_) => Tail::Finite(self.tail + Samples::new(1)),
@@ -232,6 +235,32 @@ impl<F: Float> EarlyReflections<F> {
             }
         }
         Ok(())
+    }
+}
+
+impl<F: Float> StatefulProcessor for EarlyReflections<F> {
+    fn latency(&self) -> Latency {
+        Self::latency(self)
+    }
+
+    fn tail(&self, floor: Db) -> Tail {
+        Self::tail(self, floor)
+    }
+
+    fn is_ramping(&self) -> bool {
+        false
+    }
+
+    fn jump_to_target(&mut self) {}
+
+    fn is_at_rest(&self) -> bool {
+        self.line.is_at_rest()
+    }
+
+    fn advance(&mut self, _frames: Samples) {}
+
+    fn reset(&mut self) {
+        Self::reset(self);
     }
 }
 
