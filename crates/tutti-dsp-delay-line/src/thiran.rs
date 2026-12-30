@@ -1,3 +1,5 @@
+use core::cell::Cell;
+
 use tutti_dsp_processor::StatefulProcessor;
 use tutti_units::{Db, Latency, Real, SampleSpan, Samples, Tail, Unit};
 
@@ -139,18 +141,21 @@ pub struct ThiranAllPass<F> {
     a: [F; MAX_ORDER],
     /// The transposed direct form II state.
     s: [F; MAX_ORDER],
-    filled: Delays,
+    since_empty: DelayRange,
+    /// The last answer of [`tail`](Self::tail) and its floor, since the delay changed or the
+    /// memory was emptied. A skipper asks at every silent block, and the answer costs a search.
+    tail: Cell<Option<(Db, Tail)>>,
 }
 
 /// The least and the most of the delays that have been in force since the memory was last empty,
 /// the one in force now included.
 #[derive(Clone, Copy, Debug)]
-struct Delays {
+struct DelayRange {
     least: f64,
     most: f64,
 }
 
-impl Delays {
+impl DelayRange {
     fn only(delay: f64) -> Self {
         Self {
             least: delay,
@@ -161,18 +166,18 @@ impl Delays {
 
 /// What [`ThiranAllPass::tail`] counts with, of one set of coefficients.
 #[derive(Clone, Copy, Debug)]
-struct Ring {
+struct PoleBound {
     /// Every pole is within this radius. 1 if no smaller one was found.
     radius: f64,
     /// The sum of the absolute values of the numerator, 1 included.
     weight: f64,
 }
 
-impl Ring {
+impl PoleBound {
     /// Of the coefficients `a`, which are of a stable filter, with a radius of at least `within`.
     /// It searches for the radius, at many times the cost of a design, so nothing on the path of
     /// the sound calls it.
-    fn of(a: &[f64], within: f64) -> Self {
+    fn new(a: &[f64], within: f64) -> Self {
         let inside = |radius: f64| {
             let mut scaled = [0.0; MAX_ORDER];
             let mut power = 1.0;
@@ -206,7 +211,7 @@ impl Ring {
 
     /// What the coefficients may have left in the memory, as a natural logarithm: the sum of the
     /// whole response is at most `weight / (1 - radius)^order`.
-    fn filled(self, order: usize) -> f64 {
+    fn log_memory(self, order: usize) -> f64 {
         <f64 as Real>::ln(self.weight)
             - order as f64 * <f64 as Real>::ln(f64::max(1.0 - self.radius, 1e-9))
     }
@@ -318,7 +323,8 @@ impl<F: Real> ThiranAllPass<F> {
             a: [F::ZERO; MAX_ORDER],
             s: [F::ZERO; MAX_ORDER],
             // `retarget` sets it, and finds the memory empty.
-            filled: Delays::only(delay.get()),
+            since_empty: DelayRange::only(delay.get()),
+            tail: Cell::new(None),
         };
         filter.retarget(delay)?;
         Ok(filter)
@@ -382,23 +388,25 @@ impl<F: Real> ThiranAllPass<F> {
         if margin < STABILITY_EPSILONS * epsilon {
             return Err(ThiranError::Unstable { order, delay: d });
         }
-        self.filled = if self.is_at_rest() {
-            Delays::only(d)
+        self.since_empty = if self.is_at_rest() {
+            DelayRange::only(d)
         } else {
-            Delays {
-                least: f64::min(self.filled.least, d),
-                most: f64::max(self.filled.most, d),
+            DelayRange {
+                least: f64::min(self.since_empty.least, d),
+                most: f64::max(self.since_empty.most, d),
             }
         };
         self.a = rounded;
         self.delay = delay;
+        self.tail.set(None);
         Ok(())
     }
 
     /// Silences the filter. The delay is kept.
     pub fn reset(&mut self) {
         self.s = [F::ZERO; MAX_ORDER];
-        self.filled = Delays::only(self.delay.get());
+        self.since_empty = DelayRange::only(self.delay.get());
+        self.tail.set(None);
     }
 
     /// Returns how long the all-pass keeps sounding after its input stops: its *tail*.
@@ -411,7 +419,8 @@ impl<F: Real> ThiranAllPass<F> {
     /// poles give no figure.
     ///
     /// The bound on the poles is worked out in this call, not in [`retarget`](Self::retarget): at
-    /// order 16 it takes some microseconds.
+    /// order 16 it takes some microseconds. The answer is kept, and given again for the same floor
+    /// until the delay changes or the memory is emptied.
     ///
     /// # Examples
     ///
@@ -428,22 +437,36 @@ impl<F: Real> ThiranAllPass<F> {
     /// ```
     #[must_use]
     pub fn tail(&self, floor: Db) -> Tail {
+        if let Some((asked, tail)) = self.tail.get()
+            && asked == floor
+        {
+            return tail;
+        }
+        let tail = self.tail_from_poles(floor);
+        self.tail.set(Some((floor, tail)));
+        tail
+    }
+
+    /// The answer of [`tail`](Self::tail), worked out from the poles of the delays in force since
+    /// the memory was empty.
+    fn tail_from_poles(&self, floor: Db) -> Tail {
         let n = usize::from(self.order.get());
-        let ring = |delay, within| Ring::of(&design_in::<F>(n, delay).map(Into::into)[..n], within);
-        let Delays { least, most } = self.filled;
+        let bound =
+            |delay, within| PoleBound::new(&design_in::<F>(n, delay).map(Into::into)[..n], within);
+        let DelayRange { least, most } = self.since_empty;
         // The radius and the weight do not fall as a delay moves away from the order, to either
         // side, so the two ends bound every delay between them.
         let (worst, left) = if least < most {
-            let one = ring(least, 0.0);
+            let one = bound(least, 0.0);
             // Searched from the first one's radius, which mostly settles it in one step.
-            let other = ring(most, one.radius);
-            let worst = Ring {
+            let other = bound(most, one.radius);
+            let worst = PoleBound {
                 radius: other.radius,
                 weight: f64::max(one.weight, other.weight),
             };
-            (worst, worst.filled(n))
+            (worst, worst.log_memory(n))
         } else {
-            (ring(least, 0.0), 0.0)
+            (bound(least, 0.0), 0.0)
         };
         worst
             .frames(n, floor, left)
@@ -535,7 +558,12 @@ impl<F: Real> StatefulProcessor for ThiranAllPass<F> {
         Self::is_at_rest(self)
     }
 
-    fn advance(&mut self, _frames: Samples) {}
+    fn advance(&mut self, frames: Samples) {
+        // The memory is under the floor by now, and silence may leave it short of 0 for ever.
+        if frames != Samples::ZERO {
+            self.reset();
+        }
+    }
 
     fn reset(&mut self) {
         Self::reset(self);
