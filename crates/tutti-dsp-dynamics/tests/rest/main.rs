@@ -3,11 +3,11 @@
 
 use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
 use tutti_dsp_dynamics::{
-    CompressorCurve, Dynamics, DynamicsControls, DynamicsSignals, GAIN_RAMP, GainCurve,
-    UpwardCompressorCurve, UpwardExpanderCurve,
+    CompressorCurve, Dynamics, DynamicsControls, DynamicsSignals, GAIN_RAMP, GainCurve, Gate,
+    GateControls, GateSignals, UpwardCompressorCurve, UpwardExpanderCurve,
 };
 use tutti_dsp_interpolation::{Modulation, Offset};
-use tutti_units::{Ballistics, CompressionRatio, Db, SampleRate, Seconds};
+use tutti_units::{Ballistics, CompressionRatio, Db, SampleRate, Samples, Seconds};
 
 const RATE: SampleRate = SampleRate::HZ_48000;
 /// The frames of a block.
@@ -118,4 +118,61 @@ fn an_upward_expander_that_lifts_silence_starts_at_its_lift() {
 fn a_compressor_that_cuts_silence_starts_at_its_cut() {
     let curve = CompressorCurve::new(Db::new(-200.0), Some(ratio(4.0)), Db::new(0.0));
     check_dynamics(curve.unwrap());
+}
+
+/// The first block of a gate with `controls` that is reset, and of one that heard silence.
+fn check_gate(controls: &GateControls) {
+    let zeros = [0.0; FRAMES];
+    let signals = GateSignals {
+        threshold: still(&zeros),
+        attack: still(&zeros),
+        release: still(&zeros),
+        hold: still(&zeros),
+        range: still(&zeros),
+    };
+    let run = |gate: &mut Gate<f32>, level: f32| {
+        output(level, |block| {
+            gate.process(signals, block.input(), block).unwrap();
+        })
+    };
+    let new = || {
+        let mut gate = Gate::<f32>::new(ChannelCount::MONO, RATE, Samples::new(240));
+        gate.retarget(controls).unwrap();
+        gate.jump_to_target();
+        gate
+    };
+    let mut silent = new();
+    for _ in 0..SILENT_BLOCKS {
+        run(&mut silent, 0.0);
+    }
+    assert!(silent.is_at_rest());
+    assert!(silent.rest() > 0.0, "the gate is not closed on silence");
+
+    let mut reset = new();
+    run(&mut reset, 0.5);
+    reset.reset();
+    assert!(reset.is_at_rest());
+    // Under the threshold of the expander, so that where the gate stands shows.
+    assert_alike(&run(&mut reset, 0.001), &run(&mut silent, 0.001));
+}
+
+#[test]
+fn a_gate_that_opens_on_silence_is_reset_open() {
+    check_gate(&GateControls {
+        threshold: Db::new(-200.0),
+        times: times(),
+        range: Db::new(-80.0),
+        ..GateControls::default()
+    });
+}
+
+#[test]
+fn an_expander_that_silence_leaves_part_open_is_reset_part_open() {
+    check_gate(&GateControls {
+        threshold: Db::new(-40.0),
+        times: times(),
+        range: Db::new(-80.0),
+        ratio: Some(ratio(1.1)),
+        ..GateControls::default()
+    });
 }
