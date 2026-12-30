@@ -1077,6 +1077,7 @@ dependencies = [
  "tutti-dsp-fixtures",
  "tutti-dsp-interpolation",
  "tutti-dsp-lti",
+ "tutti-dsp-processor",
  "tutti-dsp-section",
  "tutti-test-support",
  "tutti-units",

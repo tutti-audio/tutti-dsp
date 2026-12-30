@@ -2,6 +2,7 @@ use alloc::boxed::Box;
 use alloc::vec;
 use core::cell::Cell;
 use core::f64::consts::{PI, SQRT_2};
+use tutti_dsp_processor::StatefulProcessor;
 
 use num_complex::Complex64;
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, ChannelIndex, Float};
@@ -828,8 +829,7 @@ impl<F: Real> Crossover<F> {
 
     /// Returns whether the splits are still moving toward the target.
     ///
-    /// [`jump_to_target`](Self::jump_to_target) ends the move at once, and [`reset`](Self::reset)
-    /// leaves it as it is.
+    /// [`jump_to_target`](Self::jump_to_target) and [`reset`](Self::reset) end the move at once.
     #[must_use]
     pub fn is_ramping(&self) -> bool {
         self.design.is_moving()
@@ -1225,6 +1225,36 @@ impl TryFrom<CrossoverDesignForm> for CrossoverDesign {
 
     fn try_from(form: CrossoverDesignForm) -> Result<Self, CrossoverError> {
         Self::new(&form.frequencies, form.rate)
+    }
+}
+
+impl<F: Real> StatefulProcessor for Crossover<F> {
+    fn latency(&self) -> Latency {
+        Self::latency(self)
+    }
+
+    fn tail(&self, floor: Db) -> Tail {
+        Self::tail(self, floor)
+    }
+
+    fn is_ramping(&self) -> bool {
+        Self::is_ramping(self)
+    }
+
+    fn jump_to_target(&mut self) {
+        Self::jump_to_target(self);
+    }
+
+    fn is_at_rest(&self) -> bool {
+        Self::is_at_rest(self)
+    }
+
+    fn advance(&mut self, frames: Samples) {
+        Self::advance(self, frames);
+    }
+
+    fn reset(&mut self) {
+        Self::reset(self);
     }
 }
 
