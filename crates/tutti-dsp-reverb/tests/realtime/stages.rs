@@ -76,7 +76,7 @@ fn the_nested_all_pass_processes_without_allocating() {
     assert_no_alloc(|| {
         for _ in 0..50 {
             nest.process(&mut block);
-            let _ = (nest.tail(), nest.is_finite());
+            let _ = (nest.tail(tutti_units::Db::new(-60.0)), nest.is_finite());
         }
         nest.reset();
     });

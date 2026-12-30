@@ -116,6 +116,8 @@
 #![deny(missing_docs)]
 
 extern crate alloc;
+// `TAIL_FLOOR` is used by the docs, and by code only with `fft`.
+use tutti_dsp_lti as _;
 
 mod absorption;
 mod chunk;

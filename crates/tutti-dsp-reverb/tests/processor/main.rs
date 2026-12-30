@@ -5,11 +5,13 @@ use tutti_buffers::{Block, ChannelCount, ChannelIndex, Planes, PlanesMut};
 use tutti_dsp_processor::check_stateful_processor;
 
 use tutti_dsp_reverb::{
-    Decorrelator, EarlyReflections, FdnControls, FdnLayout, FdnReverb, Freeverb, FreeverbControls,
-    PlateControls, PlateLayout, PlateReverb, SpringControls, SpringLayout, SpringReverb, Tap,
-    VelvetDensity, VelvetLength,
+    AllPass, Decorrelator, EarlyReflections, FdnControls, FdnLayout, FdnReverb, Freeverb,
+    FreeverbControls, NestedAllPass, PlateControls, PlateLayout, PlateReverb, SpringControls,
+    SpringLayout, SpringReverb, Tap, VelvetDensity, VelvetLength,
 };
-use tutti_units::{Db, Gain, Hz, Mix, SampleRate, SampleSpan, Samples, Seconds};
+use tutti_units::{
+    AllPassCoefficient, Db, Gain, Hz, Mix, SampleRate, SampleSpan, Samples, Seconds,
+};
 
 fn controls(room: f64, damp: f64) -> FreeverbControls {
     FreeverbControls {
@@ -209,6 +211,25 @@ fn early_reflections() {
         |early, input, output| early.process(&mut mono(input, output)).expect("mono"),
     )
     .longest(Samples::new(901))
+    .floor(FLOOR)
+    .run()
+    .unwrap();
+}
+
+#[test]
+fn nested_all_pass() {
+    let level = |delay, gain| AllPass {
+        delay: NonZeroUsize::new(delay).unwrap(),
+        gain: AllPassCoefficient::new(gain).unwrap(),
+    };
+    check_stateful_processor(
+        || NestedAllPass::<f32>::new(level(113, 0.6), &[level(37, 0.5), level(11, -0.4)]),
+        |diffuser, input, output| {
+            output.copy_from_slice(input);
+            diffuser.process(output);
+        },
+    )
+    .longest(Samples::new(161))
     .floor(FLOOR)
     .run()
     .unwrap();
