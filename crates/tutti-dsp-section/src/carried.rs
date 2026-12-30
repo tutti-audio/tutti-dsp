@@ -42,9 +42,9 @@ pub struct Carried {
     peak: f64,
     changed: bool,
     /// The frames processed since the last input that was not 0.
-    silent: u64,
-    /// The length of the block being counted, for `silent`.
-    block: u64,
+    silent_frames: u64,
+    /// The length of the block being counted, for `silent_frames`.
+    block_length: u64,
     /// The figure from the states for one floor, counted from the last sound.
     asked: Cell<Option<(Db, Tail)>>,
 }
@@ -76,8 +76,8 @@ impl Carried {
         if at_rest {
             self.forget();
         }
-        self.block = frames.get() as u64;
-        self.silent = self.silent.saturating_add(self.block);
+        self.block_length = frames.get() as u64;
+        self.silent_frames = self.silent_frames.saturating_add(self.block_length);
     }
 
     /// Records the input of one channel of the block, whole. NaN and infinity are not counted.
@@ -104,8 +104,8 @@ impl Carried {
         // Looked for from the end, so sound costs a few comparisons. Sound also makes new states,
         // which a figure already worked out has not counted.
         if let Some(last) = x.iter().rposition(|&v| v != F::ZERO) {
-            let since = self.block.saturating_sub(last as u64 + 1);
-            self.silent = self.silent.min(since);
+            let since = self.block_length.saturating_sub(last as u64 + 1);
+            self.silent_frames = self.silent_frames.min(since);
             self.asked.set(None);
         }
     }
@@ -131,7 +131,7 @@ impl Carried {
             Some((asked, whole)) if asked == floor => whole,
             _ => {
                 let level = half.to_amplitude().get() * self.peak;
-                let silent = usize::try_from(self.silent).unwrap_or(usize::MAX);
+                let silent = usize::try_from(self.silent_frames).unwrap_or(usize::MAX);
                 let whole = match states(level) {
                     Tail::Finite(frames) => {
                         Tail::Finite(Samples::new(frames.get().saturating_add(silent)))
