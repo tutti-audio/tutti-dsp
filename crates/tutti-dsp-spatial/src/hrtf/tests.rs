@@ -261,7 +261,7 @@ fn the_tail_is_the_response_and_there_is_no_latency() {
     )
     .unwrap();
     assert_eq!(renderer.latency(), Latency::ZERO);
-    let Tail::Finite(tail) = renderer.tail() else {
+    let Tail::Finite(tail) = renderer.tail(tutti_units::Db::new(-60.0)) else {
         panic!("a finite tail")
     };
     assert_eq!(tail.get(), LEN - 1);

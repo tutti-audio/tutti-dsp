@@ -3,11 +3,12 @@
 use tutti_buffers::{AmbisonicFormat, AmbisonicOrder, Block, ChannelCount, Planes, PlanesMut};
 use tutti_dsp_processor::check_stateful_processor;
 use tutti_dsp_spatial::{
-    AmbisonicEncoder, AmbisonicRotator, AmbisonicZoom, Dominance, NearFieldCompensator,
-    NearFieldRadius, Rotation, ShadowCanceller, ShadowGain, ShadowSetting, StereoWidening,
+    AmbisonicEncoder, AmbisonicRotator, AmbisonicZoom, Distance, DistanceDesign, Dominance,
+    NearFieldCompensator, NearFieldRadius, Rotation, ShadowCanceller, ShadowGain, ShadowSetting,
+    StereoWidening,
 };
 use tutti_units::{
-    ArcDegrees, Azimuth, Db, Direction, Elevation, SampleRate, Samples, Speed, StereoWidth,
+    ArcDegrees, Azimuth, Db, Direction, Elevation, Metres, SampleRate, Samples, Speed, StereoWidth,
 };
 
 const RATE: SampleRate = SampleRate::HZ_48000;
@@ -103,6 +104,68 @@ fn ambisonic_zoom() {
 }
 
 #[test]
+fn distance() {
+    check_stateful_processor(
+        || {
+            let design = DistanceDesign::new(Metres::new(10.0).unwrap());
+            let mut distance =
+                Distance::<f32>::new(ChannelCount::MONO, RATE, &design).expect("short enough");
+            distance.retarget(Metres::new(2.0).unwrap());
+            distance.jump_to_target();
+            distance
+        },
+        |distance, input, output| {
+            spread(input, output, (1, 1, 0), |block| {
+                distance.process(block).expect("mono")
+            })
+        },
+    )
+    .changes(|distance| distance.retarget(Metres::new(5.0).unwrap()))
+    // The line holds the farthest distance, under 1400 frames.
+    .longest(Samples::new(1_500))
+    .floor(Db::new(-60.0))
+    .run()
+    .unwrap();
+}
+
+/// A source that moves off after a skip reads only silence: the lines moved on over it too.
+#[test]
+fn distance_reads_nothing_old_after_a_skip() {
+    let near = || {
+        let design = DistanceDesign::new(Metres::new(10.0).unwrap());
+        let mut distance =
+            Distance::<f32>::new(ChannelCount::MONO, RATE, &design).expect("short enough");
+        distance.retarget(Metres::new(2.0).unwrap());
+        distance.jump_to_target();
+        distance
+    };
+    let run = |distance: &mut Distance<f32>, input: &[f32]| {
+        let mut output = vec![0.0; input.len()];
+        spread(input, &mut output, (1, 1, 0), |block| {
+            distance.process(block).expect("mono")
+        });
+        output
+    };
+    let (mut skipped, mut ran) = (near(), near());
+    run(&mut skipped, &[0.5; 2_000]);
+    run(&mut ran, &[0.5; 2_000]);
+    let past = skipped.tail(FLOOR).samples().expect("a finite tail").get();
+    run(&mut skipped, &vec![0.0; past]);
+    run(&mut ran, &vec![0.0; past]);
+    skipped.advance(Samples::new(48_000));
+    run(&mut ran, &[0.0; 48_000]);
+    // The source is put farther off at once, so the lines are read far back.
+    for distance in [&mut skipped, &mut ran] {
+        distance.retarget(Metres::new(10.0).unwrap());
+        distance.jump_to_target();
+    }
+    assert_eq!(
+        run(&mut skipped, &[0.0; 4_000]),
+        run(&mut ran, &[0.0; 4_000])
+    );
+}
+
+#[test]
 fn near_field_compensator() {
     let radius = |metres| NearFieldRadius::new(metres).unwrap();
     check_stateful_processor(
@@ -167,4 +230,52 @@ fn stereo_widening() {
     .floor(FLOOR)
     .run()
     .unwrap();
+}
+
+#[cfg(feature = "fft")]
+#[test]
+fn hrtf_binaural() {
+    use std::sync::Arc;
+    use tutti_dsp_spatial::{HrtfBinaural, HrtfMeasurement, HrtfSet};
+
+    // Ears that decay, at three corners of the horizon and one above.
+    let ears: Vec<[Vec<f32>; 2]> = (0..4)
+        .map(|at| {
+            [at, at + 2].map(|delay| {
+                let mut ear = vec![0.0f32; 200];
+                for (n, tap) in ear.iter_mut().enumerate().skip(delay * 3) {
+                    *tap = 0.5 * 0.96f32.powi(n as i32);
+                }
+                ear
+            })
+        })
+        .collect();
+    let above = Direction::new(Azimuth::new(0.0), Elevation::new(90.0).unwrap());
+    let corners = [direction(0.0), direction(120.0), direction(-120.0), above];
+    let measurements: Vec<_> = corners
+        .iter()
+        .zip(&ears)
+        .map(|(&direction, [left, right])| HrtfMeasurement {
+            direction,
+            left: &left[..],
+            right: &right[..],
+        })
+        .collect();
+    let set =
+        Arc::new(HrtfSet::<f32>::new(&measurements, RATE, RATE, Samples::new(64)).expect("a set"));
+    for ear in 0..2 {
+        check_stateful_processor(
+            || HrtfBinaural::new(set.clone(), RATE, direction(20.0), STEPS).expect("its rate"),
+            |renderer, input, output| {
+                spread(input, output, (1, 2, ear), |block| {
+                    renderer.process(block).expect("one to two")
+                })
+            },
+        )
+        .changes(|renderer| renderer.retarget(direction(100.0)))
+        .longest(Samples::new(328))
+        .floor(Db::new(-60.0))
+        .run()
+        .unwrap();
+    }
 }

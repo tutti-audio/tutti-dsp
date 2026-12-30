@@ -1,4 +1,5 @@
 use alloc::boxed::Box;
+use tutti_dsp_processor::StatefulProcessor;
 
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
 use tutti_dsp_delay_line::{DELAY_SLEW, DelayLine, InterpolationMode, MAX_CAPACITY};
@@ -341,6 +342,13 @@ impl<F: Float> Distance<F> {
     /// ```
     pub fn advance(&mut self, frames: Samples) {
         self.distance.advance(frames);
+        // The lines take the silence too, so that nothing old is read should the source move off.
+        for (line, air) in self.lines.iter_mut().zip(&mut self.air) {
+            for _ in 0..frames.get().min(line.capacity().get()) {
+                line.push(F::ZERO);
+            }
+            *air = OnePoleState::ZERO;
+        }
     }
 
     /// Silences the delay lines and air filters, and ends the glide at the target distance.
@@ -439,6 +447,37 @@ impl<F: Float> Distance<F> {
             }
         }
         Ok(())
+    }
+}
+
+impl<F: Float> StatefulProcessor for Distance<F> {
+    fn latency(&self) -> Latency {
+        Self::latency(self)
+    }
+
+    fn tail(&self, floor: Db) -> Tail {
+        Self::tail(self, floor)
+    }
+
+    fn is_ramping(&self) -> bool {
+        self.distance.is_moving()
+    }
+
+    fn jump_to_target(&mut self) {
+        Self::jump_to_target(self);
+    }
+
+    fn is_at_rest(&self) -> bool {
+        self.lines.iter().all(DelayLine::is_at_rest)
+            && self.air.iter().all(|&air| air == OnePoleState::ZERO)
+    }
+
+    fn advance(&mut self, frames: Samples) {
+        Self::advance(self, frames);
+    }
+
+    fn reset(&mut self) {
+        Self::reset(self);
     }
 }
 
