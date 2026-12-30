@@ -2,6 +2,7 @@ use core::ops::Range;
 
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float, Planes, PlanesMut};
 use tutti_dsp_interpolation::{Modulation, Ramp};
+use tutti_dsp_processor::StatefulProcessor;
 use tutti_dsp_section::OnePoleState;
 use tutti_units::{Ballistics, Db, Latency, SampleRate, Samples, Seconds, Tail};
 
@@ -935,6 +936,40 @@ impl<F: Float, C: GainCurve> Dynamics<F, C> {
     /// call of its own in several of this processor's.
     pub(crate) fn set_modulated(&mut self, modulated: bool) {
         self.modulated = modulated;
+    }
+}
+
+/// Each method is the one of the same name on [`Dynamics`];
+/// [`is_ramping`](StatefulProcessor::is_ramping) is [`Dynamics::is_makeup_ramping`].
+/// [`is_at_rest`](StatefulProcessor::is_at_rest) is also `false` while the makeup glides. A curve
+/// that lifts silence starts at 0 dB after `reset`, as [`Dynamics::reset`] says.
+impl<F: Float, C: GainCurve + Send> StatefulProcessor for Dynamics<F, C> {
+    fn latency(&self) -> Latency {
+        Self::latency(self)
+    }
+
+    fn tail(&self, floor: Db) -> Tail {
+        Self::tail(self, floor)
+    }
+
+    fn is_ramping(&self) -> bool {
+        self.is_makeup_ramping()
+    }
+
+    fn jump_to_target(&mut self) {
+        Self::jump_to_target(self);
+    }
+
+    fn is_at_rest(&self) -> bool {
+        Self::is_at_rest(self)
+    }
+
+    fn advance(&mut self, frames: Samples) {
+        Self::advance(self, frames);
+    }
+
+    fn reset(&mut self) {
+        Self::reset(self);
     }
 }
 

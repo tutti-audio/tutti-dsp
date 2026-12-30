@@ -201,6 +201,10 @@ pub use tutti_dsp_recursive_design;
 /// The filters and filter errors this crate's side chains use, re-exported.
 pub use tutti_dsp_section;
 
+/// [`StatefulProcessor`](tutti_dsp_processor::StatefulProcessor), how a runner skips the silence of
+/// a processor, re-exported.
+pub use tutti_dsp_processor;
+
 /// The units this crate's methods take and return, re-exported.
 pub use tutti_units;
 
