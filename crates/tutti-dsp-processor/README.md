@@ -5,8 +5,9 @@
 
 Know when an audio processor has died away, so you can stop calling it and start again later.
 
-- One trait, `StatefulProcessor`: latency, tail, rest, glides, skipping silence and reset.
-- It is object safe, so a host can hold reverbs, compressors and its own effects together.
+- One trait, `StatefulProcessor`: latency, tail, rest, ramps, skipping silence and reset.
+- `SilenceSkipper` counts the silence and says when a processor may be skipped.
+- It is object safe, so a host can keep reverbs, compressors and its own effects in one list.
 - With the `check` feature, one function tests that a processor's answers are true.
 
 ## Example
@@ -16,20 +17,18 @@ Know when an audio processor has died away, so you can stop calling it and start
 tutti-dsp-processor = { git = "https://github.com/tutti-audio/tutti-dsp" }
 ```
 
-Skip every processor of a chain at once, when none has anything left to say:
+Skip a processor while its input is silent and it has nothing left to say. Every change of a
+setting goes through `change`, so the silence is counted again:
 
 ```rust
-use tutti_dsp_processor::StatefulProcessor;
-use tutti_dsp_processor::tutti_units::Samples;
+use tutti_dsp_processor::tutti_units::{Db, Samples};
+use tutti_dsp_processor::{Input, Ran, SilenceSkipper, StatefulProcessor};
 
-fn skip(chain: &mut [Box<dyn StatefulProcessor>], frames: Samples) -> bool {
-    let idle = chain.iter().all(|p| p.is_at_rest() && !p.is_ramping());
-    if idle {
-        for processor in chain {
-            processor.advance(frames);
-        }
-    }
-    idle
+fn silent_block(skipper: &mut SilenceSkipper<Box<dyn StatefulProcessor>>) -> Ran {
+    // `Input::Silent` says that every input is: the signal, side-chains and per-frame signals.
+    skipper.run(Samples::new(64), Input::Silent, |_processor| {
+        // Process the block here.
+    })
 }
 ```
 

@@ -452,7 +452,8 @@ impl<F: Float, C: GainCurve> Dynamics<F, C> {
     ///
     /// Only call it when the gain and the key filter are already where silence leaves them. That is
     /// so while [`is_at_rest`](Self::is_at_rest) has been true and only the makeup has changed
-    /// since, and after [`reset`](Self::reset) unless the curve lifts silence. A gain or filter
+    /// since, after [`reset`](Self::reset) unless the curve lifts silence, and after silence for
+    /// [`tail`](Self::tail) frames, then to within the floor that was asked. A gain or filter
     /// still on its way has no shortcut, so process those frames.
     ///
     /// # Examples

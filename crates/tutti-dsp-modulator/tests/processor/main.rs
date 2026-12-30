@@ -41,6 +41,7 @@ fn tremolo() {
             tremolo.process::<f32>(signals, &mut block).expect("mono");
         },
         |tremolo| tremolo.retarget(&controls(7.0, -1.0)),
+        Samples::ZERO,
         Db::new(-90.0),
         ResetsTo::Silence,
     );

@@ -391,8 +391,9 @@ impl<F: Float> Freeverb<F> {
     /// Moves the settings on by `frames` frames of silence without processing any audio.
     ///
     /// Use it to skip silent input, when the reverb is [at rest](Self::is_at_rest) or has just been
-    /// [reset](Self::reset). The result is exactly that of processing the silence, in constant
-    /// time.
+    /// [reset](Self::reset): the result is then exactly that of processing the silence, in constant
+    /// time. It may also be called after silence for [`tail`](Self::tail) frames: what is still
+    /// in the lines is under the floor that was asked.
     ///
     /// # Examples
     ///

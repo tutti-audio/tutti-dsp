@@ -1,23 +1,30 @@
+use alloc::boxed::Box;
+
 use tutti_units::{Db, Latency, Samples, Tail};
 
 /// A signal processor that keeps a past, as a runner sees it.
 ///
 /// Two things move in a processor apart from its settings. What it has *heard* (filter states,
 /// delay lines, envelopes) dies away in silence. Its *positions in time* (the phase of an LFO, a
-/// count of frames) go on whether it hears anything or not. A *glide* is a setting on its way to
-/// a new value over some frames.
+/// count of frames) go on whether it hears anything or not. A *ramp* is a setting on its way to a
+/// new value over some frames.
 ///
-/// What was heard has *died away* after [`reset`](Self::reset), while
-/// [`is_at_rest`](Self::is_at_rest) says so, and after silent input for
-/// [`tail`](Self::tail) frames. A runner that has counted a tail does not need to `reset`, and
-/// should not: a processor that silence lifts would lose its lift.
+/// The *input* of a processor is everything it is given to read: the signal, every side-chain and
+/// every signal that moves a setting frame by frame. It is silent when all of them are zero.
 ///
-/// The trait is object safe. It has no default methods, so an implementation answers each
-/// question itself. With the `check` feature, `check_stateful_processor` tests the answers.
+/// A processor is *done* with its input while [`is_at_rest`](Self::is_at_rest) says so, after
+/// [`reset`](Self::reset), and after silent input for [`tail`](Self::tail) frames: more silence
+/// then changes only positions in time and ramps, silent input gives silent output, and
+/// [`advance`](Self::advance) may stand for it. In most processors what was heard has then died
+/// away. Some keep a part of it through any silence, as a leveller keeps its gain.
+///
+/// The trait is object safe, and a `Box` or a `&mut` of an implementation implements it. It has no
+/// default methods, so an implementation answers each question itself. `SilenceSkipper` asks them
+/// for a runner, and with the `check` feature `check_stateful_processor` tests them.
 ///
 /// # Examples
 ///
-/// A one-pole low-pass. It has no settings that glide and no positions in time:
+/// A one-pole low-pass. It has no settings that ramp and no positions in time:
 ///
 /// ```
 /// use tutti_dsp_processor::StatefulProcessor;
@@ -63,22 +70,30 @@ pub trait StatefulProcessor: Send {
     /// Returns how long what was heard goes on showing after the input falls silent.
     ///
     /// After that many silent frames, the processor gives what one that heard only silence gives,
-    /// within `floor`, glides aside. It is for the settings in force and on their way. It may be
-    /// longer than needed and must not be shorter.
+    /// ramps aside. `floor` says how near: a level in decibels relative to full scale, under 0 dB,
+    /// that the difference stays under. It is for the settings in force and on their way. It may
+    /// be longer than needed and must not be shorter.
+    ///
+    /// [`Tail::Unknown`] says that no count is true now. A processor that is still following what
+    /// it heard answers so until it has arrived: ask again after more silence. One that keeps a
+    /// part of what it heard answers so always, and a runner goes by
+    /// [`is_at_rest`](Self::is_at_rest). [`Tail::Unbounded`] says that no silence ends it: it goes
+    /// on sounding.
     #[must_use]
     fn tail(&self, floor: Db) -> Tail;
 
-    /// Returns `true` while a setting is gliding to a new value.
+    /// Returns `true` while a setting is ramping to a new value.
     ///
-    /// A runner does not skip frames of a gliding processor if it wants the glide to be heard.
+    /// Every ramp ends within a second of processed frames. A runner does not skip frames of a
+    /// ramping processor if it wants the ramp to be heard.
     #[must_use]
     fn is_ramping(&self) -> bool;
 
-    /// Ends every glide at once, at the value it was heading for.
+    /// Ends every ramp at once, at the value it was heading for.
     fn jump_to_target(&mut self);
 
-    /// Returns `true` if what was heard has died away: more silence changes only positions in time
-    /// and glides.
+    /// Returns `true` if silent input gives silent output, and more of it changes only positions
+    /// in time and ramps.
     ///
     /// `false` is always a correct answer. A processor that cannot tell says it, and a runner
     /// counts its [`tail`](Self::tail) instead.
@@ -87,27 +102,72 @@ pub trait StatefulProcessor: Send {
 
     /// Moves on over `frames` frames of silent input without processing them.
     ///
-    /// Positions in time and glides end up where processing the silence would put them.
+    /// Positions in time and ramps end up where processing the silence would put them.
     ///
-    /// Call it only when what was heard has died away (see [`StatefulProcessor`]). Called earlier
-    /// it does not panic, but the past may then resume where it stopped, or be lost.
+    /// Call it only when the processor is done with its input (see [`StatefulProcessor`]). Called
+    /// earlier it does not panic, but the past may then resume where it stopped, or be lost.
     ///
-    /// A new setting that does not glide can move where a processor rests: the gain of an upward
-    /// compressor after a new threshold. What was heard has then not died away under it, so
-    /// process the frames that follow. A runner that changes settings skips the frames before the
-    /// change first.
+    /// A new setting can move where a processor rests: the gain of an upward compressor after a
+    /// new range. The processor is then not done, and it says so: count the silence again from the
+    /// change, and ask again. `SilenceSkipper` does both.
     fn advance(&mut self, frames: Samples);
 
-    /// Forgets all that was heard, as silence long enough for it to die away would, except that
-    /// nothing starts louder than its input.
+    /// Forgets all that was heard, so that nothing of before is left, only the place in time.
     ///
-    /// Where silence would lift the sound, as through an upward compressor, `reset` leaves it
-    /// unlifted, and [`is_at_rest`](Self::is_at_rest) is `false` until silence has brought the
-    /// lift in. [`advance`](Self::advance) does not bring it in: after skipped frames it comes
-    /// with the frames processed. Where silence would be taken as something heard, as by a
-    /// leveller, which takes it as a measurement, `reset` leaves the processor as new.
+    /// It gives what silence long enough to die away would give, also where a setting keeps
+    /// silence from doing that, as a freeze does. One thing is different: a gain that silence
+    /// would lift starts at 0 dB or under, so that a loud sound that is playing at the reset does
+    /// not meet a lift. [`is_at_rest`](Self::is_at_rest) is then `false` until silence has brought
+    /// the lift in, and [`advance`](Self::advance) does not bring it in: after skipped frames it
+    /// comes with the frames processed. This is about where the gain starts, not the level of the
+    /// output: makeup is added to the gain, and detectors and key filters start empty, so with a
+    /// short attack a lift can come in on the first cycles of a loud sound.
     ///
-    /// Settings stay, and glides end at the values they were heading for. Positions in time stay
+    /// Where silence would not bring a processor back, as with a leveller, which keeps its gain,
+    /// `reset` leaves the processor as new.
+    ///
+    /// Settings stay, and ramps end at the values they were heading for. Positions in time stay
     /// where they are: it does not go back to the start.
+    ///
+    /// A runner must not `reset` a processor only because its tail has run out. It is done with
+    /// its input already, and `reset` would take away what silence has brought it to: a lift, or a
+    /// kept gain. [`advance`](Self::advance) keeps both.
     fn reset(&mut self);
 }
+
+macro_rules! forward {
+    ($pointer:ty) => {
+        impl<P: StatefulProcessor + ?Sized> StatefulProcessor for $pointer {
+            fn latency(&self) -> Latency {
+                (**self).latency()
+            }
+
+            fn tail(&self, floor: Db) -> Tail {
+                (**self).tail(floor)
+            }
+
+            fn is_ramping(&self) -> bool {
+                (**self).is_ramping()
+            }
+
+            fn jump_to_target(&mut self) {
+                (**self).jump_to_target();
+            }
+
+            fn is_at_rest(&self) -> bool {
+                (**self).is_at_rest()
+            }
+
+            fn advance(&mut self, frames: Samples) {
+                (**self).advance(frames);
+            }
+
+            fn reset(&mut self) {
+                (**self).reset();
+            }
+        }
+    };
+}
+
+forward!(&mut P);
+forward!(Box<P>);
