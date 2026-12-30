@@ -1,5 +1,5 @@
-//! A processor that is new or reset starts where silence leaves it: it treats the sound that comes
-//! first as one that has heard only silence does.
+//! A processor that is new or reset starts where silence leaves it, but never louder than its
+//! input: a cut and a closed gate are there from the first frame, a lift comes in with silence.
 
 use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
 use tutti_dsp_dynamics::{
@@ -98,21 +98,56 @@ fn check_dynamics<C: GainCurve + Copy>(curve: C) {
     assert_alike(&run(&mut reset, 0.001), &heard);
 }
 
+/// Checks a `Dynamics` of a `curve` that lifts silence: new and reset it gives its input
+/// unchanged at first, and silence brings it to its rest.
+fn check_lift<C: GainCurve + Copy>(curve: C) {
+    let new = || {
+        let mut d = Dynamics::<f32, C>::new(
+            ChannelCount::MONO,
+            RATE,
+            GAIN_RAMP.to_samples_ceil(RATE),
+            curve,
+        );
+        d.retarget(&DynamicsControls {
+            times: times(),
+            ..DynamicsControls::new(curve)
+        })
+        .unwrap();
+        d
+    };
+    let mut reset = new();
+    for _ in 0..SILENT_BLOCKS {
+        run(&mut reset, 0.0);
+    }
+    reset.reset();
+    for mut started in [new(), reset] {
+        assert!(started.rest() > Db::UNITY);
+        assert!(!started.is_at_rest());
+        // A key at which neither curve has moved far from 0 dB in one frame of attack.
+        let first = run(&mut started, 0.001)[0];
+        assert!(first < 0.0011, "starts lifted: {first}");
+        for _ in 0..SILENT_BLOCKS {
+            run(&mut started, 0.0);
+        }
+        assert!(started.is_at_rest());
+    }
+}
+
 #[test]
-fn an_upward_compressor_starts_at_its_lift() {
+fn an_upward_compressor_starts_without_its_lift() {
     let curve = UpwardCompressorCurve::new(
         Db::new(-40.0),
         Some(ratio(2.0)),
         Db::new(0.0),
         Db::new(12.0),
     );
-    check_dynamics(curve.unwrap());
+    check_lift(curve.unwrap());
 }
 
 #[test]
-fn an_upward_expander_that_lifts_silence_starts_at_its_lift() {
+fn an_upward_expander_that_lifts_silence_starts_without_its_lift() {
     let curve = UpwardExpanderCurve::new(Db::new(-200.0), ratio(2.0), Db::new(0.0), Db::new(12.0));
-    check_dynamics(curve.unwrap());
+    check_lift(curve.unwrap());
 }
 
 #[test]
@@ -178,9 +213,53 @@ fn an_expander_that_silence_leaves_part_open_is_reset_part_open() {
     });
 }
 
+/// A first block of a full-scale sound, right after `new` or `reset`, is nowhere louder than the
+/// sound: a lift does not start lifted.
 #[test]
-fn an_upward_dynamic_eq_is_reset_at_its_lift() {
+fn a_full_scale_start_is_not_lifted() {
+    let square: Vec<f32> = (0..FRAMES)
+        .map(|n| if (n / 24) % 2 == 0 { 1.0 } else { -1.0 })
+        .collect();
+    let peak = |x: &[f32]| x.iter().fold(0.0f32, |p, &y| p.max(y.abs()));
     let zeros = [0.0; FRAMES];
+    for range in [12.0, 60.0] {
+        let curve = UpwardCompressorCurve::new(
+            Db::new(-40.0),
+            Some(ratio(4.0)),
+            Db::new(0.0),
+            Db::new(range),
+        )
+        .unwrap();
+        let mut new = Dynamics::<f32, _>::new(
+            ChannelCount::MONO,
+            RATE,
+            GAIN_RAMP.to_samples_ceil(RATE),
+            curve,
+        );
+        new.retarget(&DynamicsControls {
+            times: times(),
+            ..DynamicsControls::new(curve)
+        })
+        .unwrap();
+        let mut reset = new.clone();
+        for _ in 0..SILENT_BLOCKS {
+            run(&mut reset, 0.0);
+        }
+        reset.reset();
+        for d in [&mut new, &mut reset] {
+            let signals = DynamicsSignals {
+                threshold: still(&zeros),
+                makeup: still(&zeros),
+                attack: still(&zeros),
+                release: still(&zeros),
+            };
+            let mut out = vec![0.0; FRAMES];
+            let mut block = Block::new(Planes::mono(&square), PlanesMut::mono(&mut out)).unwrap();
+            d.process(signals, block.input(), &mut block).unwrap();
+            assert!(peak(&out) <= 1.0, "range {range}: {}", peak(&out));
+        }
+    }
+
     let signals = DynamicEqSignals {
         centre: still(&zeros),
         q: still(&zeros),
@@ -189,13 +268,47 @@ fn an_upward_dynamic_eq_is_reset_at_its_lift() {
         release: still(&zeros),
         range: still(&zeros),
     };
-    let controls = DynamicEqControls {
-        mode: DynamicMode::Upward,
-        threshold: Db::new(-40.0),
-        times: times(),
-        ratio: Some(ratio(2.0)),
-        range: Db::new(12.0),
-        ..DynamicEqControls::default()
+    for range in [12.0, 24.0] {
+        let controls = DynamicEqControls {
+            mode: DynamicMode::Upward,
+            threshold: Db::new(-40.0),
+            times: times(),
+            ratio: Some(ratio(4.0)),
+            range: Db::new(range),
+            ..DynamicEqControls::default() // 1 kHz, 48 frames a turn
+        };
+        let tone: Vec<f32> = (0..FRAMES)
+            .map(|n| (std::f64::consts::TAU * n as f64 / 48.0).sin() as f32)
+            .collect();
+        let mut eq = DynamicEq::<f32>::new(ChannelCount::MONO, RATE, Samples::new(FRAMES)).unwrap();
+        eq.retarget(&controls).unwrap();
+        eq.jump_to_target();
+        for _ in 0..SILENT_BLOCKS {
+            let mut out = vec![0.0; FRAMES];
+            let mut block =
+                Block::new(Planes::mono(&[0.0; FRAMES]), PlanesMut::mono(&mut out)).unwrap();
+            eq.process(signals, block.input(), &mut block).unwrap();
+        }
+        assert_eq!(eq.gain(), Db::new(range));
+        eq.reset();
+        let mut out = vec![0.0; FRAMES];
+        let mut block = Block::new(Planes::mono(&tone), PlanesMut::mono(&mut out)).unwrap();
+        eq.process(signals, block.input(), &mut block).unwrap();
+        assert!(peak(&out) <= 1.0, "eq range {range}: {}", peak(&out));
+    }
+}
+
+/// The first block of a dynamic EQ with `controls` that is reset after a tone, and of one that
+/// heard silence, and the two.
+fn dynamic_eq(controls: &DynamicEqControls) -> (DynamicEq<f32>, DynamicEq<f32>) {
+    let zeros = [0.0; FRAMES];
+    let signals = DynamicEqSignals {
+        centre: still(&zeros),
+        q: still(&zeros),
+        threshold: still(&zeros),
+        attack: still(&zeros),
+        release: still(&zeros),
+        range: still(&zeros),
     };
     // A tone at the centre of the band, which the lift shows on.
     let tone: Vec<f32> = (0..FRAMES)
@@ -212,7 +325,7 @@ fn an_upward_dynamic_eq_is_reset_at_its_lift() {
     };
     let new = || {
         let mut eq = DynamicEq::<f32>::new(ChannelCount::MONO, RATE, Samples::new(FRAMES)).unwrap();
-        eq.retarget(&controls).unwrap();
+        eq.retarget(controls).unwrap();
         eq.jump_to_target();
         eq
     };
@@ -221,12 +334,54 @@ fn an_upward_dynamic_eq_is_reset_at_its_lift() {
         run(&mut silent, &[0.0; FRAMES]);
     }
     assert!(silent.is_at_rest());
-    assert_eq!(silent.gain(), Db::new(12.0));
-
     let mut reset = new();
     run(&mut reset, &tone);
     reset.reset();
+    (reset, silent)
+}
+
+#[test]
+fn an_upward_dynamic_eq_is_reset_without_its_lift() {
+    let (mut reset, silent) = dynamic_eq(&DynamicEqControls {
+        mode: DynamicMode::Upward,
+        threshold: Db::new(-40.0),
+        times: times(),
+        ratio: Some(ratio(2.0)),
+        range: Db::new(12.0),
+        ..DynamicEqControls::default()
+    });
+    assert_eq!(silent.gain(), Db::new(12.0));
+    assert_eq!(reset.gain(), Db::UNITY);
+    assert!(!reset.is_at_rest());
+    let zeros = [0.0; FRAMES];
+    let signals = DynamicEqSignals {
+        centre: still(&zeros),
+        q: still(&zeros),
+        threshold: still(&zeros),
+        attack: still(&zeros),
+        release: still(&zeros),
+        range: still(&zeros),
+    };
+    for _ in 0..SILENT_BLOCKS {
+        let mut out = vec![0.0; FRAMES];
+        let mut block =
+            Block::new(Planes::mono(&[0.0; FRAMES]), PlanesMut::mono(&mut out)).unwrap();
+        reset.process(signals, block.input(), &mut block).unwrap();
+    }
     assert!(reset.is_at_rest());
-    assert_eq!(reset.gain(), reset.rest());
-    assert_alike(&run(&mut reset, &tone), &run(&mut silent, &tone));
+    assert_eq!(reset.gain(), Db::new(12.0));
+}
+
+#[test]
+fn a_dynamic_eq_that_cuts_silence_is_reset_cut() {
+    let (reset, silent) = dynamic_eq(&DynamicEqControls {
+        threshold: Db::new(-200.0),
+        times: times(),
+        ratio: Some(ratio(4.0)),
+        range: Db::new(12.0),
+        ..DynamicEqControls::default()
+    });
+    assert_eq!(silent.gain(), Db::new(-12.0));
+    assert_eq!(reset.gain(), Db::new(-12.0));
+    assert!(reset.is_at_rest());
 }

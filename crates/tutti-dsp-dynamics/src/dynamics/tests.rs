@@ -518,24 +518,6 @@ fn dynamics<C: GainCurve>(curve: C, attack: f64, release: f64) -> Dynamics<f64, 
     d
 }
 
-/// As [`dynamics`], with the gain at 0 dB and not at the rest of a curve that lifts silence: one
-/// frame of the key at `key_db`, where the curve asks nothing, has passed with instant times.
-fn dynamics_at_unity<C: GainCurve>(
-    curve: C,
-    attack: f64,
-    release: f64,
-    key_db: f64,
-) -> Dynamics<f64, C> {
-    let mut d = dynamics(curve, 0.0, 0.0);
-    gains_keyed(&mut d, &[key_db]);
-    d.retarget(&DynamicsControls {
-        times: times(attack, release),
-        ..DynamicsControls::new(curve)
-    })
-    .unwrap();
-    d
-}
-
 /// The gain in dB each frame of a constant input of 0.5 gets from `d` keyed by a signal of the
 /// levels `key_db`, one a frame.
 fn gains_keyed<C: GainCurve>(d: &mut Dynamics<f64, C>, key_db: &[f64]) -> Vec<f64> {
@@ -646,7 +628,7 @@ fn the_boost_cap_of_an_upward_curve_holds_in_the_processor() {
 #[test]
 fn an_upward_compressor_attacks_as_the_lift_deepens_and_releases_as_it_eases() {
     let (attack, release) = (480, 4_800);
-    let mut d = dynamics_at_unity(upward_compressor(-40.0, 2.0, 60.0), 0.010, 0.100, -30.0);
+    let mut d = dynamics(upward_compressor(-40.0, 2.0, 60.0), 0.010, 0.100);
     let hold = 40_000;
     let mut key = vec![-60.0; hold];
     key.extend(vec![-30.0; 2 * release]);
@@ -682,7 +664,7 @@ fn an_upward_expander_attacks_as_the_lift_deepens_and_releases_as_it_eases() {
 #[test]
 fn a_cut_and_a_lift_of_the_same_size_are_smoothed_alike() {
     let mut cut = dynamics(curve(-20.0, 4.0, 0.0), 0.003, 0.04);
-    let mut lift = dynamics_at_unity(upward_compressor(-20.0, 4.0, 60.0), 0.003, 0.04, -5.0);
+    let mut lift = dynamics(upward_compressor(-20.0, 4.0, 60.0), 0.003, 0.04);
     let over: Vec<f64> = (0..6_000)
         .map(|n| if n % 3_000 < 1_500 { -5.0 } else { -40.0 })
         .collect();

@@ -290,9 +290,9 @@ impl<F: Float, C: GainCurve> Dynamics<F, C> {
     /// Creates a processor of `width` channels at `rate` with `curve`.
     ///
     /// It has no attack or release time, no makeup and no key filter until
-    /// [`retarget`](Self::retarget). The gain starts at [`rest`](Self::rest), as after silence: for
-    /// a curve that lifts silence that is the lift, not 0 dB. A `retarget` to another curve moves
-    /// the rest and not the gain, so [`reset`](Self::reset) after it to start at the new one.
+    /// [`retarget`](Self::retarget). The gain starts where [`reset`](Self::reset) puts it: at
+    /// [`rest`](Self::rest), as after silence, but never above 0 dB. A `retarget` to another curve
+    /// moves the rest and not the gain, so `reset` after it to start where the new curve has it.
     ///
     /// A new makeup glides over `steps` frames. The key filter covers
     /// `width` key channels, and it does not filter channels past that.
@@ -334,15 +334,18 @@ impl<F: Float, C: GainCurve> Dynamics<F, C> {
     /// Forgets the past, as if the processor had heard only silence.
     ///
     /// The gain change goes to [`rest`](Self::rest), where the curve in force has it on silence,
-    /// and the meter to nothing. A makeup that was gliding arrives. It does not allocate.
+    /// but never above 0 dB. The meter goes to nothing and a makeup that was gliding arrives. It
+    /// does not allocate.
     ///
-    /// The rest is 0 dB for a compressor whose threshold is above silence. For an upward curve that
-    /// lifts silence it is the lift, so a sound that starts loud is lifted until the release has
-    /// taken it down.
+    /// The rest is 0 dB for a compressor whose threshold is above silence, and a cut for a curve
+    /// that cuts silence, which then starts cut. A curve that lifts silence starts at 0 dB: a
+    /// processor never starts louder than its input (the makeup aside), also when it is reset
+    /// while a loud sound plays. Silence then brings the lift in, and
+    /// [`is_at_rest`](Self::is_at_rest) is `false` until it has.
     ///
     /// # Examples
     ///
-    /// An upward compressor lifts silence by its whole range, and starts there:
+    /// An upward compressor lifts silence by its whole range, and starts without the lift:
     ///
     /// ```
     /// use tutti_buffers::ChannelCount;
@@ -356,7 +359,7 @@ impl<F: Float, C: GainCurve> Dynamics<F, C> {
     ///     Dynamics::<f32, _>::new(ChannelCount::MONO, SampleRate::HZ_48000, Samples::new(240), curve);
     /// lift.reset();
     /// assert_eq!(lift.rest(), Db::new(12.0));
-    /// assert!(lift.is_at_rest());
+    /// assert!(!lift.is_at_rest()); // the gain is at 0 dB
     /// ```
     pub fn reset(&mut self) {
         self.gain_to_rest();
@@ -366,9 +369,10 @@ impl<F: Float, C: GainCurve> Dynamics<F, C> {
         self.modulated = false;
     }
 
-    /// Puts the gain change where the curve in force has it on silence.
+    /// Puts the gain change where the curve in force has it on silence, or at 0 dB if that is a
+    /// lift.
     fn gain_to_rest(&mut self) {
-        self.change = OnePoleState::new(self.rest_change());
+        self.change = OnePoleState::new(self.rest_change().min(F::ZERO));
         self.carried = F::ZERO;
     }
 
@@ -444,9 +448,9 @@ impl<F: Float, C: GainCurve> Dynamics<F, C> {
     /// [`take_deepest`](Self::take_deepest).
     ///
     /// Only call it when the gain and the key filter are already where silence leaves them. That is
-    /// so after [`reset`](Self::reset), and while
-    /// [`is_at_rest`](Self::is_at_rest) has been true and only the makeup has changed since. A gain
-    /// or filter still on its way has no shortcut, so process those frames.
+    /// so while [`is_at_rest`](Self::is_at_rest) has been true and only the makeup has changed
+    /// since, and after [`reset`](Self::reset) unless the curve lifts silence. A gain or filter
+    /// still on its way has no shortcut, so process those frames.
     ///
     /// # Examples
     ///
