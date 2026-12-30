@@ -1,5 +1,6 @@
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
 use tutti_dsp_interpolation::{Lerp, Modulation, Ramp, lerp_step, step_distance};
+use tutti_dsp_processor::StatefulProcessor;
 use tutti_dsp_section::{
     DesignError, Filter, MAX_Q, MIN_Q, OnePoleState, Section, Svf, SvfCoefficients, SvfControls,
     SvfShape,
@@ -422,12 +423,12 @@ impl<F: Float> EnvelopeFilter<F> {
         self.jump_to_target();
     }
 
-    /// Moves a reset filter on by `frames` of silence without processing them, in constant time.
+    /// Moves the filter on by `frames` of silence without processing them, in constant time.
     ///
-    /// The filter has to be as [`reset`](Self::reset) left it, with only silence since. Call it
-    /// after resetting and skipping a stretch of silence, so the designs fall on the frames they
-    /// would have. New settings given by [`retarget`](Self::retarget) are taken on the way. It does
-    /// not allocate.
+    /// Only call it when the level and the filter are where silence leaves them: while
+    /// [`is_at_rest`](Self::is_at_rest) is `true`, after [`reset`](Self::reset), or after silence
+    /// for [`tail`](Self::tail) frames. The designs then fall on the frames they would have. New
+    /// settings given by [`retarget`](Self::retarget) are taken on the way. It does not allocate.
     ///
     /// # Examples
     ///
@@ -474,6 +475,37 @@ impl<F: Float> EnvelopeFilter<F> {
     fn ramps_on(&mut self, frames: Samples) {
         self.filter.advance(frames);
         self.sweep.advance(frames);
+    }
+
+    /// Returns `true` if silent input gives silent output, and more of it moves only the glides:
+    /// the filter has stopped ringing and the level has stopped falling.
+    ///
+    /// It is for frames with no per-frame changes.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_buffers::ChannelCount;
+    /// use tutti_dsp_dynamics::{EnvelopeFilter, FilterResponse};
+    /// use tutti_units::{SampleRate, Samples};
+    ///
+    /// let wah = EnvelopeFilter::<f32>::new(
+    ///     ChannelCount::MONO,
+    ///     SampleRate::HZ_48000,
+    ///     FilterResponse::LowPass,
+    ///     Samples::new(16),
+    /// )?;
+    /// assert!(wah.is_at_rest());
+    /// # Ok::<(), tutti_dsp_dynamics::ControlsError>(())
+    /// ```
+    #[must_use]
+    pub fn is_at_rest(&self) -> bool {
+        if self.modulated || !self.filter.is_at_rest() {
+            return false;
+        }
+        let mut level = self.level;
+        self.follower.step(&mut level, F::ZERO);
+        level == self.level
     }
 
     /// Sets the filter to the cutoff of the current level at once.
@@ -815,6 +847,41 @@ fn driven_controls<F: Float>(
         ),
         q: Q::clamped(q.unwrap_or(from.q)),
     })
+}
+
+impl<F: Float> StatefulProcessor for EnvelopeFilter<F> {
+    fn latency(&self) -> Latency {
+        Self::latency(self)
+    }
+
+    fn tail(&self, floor: Db) -> Tail {
+        Self::tail(self, floor)
+    }
+
+    fn is_ramping(&self) -> bool {
+        // The ramp also carries the level, which follows the sound: only the settings count. New
+        // ones are taken up at the next design frame.
+        let now = self.sweep.now();
+        now.base != self.controls.base.get()
+            || now.depth != self.controls.depth.get()
+            || now.q != self.controls.q.get()
+    }
+
+    fn jump_to_target(&mut self) {
+        Self::jump_to_target(self);
+    }
+
+    fn is_at_rest(&self) -> bool {
+        Self::is_at_rest(self)
+    }
+
+    fn advance(&mut self, frames: Samples) {
+        Self::advance(self, frames);
+    }
+
+    fn reset(&mut self) {
+        Self::reset(self);
+    }
 }
 
 #[cfg(test)]

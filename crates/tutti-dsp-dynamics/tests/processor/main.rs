@@ -2,14 +2,19 @@
 
 use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
 use tutti_dsp_dynamics::{
-    ChannelWeight, ChannelWeights, CompressorCurve, Dynamics, DynamicsControls, DynamicsSignals,
-    GainCurve, Gate, GateControls, GateSignals, KeyFilter, Leveller, LevellerControls,
-    LevellerSignals, Limiter, LimiterControls, LimiterSignals, Lookahead, TransientControls,
+    ChannelWeight, ChannelWeights, CompressorCurve, DynamicEq, DynamicEqControls, DynamicEqSignals,
+    DynamicMode, Dynamics, DynamicsControls, DynamicsSignals, EnvelopeFilter,
+    EnvelopeFilterControls, EnvelopeFilterSignals, FilterResponse, GainCurve, Gate, GateControls,
+    GateSignals, KeyFilter, Leveller, LevellerControls, LevellerSignals, Limiter, LimiterControls,
+    LimiterSignals, Lookahead, Multiband, MultibandControls, MultibandSignals, TransientControls,
     TransientShaper, TransientSignals, TransientTimes, UpwardCompressorCurve,
 };
 use tutti_dsp_interpolation::{Modulation, Offset};
 use tutti_dsp_processor::{Input, Ran, ResetsTo, SilenceSkipper, check_stateful_processor};
-use tutti_units::{Ballistics, CompressionRatio, Db, Hz, SampleRate, Samples, Seconds};
+use tutti_dsp_recursive_design::{CrossoverDesign, MAX_SPLITS};
+use tutti_units::{
+    Ballistics, CompressionRatio, Db, Hz, Q, SampleRate, Samples, Seconds, Semitones,
+};
 
 /// A processor with times of 1 and 20 ms and a key filter, checked with its makeup changed.
 fn check<C: GainCurve + Copy + Send>(curve: C, resets_to: ResetsTo) {
@@ -201,6 +206,90 @@ fn gate() {
     .unwrap();
 }
 
+/// An upward band starts at 0 dB after a `reset`, and a downward one where silence leaves it.
+#[test]
+fn dynamic_eq() {
+    for (mode, resets_to) in [
+        (DynamicMode::Downward, ResetsTo::Silence),
+        (DynamicMode::Upward, ResetsTo::New),
+    ] {
+        let controls = |centre: f64| DynamicEqControls {
+            centre: Hz::new(centre),
+            mode,
+            threshold: Db::new(-20.0),
+            ratio: Some(CompressionRatio::new(4.0).unwrap()),
+            times: times(0.005, 0.05),
+            ..DynamicEqControls::default()
+        };
+        check_stateful_processor(
+            || {
+                let mut eq = DynamicEq::<f32>::new(ChannelCount::MONO, RATE, Samples::new(32))
+                    .expect("an interval in range");
+                eq.retarget(&controls(1_000.0)).expect("in range");
+                eq.jump_to_target();
+                eq
+            },
+            |eq, input, output| {
+                let signals = DynamicEqSignals {
+                    centre: STILL,
+                    q: STILL,
+                    threshold: STILL,
+                    attack: STILL,
+                    release: STILL,
+                    range: STILL,
+                };
+                eq.process(signals, Planes::mono(input), &mut mono(input, output))
+                    .expect("mono");
+            },
+        )
+        .changes(|eq| eq.retarget(&controls(3_000.0)).expect("in range"))
+        .floor(FLOOR)
+        .resets_to(resets_to)
+        .run()
+        .unwrap();
+    }
+}
+
+#[test]
+fn envelope_filter() {
+    let controls = |base: f64| EnvelopeFilterControls {
+        base: Hz::new(base),
+        depth: Semitones::new(36.0),
+        q: Q::new(4.0).unwrap(),
+        times: times(0.005, 0.02),
+    };
+    check_stateful_processor(
+        || {
+            let mut filter = EnvelopeFilter::<f32>::new(
+                ChannelCount::MONO,
+                RATE,
+                FilterResponse::LowPass,
+                Samples::new(16),
+            )
+            .expect("an interval in range");
+            filter.retarget(&controls(200.0)).expect("in range");
+            filter.jump_to_target();
+            filter
+        },
+        |filter, input, output| {
+            let signals = EnvelopeFilterSignals {
+                base: STILL,
+                depth: STILL,
+                q: STILL,
+                attack: STILL,
+                release: STILL,
+            };
+            filter
+                .process(signals, &mut mono(input, output))
+                .expect("mono");
+        },
+    )
+    .changes(|filter| filter.retarget(&controls(800.0)).expect("in range"))
+    .floor(FLOOR)
+    .run()
+    .unwrap();
+}
+
 #[test]
 fn limiter() {
     let build = || Limiter::<f32>::new(ChannelCount::MONO, RATE, Lookahead::DEFAULT);
@@ -273,6 +362,62 @@ fn leveller() {
     .changes(|leveller| leveller.retarget(&controls(0.1)).expect("in range"))
     .floor(Db::new(-60.0))
     .resets_to(ResetsTo::New)
+    .run()
+    .unwrap();
+}
+
+#[test]
+fn multiband() {
+    let design = |split: f64| CrossoverDesign::new(&[Hz::new(split)], RATE).expect("under Nyquist");
+    let controls = |split: f64, makeup: f64| {
+        let mut controls = MultibandControls::new(design(split));
+        for band in &mut controls.bands {
+            let ratio = Some(CompressionRatio::new(4.0).unwrap());
+            band.compressor.curve =
+                CompressorCurve::new(Db::new(-20.0), ratio, Db::new(0.0)).expect("in range");
+            band.compressor.times = times(0.005, 0.05);
+            band.compressor.makeup = Db::new(makeup);
+        }
+        controls
+    };
+    check_stateful_processor(
+        || {
+            let mut multiband = Multiband::<f32>::new(
+                ChannelCount::MONO,
+                design(300.0),
+                Samples::new(960),
+                Samples::new(32),
+            )
+            .expect("an interval in range");
+            multiband
+                .retarget(&controls(300.0, 0.0))
+                .expect("two bands");
+            multiband.jump_to_target();
+            multiband
+        },
+        |multiband, input, output| {
+            let split = [STILL; MAX_SPLITS];
+            let band = DynamicsSignals {
+                threshold: STILL,
+                makeup: STILL,
+                attack: STILL,
+                release: STILL,
+            };
+            let signals = MultibandSignals {
+                splits: split,
+                bands: [band; CrossoverDesign::MAX_BANDS],
+            };
+            multiband
+                .process(signals, &mut mono(input, output))
+                .expect("mono");
+        },
+    )
+    .changes(|multiband| {
+        multiband
+            .retarget(&controls(3_000.0, 6.0))
+            .expect("two bands");
+    })
+    .floor(FLOOR)
     .run()
     .unwrap();
 }

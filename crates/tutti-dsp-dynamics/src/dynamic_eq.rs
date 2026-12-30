@@ -1,5 +1,6 @@
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float, Planes};
 use tutti_dsp_interpolation::{Lerp, Modulation, Ramp, lerp_step, step_distance};
+use tutti_dsp_processor::StatefulProcessor;
 use tutti_dsp_section::{
     Filter, MAX_Q, MIN_Q, OnePole, OnePoleState, Section, Svf, SvfCoefficients, SvfControls,
     SvfShape,
@@ -522,6 +523,9 @@ impl<F: Float> DynamicEq<F> {
             return;
         }
         self.phase = (self.phase + frames.get() % self.interval) % self.interval;
+        // New settings are taken up, as a processed frame would.
+        self.design_bell();
+        self.bell.advance(frames);
         self.tuning.advance(frames);
         // A skip that reaches the next stride leaves the designs of this one behind, and the
         // strides it enters had offsets of zero.
@@ -1115,6 +1119,38 @@ impl<F: Float> DynamicEq<F> {
                     mean_of(Hz::new(centre), rate),
                 )
             });
+    }
+}
+
+impl<F: Float> StatefulProcessor for DynamicEq<F> {
+    fn latency(&self) -> Latency {
+        Self::latency(self)
+    }
+
+    fn tail(&self, floor: Db) -> Tail {
+        Self::tail(self, floor)
+    }
+
+    fn is_ramping(&self) -> bool {
+        // The ramp also carries the movement, which follows the sound: only the settings count.
+        let now = self.tuning.now();
+        now.centre != self.design.centre.get() || now.q != self.design.q.get()
+    }
+
+    fn jump_to_target(&mut self) {
+        Self::jump_to_target(self);
+    }
+
+    fn is_at_rest(&self) -> bool {
+        Self::is_at_rest(self)
+    }
+
+    fn advance(&mut self, frames: Samples) {
+        Self::advance(self, frames);
+    }
+
+    fn reset(&mut self) {
+        Self::reset(self);
     }
 }
 
