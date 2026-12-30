@@ -1,10 +1,13 @@
 //! The answers of each `StatefulProcessor` here are true.
 
+use core::num::NonZeroUsize;
 use tutti_buffers::{Block, ChannelCount, ChannelIndex, Planes, PlanesMut};
 use tutti_dsp_processor::check_stateful_processor;
 
 use tutti_dsp_reverb::{
-    Decorrelator, EarlyReflections, Freeverb, FreeverbControls, Tap, VelvetDensity, VelvetLength,
+    Decorrelator, EarlyReflections, FdnControls, FdnLayout, FdnReverb, Freeverb, FreeverbControls,
+    PlateControls, PlateLayout, PlateReverb, SpringControls, SpringLayout, SpringReverb, Tap,
+    VelvetDensity, VelvetLength,
 };
 use tutti_units::{Db, Gain, Hz, Mix, SampleRate, SampleSpan, Samples, Seconds};
 
@@ -51,8 +54,123 @@ fn freeverb() {
 const FLOOR: Db = Db::new(-60.0);
 const RATE: SampleRate = SampleRate::HZ_48000;
 
+/// Runs `process` from a mono input into two channels and writes the first out.
+fn left(input: &[f32], output: &mut [f32], process: impl FnOnce(&mut Block<'_, f32>)) {
+    let mut both = [0.0f32; 128];
+    let both = &mut both[..2 * input.len()];
+    let mut block = Block::new(
+        Planes::mono(input),
+        PlanesMut::new(both, ChannelCount::STEREO).expect("two channels"),
+    )
+    .expect("same length");
+    process(&mut block);
+    output.copy_from_slice(&both[..input.len()]);
+}
+
 fn mono<'a>(input: &'a [f32], output: &'a mut [f32]) -> Block<'a, f32> {
     Block::new(Planes::mono(input), PlanesMut::mono(output)).expect("same length")
+}
+
+fn lines() -> FdnLayout {
+    let lengths = [241, 307, 353, 401].map(|n| NonZeroUsize::new(n).unwrap());
+    FdnLayout::new(lengths.to_vec())
+}
+
+/// The settings of the FDNs below. The size stays, for a change of it is not a ramp.
+fn fdn_controls(seconds: f64, diffusion: f64) -> FdnControls {
+    FdnControls {
+        low: Some(Seconds::new(seconds)),
+        mid: Some(Seconds::new(seconds)),
+        high: Some(Seconds::new(seconds / 2.0)),
+        diffusion: Mix::new(diffusion).unwrap(),
+        ..FdnControls::DEFAULT
+    }
+}
+
+#[test]
+fn fdn_reverb() {
+    check_stateful_processor(
+        || {
+            let mut reverb = FdnReverb::<f32>::new(&lines(), RATE).expect("a layout");
+            reverb.retarget(&fdn_controls(0.3, 0.5)).expect("in range");
+            reverb.jump_to_target();
+            reverb
+        },
+        |reverb, input, output| {
+            left(input, output, |block| {
+                reverb.process(block).expect("stereo")
+            })
+        },
+    )
+    .changes(|reverb| reverb.retarget(&fdn_controls(0.5, 1.0)).expect("in range"))
+    .longest(Samples::new(1_000))
+    .floor(FLOOR)
+    .run()
+    .unwrap();
+}
+
+#[test]
+fn plate_reverb() {
+    let controls = |seconds: f64, damping: f64| PlateControls {
+        decay: Some(Seconds::new(seconds)),
+        damping: Mix::new(damping).unwrap(),
+        ..PlateControls::DEFAULT
+    };
+    check_stateful_processor(
+        || {
+            let mut plate = PlateReverb::<f32>::new(&PlateLayout::DEFAULT, RATE);
+            plate.retarget(&controls(0.4, 0.2)).expect("in range");
+            plate.jump_to_target();
+            plate
+        },
+        |plate, input, output| left(input, output, |block| plate.process(block).expect("stereo")),
+    )
+    .changes(|plate| plate.retarget(&controls(0.8, 0.6)).expect("in range"))
+    .longest(Samples::new(12_000))
+    .floor(FLOOR)
+    .run()
+    .unwrap();
+}
+
+#[test]
+fn spring_reverb() {
+    let controls = |seconds: f64, tone: f64| SpringControls {
+        decay: Some(Seconds::new(seconds)),
+        tone: Hz::new(tone),
+        ..SpringControls::DEFAULT
+    };
+    check_stateful_processor(
+        || {
+            let mut spring =
+                SpringReverb::<f32>::new(&SpringLayout::DEFAULT, RATE).expect("a layout");
+            spring.retarget(&controls(0.5, 4_000.0)).expect("in range");
+            spring.jump_to_target();
+            spring
+        },
+        |spring, input, output| {
+            if SpringLayout::DEFAULT.width() == ChannelCount::MONO {
+                spring.process(&mut mono(input, output)).expect("mono");
+            } else {
+                let mut two = [0.0f32; 128];
+                let mut out = [0.0f32; 128];
+                let frames = input.len();
+                two[..frames].copy_from_slice(input);
+                two[frames..2 * frames].copy_from_slice(input);
+                let mut block = Block::new(
+                    Planes::new(&two[..2 * frames], ChannelCount::STEREO).expect("two"),
+                    PlanesMut::new(&mut out[..2 * frames], ChannelCount::STEREO).expect("two"),
+                )
+                .expect("same length");
+                spring.process(&mut block).expect("stereo");
+                output.copy_from_slice(&out[..frames]);
+            }
+        },
+    )
+    .changes(|spring| spring.retarget(&controls(1.0, 2_000.0)).expect("in range"))
+    .longest(Samples::new(12_000))
+    .floor(FLOOR)
+    .run()
+    .unwrap();
 }
 
 #[test]

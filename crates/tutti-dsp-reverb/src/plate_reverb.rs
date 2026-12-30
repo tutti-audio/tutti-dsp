@@ -2,6 +2,7 @@ use alloc::vec::Vec;
 use core::cell::Cell;
 use core::f64::consts::TAU;
 use core::num::NonZeroUsize;
+use tutti_dsp_processor::StatefulProcessor;
 
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
 use tutti_dsp_delay_line::{AllPassFilter, AllPassForm, DelayLine, InterpolationMode, loop_gain};
@@ -1507,6 +1508,45 @@ impl<F: Float> PlateReverb<F> {
 #[cfg(test)]
 thread_local! {
     static PATH_BOUND_COMPUTATIONS: Cell<usize> = const { Cell::new(0) };
+}
+
+impl<F: Float> StatefulProcessor for PlateReverb<F> {
+    fn latency(&self) -> Latency {
+        Self::latency(self)
+    }
+
+    fn tail(&self, floor: Db) -> Tail {
+        Self::tail(self, floor)
+    }
+
+    fn is_ramping(&self) -> bool {
+        [
+            &self.decay,
+            &self.damping,
+            &self.band,
+            &self.diffusion,
+            &self.depth,
+            &self.gate,
+        ]
+        .into_iter()
+        .any(Ramp::is_moving)
+    }
+
+    fn jump_to_target(&mut self) {
+        Self::jump_to_target(self);
+    }
+
+    fn is_at_rest(&self) -> bool {
+        Self::is_at_rest(self)
+    }
+
+    fn advance(&mut self, frames: Samples) {
+        Self::advance(self, frames);
+    }
+
+    fn reset(&mut self) {
+        Self::reset(self);
+    }
 }
 
 #[cfg(test)]

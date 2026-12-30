@@ -3,6 +3,7 @@ use alloc::vec::Vec;
 use core::cell::Cell;
 use core::f64::consts::TAU;
 use core::num::NonZeroUsize;
+use tutti_dsp_processor::StatefulProcessor;
 
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
 use tutti_dsp_delay_line::{DelayLine, InterpolationMode};
@@ -883,6 +884,14 @@ impl<F: Float> FdnReverb<F> {
         ] {
             ramp.retarget(F::from_design(to));
         }
+    }
+
+    /// Whether a ramp of the decay, the diffusion, the depth or the freeze is under way.
+    pub(crate) fn is_ramping(&self) -> bool {
+        self.decay.iter().any(Ramp::is_moving)
+            || [&self.diffusion, &self.depth, &self.gate]
+                .into_iter()
+                .any(Ramp::is_moving)
     }
 
     /// Makes the settings and the size take effect at once, skipping the glide.
@@ -1783,6 +1792,38 @@ impl<F: Float> FdnReverb<F> {
 #[cfg(test)]
 thread_local! {
     static FIGURES: Cell<usize> = const { Cell::new(0) };
+}
+
+impl<F: Float> StatefulProcessor for FdnReverb<F> {
+    fn latency(&self) -> Latency {
+        Self::latency(self)
+    }
+
+    fn tail(&self, floor: Db) -> Tail {
+        Self::tail(self, floor)
+    }
+
+    fn is_ramping(&self) -> bool {
+        // A change of size is not counted: the lines move to it over far longer than a ramp,
+        // and `advance` moves them as processing would.
+        Self::is_ramping(self)
+    }
+
+    fn jump_to_target(&mut self) {
+        Self::jump_to_target(self);
+    }
+
+    fn is_at_rest(&self) -> bool {
+        Self::is_at_rest(self)
+    }
+
+    fn advance(&mut self, frames: Samples) {
+        Self::advance(self, frames);
+    }
+
+    fn reset(&mut self) {
+        Self::reset(self);
+    }
 }
 
 #[cfg(test)]
