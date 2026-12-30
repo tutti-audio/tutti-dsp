@@ -149,7 +149,9 @@ impl<P: StatefulProcessor> SilenceSkipper<P> {
     /// Changes the processor, and counts the silence again from here.
     ///
     /// Retargets, resets and whatever else moves the processor outside a block go through this.
-    /// See [`SilenceSkipper`] for an example.
+    /// Call it only when a value differs from the one in force: a caller that passes the same
+    /// settings before every block would never let the processor be skipped. See
+    /// [`SilenceSkipper`] for an example.
     pub fn change<R>(&mut self, change: impl FnOnce(&mut P) -> R) -> R {
         self.silent = 0;
         change(&mut self.processor)
