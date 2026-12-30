@@ -487,12 +487,12 @@ fn a_block_of_the_wrong_width_is_refused() {
 }
 
 #[test]
-fn a_reset_is_a_fresh_synthesizer() {
+fn a_restart_is_a_fresh_synthesizer() {
     let carrier = noise(3_000, 5);
     let modulator = two_pole(&noise(3_000, 6), 0.9, 1.0);
     let mut used = synthesizer(20);
     let _ = run(&mut used, &noise(2_000, 7), &noise(2_000, 8), 500);
-    used.reset();
+    used.restart();
     assert_eq!(
         run(&mut used, &carrier, &modulator, 500),
         run(&mut synthesizer(20), &carrier, &modulator, 500)

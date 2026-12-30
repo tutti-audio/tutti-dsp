@@ -239,11 +239,11 @@ fn a_block_of_the_wrong_width_is_refused() {
 
 /// A reset starts the stream again: the run after it is the bits of a fresh processor's.
 #[test]
-fn a_reset_is_a_fresh_processor() {
+fn a_restart_is_a_fresh_processor() {
     let input = noise(5_000, 2);
     let mut used = runner(HpssConfig::default(), Part::Percussive);
     run(&mut used, &noise(3_000, 99), 400);
-    used.reset();
+    used.restart();
     let mut fresh = runner(HpssConfig::default(), Part::Percussive);
     assert_eq!(run(&mut used, &input, 400), run(&mut fresh, &input, 400));
 }
@@ -423,11 +423,11 @@ fn a_finish_into_a_short_block_writes_what_fits() {
 /// A finished processor that is reset is a fresh one, bit for bit: the finish leaves nothing the
 /// reset does not clear.
 #[test]
-fn a_reset_after_a_finish_is_a_fresh_processor() {
+fn a_restart_after_a_finish_is_a_fresh_processor() {
     let input = noise(4_000, 12);
     let mut used = runner(HpssConfig::default(), Part::Percussive);
     run_to_the_end(&mut used, &noise(3_000, 77));
-    used.reset();
+    used.restart();
     let mut fresh = runner(HpssConfig::default(), Part::Percussive);
     assert_eq!(run(&mut used, &input, 400), run(&mut fresh, &input, 400));
     assert_eq!(used.finish_len(), fresh.finish_len());
@@ -488,13 +488,13 @@ fn discard_leaves_the_stream_as_process_would_a_window_on() {
 
 /// A discarded stream that is reset is a fresh processor, bit for bit.
 #[test]
-fn a_reset_after_a_discard_is_a_fresh_processor() {
+fn a_restart_after_a_discard_is_a_fresh_processor() {
     let input = noise(4_000, 13);
     let mut used = runner(HpssConfig::default(), Part::Harmonic);
     let noisy = noise(3_000, 78);
     used.discard(Planes::mono(&noisy), Samples::new(1_500))
         .unwrap();
-    used.reset();
+    used.restart();
     let mut fresh = runner(HpssConfig::default(), Part::Harmonic);
     assert_eq!(run(&mut used, &input, 400), run(&mut fresh, &input, 400));
 }

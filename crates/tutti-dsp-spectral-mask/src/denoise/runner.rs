@@ -207,8 +207,21 @@ impl<F: Float + FftFloat, R: GainRule, N: NoiseSource<F>> Denoiser<F, R, N> {
         &self.state.noise
     }
 
-    /// Restarts the stream from silence, and clears the rule's and the noise source's memory.
+    /// Forgets all that was heard, keeping the settings and the place in time.
+    ///
+    /// The windows go on falling on the input samples they would have fallen on, so what follows
+    /// comes out as from one that had heard silence long enough for everything before to end. It
+    /// is for a stream that goes on. After a finish or a discard, use
+    /// [`restart`](Self::restart).
     pub fn reset(&mut self) {
+        self.stft.clear_sound();
+        self.state.rule.reset();
+        self.state.noise.reset();
+    }
+
+    /// Starts a new stream, as one just built with these settings: the first window starts at
+    /// the next sample.
+    pub fn restart(&mut self) {
         self.stft.reset();
         self.state.rule.reset();
         self.state.noise.reset();
