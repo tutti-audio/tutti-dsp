@@ -405,6 +405,10 @@ impl<F: Real> History<F> {
     pub(crate) fn clear(&mut self) {
         *self = Self::REST;
     }
+
+    pub(crate) fn is_at_rest(&self) -> bool {
+        self.inputs == [F::ZERO; 2] && !self.poisoned
+    }
 }
 
 /// Runs `frame` over each input with its hardness and the two inputs before it, newest first,

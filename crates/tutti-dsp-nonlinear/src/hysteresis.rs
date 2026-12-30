@@ -1,4 +1,5 @@
 use alloc::boxed::Box;
+use tutti_dsp_processor::StatefulProcessor;
 
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
 use tutti_dsp_interpolation::{Ramp, Steps};
@@ -716,6 +717,37 @@ impl<F: Float> Hysteresis<F> {
             }
         }
         Ok(())
+    }
+}
+
+impl<F: Float> StatefulProcessor for Hysteresis<F> {
+    fn latency(&self) -> Latency {
+        Self::latency(self)
+    }
+
+    fn tail(&self, floor: Db) -> Tail {
+        Self::tail(self, floor)
+    }
+
+    fn is_ramping(&self) -> bool {
+        self.drive.is_moving()
+    }
+
+    fn jump_to_target(&mut self) {
+        Self::jump_to_target(self);
+    }
+
+    fn is_at_rest(&self) -> bool {
+        // The output is the magnetization, which silence keeps: only none is silent.
+        self.state.iter().all(|&s| s == (F::ZERO, F::ZERO))
+    }
+
+    fn advance(&mut self, frames: Samples) {
+        Self::advance(self, frames);
+    }
+
+    fn reset(&mut self) {
+        Self::reset(self);
     }
 }
 

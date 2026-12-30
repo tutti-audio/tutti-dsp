@@ -1,5 +1,6 @@
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
-use tutti_units::{Latency, Real, Samples, Tail, Unit};
+use tutti_dsp_processor::StatefulProcessor;
+use tutti_units::{Db, Latency, Real, Samples, Tail, Unit};
 
 use crate::shaped::{Shape, Shaped};
 use crate::{Antialiasing, NonFiniteControl, WaveshaperControls, wright_omega};
@@ -303,7 +304,7 @@ impl<F: Float> Wavefolder<F> {
         self.core.jump_to_target();
     }
 
-    /// Forgets the past inputs. The drive keeps its value.
+    /// Forgets the past inputs. The drive keeps its setting, and a glide ends at it.
     pub fn reset(&mut self) {
         self.core.reset();
     }
@@ -315,8 +316,10 @@ impl<F: Float> Wavefolder<F> {
     }
 
     /// Returns how long it rings after its input stops, which is the antialiasing's tail.
+    ///
+    /// The sound ends in exact silence, so `floor` makes no difference.
     #[must_use]
-    pub fn tail(&self) -> Tail {
+    pub fn tail(&self, _floor: Db) -> Tail {
         self.core.antialiasing().tail(None)
     }
 
@@ -337,6 +340,36 @@ impl<F: Float> Wavefolder<F> {
         block: &mut Block<'_, F>,
     ) -> Result<(), BlockMismatch> {
         self.core.process(drive, block)
+    }
+}
+
+impl<F: Float> StatefulProcessor for Wavefolder<F> {
+    fn latency(&self) -> Latency {
+        Self::latency(self)
+    }
+
+    fn tail(&self, floor: Db) -> Tail {
+        Self::tail(self, floor)
+    }
+
+    fn is_ramping(&self) -> bool {
+        self.core.is_ramping()
+    }
+
+    fn jump_to_target(&mut self) {
+        Self::jump_to_target(self);
+    }
+
+    fn is_at_rest(&self) -> bool {
+        self.core.is_at_rest()
+    }
+
+    fn advance(&mut self, frames: Samples) {
+        self.core.advance(frames);
+    }
+
+    fn reset(&mut self) {
+        Self::reset(self);
     }
 }
 

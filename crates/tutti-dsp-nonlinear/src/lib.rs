@@ -151,6 +151,10 @@ pub use waveshape::{Antialiasing, SecondOrderCurve, Waveshape};
 pub use waveshaper::{Waveshaper, WaveshaperControls};
 pub use wright::wright_omega;
 
+/// [`StatefulProcessor`](tutti_dsp_processor::StatefulProcessor), how a runner skips the silence of
+/// a processor, re-exported.
+pub use tutti_dsp_processor;
+
 /// The channel counts and sample views this crate takes, re-exported.
 pub use tutti_buffers;
 

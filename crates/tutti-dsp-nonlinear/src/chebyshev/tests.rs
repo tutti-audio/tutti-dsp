@@ -321,7 +321,10 @@ fn blocks_widths_and_the_antialiasing_figures() {
     let mut s = shaper::<f32>(c, true);
     assert_eq!(s.antialiasing(), Antialiasing::FirstOrder);
     assert_eq!(s.latency(), Antialiasing::FirstOrder.latency(None));
-    assert_eq!(s.tail(), Antialiasing::FirstOrder.tail(None));
+    assert_eq!(
+        s.tail(tutti_units::Db::new(-60.0)),
+        Antialiasing::FirstOrder.tail(None)
+    );
     assert_eq!(s.curve(), c);
     assert_eq!(shaper::<f32>(c, false).latency(), Latency::ZERO);
     let _ = run(&mut s, &input[..10]);
