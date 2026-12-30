@@ -2,12 +2,13 @@ use alloc::boxed::Box;
 use alloc::sync::Arc;
 use alloc::vec;
 use alloc::vec::Vec;
+use tutti_dsp_processor::StatefulProcessor;
 
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float, Planes, PlanesMut, Sample};
 use tutti_dsp_fir::{Convolver, FftFloat, PartitionedResponse, PartitionedResponseError};
 use tutti_dsp_interpolation::{Ramp, WindowedSinc, lerp};
 use tutti_dsp_window::CosineWindow;
-use tutti_units::{Direction, Latency, Real, SampleRate, Samples, Tail};
+use tutti_units::{Db, Direction, Latency, Real, SampleRate, Samples, Tail};
 
 use crate::direction_set::{DirectionSet, DirectionSetError};
 
@@ -146,6 +147,8 @@ pub struct HrtfSet<F: Float + FftFloat> {
     /// The left and right spectra of each measurement.
     ears: Box<[[Arc<PartitionedResponse<F>>; 2]]>,
     len: usize,
+    /// The frames of silence after which no convolver has anything of its input left.
+    history: usize,
     rate: SampleRate,
 }
 
@@ -210,6 +213,7 @@ impl<F: Float + FftFloat> HrtfSet<F> {
             directions: layout,
             ears: ears.into_boxed_slice(),
             len,
+            history: len + 2 * partition.get(),
             rate,
         })
     }
@@ -347,6 +351,8 @@ pub struct HrtfBinaural<F: Float + FftFloat> {
     next: Box<[f64]>,
     blend: Ramp<f64>,
     steps: Samples,
+    /// The frames of silent input in a row.
+    silent: usize,
 }
 
 impl<F: Float + FftFloat> HrtfBinaural<F> {
@@ -397,6 +403,7 @@ impl<F: Float + FftFloat> HrtfBinaural<F> {
             next: vec![0.0; count].into_boxed_slice(),
             blend: Ramp::new(1.0).with_steps(steps),
             steps,
+            silent: set.history,
             set,
         };
         renderer.weigh(direction);
@@ -484,7 +491,7 @@ impl<F: Float + FftFloat> HrtfBinaural<F> {
         self.blend = Ramp::new(1.0).with_steps(self.steps);
     }
 
-    /// Silences the filters. The source keeps its direction and target.
+    /// Silences the filters, and moves the source to its target direction at once.
     ///
     /// Each filter keeps its place in its partition, which [`advance`](Self::advance) moves on over
     /// skipped frames.
@@ -494,6 +501,8 @@ impl<F: Float + FftFloat> HrtfBinaural<F> {
                 ear.reset();
             }
         }
+        self.silent = self.set.history;
+        self.jump_to_target();
     }
 
     /// Moves on by `frames` frames of silence without processing them.
@@ -502,6 +511,7 @@ impl<F: Float + FftFloat> HrtfBinaural<F> {
     /// renderer that processed the silence. This does not allocate, and its cost does not grow with
     /// `frames`. See [`HrtfBinaural`] for an example.
     pub fn advance(&mut self, frames: Samples) {
+        self.silent = self.silent.saturating_add(frames.get());
         self.blend.advance(frames);
         if !self.blend.is_moving() {
             self.from.copy_from_slice(&self.target);
@@ -522,8 +532,10 @@ impl<F: Float + FftFloat> HrtfBinaural<F> {
 
     /// Returns how long the output keeps sounding after the input stops: the length of a response
     /// after its first frame.
+    ///
+    /// The sound ends in exact silence, so `floor` makes no difference.
     #[must_use]
-    pub fn tail(&self) -> Tail {
+    pub fn tail(&self, _floor: Db) -> Tail {
         Tail::Finite(Samples::new(self.set.len.saturating_sub(1)))
     }
 
@@ -541,6 +553,10 @@ impl<F: Float + FftFloat> HrtfBinaural<F> {
         let frames = block.frames().get();
         let (input, mut output) = block.split();
         let x = input.plane(0);
+        self.silent = match x.iter().rposition(|&x| x != F::ZERO) {
+            Some(last) => x.len() - 1 - last,
+            None => self.silent.saturating_add(x.len()),
+        };
         let mut heard = [F::ZERO; CHUNK];
         let mut sum = [[F::ZERO; CHUNK]; 2];
         let mut start = 0;
@@ -581,6 +597,36 @@ const _: () = {
     send_sync::<HrtfSet<f32>>();
     send_sync::<HrtfSet<f64>>();
 };
+
+impl<F: Float + FftFloat> StatefulProcessor for HrtfBinaural<F> {
+    fn latency(&self) -> Latency {
+        Self::latency(self)
+    }
+
+    fn tail(&self, floor: Db) -> Tail {
+        Self::tail(self, floor)
+    }
+
+    fn is_ramping(&self) -> bool {
+        self.blend.is_moving()
+    }
+
+    fn jump_to_target(&mut self) {
+        Self::jump_to_target(self);
+    }
+
+    fn is_at_rest(&self) -> bool {
+        self.silent >= self.set.history
+    }
+
+    fn advance(&mut self, frames: Samples) {
+        Self::advance(self, frames);
+    }
+
+    fn reset(&mut self) {
+        Self::reset(self);
+    }
+}
 
 #[cfg(test)]
 mod tests;

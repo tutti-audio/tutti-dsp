@@ -65,8 +65,17 @@ impl<B: Body> Driven<B> {
         self.driven = self.offset.is_some();
     }
 
+    /// Silences the filters and ends the ramps, at the settings last asked for.
     pub(crate) fn reset(&mut self) {
+        self.offset = None;
+        self.driven = false;
+        self.controls.jump_to_target();
+        self.run(self.controls.target());
         self.filter.reset();
+    }
+
+    pub(crate) fn is_ramping(&self) -> bool {
+        self.controls.is_moving()
     }
 
     pub(crate) fn is_at_rest(&self) -> bool

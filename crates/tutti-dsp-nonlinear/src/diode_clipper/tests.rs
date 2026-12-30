@@ -775,9 +775,9 @@ fn the_f32_clipper_follows_the_f64_one() {
     }
 }
 
-/// `reset` clears the signal alone: a clipper that ran sound, was reset and skipped is one that ran
-/// as many frames of silence, bit for bit, wherever in a chunk the reset falls and with its controls
-/// still moving.
+/// `reset` clears the signal and ends the glide: a clipper that ran sound, was reset and skipped is one
+/// that ran as many frames of silence and jumped to its target there, bit for bit, wherever in a
+/// chunk the reset falls.
 #[test]
 fn reset_keeps_the_frames_the_chunks_fall_on() {
     let x = sine(1_000.0, 0.6, 400);
@@ -792,7 +792,11 @@ fn reset_keeps_the_frames_the_chunks_fall_on() {
             s
         };
         let mut ran = moving();
-        let _ = run(&mut ran, &vec![0.0; sound + skipped]);
+        let _ = run(&mut ran, &vec![0.0; sound]);
+        ran.jump_to_target(); // the glide ends at the reset, and nothing else
+        if skipped > 0 {
+            let _ = run(&mut ran, &vec![0.0; skipped]);
+        }
         let mut reset = moving();
         let _ = run(&mut reset, &x[..sound]);
         reset.reset();

@@ -1,8 +1,9 @@
 use alloc::boxed::Box;
+use tutti_dsp_processor::StatefulProcessor;
 
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
 use tutti_dsp_interpolation::{Ramp, Steps};
-use tutti_units::{Drive, Latency, Samples, Tail};
+use tutti_units::{Db, Drive, Latency, Samples, Tail};
 
 use crate::NonFiniteControl;
 use crate::Waveshape;
@@ -220,8 +221,9 @@ impl<F: Float> Waveshaper<F> {
         self.drive.jump_to_target();
     }
 
-    /// Forgets the past inputs. The drive keeps its value.
+    /// Forgets the past inputs. The drive keeps its setting, and a glide ends at it.
     pub fn reset(&mut self) {
+        self.drive.jump_to_target();
         for history in &mut self.history {
             history.clear();
         }
@@ -238,8 +240,10 @@ impl<F: Float> Waveshaper<F> {
     /// Returns how long the shaper rings after its input stops, in frames of the rate it runs at.
     ///
     /// A shaper with no antialiasing has no tail.
+    ///
+    /// The sound ends in exact silence, so `floor` makes no difference.
     #[must_use]
-    pub fn tail(&self) -> Tail {
+    pub fn tail(&self, _floor: Db) -> Tail {
         self.shape.antialiasing().tail(None)
     }
 
@@ -333,6 +337,36 @@ impl<F: Float> Waveshaper<F> {
             }
         }
         Ok(())
+    }
+}
+
+impl<F: Float> StatefulProcessor for Waveshaper<F> {
+    fn latency(&self) -> Latency {
+        Self::latency(self)
+    }
+
+    fn tail(&self, floor: Db) -> Tail {
+        Self::tail(self, floor)
+    }
+
+    fn is_ramping(&self) -> bool {
+        self.drive.is_moving()
+    }
+
+    fn jump_to_target(&mut self) {
+        Self::jump_to_target(self);
+    }
+
+    fn is_at_rest(&self) -> bool {
+        self.history.iter().all(History::is_at_rest)
+    }
+
+    fn advance(&mut self, frames: Samples) {
+        self.drive.advance(frames);
+    }
+
+    fn reset(&mut self) {
+        Self::reset(self);
     }
 }
 

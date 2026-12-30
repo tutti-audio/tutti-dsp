@@ -1,5 +1,6 @@
 use alloc::boxed::Box;
 use alloc::vec;
+use tutti_dsp_processor::StatefulProcessor;
 
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float, MAX_CHANNELS};
 use tutti_dsp_interpolation::{Modulation, Position, Ramp, RampBlock, Steps};
@@ -280,8 +281,8 @@ impl<F: Float> Delay<F> {
 
     /// Silences the echoes.
     ///
-    /// Settings and their glides are kept. [`tail`](Self::tail) no longer counts earlier feedback
-    /// settings and signals.
+    /// Settings stay, and their glides end at their targets. [`tail`](Self::tail) no longer counts
+    /// earlier feedback settings and signals.
     ///
     /// # Examples
     ///
@@ -302,6 +303,7 @@ impl<F: Float> Delay<F> {
         self.taps.fill(F::ZERO);
         self.driving = false;
         self.fed = Fed::default();
+        self.jump_to_target();
     }
 
     /// Moves the gliding settings forward by `frames` frames without processing any audio.
@@ -850,6 +852,36 @@ impl<F: Float> Delay<F> {
                 ys[c][i] = line.read(delay_at(c, i));
             }
         }
+    }
+}
+
+impl<F: Float> StatefulProcessor for Delay<F> {
+    fn latency(&self) -> Latency {
+        Self::latency(self)
+    }
+
+    fn tail(&self, floor: Db) -> Tail {
+        Self::tail(self, floor)
+    }
+
+    fn is_ramping(&self) -> bool {
+        self.time.iter().any(Ramp::is_moving) || self.feedback.is_moving() || self.cross.is_moving()
+    }
+
+    fn jump_to_target(&mut self) {
+        Self::jump_to_target(self);
+    }
+
+    fn is_at_rest(&self) -> bool {
+        Self::is_at_rest(self)
+    }
+
+    fn advance(&mut self, frames: Samples) {
+        Self::advance(self, frames);
+    }
+
+    fn reset(&mut self) {
+        Self::reset(self);
     }
 }
 

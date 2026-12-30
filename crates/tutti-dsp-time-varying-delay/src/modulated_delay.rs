@@ -1,4 +1,5 @@
 use alloc::boxed::Box;
+use tutti_dsp_processor::StatefulProcessor;
 
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float, Planes, PlanesMut};
 use tutti_dsp_delay_line::{
@@ -333,8 +334,14 @@ impl<F: Float> ModulatedDelay<F> {
         self.lines.iter().all(FeedbackLine::is_at_rest)
     }
 
-    /// Silences the lines. Settings and the LFO's position are kept.
+    /// Silences the lines. Settings are kept and their glides end. The LFO's position is kept.
     pub fn reset(&mut self) {
+        self.silence();
+        self.jump_to_target();
+    }
+
+    /// Empties what was heard, and leaves the settings on their way.
+    fn silence(&mut self) {
         for line in &mut self.lines {
             line.reset();
         }
@@ -476,7 +483,7 @@ impl<F: Float> ModulatedDelay<F> {
             glide.advance(frames);
         }
         self.last_depth = self.depth.now();
-        self.reset();
+        self.silence();
     }
 
     /// Returns zero: the delay is the effect, not processing delay.
@@ -923,6 +930,39 @@ pub(crate) fn glided(u: f64, glide: f64) -> f64 {
 fn in_domain(rate: Hz, sample_rate: SampleRate) -> Hz {
     let most = sample_rate.get() / 2.0;
     Hz::new(rate.get().clamp(-most, most))
+}
+
+impl<F: Float> StatefulProcessor for ModulatedDelay<F> {
+    fn latency(&self) -> Latency {
+        Self::latency(self)
+    }
+
+    fn tail(&self, floor: Db) -> Tail {
+        Self::tail(self, floor)
+    }
+
+    fn is_ramping(&self) -> bool {
+        self.centre.is_moving()
+            || self.depth.is_moving()
+            || self.feedback.is_moving()
+            || self.glides.iter().any(Ramp::is_moving)
+    }
+
+    fn jump_to_target(&mut self) {
+        Self::jump_to_target(self);
+    }
+
+    fn is_at_rest(&self) -> bool {
+        Self::is_at_rest(self)
+    }
+
+    fn advance(&mut self, frames: Samples) {
+        Self::advance(self, frames);
+    }
+
+    fn reset(&mut self) {
+        Self::reset(self);
+    }
 }
 
 #[cfg(test)]

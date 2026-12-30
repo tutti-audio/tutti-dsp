@@ -1,5 +1,6 @@
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
-use tutti_units::{Gain, Latency, OutOfRange, Real, Samples, Tail, Unit};
+use tutti_dsp_processor::StatefulProcessor;
+use tutti_units::{Db, Gain, Latency, OutOfRange, Real, Samples, Tail, Unit};
 
 use crate::shaped::{Shape, Shaped};
 use crate::{Antialiasing, NonFiniteControl, WaveshaperControls};
@@ -48,10 +49,14 @@ pub struct HarmonicCount(u8);
 ///
 /// # How it works
 ///
-/// The curve is `y = w_1 T_1(x) + w_2 T_2(x) + ...`, with `T_n` the *Chebyshev polynomial* of the
-/// first kind. Since `T_n(cos t) = cos(n t)`, a sine of amplitude 1 gives the `n`th harmonic at
-/// amplitude `|w_n|`, and nothing else. A negative weight flips it. There is no constant term, so
-/// no offset of its own.
+/// The curve is `y = w_1 T_1(x) + w_2 T_2(x) + ...` less the value of that sum at 0, with `T_n`
+/// the *Chebyshev polynomial* of the first kind, so silence comes out as silence. Since
+/// `T_n(cos t) = cos(n t)`, a sine of amplitude 1 gives the `n`th harmonic at amplitude `|w_n|`,
+/// and no other. A negative weight flips it.
+///
+/// An even `T_n` is not 0 at 0, so what is taken away stays in the output as a DC level while it
+/// plays: a full-scale sine through `w_2` alone swings from 0 to `2 w_2`. The level follows the
+/// input's and is 0 in silence. Put a DC blocker after it where that matters.
 ///
 /// The input is cut to -1..=1. A quieter signal gets the harmonics of its own level, which are not
 /// the weights.
@@ -155,10 +160,14 @@ impl ChebyshevCurve {
 
     /// The weights in `F`, crossed once.
     pub(crate) fn in_float<F: Real>(&self) -> ChebyshevIn<F> {
-        ChebyshevIn {
+        let mut curve = ChebyshevIn {
             weights: self.weights.map(F::from_design),
             count: usize::from(self.count.get()),
-        }
+            at_zero: F::ZERO,
+        };
+        // Summed as every value is, so that what is taken away is what silence reads, exactly.
+        curve.at_zero = curve.value(F::ZERO);
+        curve
     }
 }
 
@@ -167,6 +176,8 @@ impl ChebyshevCurve {
 pub(crate) struct ChebyshevIn<F> {
     weights: [F; MAX_HARMONICS],
     count: usize,
+    /// The weighted sum at 0, which the curve leaves out.
+    at_zero: F,
 }
 
 impl<F: Real> ChebyshevIn<F> {
@@ -192,7 +203,8 @@ impl<F: Real> ChebyshevIn<F> {
     #[inline(always)]
     fn value(&self, x: F) -> F {
         let t = self.polynomials(Self::cut(x));
-        (1..=self.count).fold(F::ZERO, |sum, n| sum + self.weights[n - 1] * t[n])
+        let sum = (1..=self.count).fold(F::ZERO, |sum, n| sum + self.weights[n - 1] * t[n]);
+        sum - self.at_zero
     }
 }
 
@@ -221,14 +233,14 @@ impl<F: Float> Shape<F> for ChebyshevIn<F> {
             };
             sum += w * antiderivative;
         }
-        sum + at_cut * (x - c)
+        sum + at_cut * (x - c) - self.at_zero * x
     }
 }
 
 /// Adds chosen harmonics to a sound: a [`ChebyshevCurve`] applied to every channel.
 ///
-/// At unity drive a full-scale sine comes out as the weighted harmonics. A drive over 1 clips at
-/// the ends of the curve.
+/// At unity drive a full-scale sine comes out as the weighted harmonics, moved by the DC level of
+/// the even ones (see [`ChebyshevCurve`]). A drive over 1 clips at the ends of the curve.
 ///
 /// # Examples
 ///
@@ -253,7 +265,7 @@ impl<F: Float> Shape<F> for ChebyshevIn<F> {
 /// )
 /// .unwrap();
 /// shaper.process(None, &mut block).unwrap();
-/// assert_eq!(output, [-1.0, 1.0, -1.0, 1.0]);
+/// assert_eq!(output, [0.0, 2.0, 0.0, 2.0]); // twice the frequency, and silent where the input is
 /// ```
 ///
 /// Harmonics above half the sample rate fold back as false tones (*aliasing*). Turn on
@@ -352,7 +364,7 @@ impl<F: Float> ChebyshevShaper<F> {
         self.core.jump_to_target();
     }
 
-    /// Forgets the past inputs. The drive keeps its value.
+    /// Forgets the past inputs. The drive keeps its setting, and a glide ends at it.
     pub fn reset(&mut self) {
         self.core.reset();
     }
@@ -364,8 +376,10 @@ impl<F: Float> ChebyshevShaper<F> {
     }
 
     /// Returns how long it rings after its input stops, which is the antialiasing's tail.
+    ///
+    /// The sound ends in exact silence, so `floor` makes no difference.
     #[must_use]
-    pub fn tail(&self) -> Tail {
+    pub fn tail(&self, _floor: Db) -> Tail {
         self.core.antialiasing().tail(None)
     }
 
@@ -386,6 +400,36 @@ impl<F: Float> ChebyshevShaper<F> {
         block: &mut Block<'_, F>,
     ) -> Result<(), BlockMismatch> {
         self.core.process(drive, block)
+    }
+}
+
+impl<F: Float> StatefulProcessor for ChebyshevShaper<F> {
+    fn latency(&self) -> Latency {
+        Self::latency(self)
+    }
+
+    fn tail(&self, floor: Db) -> Tail {
+        Self::tail(self, floor)
+    }
+
+    fn is_ramping(&self) -> bool {
+        self.core.is_ramping()
+    }
+
+    fn jump_to_target(&mut self) {
+        Self::jump_to_target(self);
+    }
+
+    fn is_at_rest(&self) -> bool {
+        self.core.is_at_rest()
+    }
+
+    fn advance(&mut self, frames: Samples) {
+        self.core.advance(frames);
+    }
+
+    fn reset(&mut self) {
+        Self::reset(self);
     }
 }
 

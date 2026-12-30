@@ -83,7 +83,20 @@ impl<F: Float, S: Shape<F>> Shaped<F, S> {
         self.drive.jump_to_target();
     }
 
+    pub(crate) fn is_ramping(&self) -> bool {
+        self.drive.is_moving()
+    }
+
+    pub(crate) fn advance(&mut self, frames: Samples) {
+        self.drive.advance(frames);
+    }
+
+    pub(crate) fn is_at_rest(&self) -> bool {
+        self.history.iter().all(History::is_at_rest)
+    }
+
     pub(crate) fn reset(&mut self) {
+        self.drive.jump_to_target();
         for history in &mut self.history {
             history.clear();
         }

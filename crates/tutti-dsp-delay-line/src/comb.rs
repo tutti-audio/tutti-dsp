@@ -1,6 +1,7 @@
 use alloc::boxed::Box;
 use core::array::from_fn;
 use core::num::NonZeroUsize;
+use tutti_dsp_processor::StatefulProcessor;
 
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float, Planes, PlanesMut};
 use tutti_dsp_interpolation::Ramp;
@@ -164,8 +165,9 @@ impl<F: Float> Comb<F> {
         self.gain.jump_to_target();
     }
 
-    /// Silences every channel. Gain and damping targets are kept.
+    /// Silences every channel. Settings stay, and the gain's glide ends at its target.
     pub fn reset(&mut self) {
+        self.gain.jump_to_target();
         for filter in &mut self.filters {
             filter.reset();
         }
@@ -306,6 +308,36 @@ fn side_by_side<F: Float, const N: usize>(
         if !filter.is_finite() {
             filter.reset();
         }
+    }
+}
+
+impl<F: Float> StatefulProcessor for Comb<F> {
+    fn latency(&self) -> Latency {
+        Self::latency(self)
+    }
+
+    fn tail(&self, floor: Db) -> Tail {
+        Self::tail(self, floor)
+    }
+
+    fn is_ramping(&self) -> bool {
+        self.gain.is_moving()
+    }
+
+    fn jump_to_target(&mut self) {
+        Self::jump_to_target(self);
+    }
+
+    fn is_at_rest(&self) -> bool {
+        Self::is_at_rest(self)
+    }
+
+    fn advance(&mut self, frames: Samples) {
+        Self::advance(self, frames);
+    }
+
+    fn reset(&mut self) {
+        Self::reset(self);
     }
 }
 

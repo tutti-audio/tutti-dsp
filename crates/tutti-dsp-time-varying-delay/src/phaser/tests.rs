@@ -466,7 +466,7 @@ fn advance_is_the_silent_frames_it_stands_for() {
         let mut silent = fresh_phaser(ChannelCount::STEREO, 4, SweepRange::DEFAULT, &from);
         silent.retarget(&to);
         run(&mut silent, &heard, 100);
-        silent.reset();
+        silent.silence();
         run(&mut silent, &vec![0.0; 2 * n], 4_096);
         let want = run(&mut silent, &next, 2_000);
 
@@ -780,7 +780,7 @@ fn a_locate_steps_the_output_no_further_than_the_sweep_does_at_the_measured_poin
 /// The coefficient `c` of a one-stage phaser at the frame it runs: the chain silenced, an impulse
 /// gives `c`. Returns the natural logarithm of the break frequency and the stage's angle.
 fn break_of_a_frame(phaser: &mut Phaser<f64>) -> (f64, f64) {
-    phaser.reset();
+    phaser.silence();
     let c = run(phaser, &[1.0], 1)[0];
     let g = (1.0 + c) / (1.0 - c);
     let f = g.atan() * RATE.get() / core::f64::consts::PI;

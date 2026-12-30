@@ -30,14 +30,16 @@ fn sine(hz: f64, amplitude: f64) -> Vec<f64> {
 }
 
 /// **`T_n(cos t) = cos(n t)`**, the polynomial's definition: the curve with a one at harmonic `n`
-/// is `cos(n acos x)` over `-1..=1`, for every order up to the most, at a grid of 400 points.
+/// is `cos(n acos x)` less its value at 0 over `-1..=1`, for every order up to the most, at a grid
+/// of 400 points.
 #[test]
 fn the_curve_of_one_harmonic_is_the_chebyshev_polynomial() {
     for n in 1..=MAX_HARMONICS {
         let c = only(n);
         for i in 0..=400 {
             let x = f64::from(i) / 200.0 - 1.0;
-            let want = (n as f64 * x.acos()).cos();
+            let at_zero = (n as f64 * core::f64::consts::FRAC_PI_2).cos().round();
+            let want = (n as f64 * x.acos()).cos() - at_zero;
             assert!(
                 (c.apply(x) - want).abs() < 1e-12,
                 "T_{n}({x}): {} against {want}",
@@ -100,7 +102,7 @@ fn the_weights_are_the_harmonic_amplitudes() {
 }
 
 /// A smaller signal does not give the weights: a sine of amplitude 0.5 through `T_2` is
-/// `2 (0.5 sin t)^2 - 1`, which has a DC term and a second harmonic of 1/4.
+/// `2 (0.5 sin t)^2`, which has a DC level and a second harmonic of 1/4.
 #[test]
 fn a_smaller_signal_gets_the_harmonics_of_its_own_amplitude() {
     let c = only(2);
@@ -109,7 +111,27 @@ fn a_smaller_signal_gets_the_harmonics_of_its_own_amplitude() {
         (amplitude_at(&y, Hz::new(2_000.0), SampleRate::new(RATE).unwrap()) - 0.25).abs() < 1e-11
     );
     let mean = y.iter().sum::<f64>() / y.len() as f64;
-    assert!((mean + 0.75).abs() < 1e-11, "{mean}");
+    assert!((mean - 0.25).abs() < 1e-11, "{mean}");
+}
+
+/// **Silence comes out as silence**, exactly, at every order, through the curve and through the
+/// shaper with and without antialiasing.
+#[test]
+fn silence_comes_out_as_silence() {
+    let mixed: Vec<f64> = (1..=MAX_HARMONICS).map(|n| 0.7 / n as f64).collect();
+    let curves = (1..=MAX_HARMONICS).map(only).chain([curve(&mixed)]);
+    for c in curves {
+        assert_eq!(c.apply(0.0_f64), 0.0, "{c:?}");
+        assert_eq!(c.apply(0.0_f32), 0.0, "{c:?}");
+        let off = ChebyshevShaper::<f32>::new(ChannelCount::MONO, c, Samples::new(64));
+        for mut shaper in [off.clone(), off.with_first_order_antialiasing()] {
+            let (input, mut output) = ([0.0_f32; 8], [1.0_f32; 8]);
+            let mut block = Block::new(Planes::mono(&input), PlanesMut::mono(&mut output))
+                .expect("same length");
+            shaper.process(None, &mut block).expect("mono");
+            assert_eq!(output, [0.0; 8], "{c:?}");
+        }
+    }
 }
 
 /// The input is cut to `-1..=1`: past it the curve is constant at its end value, and a NaN is a NaN.
@@ -121,9 +143,10 @@ fn the_input_is_cut_to_the_unit_interval() {
         assert_eq!(c.apply(-big), c.apply(-1.0));
     }
     assert!(c.apply(f64::NAN).is_nan());
-    // `T_n(1) = 1` and `T_n(-1) = (-1)^n`: the end value is the alternating sum of the weights.
-    assert!((c.apply(1.0) - (0.4 + 0.3 - 0.2 + 0.1)).abs() < 1e-15);
-    assert!((c.apply(-1.0) - (-0.4 + 0.3 + 0.2 + 0.1)).abs() < 1e-15);
+    // `T_n(1) = 1` and `T_n(-1) = (-1)^n`: the end value is the alternating sum of the weights,
+    // less the value at 0, `-0.3 + 0.1`.
+    assert!((c.apply(1.0) - (0.4 + 0.3 - 0.2 + 0.1 + 0.2)).abs() < 1e-15);
+    assert!((c.apply(-1.0) - (-0.4 + 0.3 + 0.2 + 0.1 + 0.2)).abs() < 1e-15);
 }
 
 /// The antiderivative differentiates back to the curve: its central difference is the curve at
@@ -298,7 +321,10 @@ fn blocks_widths_and_the_antialiasing_figures() {
     let mut s = shaper::<f32>(c, true);
     assert_eq!(s.antialiasing(), Antialiasing::FirstOrder);
     assert_eq!(s.latency(), Antialiasing::FirstOrder.latency(None));
-    assert_eq!(s.tail(), Antialiasing::FirstOrder.tail(None));
+    assert_eq!(
+        s.tail(tutti_units::Db::new(-60.0)),
+        Antialiasing::FirstOrder.tail(None)
+    );
     assert_eq!(s.curve(), c);
     assert_eq!(shaper::<f32>(c, false).latency(), Latency::ZERO);
     let _ = run(&mut s, &input[..10]);

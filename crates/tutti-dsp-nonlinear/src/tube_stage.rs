@@ -1,4 +1,5 @@
 use alloc::boxed::Box;
+use tutti_dsp_processor::StatefulProcessor;
 
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
 use tutti_dsp_interpolation::{Ramp, Steps};
@@ -487,10 +488,11 @@ impl<F: Float> TubeStage<F> {
         self.gain = self.design(self.drive.now());
     }
 
-    /// Discharges the output capacitor. The drive, its glide and the position in the 16-frame step
-    /// are kept.
+    /// Discharges the output capacitor. The drive is kept and its glide ends. The position in the
+    /// 16-frame step is kept.
     pub fn reset(&mut self) {
         self.state.fill(FirstOrderState::default());
+        self.jump_to_target();
     }
 
     /// Moves the glide on by `frames` of silence without processing them, in constant time.
@@ -627,6 +629,36 @@ impl<F: Float> TubeStage<F> {
             }
         }
         Ok(())
+    }
+}
+
+impl<F: Float> StatefulProcessor for TubeStage<F> {
+    fn latency(&self) -> Latency {
+        Self::latency(self)
+    }
+
+    fn tail(&self, floor: Db) -> Tail {
+        Self::tail(self, floor)
+    }
+
+    fn is_ramping(&self) -> bool {
+        self.drive.is_moving()
+    }
+
+    fn jump_to_target(&mut self) {
+        Self::jump_to_target(self);
+    }
+
+    fn is_at_rest(&self) -> bool {
+        self.state.iter().all(|&s| s == FirstOrderState::default())
+    }
+
+    fn advance(&mut self, frames: Samples) {
+        Self::advance(self, frames);
+    }
+
+    fn reset(&mut self) {
+        Self::reset(self);
     }
 }
 

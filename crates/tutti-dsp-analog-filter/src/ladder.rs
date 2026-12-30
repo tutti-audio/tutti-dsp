@@ -1,4 +1,5 @@
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
+use tutti_dsp_processor::StatefulProcessor;
 use tutti_dsp_section::{DesignError, Filter, Section};
 use tutti_units::{Db, Latency, Real, SampleRate, Samples, Tail};
 
@@ -166,7 +167,7 @@ impl<F: Real> Ladder<F> {
         self.filter.jump_to_target();
     }
 
-    /// Returns every channel to silence. The controls are kept.
+    /// Returns every channel to silence. The controls are kept, and a glide ends at them.
     pub fn reset(&mut self) {
         self.filter.reset();
     }
@@ -247,6 +248,36 @@ impl<F: Float> Ladder<F> {
     /// See [`Ladder`] for an example.
     pub fn process(&mut self, block: &mut Block<'_, F>) -> Result<(), BlockMismatch> {
         self.filter.process(block)
+    }
+}
+
+impl<F: Real> StatefulProcessor for Ladder<F> {
+    fn latency(&self) -> Latency {
+        Self::latency(self)
+    }
+
+    fn tail(&self, floor: Db) -> Tail {
+        Self::tail(self, floor)
+    }
+
+    fn is_ramping(&self) -> bool {
+        self.filter.is_ramping()
+    }
+
+    fn jump_to_target(&mut self) {
+        Self::jump_to_target(self);
+    }
+
+    fn is_at_rest(&self) -> bool {
+        self.filter.is_at_rest()
+    }
+
+    fn advance(&mut self, frames: Samples) {
+        self.filter.advance(frames);
+    }
+
+    fn reset(&mut self) {
+        Self::reset(self);
     }
 }
 

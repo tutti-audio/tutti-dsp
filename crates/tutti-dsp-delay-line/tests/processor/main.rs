@@ -1,10 +1,15 @@
 //! The answers of each `StatefulProcessor` here are true.
 
+use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
 use tutti_dsp_delay_line::{
-    AllPassFilter, AllPassForm, CombFilter, CombForm, ThiranAllPass, ThiranOrder,
+    AllPassFilter, AllPassForm, Comb, CombFilter, CombForm, Delay, DelayControls, DelayLayout,
+    DelaySignals, DelayTime, ThiranAllPass, ThiranOrder,
 };
+use tutti_dsp_interpolation::{Modulation, Offset};
 use tutti_dsp_processor::check_stateful_processor;
-use tutti_units::{AllPassCoefficient, Bipolar, Db, SampleSpan, Samples};
+use tutti_units::{
+    AllPassCoefficient, Bipolar, Db, Feedback, SampleRate, SampleSpan, Samples, Seconds,
+};
 
 const FLOOR: Db = Db::new(-90.0);
 
@@ -12,6 +17,10 @@ const FLOOR: Db = Db::new(-90.0);
 fn copy(input: &[f32], output: &mut [f32], in_place: impl FnOnce(&mut [f32])) {
     output.copy_from_slice(input);
     in_place(output);
+}
+
+fn mono<'a>(input: &'a [f32], output: &'a mut [f32]) -> Block<'a, f32> {
+    Block::new(Planes::mono(input), PlanesMut::mono(output)).expect("same length")
 }
 
 #[test]
@@ -70,4 +79,64 @@ fn thiran_all_pass() {
         .run()
         .unwrap();
     }
+}
+
+#[test]
+fn comb() {
+    check_stateful_processor(
+        || {
+            let delay = 29.try_into().expect("not zero");
+            Comb::<f32>::new(
+                ChannelCount::MONO,
+                CombForm::Feedback,
+                delay,
+                Bipolar::new(0.5).unwrap(),
+                Samples::new(960),
+            )
+        },
+        |comb, input, output| comb.process(&mut mono(input, output)).expect("mono"),
+    )
+    .changes(|comb| comb.retarget(Bipolar::new(0.9).unwrap()))
+    .longest(Samples::new(29))
+    .floor(FLOOR)
+    .run()
+    .unwrap();
+}
+
+#[test]
+fn delay() {
+    let layout = DelayLayout::new(ChannelCount::MONO, DelayTime::DEFAULT).unwrap();
+    let controls = |seconds: f64, feedback: f64| DelayControls {
+        time: Seconds::new(seconds),
+        feedback: Feedback::new(feedback).unwrap(),
+        ..DelayControls::DEFAULT
+    };
+    check_stateful_processor(
+        || {
+            let mut delay = Delay::<f32>::new(&layout, SampleRate::HZ_48000, Samples::new(960));
+            delay.retarget(&controls(0.001, 0.5), None);
+            delay.jump_to_target();
+            delay
+        },
+        |delay, input, output| {
+            let zeros = [0.0f32; 64];
+            let still = Modulation {
+                law: Offset::Linear,
+                frames: &zeros[..input.len()],
+            };
+            let signals = DelaySignals {
+                time: still,
+                feedback: still,
+            };
+            delay
+                .process(signals, &mut mono(input, output))
+                .expect("mono");
+        },
+    )
+    .changes(|delay| delay.retarget(&controls(0.003, 0.8), None))
+    .longest(Samples::new(144))
+    // the longest delay it is set to
+    .floor(FLOOR)
+    .run()
+    .unwrap();
 }

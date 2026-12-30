@@ -64,7 +64,7 @@ fn a_waveshaper_processes_retargets_and_resets_without_allocating() {
                     shaper.width(),
                     shaper.shape(),
                     shaper.latency(),
-                    shaper.tail(),
+                    shaper.tail(tutti_units::Db::new(-60.0)),
                 );
             }
             shaper.jump_to_target();
@@ -104,7 +104,13 @@ fn a_wavefolder_and_a_chebyshev_shaper_run_without_allocating() {
             for f in &mut folders {
                 f.retarget(&controls).unwrap();
                 f.process(None, &mut stereo(&input, &mut output)).unwrap();
-                let _ = (f.width(), f.latency(), f.tail(), f.fold(), f.antialiasing());
+                let _ = (
+                    f.width(),
+                    f.latency(),
+                    f.tail(tutti_units::Db::new(-60.0)),
+                    f.fold(),
+                    f.antialiasing(),
+                );
             }
             for s in &mut shapers {
                 s.retarget(&controls).unwrap();
@@ -112,7 +118,7 @@ fn a_wavefolder_and_a_chebyshev_shaper_run_without_allocating() {
                 let _ = (
                     s.width(),
                     s.latency(),
-                    s.tail(),
+                    s.tail(tutti_units::Db::new(-60.0)),
                     s.curve(),
                     s.antialiasing(),
                 );

@@ -4,6 +4,7 @@ use alloc::vec::Vec;
 use core::iter::Copied;
 use core::ops::Range;
 use core::slice;
+use tutti_dsp_processor::StatefulProcessor;
 
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float, Planes, PlanesMut};
 use tutti_dsp_interpolation::{Modulation, Ramp};
@@ -825,6 +826,36 @@ impl<F: Float> Multiband<F> {
                 .plane_mut(c)
                 .copy_from_slice(&self.sum[c * n..(c + 1) * n]);
         }
+    }
+}
+
+impl<F: Float> StatefulProcessor for Multiband<F> {
+    fn latency(&self) -> Latency {
+        Self::latency(self)
+    }
+
+    fn tail(&self, floor: Db) -> Tail {
+        Self::tail(self, floor)
+    }
+
+    fn is_ramping(&self) -> bool {
+        Self::is_ramping(self)
+    }
+
+    fn jump_to_target(&mut self) {
+        Self::jump_to_target(self);
+    }
+
+    fn is_at_rest(&self) -> bool {
+        Self::is_at_rest(self)
+    }
+
+    fn advance(&mut self, frames: Samples) {
+        Self::advance(self, frames);
+    }
+
+    fn reset(&mut self) {
+        Self::reset(self);
     }
 }
 

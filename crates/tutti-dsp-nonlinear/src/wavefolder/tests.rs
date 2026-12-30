@@ -351,12 +351,15 @@ fn nan_refusals_and_figures() {
 
     assert_eq!(f.antialiasing(), Antialiasing::FirstOrder);
     assert_eq!(f.latency(), Antialiasing::FirstOrder.latency(None));
-    assert_eq!(f.tail(), Antialiasing::FirstOrder.tail(None));
+    assert_eq!(
+        f.tail(tutti_units::Db::new(-60.0)),
+        Antialiasing::FirstOrder.tail(None)
+    );
     assert_eq!(f.fold(), fold(10_000.0));
     assert_eq!(f.width(), ChannelCount::MONO);
     let plain = folder::<f64>(10_000.0, false);
     assert_eq!(
-        (plain.latency(), plain.tail()),
+        (plain.latency(), plain.tail(tutti_units::Db::new(-60.0))),
         (
             Antialiasing::Off.latency(None),
             Antialiasing::Off.tail(None)
