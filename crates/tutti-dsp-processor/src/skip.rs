@@ -26,6 +26,21 @@ pub enum Ran {
     Skipped,
 }
 
+/// The silent frames still to come until the tail of `processor` has run out, after `silent` of
+/// them since the last sound, or `None` where it gives no count.
+///
+/// [`SilenceSkipper`] and the check both ask this, so that they cannot differ.
+pub(crate) fn silent_frames_left<P: StatefulProcessor + ?Sized>(
+    processor: &P,
+    floor: Db,
+    silent: usize,
+) -> Option<usize> {
+    let tail = processor.tail(floor).samples()?.get();
+    // A tail does not count the latency: what went in last has that long to come out first.
+    let latency = processor.latency().get().get();
+    Some(latency.saturating_add(tail).saturating_sub(silent))
+}
+
 /// Owns a [`StatefulProcessor`] and skips its blocks while there is nothing to hear.
 ///
 /// A block is skipped when its input is silent, no setting is ramping, and the processor is at
@@ -127,14 +142,8 @@ impl<P: StatefulProcessor> SilenceSkipper<P> {
     }
 
     fn is_done(&self) -> bool {
-        // A tail does not count the latency: what went in last has that long to come out first.
-        let latency = self.processor.latency().get().get();
         self.processor.is_at_rest()
-            || self
-                .processor
-                .tail(self.floor)
-                .samples()
-                .is_some_and(|tail| self.silent >= latency.saturating_add(tail.get()))
+            || silent_frames_left(&self.processor, self.floor, self.silent) == Some(0)
     }
 
     /// Changes the processor, and counts the silence again from here.

@@ -2,7 +2,7 @@
 //! echo whose delay ramps, and a tremolo with two kinds of ramp.
 
 use tutti_dsp_processor::tutti_units::{Db, Latency, Samples, Tail};
-use tutti_dsp_processor::{ResetsTo, StatefulProcessor, check_stateful_processor};
+use tutti_dsp_processor::{StatefulProcessor, check_stateful_processor};
 
 const FLOOR: Db = Db::new(-60.0);
 /// The echo's longest delay: a second at 48 kHz.
@@ -92,11 +92,12 @@ fn slow_pole(lie: Lie, keep: f64, longest: usize) {
             sounded: 0,
         },
         OnePole::process,
-        |pole| pole.target = 0.99,
-        Samples::new(longest),
-        FLOOR,
-        ResetsTo::Silence,
-    );
+    )
+    .changes(|pole| pole.target = 0.99)
+    .longest(Samples::new(longest))
+    .floor(FLOOR)
+    .run()
+    .unwrap();
 }
 
 /// A delay that glides between lengths, with no feedback.
@@ -203,14 +204,12 @@ impl StatefulProcessor for Echo {
 
 /// `longest` is what the check is told, which may be less than the line.
 fn echo(lie: Lie, longest: usize) {
-    check_stateful_processor(
-        || Echo::new(lie),
-        Echo::process,
-        |echo| echo.retarget(24_000.0),
-        Samples::new(longest),
-        FLOOR,
-        ResetsTo::Silence,
-    );
+    check_stateful_processor(|| Echo::new(lie), Echo::process)
+        .changes(|echo| echo.retarget(24_000.0))
+        .longest(Samples::new(longest))
+        .floor(FLOOR)
+        .run()
+        .unwrap();
 }
 
 /// A tremolo whose depth ramps in a line, and whose rate closes in on its target by a part of what
@@ -286,15 +285,15 @@ fn tremolo(lie: Lie) {
             phase: 0.0,
         },
         Tremolo::process,
-        |tremolo| {
-            tremolo.depth_target = 1.0;
-            tremolo.depth_left = 4800;
-            tremolo.step_target = 2e-4;
-        },
-        Samples::ZERO,
-        FLOOR,
-        ResetsTo::Silence,
-    );
+    )
+    .changes(|tremolo| {
+        tremolo.depth_target = 1.0;
+        tremolo.depth_left = 4800;
+        tremolo.step_target = 2e-4;
+    })
+    .floor(FLOOR)
+    .run()
+    .unwrap();
 }
 
 /// A delay that is all latency: it reports 100 frames of it and no tail, and never says it is at
@@ -338,11 +337,11 @@ fn latency_is_not_part_of_the_tail() {
                 delay.at = (delay.at + 1) % 100;
             }
         },
-        |_| {},
-        Samples::new(100),
-        FLOOR,
-        ResetsTo::Silence,
-    );
+    )
+    .longest(Samples::new(100))
+    .floor(FLOOR)
+    .run()
+    .unwrap();
 }
 
 #[test]
@@ -409,11 +408,10 @@ fn a_process_that_writes_silence() {
             sounded: 0,
         },
         |_, _, output| output.fill(0.0),
-        |_| {},
-        Samples::ZERO,
-        FLOOR,
-        ResetsTo::Silence,
-    );
+    )
+    .floor(FLOOR)
+    .run()
+    .unwrap();
 }
 
 #[test]
@@ -428,9 +426,8 @@ fn a_floor_over_full_scale() {
             sounded: 0,
         },
         OnePole::process,
-        |_| {},
-        Samples::ZERO,
-        Db::new(6.0),
-        ResetsTo::Silence,
-    );
+    )
+    .floor(Db::new(6.0))
+    .run()
+    .unwrap();
 }

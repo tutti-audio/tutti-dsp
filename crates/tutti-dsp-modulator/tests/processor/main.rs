@@ -4,7 +4,7 @@ use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
 use tutti_dsp_interpolation::{Modulation, Offset};
 use tutti_dsp_modulator::{Tremolo, TremoloControls, TremoloSignals};
 use tutti_dsp_oscillator::LfoWave;
-use tutti_dsp_processor::{ResetsTo, check_stateful_processor};
+use tutti_dsp_processor::check_stateful_processor;
 use tutti_units::{Bipolar, Db, Hz, SampleRate, Samples};
 
 fn controls(rate: f64, depth: f64) -> TremoloControls {
@@ -40,9 +40,9 @@ fn tremolo() {
             };
             tremolo.process::<f32>(signals, &mut block).expect("mono");
         },
-        |tremolo| tremolo.retarget(&controls(7.0, -1.0)),
-        Samples::ZERO,
-        Db::new(-90.0),
-        ResetsTo::Silence,
-    );
+    )
+    .changes(|tremolo| tremolo.retarget(&controls(7.0, -1.0)))
+    .floor(Db::new(-90.0))
+    .run()
+    .unwrap();
 }

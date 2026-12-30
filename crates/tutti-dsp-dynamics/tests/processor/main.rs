@@ -48,11 +48,12 @@ fn check<C: GainCurve + Copy + Send>(curve: C, resets_to: ResetsTo) {
                 .process(signals, Planes::mono(input), &mut block)
                 .expect("mono");
         },
-        |dynamics| dynamics.retarget(&controls(6.0)).expect("in range"),
-        Samples::ZERO,
-        Db::new(-90.0),
-        resets_to,
-    );
+    )
+    .changes(|dynamics| dynamics.retarget(&controls(6.0)).expect("in range"))
+    .floor(Db::new(-90.0))
+    .resets_to(resets_to)
+    .run()
+    .unwrap();
 }
 
 #[test]

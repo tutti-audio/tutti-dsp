@@ -20,8 +20,8 @@ all-features = true
 rustdoc-args = ["--cfg", "docsrs"]
 
 [features]
-# `check_stateful_processor`, the test a processor's author runs on it. It needs `alloc`; turn it
-# on in dev-dependencies.
+# `check_stateful_processor`, the test a processor's author runs on it; turn it on in
+# dev-dependencies.
 check = []
 
 [dependencies]

@@ -12,12 +12,13 @@ use tutti_units::{Db, Latency, Samples, Tail};
 /// The *input* of a processor is everything it is given to read: the signal, every side-chain and
 /// every signal that moves a setting frame by frame. It is silent when all of them are zero.
 ///
-/// A processor is *done* with its input while [`is_at_rest`](Self::is_at_rest) says so, after
-/// [`reset`](Self::reset), and after silent input for [`latency`](Self::latency) and
-/// [`tail`](Self::tail) frames together: more silence
-/// then changes only positions in time and ramps, silent input gives silent output, and
-/// [`advance`](Self::advance) may stand for it. In most processors what was heard has then died
-/// away. Some keep a part of it through any silence, as a leveller keeps its gain.
+/// A processor is *done* with its input while [`is_at_rest`](Self::is_at_rest) says so, and after
+/// silent input for [`latency`](Self::latency) and [`tail`](Self::tail) frames together. After
+/// [`reset`](Self::reset) it is done too, unless `is_at_rest` is `false`: then it has something
+/// left to bring in, as an upward compressor its lift, and the silence is counted from the reset.
+/// Once done, more silence changes only positions in time and ramps, silent input gives silent
+/// output, and [`advance`](Self::advance) may stand for it. In most processors what was heard has
+/// then died away. Some keep a part of it through any silence, as a leveller keeps its gain.
 ///
 /// The trait is object safe, and a `Box` or a `&mut` of an implementation implements it. It has no
 /// default methods, so an implementation answers each question itself. `SilenceSkipper` asks them
@@ -76,6 +77,11 @@ pub trait StatefulProcessor: Send {
     /// that the difference stays under. It is for the settings in force and on their way. It may
     /// be longer than needed and must not be shorter.
     ///
+    /// It is the whole tail, counted from the frame at which the input fell silent, and not what
+    /// is left of it: a runner asks again as silence goes by and compares the answer with all the
+    /// silent frames since the last sound. This holds too for a figure given after
+    /// [`Tail::Unknown`].
+    ///
     /// [`Tail::Unknown`] says that no count is true now. A processor that is still following what
     /// it heard answers so until it has arrived: ask again after more silence. One that keeps a
     /// part of what it heard answers so always, and a runner goes by
@@ -86,8 +92,8 @@ pub trait StatefulProcessor: Send {
 
     /// Returns `true` while a setting is ramping to a new value.
     ///
-    /// Every ramp ends within a second of processed frames. A runner does not skip frames of a
-    /// ramping processor if it wants the ramp to be heard.
+    /// Every ramp ends within a second of processed frames, at the rate the processor runs at. A
+    /// runner does not skip frames of a ramping processor if it wants the ramp to be heard.
     #[must_use]
     fn is_ramping(&self) -> bool;
 
@@ -117,13 +123,15 @@ pub trait StatefulProcessor: Send {
     /// Forgets all that was heard, so that nothing of before is left, only the place in time.
     ///
     /// It gives what silence long enough to die away would give, also where a setting keeps
-    /// silence from doing that, as a freeze does. One thing is different: a gain that silence
-    /// would lift starts at 0 dB or under, so that a loud sound that is playing at the reset does
-    /// not meet a lift. [`is_at_rest`](Self::is_at_rest) is then `false` until silence has brought
-    /// the lift in, and [`advance`](Self::advance) does not bring it in: after skipped frames it
-    /// comes with the frames processed. This is about where the gain starts, not the level of the
-    /// output: makeup is added to the gain, and detectors and key filters start empty, so with a
-    /// short attack a lift can come in on the first cycles of a loud sound.
+    /// silence from doing that, as a freeze does. It differs in two cases.
+    ///
+    /// A gain that silence would lift starts at 0 dB or under, so that a loud sound that is
+    /// playing at the reset does not meet a lift. [`is_at_rest`](Self::is_at_rest) is then `false`
+    /// until silence has brought the lift in, and [`advance`](Self::advance) does not bring it in:
+    /// after skipped frames it comes with the frames processed. This is about where the gain
+    /// starts, not the level of the output: makeup is added to the gain, and detectors and key
+    /// filters start empty, so with a short attack a lift can come in on the first cycles of a
+    /// loud sound.
     ///
     /// Where silence would not bring a processor back, as with a leveller, which keeps its gain,
     /// `reset` leaves the processor as new.

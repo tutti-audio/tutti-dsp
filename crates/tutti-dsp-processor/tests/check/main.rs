@@ -2,8 +2,8 @@
 
 mod reviewed;
 
-use tutti_dsp_processor::tutti_units::{Db, Latency, Samples, Tail};
-use tutti_dsp_processor::{ResetsTo, StatefulProcessor, check_stateful_processor};
+use tutti_dsp_processor::tutti_units::{Db, Latency, SampleRate, Samples, Tail};
+use tutti_dsp_processor::{Failure, ResetsTo, StatefulProcessor, check_stateful_processor};
 
 #[derive(Clone, Copy, PartialEq)]
 enum Fault {
@@ -20,6 +20,8 @@ enum Fault {
     AdvanceKeepsGlide,
     AdvanceKeepsPosition,
     AdvanceDropsKept,
+    /// The lift comes in slowly until a sound has been heard: after `reset`, not after sound.
+    LiftsSlowlyAfterReset,
     SoundsWhenDone,
     NeverRests,
 }
@@ -35,6 +37,7 @@ struct Toy {
     position: usize,
     lifts: bool,
     lift: f64,
+    has_heard: bool,
     /// Turns the output down by the loudest input ever, which no silence gives back.
     keeps: bool,
     kept: f64,
@@ -54,6 +57,7 @@ impl Toy {
             position: 0,
             lifts: false,
             lift: 1.0,
+            has_heard: false,
             keeps: false,
             kept: 0.0,
         }
@@ -86,7 +90,10 @@ impl Toy {
             self.position += 1;
             if self.lifts {
                 let to = if x.abs() < 1e-3 { 2.0 } else { 1.0 };
-                self.lift += (to - self.lift) * (1.0 - KEEP);
+                self.has_heard |= x != 0.0;
+                let is_slow = self.fault == Fault::LiftsSlowlyAfterReset && !self.has_heard;
+                let part = if is_slow { 0.05 } else { 1.0 };
+                self.lift += (to - self.lift) * (1.0 - KEEP) * part;
             }
             let mut y = self.last * self.gain * self.lift * wave * 4.0;
             if self.fault == Fault::SoundsWhenDone {
@@ -160,6 +167,7 @@ impl StatefulProcessor for Toy {
     }
 
     fn reset(&mut self) {
+        self.has_heard = false;
         self.kept = 0.0;
         self.lift = if self.fault == Fault::ResetStartsLifted {
             2.0
@@ -180,14 +188,11 @@ impl StatefulProcessor for Toy {
 }
 
 fn check(fault: Fault) {
-    check_stateful_processor(
-        || Toy::new(fault),
-        Toy::process,
-        |toy| toy.retarget(0.25),
-        Samples::ZERO,
-        Db::new(-60.0),
-        ResetsTo::Silence,
-    );
+    check_stateful_processor(|| Toy::new(fault), Toy::process)
+        .changes(|toy| toy.retarget(0.25))
+        .floor(Db::new(-60.0))
+        .run()
+        .unwrap();
 }
 
 /// The check of a `Toy` that silence lifts, told that it resets to `resets_to`.
@@ -198,11 +203,12 @@ fn check_lifting(fault: Fault, resets_to: ResetsTo) {
             ..Toy::new(fault)
         },
         Toy::process,
-        |toy| toy.retarget(0.25),
-        Samples::ZERO,
-        Db::new(-60.0),
-        resets_to,
-    );
+    )
+    .changes(|toy| toy.retarget(0.25))
+    .floor(Db::new(-60.0))
+    .resets_to(resets_to)
+    .run()
+    .unwrap();
 }
 
 /// The check of a `Toy` that keeps what it heard, and so gives no tail.
@@ -213,11 +219,12 @@ fn check_keeping(fault: Fault) {
             ..Toy::new(fault)
         },
         Toy::process,
-        |toy| toy.retarget(0.25),
-        Samples::ZERO,
-        Db::new(-60.0),
-        ResetsTo::New,
-    );
+    )
+    .changes(|toy| toy.retarget(0.25))
+    .floor(Db::new(-60.0))
+    .resets_to(ResetsTo::New)
+    .run()
+    .unwrap();
 }
 
 #[test]
@@ -266,6 +273,13 @@ fn a_rest_before_the_lift_fails() {
     check_lifting(Fault::RestsWithoutItsLift, ResetsTo::New);
 }
 
+/// A skipper counts the tail from a `reset` too, where there is a lift to bring in.
+#[test]
+#[should_panic(expected = "`tail` is too short after a `reset`")]
+fn a_lift_slower_after_reset_than_the_tail_fails() {
+    check_lifting(Fault::LiftsSlowlyAfterReset, ResetsTo::New);
+}
+
 #[test]
 fn true_answers_pass() {
     check(Fault::Nothing);
@@ -291,4 +305,272 @@ fails! {
     a_reset_that_restarts_positions_fails: ResetRestartsPosition, "`reset` is not";
     an_advance_that_keeps_a_glide_fails: AdvanceKeepsGlide, "`advance` is not";
     an_advance_that_keeps_positions_fails: AdvanceKeepsPosition, "`advance` is not";
+}
+
+/// The frames of the delay of [`Countdown`].
+const DELAY: usize = 24_000;
+
+/// A delay with no latency, honest but for what `answer` says of its tail after so many silent
+/// frames.
+struct Countdown {
+    line: Vec<f32>,
+    at: usize,
+    silent: usize,
+    answer: fn(usize) -> Tail,
+}
+
+impl StatefulProcessor for Countdown {
+    fn latency(&self) -> Latency {
+        Latency::ZERO
+    }
+    fn tail(&self, _floor: Db) -> Tail {
+        (self.answer)(self.silent)
+    }
+    fn is_ramping(&self) -> bool {
+        false
+    }
+    fn jump_to_target(&mut self) {}
+    fn is_at_rest(&self) -> bool {
+        self.silent >= DELAY
+    }
+    fn advance(&mut self, frames: Samples) {
+        self.silent = self.silent.saturating_add(frames.get());
+    }
+    fn reset(&mut self) {
+        self.line.fill(0.0);
+        self.silent = DELAY;
+    }
+}
+
+fn countdown(answer: fn(usize) -> Tail) -> Result<(), Failure> {
+    check_stateful_processor(
+        move || Countdown {
+            line: vec![0.0; DELAY],
+            at: 0,
+            silent: DELAY,
+            answer,
+        },
+        |delay, input, output| {
+            for (out, &x) in output.iter_mut().zip(input) {
+                *out = delay.line[delay.at];
+                delay.line[delay.at] = x;
+                delay.at = (delay.at + 1) % DELAY;
+                delay.silent = if x == 0.0 {
+                    delay.silent.saturating_add(1)
+                } else {
+                    0
+                };
+            }
+        },
+    )
+    .longest(Samples::new(DELAY))
+    .floor(Db::new(-60.0))
+    .run()
+}
+
+fn failure(result: Result<(), Failure>) -> String {
+    result.expect_err("the check passes it").to_string()
+}
+
+#[test]
+fn a_tail_that_counts_down_fails() {
+    let message = failure(countdown(|silent| {
+        Tail::Finite(Samples::new(DELAY.saturating_sub(silent)))
+    }));
+    assert!(message.contains("`tail` is too short"), "{message}");
+}
+
+/// A tail is the whole of it, also where the first answers were that it is not known.
+#[test]
+fn a_tail_that_is_unknown_and_then_the_rest_fails() {
+    let message = failure(countdown(|silent| {
+        if silent < DELAY / 2 {
+            Tail::Unknown
+        } else {
+            Tail::Finite(Samples::new(DELAY.saturating_sub(silent)))
+        }
+    }));
+    assert!(message.contains("`tail` is too short"), "{message}");
+}
+
+#[test]
+fn a_tail_that_is_unknown_and_then_the_whole_passes() {
+    countdown(|silent| {
+        if silent < DELAY / 2 {
+            Tail::Unknown
+        } else {
+            Tail::Finite(Samples::new(DELAY))
+        }
+    })
+    .unwrap();
+}
+
+/// The frames a [`Compressor`] looks ahead.
+const AHEAD: usize = 240;
+
+/// A compressor that looks ahead: its detector hears the input `AHEAD` frames before it comes
+/// out. Dishonest, it says it has no tail and keeps its envelope through `reset` and at rest.
+struct Compressor {
+    honest: bool,
+    line: [f32; AHEAD],
+    at: usize,
+    envelope: f64,
+    silent: usize,
+}
+
+impl StatefulProcessor for Compressor {
+    fn latency(&self) -> Latency {
+        Latency::from(AHEAD as u32)
+    }
+    fn tail(&self, _floor: Db) -> Tail {
+        // The envelope starts at 1 or less and is 0 under 1e-6.
+        if self.honest {
+            Tail::Finite(Samples::new(14_000))
+        } else {
+            Tail::None
+        }
+    }
+    fn is_ramping(&self) -> bool {
+        false
+    }
+    fn jump_to_target(&mut self) {}
+    fn is_at_rest(&self) -> bool {
+        self.silent >= AHEAD && (!self.honest || self.envelope == 0.0)
+    }
+    fn advance(&mut self, _frames: Samples) {}
+    fn reset(&mut self) {
+        self.line = [0.0; AHEAD];
+        self.silent = AHEAD;
+        if self.honest {
+            self.envelope = 0.0;
+        }
+    }
+}
+
+fn compressor(honest: bool) -> Result<(), Failure> {
+    check_stateful_processor(
+        move || Compressor {
+            honest,
+            line: [0.0; AHEAD],
+            at: 0,
+            envelope: 0.0,
+            silent: AHEAD,
+        },
+        |compressor, input, output| {
+            for (out, &x) in output.iter_mut().zip(input) {
+                compressor.envelope = (compressor.envelope * 0.999).max(f64::from(x.abs()));
+                if compressor.envelope < 1e-6 {
+                    compressor.envelope = 0.0;
+                }
+                let gain = 1.0 / (1.0 + 4.0 * compressor.envelope);
+                *out = (f64::from(compressor.line[compressor.at]) * gain) as f32;
+                compressor.line[compressor.at] = x;
+                compressor.at = (compressor.at + 1) % AHEAD;
+                compressor.silent = if x == 0.0 {
+                    compressor.silent.saturating_add(1)
+                } else {
+                    0
+                };
+            }
+        },
+    )
+    .floor(Db::new(-90.0))
+    .run()
+}
+
+/// Loud noise sets the detector before the noise comes out, so only a quiet one shows the
+/// envelope that was kept.
+#[test]
+fn a_look_ahead_that_keeps_its_envelope_fails() {
+    let message = failure(compressor(false));
+    assert!(message.contains("at 0.01"), "{message}");
+    compressor(true).unwrap();
+}
+
+/// A gain that takes 600 ms to move, at 96 kHz.
+struct SlowGain {
+    gain: f64,
+    target: f64,
+    left: usize,
+}
+
+impl StatefulProcessor for SlowGain {
+    fn latency(&self) -> Latency {
+        Latency::ZERO
+    }
+    fn tail(&self, _floor: Db) -> Tail {
+        Tail::None
+    }
+    fn is_ramping(&self) -> bool {
+        self.left > 0
+    }
+    fn jump_to_target(&mut self) {
+        self.gain = self.target;
+        self.left = 0;
+    }
+    fn is_at_rest(&self) -> bool {
+        true
+    }
+    fn advance(&mut self, frames: Samples) {
+        for _ in 0..frames.get().min(self.left) {
+            self.step();
+        }
+    }
+    fn reset(&mut self) {
+        self.jump_to_target();
+    }
+}
+
+impl SlowGain {
+    fn step(&mut self) {
+        if self.left > 0 {
+            self.gain += (self.target - self.gain) / self.left as f64;
+            self.left -= 1;
+        }
+    }
+}
+
+fn slow_gain(rate: SampleRate) -> Result<(), Failure> {
+    check_stateful_processor(
+        || SlowGain {
+            gain: 1.0,
+            target: 1.0,
+            left: 0,
+        },
+        |slow, input, output| {
+            for (out, &x) in output.iter_mut().zip(input) {
+                slow.step();
+                *out = (f64::from(x) * slow.gain) as f32;
+            }
+        },
+    )
+    .changes(|slow| {
+        slow.target = 0.25;
+        slow.left = 57_600;
+    })
+    .sample_rate(rate)
+    .run()
+}
+
+#[test]
+fn a_second_is_one_at_the_rate_stated() {
+    slow_gain(SampleRate::HZ_96000).unwrap();
+    let message = failure(slow_gain(SampleRate::HZ_48000));
+    assert!(message.contains("still `true` a second"), "{message}");
+}
+
+#[test]
+#[should_panic(expected = "under what an `f32` output can show")]
+fn a_floor_finer_than_the_output() {
+    check_stateful_processor(
+        || SlowGain {
+            gain: 1.0,
+            target: 1.0,
+            left: 0,
+        },
+        |_, input, output| output.copy_from_slice(input),
+    )
+    .floor(Db::new(-200.0))
+    .run()
+    .unwrap();
 }

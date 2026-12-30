@@ -41,7 +41,7 @@
 //! # Testing an implementation
 //!
 //! With the `check` feature, `check_stateful_processor` runs a processor on noise and silence and
-//! panics where one of the answers is not true. Run it in the tests of each implementation.
+//! says which of its answers is not true. Run it in the tests of each implementation.
 
 #![forbid(unsafe_code)]
 #![cfg_attr(not(test), no_std)]
@@ -57,7 +57,7 @@ mod skip;
 
 #[cfg(feature = "check")]
 #[cfg_attr(docsrs, doc(cfg(feature = "check")))]
-pub use check::{ResetsTo, check_stateful_processor};
+pub use check::{Failure, ProcessorCheck, ResetsTo, check_stateful_processor};
 pub use processor::StatefulProcessor;
 pub use skip::{Input, Ran, SilenceSkipper};
 

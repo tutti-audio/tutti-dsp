@@ -1,7 +1,7 @@
 //! The answers of each `StatefulProcessor` here are true.
 
 use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
-use tutti_dsp_processor::{ResetsTo, check_stateful_processor};
+use tutti_dsp_processor::check_stateful_processor;
 use tutti_dsp_reverb::{Freeverb, FreeverbControls};
 use tutti_units::{Db, Mix, SampleRate, Samples};
 
@@ -34,10 +34,12 @@ fn freeverb() {
                 let start = channel * input.len();
                 output.copy_from_slice(&both[start..start + input.len()]);
             },
-            |reverb| reverb.retarget(&controls(0.7, 0.2)),
-            Samples::new(2_000), // over its longest comb and its all-passes
-            Db::new(-60.0),
-            ResetsTo::Silence,
-        );
+        )
+        .changes(|reverb| reverb.retarget(&controls(0.7, 0.2)))
+        // Over its longest comb and its all-passes.
+        .longest(Samples::new(2_000))
+        .floor(Db::new(-60.0))
+        .run()
+        .unwrap();
     }
 }

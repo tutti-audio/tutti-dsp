@@ -7,7 +7,8 @@ Know when an audio processor has died away, so you can stop calling it and start
 
 - One trait, `StatefulProcessor`: latency, tail, rest, ramps, skipping silence and reset.
 - `SilenceSkipper` counts the silence and says when a processor may be skipped.
-- It is object safe, so a host can keep reverbs, compressors and its own effects in one list.
+- It is object safe, so a host can keep reverbs, compressors and its own effects in one list,
+  behind a trait of its own that adds how to process.
 - With the `check` feature, one function tests that a processor's answers are true.
 
 ## Example
@@ -21,20 +22,33 @@ Skip a processor while its input is silent and it has nothing left to say. Every
 setting goes through `change`, so the silence is counted again:
 
 ```rust
-use tutti_dsp_processor::tutti_units::{Db, Samples};
+use tutti_dsp_processor::tutti_units::Samples;
 use tutti_dsp_processor::{Input, Ran, SilenceSkipper, StatefulProcessor};
 
-fn silent_block(skipper: &mut SilenceSkipper<Box<dyn StatefulProcessor>>) -> Ran {
+/// What your host runs. The trait has no `process`, since each processor takes its own signals.
+trait Effect: StatefulProcessor {
+    fn process(&mut self, input: &[f32], output: &mut [f32]);
+}
+
+fn block(skipper: &mut SilenceSkipper<Box<dyn Effect>>, input: &[f32], output: &mut [f32]) {
     // `Input::Silent` says that every input is: the signal, side-chains and per-frame signals.
-    skipper.run(Samples::new(64), Input::Silent, |_processor| {
-        // Process the block here.
-    })
+    let silent = if input.iter().all(|&x| x == 0.0) {
+        Input::Silent
+    } else {
+        Input::Sound
+    };
+    let ran = skipper.run(Samples::new(input.len()), silent, |effect| {
+        effect.process(input, output);
+    });
+    if ran == Ran::Skipped {
+        output.fill(0.0);
+    }
 }
 ```
 
 To test your own implementation, add the feature in your dev-dependencies and call
-`check_stateful_processor` from a test, saying whether its `reset` gives what silence gives or
-what a new one gives:
+`check_stateful_processor` from a test. It builds up: how to make and run the processor, then
+what you can tell it, such as `changes`, `longest` and `resets_to`, and `run`:
 
 ```toml
 [dev-dependencies]
@@ -43,7 +57,7 @@ tutti-dsp-processor = { git = "https://github.com/tutti-audio/tutti-dsp", featur
 
 Read more with `cargo doc --open -p tutti-dsp-processor --all-features`.
 
-The crate is `no_std` (the `check` feature needs `alloc`). It needs Rust 1.100 or later; that
+The crate is `no_std` and needs `alloc`. It needs Rust 1.100 or later; that
 minimum is raised only in a minor release.
 
 ## License
