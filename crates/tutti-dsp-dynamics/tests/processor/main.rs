@@ -21,7 +21,7 @@ use tutti_units::{
 
 /// [`check_stateful_processor`], after a comparison it does not make: a processor moved over
 /// silence with `advance` once its tail has run out is as one that ran that silence, and at rest.
-fn checked<'a, P: StatefulProcessor + 'a>(
+fn check_both<'a, P: StatefulProcessor + 'a>(
     build: impl Fn() -> P + 'a,
     process: impl Fn(&mut P, &[f32], &mut [f32]) + 'a,
 ) -> ProcessorCheck<'a, P> {
@@ -88,7 +88,7 @@ fn check<C: GainCurve + Copy + Send>(curve: C, resets_to: ResetsTo) {
         controls.key_filter = KeyFilter::high_pass(Hz::new(200.0));
         controls
     };
-    checked(
+    check_both(
         || {
             let mut dynamics = Dynamics::<f32, C>::new(
                 ChannelCount::MONO,
@@ -244,7 +244,7 @@ fn gate() {
         range: Db::new(range),
         ..GateControls::default()
     };
-    checked(
+    check_both(
         || {
             let mut gate = Gate::<f32>::new(ChannelCount::MONO, RATE, Samples::new(960));
             gate.retarget(&controls(-40.0)).expect("in range");
@@ -284,7 +284,7 @@ fn dynamic_eq() {
             times: times(0.005, 0.05),
             ..DynamicEqControls::default()
         };
-        checked(
+        check_both(
             || {
                 let mut eq = DynamicEq::<f32>::new(ChannelCount::MONO, RATE, Samples::new(32))
                     .expect("an interval in range");
@@ -321,7 +321,7 @@ fn envelope_filter() {
         q: Q::new(4.0).unwrap(),
         times: times(0.005, 0.02),
     };
-    checked(
+    check_both(
         || {
             let mut filter = EnvelopeFilter::<f32>::new(
                 ChannelCount::MONO,
@@ -363,7 +363,7 @@ fn limiter() {
             ceiling: Db::new(-6.0),
             release: Seconds::new(release),
         };
-        checked(
+        check_both(
             || {
                 let mut limiter = if true_peak {
                     Limiter::<f32>::true_peak(ChannelCount::MONO, RATE, Lookahead::DEFAULT)
@@ -443,7 +443,7 @@ fn multiband() {
         }
         controls
     };
-    checked(
+    check_both(
         || {
             let mut multiband = Multiband::<f32>::new(
                 ChannelCount::MONO,
@@ -491,7 +491,7 @@ fn transient_shaper() {
         attack: Db::new(attack),
         sustain: Db::new(sustain),
     };
-    checked(
+    check_both(
         || {
             let mut shaper = TransientShaper::<f32>::new(
                 ChannelCount::MONO,
