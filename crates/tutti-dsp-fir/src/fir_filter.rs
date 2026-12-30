@@ -1,8 +1,9 @@
 use alloc::boxed::Box;
+use tutti_dsp_processor::StatefulProcessor;
 
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
 use tutti_dsp_lti::{Lti, TAIL_FLOOR};
-use tutti_units::{Latency, Tail};
+use tutti_units::{Db, Latency, Samples, Tail};
 
 use crate::direct::{Line, convolve};
 
@@ -104,8 +105,10 @@ impl<F: Float> FirFilter<F> {
     }
 
     /// Returns the tail of the filter it runs: how long it sounds after the input stops.
+    ///
+    /// The sound ends in exact silence, so `floor` makes no difference.
     #[must_use]
-    pub fn tail(&self) -> Tail {
+    pub fn tail(&self, _floor: Db) -> Tail {
         self.tail
     }
 
@@ -129,6 +132,32 @@ impl<F: Float> FirFilter<F> {
             }
         }
         Ok(())
+    }
+}
+
+impl<F: Float> StatefulProcessor for FirFilter<F> {
+    fn latency(&self) -> Latency {
+        Self::latency(self)
+    }
+
+    fn tail(&self, floor: Db) -> Tail {
+        Self::tail(self, floor)
+    }
+
+    fn is_ramping(&self) -> bool {
+        false
+    }
+
+    fn jump_to_target(&mut self) {}
+
+    fn is_at_rest(&self) -> bool {
+        self.lines.iter().all(Line::is_at_rest)
+    }
+
+    fn advance(&mut self, _frames: Samples) {}
+
+    fn reset(&mut self) {
+        Self::reset(self);
     }
 }
 

@@ -902,6 +902,7 @@ dependencies = [
  "tutti-dsp-analysis",
  "tutti-dsp-fixtures",
  "tutti-dsp-lti",
+ "tutti-dsp-processor",
  "tutti-dsp-window",
  "tutti-spectrum",
  "tutti-test-support",

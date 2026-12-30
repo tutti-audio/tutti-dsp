@@ -73,6 +73,13 @@ impl<F: Float> Line<F> {
         }
     }
 
+    /// Whether every kept sample is 0.
+    pub(crate) fn is_at_rest(&self) -> bool {
+        self.samples[self.at - self.past..self.at]
+            .iter()
+            .all(|&x| x == F::ZERO)
+    }
+
     /// Makes room for `frames` more samples, keeping the last `past`.
     fn make_room(&mut self, frames: usize) {
         if self.at + frames > self.samples.len() {
