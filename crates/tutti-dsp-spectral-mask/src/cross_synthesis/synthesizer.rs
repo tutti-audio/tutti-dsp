@@ -175,13 +175,13 @@ impl<F: Float + FftFloat> CrossSynthesizer<F> {
     /// is for a stream that goes on. After a finish or a discard, use
     /// [`restart`](Self::restart).
     pub fn reset(&mut self) {
-        self.stft.clear_sound();
+        self.stft.reset();
     }
 
     /// Starts a new stream, as one just built with these settings: the first window starts at
     /// the next sample.
     pub fn restart(&mut self) {
-        self.stft.reset();
+        self.stft.restart();
     }
 
     /// Returns how many more input frames the next `output` frames take. It allocates nothing.

@@ -468,15 +468,33 @@ fn a_starved_call_writes_as_far_as_the_input_reaches() {
     assert_eq!(none.consumed.get(), 0);
 }
 
-/// `reset` returns a vocoder to a new one's stream at the stretch in force.
+/// `reset` leaves the frames on the samples they were on: after silence, one that was reset renders
+/// the bits of one that ran on.
 #[test]
-fn reset_restarts_the_stream() {
+fn reset_keeps_the_frames_on_their_samples() {
+    let heard = noise(2_001, 19);
+    let g = geometry(256, 64, CosineWindow::HANN);
+    let fed = |vocoder: &mut PhaseVocoder<f64>| pull(vocoder, &heard, 1_900, 100);
+    let mut ran = PhaseVocoder::<f64>::new(ChannelCount::MONO, g);
+    let mut cleared = PhaseVocoder::<f64>::new(ChannelCount::MONO, g);
+    fed(&mut ran);
+    fed(&mut cleared);
+    cleared.reset();
+    for vocoder in [&mut ran, &mut cleared] {
+        pull(vocoder, &[0.0; 4_000], 4_000, 100);
+    }
+    assert_eq!(fed(&mut cleared), fed(&mut ran));
+}
+
+/// `restart` returns a vocoder to a new one's stream at the stretch in force.
+#[test]
+fn restart_starts_a_new_stream() {
     let input = noise(4_000, 19);
     let g = geometry(256, 64, CosineWindow::HANN);
     let mut vocoder = PhaseVocoder::<f64>::new(ChannelCount::MONO, g);
     vocoder.retarget(stretch(1.3));
     let first = pull(&mut vocoder, &input, 2_000, 128);
-    vocoder.reset();
+    vocoder.restart();
     assert_eq!(vocoder.stretch(), stretch(1.3));
     assert_eq!(pull(&mut vocoder, &input, 2_000, 128), first);
 }

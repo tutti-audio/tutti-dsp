@@ -403,7 +403,7 @@ fn an_impulses_response_is_exactly_zero_past_the_tail() {
         let mut furthest = 0;
         for at in 0..2 * length {
             for shift in [length - 1, length - 2] {
-                stft.reset();
+                stft.restart();
                 let (out, landing) = impulse_response(&mut stft, at, delay_frame(length, shift));
                 assert!(
                     out[landing + tail + 1..].iter().all(|&y| y == 0.0),
@@ -420,7 +420,7 @@ fn an_impulses_response_is_exactly_zero_past_the_tail() {
                 }
             }
 
-            stft.reset();
+            stft.restart();
             let (out, landing) = impulse_response(&mut stft, at, |_, _| {});
             assert!((out[landing] - 1.0).abs() < 1e-12);
             assert!(
