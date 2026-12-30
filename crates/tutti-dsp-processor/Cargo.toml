@@ -1,0 +1,33 @@
+[package]
+name = "tutti-dsp-processor"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+description = "What a runner asks of a signal processor that keeps a past: tail, rest, skip and reset"
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+keywords = ["audio", "dsp", "tail", "reset", "no_std"]
+categories = ["multimedia::audio", "no-std"]
+exclude.workspace = true
+
+[lints]
+workspace = true
+
+# docs.rs builds every feature, so the gated items are documented.
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
+
+[features]
+# `check_stateful_processor`, the test a processor's author runs on it. It needs `alloc`; turn it
+# on in dev-dependencies.
+check = []
+
+[dependencies]
+# `Samples`, `Latency`, `Tail` and `Db`: the arguments and answers of the trait.
+tutti-units.workspace = true
+
+[[test]]
+name = "check"
+required-features = ["check"]
