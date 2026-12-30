@@ -2,6 +2,7 @@ use alloc::boxed::Box;
 use core::array::from_fn;
 use core::cell::Cell;
 use core::ops::Range;
+use tutti_dsp_processor::StatefulProcessor;
 
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float, Planes, PlanesMut};
 use tutti_dsp_interpolation::{Ramp, Steps};
@@ -339,6 +340,17 @@ fn unwind(from: f64, level: f64, [low, high]: [f64; 2]) -> Tail {
 /// A `u` small enough that `beta sinh u` is `beta u` to a part in 600.
 const LET_GO: f64 = 0.1;
 
+/// The state after the last block with sound in it.
+#[derive(Clone, Copy, Debug)]
+struct LastSound {
+    /// The largest state of any channel.
+    state: f64,
+    /// The prewarp of the step then in force.
+    prewarp: f64,
+    /// The silent frames that block ended with.
+    silent_frames: usize,
+}
+
 /// The distortion of a guitar pedal: two diodes that squash a signal, after a resistor and a
 /// capacitor.
 ///
@@ -479,6 +491,8 @@ const LET_GO: f64 = 0.1;
 // [`NEWTON_CAP`]: crate::NEWTON_CAP
 #[derive(Clone, Debug)]
 pub struct DiodeClipper<F: Float> {
+    /// What the last block with any sound in it left, which the tail is counted from.
+    last_sound: Option<LastSound>,
     rate: SampleRate,
     /// The cutoff in hertz.
     cutoff: Ramp<F>,
@@ -525,6 +539,7 @@ impl<F: Float> DiodeClipper<F> {
             aimed: Cell::new(None),
             left: Cell::new(None),
             state: (0..width.count()).map(|_| (F::ZERO, F::ZERO)).collect(),
+            last_sound: None,
         };
         clipper.step = clipper.design(cutoff, drive);
         clipper
@@ -599,10 +614,12 @@ impl<F: Float> DiodeClipper<F> {
         self.step = self.design(self.cutoff.now(), self.drive.now());
     }
 
-    /// Discharges the capacitor. The settings, their glides and the position in the 16-frame step
-    /// are kept.
+    /// Discharges the capacitor. The settings are kept and their glides end. The position in the
+    /// 16-frame step is kept.
     pub fn reset(&mut self) {
         self.state.fill((F::ZERO, F::ZERO));
+        self.last_sound = None;
+        self.jump_to_target();
     }
 
     /// Moves the glides on by `frames` of silence without processing them, in constant time.
@@ -699,8 +716,9 @@ impl<F: Float> DiodeClipper<F> {
     // - the frames from `P = X max(1, g)` at `controls`, `X` the drive's peak in units of `u`,
     //   which no input within full scale takes `|p|` past; with `g` over 1 an input that
     //   alternates each frame winds `p` up to it;
-    // - the frames from the state as it is, what an earlier drive or cutoff left in it included,
-    //   at the cutoffs from the one in force to that of `controls`.
+    // - the frames from the state the last sound left, what an earlier drive or cutoff left in it
+    //   included, at the cutoffs from the one then, through the one in force, to that of
+    //   `controls`.
     #[must_use]
     pub fn tail_at(&self, controls: &DiodeClipperControls, floor: Db) -> Tail {
         let drive = controls.drive.get().to_amplitude().get();
@@ -734,17 +752,24 @@ impl<F: Float> DiodeClipper<F> {
         // The prewarps from those of the step in force and of the ramp to the one asked for.
         let ramped = self.design(self.cutoff.now(), self.drive.now());
         let now = [self.step.g.into(), ramped.g.into()];
-        let low = now.into_iter().fold(to, <f64 as Real>::min);
-        let high = now.into_iter().fold(to, <f64 as Real>::max);
-        let from = self.state.iter().fold(0.0, |p, state| {
-            <f64 as Real>::max(p, <F as Into<f64>>::into(state.1).abs())
-        });
+        // Counted from where the sound stopped, not from the state as it is now: the figure then
+        // does not shorten as silence goes by, and since a state only falls in silence, it holds
+        // from every later state too.
+        let (from, then, silent_frames) = self
+            .last_sound
+            .map_or((0.0, to, 0), |s| (s.state, s.prewarp, s.silent_frames));
+        let low = now.into_iter().chain([then]).fold(to, <f64 as Real>::min);
+        let high = now.into_iter().chain([then]).fold(to, <f64 as Real>::max);
+        let later = |tail: Tail| match tail {
+            Tail::Finite(frames) => Tail::Finite(Samples::new(frames.get() + silent_frames)),
+            other => other,
+        };
         // With the cutoff at rest, a state within what the controls wind it to is counted by
         // `aimed`: the usual case, which solves nothing.
         if low == to && high == to && from <= x * <f64 as Real>::max(to, 1.0) {
-            return aimed;
+            return later(aimed);
         }
-        aimed.max(self.left_of(from, [low, high], x, floor, &level))
+        later(aimed.max(self.left_of(from, [low, high], x, floor, &level)))
     }
 
     /// The figure from a state within `from` under the prewarps of `range`, or from one up to 4
@@ -781,6 +806,13 @@ impl<F: Float> DiodeClipper<F> {
         let tail = unwind(p, level(), [low, high]);
         self.left.set(Some(([p, low, high, x], floor, tail)));
         tail
+    }
+
+    /// The largest state of any channel.
+    fn largest_state(&self) -> f64 {
+        self.state.iter().fold(0.0, |p, state| {
+            <f64 as Real>::max(p, <F as Into<f64>>::into(state.1).abs())
+        })
     }
 
     /// The coefficients at a cutoff in hertz and a drive amplitude.
@@ -832,7 +864,48 @@ impl<F: Float> DiodeClipper<F> {
                 *state = (F::ZERO, F::ZERO);
             }
         }
+        let frames_with_sound = input
+            .iter()
+            .filter_map(|plane| plane.iter().rposition(|&x| x != F::ZERO))
+            .max();
+        if let Some(last) = frames_with_sound {
+            self.last_sound = Some(LastSound {
+                state: self.largest_state(),
+                prewarp: self.step.g.into(),
+                silent_frames: frames - 1 - last,
+            });
+        }
         Ok(())
+    }
+}
+
+impl<F: Float> StatefulProcessor for DiodeClipper<F> {
+    fn latency(&self) -> Latency {
+        Self::latency(self)
+    }
+
+    fn tail(&self, floor: Db) -> Tail {
+        Self::tail(self, floor)
+    }
+
+    fn is_ramping(&self) -> bool {
+        self.cutoff.is_moving() || self.drive.is_moving()
+    }
+
+    fn jump_to_target(&mut self) {
+        Self::jump_to_target(self);
+    }
+
+    fn is_at_rest(&self) -> bool {
+        self.state.iter().all(|&s| s == (F::ZERO, F::ZERO))
+    }
+
+    fn advance(&mut self, frames: Samples) {
+        Self::advance(self, frames);
+    }
+
+    fn reset(&mut self) {
+        Self::reset(self);
     }
 }
 

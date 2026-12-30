@@ -2,12 +2,12 @@
 
 use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
 use tutti_dsp_nonlinear::{
-    ChebyshevCurve, ChebyshevShaper, Curve, FoldLoad, Hysteresis, HysteresisControls,
-    HysteresisDrive, HysteresisMaterial, LockhartFold, TubeDrive, TubeStage, TubeStageControls,
-    Wavefolder, Waveshape, Waveshaper, WaveshaperControls,
+    ChebyshevCurve, ChebyshevShaper, ClipperDrive, Curve, DiodeClipper, DiodeClipperControls,
+    FoldLoad, Hysteresis, HysteresisControls, HysteresisDrive, HysteresisMaterial, LockhartFold,
+    TubeDrive, TubeStage, TubeStageControls, Wavefolder, Waveshape, Waveshaper, WaveshaperControls,
 };
 use tutti_dsp_processor::{ResetsTo, check_stateful_processor};
-use tutti_units::{Db, Drive, Gain, SampleRate, Samples};
+use tutti_units::{Db, Drive, Gain, Hz, SampleRate, Samples};
 
 const FLOOR: Db = Db::new(-90.0);
 const RATE: SampleRate = SampleRate::HZ_48000;
@@ -74,6 +74,27 @@ fn wavefolder() {
         },
     )
     .changes(|folder| folder.retarget(&drive(4.0)).expect("finite"))
+    .floor(FLOOR)
+    .run()
+    .unwrap();
+}
+
+#[test]
+fn diode_clipper() {
+    let controls = |cutoff: f64, gain: f64| DiodeClipperControls {
+        cutoff: Hz::new(cutoff),
+        drive: ClipperDrive::new(Db::new(gain)).unwrap(),
+    };
+    check_stateful_processor(
+        || {
+            let mut clipper = DiodeClipper::<f32>::new(ChannelCount::MONO, RATE, STEPS);
+            clipper.retarget(&controls(1_000.0, 0.0)).expect("finite");
+            clipper.jump_to_target();
+            clipper
+        },
+        |clipper, input, output| clipper.process(&mut mono(input, output)).expect("mono"),
+    )
+    .changes(|clipper| clipper.retarget(&controls(5_000.0, 18.0)).expect("finite"))
     .floor(FLOOR)
     .run()
     .unwrap();
