@@ -447,13 +447,27 @@ impl<F: Float> DynamicEq<F> {
         }
     }
 
-    /// Forgets the past: no movement, the filters empty.
+    /// Forgets the past, as if the processor had heard only silence: the gain at
+    /// [`rest`](Self::rest) but never above 0 dB, the filters empty.
+    ///
+    /// The rest is that of the settings in force, so reset after the first
+    /// [`retarget`](Self::retarget) to start where they have it. An
+    /// [`Upward`](DynamicMode::Upward) band starts at 0 dB, so that a loud sound that is playing at
+    /// the reset does not meet a lift. Silence then brings the lift in, and
+    /// [`is_at_rest`](Self::is_at_rest) is `false` until it has.
+    ///
+    /// The detector starts empty too: with a short attack, a lift can come in during the first
+    /// cycles of a loud sound, until the detector has measured it.
     ///
     /// The position in the design interval is kept, so [`advance`](Self::advance) still lines up.
     /// It does not allocate.
     pub fn reset(&mut self) {
         self.mean_square = OnePoleState::ZERO;
-        self.moved = OnePoleState::ZERO;
+        // The movement of an upward band is a lift, which it does not start with.
+        self.moved = OnePoleState::new(match self.design.mode {
+            DynamicMode::Downward => self.rest_movement(),
+            DynamicMode::Upward => F::ZERO,
+        });
         self.carried = F::ZERO;
         self.bell.reset();
         self.key.reset();

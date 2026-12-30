@@ -342,13 +342,21 @@ impl<F: Float> Gate<F> {
         self.width
     }
 
-    /// Closes the gate and forgets the hold and the filter, as after silence.
+    /// Forgets the past, as if the gate had heard only silence.
     ///
-    /// The range stops gliding. A gate that opens on silence (see [`rest`](Self::rest)) starts
-    /// closed here too. It does not allocate.
+    /// The gate goes to [`rest`](Self::rest): closed, or open where its threshold lets silence
+    /// open it, or part open for an expander. The range stops gliding. It does not allocate.
+    ///
+    /// The rest is that of the settings in force, so reset after the first
+    /// [`retarget`](Self::retarget) to start where they have it.
     pub fn reset(&mut self) {
-        self.open = OnePoleState::ZERO;
-        self.hold_left = 0;
+        self.open = OnePoleState::new(self.rest_fraction());
+        // Silence that opens the gate starts its hold again on each frame.
+        self.hold_left = if self.design.silence_opens {
+            self.design.hold
+        } else {
+            0
+        };
         self.range.jump_to_target();
         self.key.reset();
         self.modulated = false;
