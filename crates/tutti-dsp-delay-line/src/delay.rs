@@ -506,8 +506,15 @@ impl<F: Float> Delay<F> {
     /// of where a gliding value is and where it is going.
     ///
     /// It also remembers the past. Until the delay is [at rest](Self::is_at_rest) or reset, a
-    /// higher feedback or a longer delay time used earlier still counts, and a delay time that has
-    /// moved is still treated as moving.
+    /// higher feedback used earlier still counts, and a delay time that has moved is still treated
+    /// as moving.
+    ///
+    /// Where the delay has been longer than it is now, by an earlier setting or a signal, the
+    /// figure is the smaller of two: every pass at the longest delay since the lines were silent;
+    /// or the silent frames up to the last block that had sound, a signal or a moving delay, and
+    /// then every pass at the delay as it is now. That second figure has silent frames in it, so
+    /// the answer can go up and down as silence goes on, as through a glide to a shorter delay:
+    /// compare each answer with all the silent frames since the last sound.
     ///
     /// Some settings make the figure much longer:
     ///
@@ -885,8 +892,30 @@ impl<F: Float> Delay<F> {
 
     /// The block, `gain(i)` the bounded `(feedback, cross)` pair at frame `i` and `delay_at(c, i)`
     /// channel `c`'s delay. Constant closures compile down to constants.
+    ///
+    /// The lines' marks are looked at only while one still holds something from before a skip,
+    /// which is chosen here, once for the block.
     #[inline(always)]
     fn run(
+        &mut self,
+        xs: &[&[F]],
+        ys: &mut [&mut [F]],
+        coupled: bool,
+        gain: impl FnMut(usize) -> (F, F),
+        delay_at: impl FnMut(usize, usize) -> ReadPosition,
+    ) {
+        // The plain loop only if every line is whole, and then every line has been asked:
+        // `settle` puts the mark of a whole one where that loop leaves it.
+        if self.lines.iter_mut().all(FeedbackLine::settle) {
+            self.run_in::<false>(xs, ys, coupled, gain, delay_at);
+        } else {
+            self.run_in::<true>(xs, ys, coupled, gain, delay_at);
+        }
+    }
+
+    /// [`run`](Self::run), with the lines' marks looked at and kept up only if `MARKED`.
+    #[inline(always)]
+    fn run_in<const MARKED: bool>(
         &mut self,
         xs: &[&[F]],
         ys: &mut [&mut [F]],
@@ -900,7 +929,7 @@ impl<F: Float> Delay<F> {
             for (c, line) in self.lines.iter_mut().enumerate() {
                 for (i, (y, &x)) in ys[c].iter_mut().zip(xs[c]).enumerate() {
                     let (fb, _) = gain(i);
-                    *y = line.tick(x, delay_at(c, i), fb);
+                    *y = line.tick_in::<MARKED>(x, delay_at(c, i), fb);
                 }
             }
             return;
@@ -910,7 +939,7 @@ impl<F: Float> Delay<F> {
         for i in 0..ys[0].len() {
             let (fb, cf) = gain(i);
             for (c, line) in self.lines.iter().enumerate() {
-                self.taps[c] = line.loop_tap(delay_at(c, i), fb + cf);
+                self.taps[c] = line.loop_tap_in::<MARKED>(delay_at(c, i), fb + cf);
             }
             for (c, line) in self.lines.iter_mut().enumerate() {
                 let mut sum = xs[c][i] + self.taps[c] * fb;
@@ -922,10 +951,10 @@ impl<F: Float> Delay<F> {
                         sum += w * cf * tap;
                     }
                 }
-                line.push(sum);
+                line.push_in::<MARKED>(sum);
             }
             for (c, line) in self.lines.iter().enumerate() {
-                ys[c][i] = line.read(delay_at(c, i));
+                ys[c][i] = line.read_in::<MARKED>(delay_at(c, i));
             }
         }
     }

@@ -273,7 +273,7 @@ impl<F: Real> DelayLine<F> {
         clippy::eq_op,
         reason = "`x - x` is 0 for a finite `x` and NaN for a NaN or an infinity, the one test of is_finite"
     )]
-    fn push_in<const MARKED: bool>(&mut self, x: F) {
+    pub(crate) fn push_in<const MARKED: bool>(&mut self, x: F) {
         self.pushed += x - x;
         // A word under `negligible` is 0: under flush-to-zero a loop through an interpolated read
         // may sustain a cycle near the smallest normal float, and the line is at rest only at 0.
@@ -436,13 +436,15 @@ impl<F: Real> DelayLine<F> {
         self.silent = silent;
     }
 
-    /// The frame `k` pushes before the last, `k` below the buffer's length.
+    /// The value `k` frames back from the last push. The mark of [`forget`](Self::forget) is
+    /// looked at only if `MARKED`: otherwise the line must be [whole](Self::settle).
     #[inline]
-    fn tap(&self, k: usize) -> F {
+    fn tap_in<const MARKED: bool>(&self, k: usize) -> F {
         let len = self.buffer.len();
         debug_assert!(k < len, "{k} frames back in a line of {len}");
         // `write < len` and `k < len`, so the sum is below `2 len`: one subtraction wraps it.
-        if k >= self.since_forget() {
+        debug_assert!(MARKED || self.cursor_offset >= len, "the line is whole");
+        if MARKED && k >= self.since_forget() {
             return F::ZERO;
         }
         let i = self.write + len - 1 - k;
@@ -478,35 +480,51 @@ impl<F: Real> DelayLine<F> {
     #[inline]
     #[must_use]
     pub fn read(&self, delay: ReadPosition, mode: InterpolationMode) -> F {
+        self.read_in::<true>(delay, mode)
+    }
+
+    /// [`read`](Self::read) through [`tap_in`](Self::tap_in).
+    #[inline]
+    pub(crate) fn read_in<const MARKED: bool>(
+        &self,
+        delay: ReadPosition,
+        mode: InterpolationMode,
+    ) -> F {
         let delay = delay.min(self.end);
         match mode {
             InterpolationMode::Nearest => {
-                self.tap(delay.saturating_add(HALF, Samples::new(1)).frames().get())
+                self.tap_in::<MARKED>(delay.saturating_add(HALF, Samples::new(1)).frames().get())
             }
             InterpolationMode::Linear => {
                 let whole = delay.frames().get();
-                let a = self.tap(whole);
+                let a = self.tap_in::<MARKED>(whole);
                 let fraction = F::from_fraction_bits(delay.fraction_bits());
                 if fraction == F::ZERO {
                     return a;
                 }
-                lerp(a, self.tap(whole + 1), fraction)
+                lerp(a, self.tap_in::<MARKED>(whole + 1), fraction)
             }
             InterpolationMode::CubicHermite => {
                 let whole = delay.frames().get();
-                let y1 = self.tap(whole);
+                let y1 = self.tap_in::<MARKED>(whole);
                 let fraction = F::from_fraction_bits(delay.fraction_bits());
                 if fraction == F::ZERO {
                     return y1;
                 }
-                let y0 = self.tap(whole.saturating_sub(1));
-                cubic_hermite(y0, y1, self.tap(whole + 1), self.tap(whole + 2), fraction)
+                let y0 = self.tap_in::<MARKED>(whole.saturating_sub(1));
+                cubic_hermite(
+                    y0,
+                    y1,
+                    self.tap_in::<MARKED>(whole + 1),
+                    self.tap_in::<MARKED>(whole + 2),
+                    fraction,
+                )
             }
             InterpolationMode::Lagrange(order) => {
                 let whole = delay.frames().get();
                 let fraction = F::from_fraction_bits(delay.fraction_bits());
                 if fraction == F::ZERO {
-                    return self.tap(whole);
+                    return self.tap_in::<MARKED>(whole);
                 }
                 // The highest order whose nodes start no earlier than the newest frame while the
                 // delay stays in its centred interval, and the first node and the delay's offset
@@ -517,13 +535,13 @@ impl<F: Real> DelayLine<F> {
                 let first = whole - LagrangeOrder::reach_of(order);
                 let x = F::lit((whole - first) as f64) + fraction;
                 match order {
-                    1 => self.lagrange_read::<2>(first, x),
-                    2 => self.lagrange_read::<3>(first, x),
-                    3 => self.lagrange_read::<4>(first, x),
-                    4 => self.lagrange_read::<5>(first, x),
-                    5 => self.lagrange_read::<6>(first, x),
-                    6 => self.lagrange_read::<7>(first, x),
-                    _ => self.lagrange_read::<8>(first, x),
+                    1 => self.lagrange_read::<2, MARKED>(first, x),
+                    2 => self.lagrange_read::<3, MARKED>(first, x),
+                    3 => self.lagrange_read::<4, MARKED>(first, x),
+                    4 => self.lagrange_read::<5, MARKED>(first, x),
+                    5 => self.lagrange_read::<6, MARKED>(first, x),
+                    6 => self.lagrange_read::<7, MARKED>(first, x),
+                    _ => self.lagrange_read::<8, MARKED>(first, x),
                 }
             }
         }
@@ -532,11 +550,11 @@ impl<F: Real> DelayLine<F> {
     /// The Lagrange polynomial through the `M` frames from `first` back, read at `x` frames from
     /// the first.
     #[inline]
-    fn lagrange_read<const M: usize>(&self, first: usize, x: F) -> F {
+    fn lagrange_read<const M: usize, const MARKED: bool>(&self, first: usize, x: F) -> F {
         let weights = lagrange::<F, M>(x);
         let mut sum = F::ZERO;
         for (k, weight) in weights.into_iter().enumerate() {
-            sum += weight * self.tap(first + k);
+            sum += weight * self.tap_in::<MARKED>(first + k);
         }
         sum
     }
@@ -573,7 +591,13 @@ impl<F: Real> DelayLine<F> {
     #[inline]
     #[must_use]
     pub fn read_whole(&self, delay: Samples) -> F {
-        self.tap(delay.get().min(self.capacity.get()))
+        self.read_whole_in::<true>(delay)
+    }
+
+    /// [`read_whole`](Self::read_whole) through [`tap_in`](Self::tap_in).
+    #[inline]
+    pub(crate) fn read_whole_in<const MARKED: bool>(&self, delay: Samples) -> F {
+        self.tap_in::<MARKED>(delay.get().min(self.capacity.get()))
     }
 
     /// Returns `N` consecutive values, oldest first, the newest of them `back` frames back.
@@ -643,7 +667,17 @@ impl<F: Real> DelayLine<F> {
     #[inline]
     #[must_use]
     pub fn loop_tap(&self, delay: ReadPosition, mode: InterpolationMode) -> F {
-        self.read(delay.min(self.end).saturating_sub(Samples::new(1)), mode)
+        self.loop_tap_in::<true>(delay, mode)
+    }
+
+    /// [`loop_tap`](Self::loop_tap) through [`tap_in`](Self::tap_in).
+    #[inline]
+    pub(crate) fn loop_tap_in<const MARKED: bool>(
+        &self,
+        delay: ReadPosition,
+        mode: InterpolationMode,
+    ) -> F {
+        self.read_in::<MARKED>(delay.min(self.end).saturating_sub(Samples::new(1)), mode)
     }
 
     /// Runs one frame of a feedback echo and returns the output.

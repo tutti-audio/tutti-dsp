@@ -170,14 +170,26 @@ impl<F: Real> FeedbackLine<F> {
     /// ```
     #[inline]
     pub fn push(&mut self, x: F) {
-        self.line.push(x);
+        self.push_in::<true>(x);
+    }
+
+    /// Returns `true` once no read can reach anything forgotten: [`DelayLine::settle`]. Then the
+    /// methods with `MARKED` false may be used, until the next [`forget`](Self::forget).
+    pub(crate) fn settle(&mut self) -> bool {
+        self.line.settle()
+    }
+
+    /// [`push`](Self::push), which keeps the line's mark up only if `MARKED`.
+    #[inline]
+    pub(crate) fn push_in<const MARKED: bool>(&mut self, x: F) {
+        self.line.push_in::<MARKED>(x);
         if let Some(peaks) = &mut self.peaks {
             // A line at rest has no peak left to remember, so a skipped silence and a rendered one
             // leave the same state.
             if self.line.is_at_rest() {
                 peaks.clear();
             } else {
-                peaks.push(self.line.read_whole(Samples::ZERO).abs());
+                peaks.push(self.line.read_whole_in::<MARKED>(Samples::ZERO).abs());
             }
         }
     }
@@ -201,7 +213,13 @@ impl<F: Real> FeedbackLine<F> {
     #[inline]
     #[must_use]
     pub fn read(&self, delay: ReadPosition) -> F {
-        self.line.read(delay, self.mode)
+        self.read_in::<true>(delay)
+    }
+
+    /// [`read`](Self::read), which looks at the line's mark only if `MARKED`.
+    #[inline]
+    pub(crate) fn read_in<const MARKED: bool>(&self, delay: ReadPosition) -> F {
+        self.line.read_in::<MARKED>(delay, self.mode)
     }
 
     /// Returns the value to feed back in a loop that repeats every `delay` frames, limited.
@@ -227,10 +245,16 @@ impl<F: Real> FeedbackLine<F> {
     #[inline]
     #[must_use]
     pub fn loop_tap(&self, delay: ReadPosition, gain: F) -> F {
-        let tap = self.line.loop_tap(delay, self.mode);
+        self.loop_tap_in::<true>(delay, gain)
+    }
+
+    /// [`loop_tap`](Self::loop_tap), which looks at the line's mark only if `MARKED`.
+    #[inline]
+    pub(crate) fn loop_tap_in<const MARKED: bool>(&self, delay: ReadPosition, gain: F) -> F {
+        let tap = self.line.loop_tap_in::<MARKED>(delay, self.mode);
         let gain = gain.abs();
         match &self.peaks {
-            Some(peaks) if gain > self.above => self.limit(peaks, delay, gain, tap),
+            Some(peaks) if gain > self.above => self.limit::<MARKED>(peaks, delay, gain, tap),
             _ => tap,
         }
     }
@@ -238,7 +262,13 @@ impl<F: Real> FeedbackLine<F> {
     /// `tap`, the loop's read at `delay`, within the limit for a feedback of `gain`, which is above
     /// [`limit_above`].
     #[inline]
-    fn limit(&self, peaks: &Peaks<F>, delay: ReadPosition, gain: F, tap: F) -> F {
+    fn limit<const MARKED: bool>(
+        &self,
+        peaks: &Peaks<F>,
+        delay: ReadPosition,
+        gain: F,
+        tap: F,
+    ) -> F {
         let whole = delay
             .min(ReadPosition::from_samples(self.line.capacity()))
             .saturating_sub(Samples::new(1))
@@ -247,7 +277,10 @@ impl<F: Real> FeedbackLine<F> {
         let larger = |a: F, b: F| if b > a { b } else { a };
         // The frames around the read, which the window holds: most reads stay within them.
         let near = (whole.saturating_sub(1)..=whole + 2).fold(F::ZERO, |peak, k| {
-            larger(peak, self.line.read_whole(Samples::new(k)).abs())
+            larger(
+                peak,
+                self.line.read_whole_in::<MARKED>(Samples::new(k)).abs(),
+            )
         });
         let magnitude = tap.abs();
         if magnitude <= near {
@@ -292,9 +325,20 @@ impl<F: Real> FeedbackLine<F> {
     /// ```
     #[inline]
     pub fn tick(&mut self, x: F, delay: ReadPosition, feedback: F) -> F {
-        let tap = self.loop_tap(delay, feedback);
-        self.push(x + tap * feedback);
-        self.read(delay)
+        self.tick_in::<true>(x, delay, feedback)
+    }
+
+    /// [`tick`](Self::tick), which looks at the line's mark and keeps it up only if `MARKED`.
+    #[inline]
+    pub(crate) fn tick_in<const MARKED: bool>(
+        &mut self,
+        x: F,
+        delay: ReadPosition,
+        feedback: F,
+    ) -> F {
+        let tap = self.loop_tap_in::<MARKED>(delay, feedback);
+        self.push_in::<MARKED>(x + tap * feedback);
+        self.read_in::<MARKED>(delay)
     }
 
     /// Returns `false` if a NaN or an infinity has been pushed since the line was built or
