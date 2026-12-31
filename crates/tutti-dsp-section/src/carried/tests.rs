@@ -6,6 +6,7 @@ use tutti_dsp_interpolation::{Modulation, Offset};
 use tutti_dsp_lti::TAIL_FLOOR;
 use tutti_units::{Db, Hz, Q, SampleRate, Samples, Tail};
 
+use crate::carried::Carried;
 use crate::{
     Filter, FirstOrder, ModulatedSvf, ModulatedSvfSignals, OrthogonalAllPass, SecondOrder, Section,
     Series, SeriesFilter, Svf, SvfCoefficients, SvfControls, SvfShape, TptFirstOrder,
@@ -254,4 +255,24 @@ fn the_tail_after_a_change_is_counted_from_the_last_sound() {
         let over = rung(&run(&mut filter, &vec![0.0; 100_000]), floor, 1.0);
         assert_eq!(over, 0, "{floor:?}: asleep at {silent}");
     }
+}
+
+/// The figure from the states is counted from them as they are, and the tail from where the input
+/// fell silent: the silence in between is added.
+#[test]
+fn the_figure_from_the_states_is_counted_from_where_the_input_fell_silent() {
+    let mut carried = Carried::default();
+    carried.block(false, Samples::new(64));
+    carried.input(&[1.0_f64; 64]);
+    carried.change();
+    for _ in 0..5 {
+        carried.block(false, Samples::new(64));
+        carried.input(&[0.0_f64; 64]);
+    }
+    let tail = carried.tail(
+        Db::new(-60.0),
+        |_| Tail::Finite(Samples::new(10)),
+        |_| Tail::Finite(Samples::new(500)),
+    );
+    assert_eq!(tail, Tail::Finite(Samples::new(5 * 64 + 500)));
 }

@@ -2,7 +2,7 @@
 
 use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
 use tutti_dsp_interpolation::{Modulation, Offset};
-use tutti_dsp_processor::check_stateful_processor;
+use tutti_dsp_processor::{StatefulProcessor, check_stateful_processor};
 use tutti_dsp_section::{
     Filter, FirstOrder, ModulatedSvf, ModulatedSvfSignals, SecondOrder, Series, SeriesFilter,
     SvfControls, SvfShape,
@@ -89,4 +89,41 @@ fn modulated_svf() {
     .floor(FLOOR)
     .run()
     .unwrap();
+}
+
+/// A node that skips calls `advance` alone, and the filter comes to rest by it.
+#[test]
+fn a_skipped_modulated_svf_comes_to_rest() {
+    let controls = SvfControls {
+        shape: SvfShape::LowPass,
+        cutoff: Hz::new(1_000.0),
+        q: Q::new(core::f64::consts::FRAC_1_SQRT_2).unwrap(),
+    };
+    let mut filter = ModulatedSvf::<f32>::new(ChannelCount::MONO, controls, RATE, Samples::new(16));
+    let still = [0.0f32; 64];
+    let run = |filter: &mut ModulatedSvf<f32>, level: f32| {
+        let (input, mut output) = ([level; 64], [0.0f32; 64]);
+        let signal = Modulation {
+            law: Offset::Linear,
+            frames: &still[..],
+        };
+        let signals = ModulatedSvfSignals {
+            cutoff: signal,
+            q: signal,
+        };
+        filter
+            .process(signals, &mut mono(&input, &mut output))
+            .expect("mono");
+    };
+    run(&mut filter, 0.5);
+    let tail = filter
+        .tail(Db::new(-120.0))
+        .samples()
+        .expect("a figure")
+        .get();
+    for _ in 0..tail.div_ceil(64) {
+        run(&mut filter, 0.0);
+    }
+    StatefulProcessor::advance(&mut filter, Samples::new(64 * 4_000));
+    assert!(filter.is_at_rest());
 }

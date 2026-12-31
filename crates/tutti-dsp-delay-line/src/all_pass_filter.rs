@@ -344,7 +344,7 @@ impl<F: Real> AllPassFilter<F> {
             rest
         };
         for x in rest {
-            let old = self.core.output();
+            let old = self.core.output_in::<MARKED>();
             let (stored, out) = self.recurrence(*x, old);
             self.core.push_in::<MARKED>(stored);
             *x = out;

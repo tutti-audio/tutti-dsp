@@ -287,7 +287,13 @@ impl<F: Float> StatefulProcessor for Decorrelator<F> {
             .all(|channel| channel.line.is_at_rest())
     }
 
-    fn advance(&mut self, _frames: Samples) {}
+    fn advance(&mut self, frames: Samples) {
+        if frames != Samples::ZERO {
+            for channel in &mut self.channels {
+                channel.line.forget();
+            }
+        }
+    }
 
     fn reset(&mut self) {
         Self::reset(self);

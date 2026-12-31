@@ -155,6 +155,12 @@ impl<F: Float> Comb<F> {
     /// ```
     pub fn advance(&mut self, frames: Samples) {
         self.gain.advance(frames);
+        if frames != Samples::ZERO {
+            for filter in &mut self.filters {
+                StatefulProcessor::advance(filter, frames);
+            }
+            self.fed = 0.0;
+        }
     }
 
     /// Moves the gain to its target at once, with no glide.

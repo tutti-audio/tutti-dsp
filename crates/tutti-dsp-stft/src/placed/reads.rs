@@ -25,7 +25,10 @@ use crate::{ColaGeometry, Transients};
 ///
 /// Cut the path where its speed changes or it jumps. Ask `range` for each piece that has an output
 /// frame among the ones wanted, or within `context` before or after them, and read every answer.
-/// For a ramp, cut pieces of 512 frames and give each its fastest speed.
+/// For a ramp, cut pieces of 512 output frames and give each its fastest speed.
+///
+/// A vocoder that goes on past a jump along its old line, for a crossfade, reads along that line:
+/// ask for it as a path of its own, as far as it goes on.
 ///
 /// # Examples
 ///
@@ -121,7 +124,8 @@ impl PlacedReads {
     /// attacks as [`transient`](crate::PlacedVocoder::transient) asks, if it is
     /// [started](crate::TransientDetector::start) no earlier than the range's start and fed no
     /// more than a hop past what that asks. Each attack is to be given with the output frame the
-    /// path puts it on, to the nearest frame.
+    /// path puts it on, to the nearest frame. With several ranges, "started no earlier than the
+    /// range's start" means the range of the piece that the start is in.
     ///
     /// A path the vocoder refuses, over a window and a frame in a hop, has no bound here.
     ///

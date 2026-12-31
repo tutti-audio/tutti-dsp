@@ -491,15 +491,15 @@ impl<F: Float + FftFloat> Shimmer<F> {
         Samples::new(self.feedback.rest_after)
     }
 
-    // Moves a shimmer [at rest](Self::is_at_rest) on by `frames` frames without running them, to
-    // where `frames` frames of silent input through [`process`](Self::process) would leave it, bit
-    // for bit: [`FdnReverb::advance`], the amount's ramp and the shifter's stream. No transform is
-    // run; the time taken is linear in `frames`, a few operations a frame. A shimmer that still
-    // rings is not moved on by this.
-    /// Moves a shimmer [at rest](Self::is_at_rest) on by `frames` frames without processing audio.
+    // At rest, this leaves the shimmer where `frames` frames of silent input through
+    // [`process`](Self::process) would, bit for bit: [`FdnReverb::advance`], the amount's ramp and
+    // the shifter's stream. No transform is run; the time taken is linear in `frames`, a few
+    // operations a frame. What is still delayed or in the shifter is emptied.
+    /// Skips `frames` frames of silent input, for a shimmer that is done with its input.
     ///
-    /// The result is exactly that of processing the silence. It runs no transform, but takes time
-    /// linear in `frames`. A shimmer that still rings is not moved on by this.
+    /// For a shimmer [at rest](Self::is_at_rest) the result is exactly that of processing the
+    /// silence. Whatever it holds, nothing from before the skip sounds again. It runs no transform,
+    /// but takes time linear in `frames`.
     ///
     /// # Examples
     ///
@@ -527,6 +527,11 @@ impl<F: Float + FftFloat> Shimmer<F> {
         let starts = self.reverb.advance_counting(frames);
         let lines = self.lines();
         self.feedback.advance(frames.get(), into, starts, lines);
+        // The count of silent feedback did not go on with the skipped frames. Once, at the first
+        // of them, what is delayed and what the shifter holds is emptied.
+        if frames != Samples::ZERO && self.feedback.silent < self.feedback.rest_after {
+            self.feedback.reset();
+        }
     }
 
     /// Returns zero: the feedback's delay is inside the loop.

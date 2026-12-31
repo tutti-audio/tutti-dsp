@@ -220,6 +220,27 @@ impl<T: Lerp> Ramp<T> {
         self.k < self.n
     }
 
+    /// Returns how many steps remain before the target: 0 once it is reached.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_interpolation::Ramp;
+    /// use tutti_units::Samples;
+    ///
+    /// let mut ramp = Ramp::new(0.0f32).with_steps(Samples::new(100));
+    /// ramp.retarget(1.0);
+    /// ramp.advance(Samples::new(30));
+    /// assert_eq!(ramp.frames_left(), Samples::new(70));
+    /// ```
+    #[must_use]
+    pub fn frames_left(&self) -> Samples {
+        if self.from == self.target {
+            return Samples::ZERO;
+        }
+        Samples::new(self.n.saturating_sub(self.k) as usize)
+    }
+
     /// Returns the value at step `k`, without moving the ramp.
     ///
     /// From step `n`, the last, this is the target. So is every step of a ramp that started on its

@@ -42,6 +42,16 @@ impl<F: Real> LoopLine<F> {
         self.line.read_whole(self.line.capacity())
     }
 
+    /// [`output`](Self::output), which skips the mark's comparison unless `MARKED`.
+    #[inline]
+    pub(crate) fn output_in<const MARKED: bool>(&self) -> F {
+        if MARKED {
+            self.output()
+        } else {
+            self.line.oldest_unmarked()
+        }
+    }
+
     /// The loop's output with the loop read at `delay` frames, linearly: a moving read of a loop
     /// must weigh no frame below zero, or the loop can grow.
     #[inline]

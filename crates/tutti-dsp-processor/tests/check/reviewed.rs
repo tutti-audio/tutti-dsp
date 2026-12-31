@@ -68,6 +68,7 @@ impl StatefulProcessor for OnePole {
     fn advance(&mut self, frames: Samples) {
         if frames != Samples::ZERO {
             self.keep = self.target;
+            self.last = 0.0;
         }
     }
     fn reset(&mut self) {
@@ -317,7 +318,11 @@ impl StatefulProcessor for Lookahead {
     fn is_at_rest(&self) -> bool {
         false
     }
-    fn advance(&mut self, _frames: Samples) {}
+    fn advance(&mut self, frames: Samples) {
+        if frames != Samples::ZERO {
+            self.line = [0.0; 100];
+        }
+    }
     fn reset(&mut self) {
         self.line = [0.0; 100];
     }

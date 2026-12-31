@@ -363,6 +363,11 @@ impl<F: Float> StatefulProcessor for Waveshaper<F> {
 
     fn advance(&mut self, frames: Samples) {
         self.drive.advance(frames);
+        if frames != Samples::ZERO {
+            for history in &mut self.history {
+                history.clear();
+            }
+        }
     }
 
     fn reset(&mut self) {

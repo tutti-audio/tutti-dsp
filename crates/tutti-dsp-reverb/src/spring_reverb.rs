@@ -562,6 +562,16 @@ impl<F: Float> SpringReverb<F> {
         for ramp in [&mut self.decay, &mut self.tone, &mut self.dispersion] {
             ramp.advance(Samples::new(starts));
         }
+        if frames != Samples::ZERO {
+            for s in &mut self.springs {
+                s.line.forget();
+                for f in s.low.iter_mut().chain(&mut s.high) {
+                    StatefulProcessor::advance(f, frames);
+                }
+                s.tone = OnePoleState::ZERO;
+            }
+            self.fed = Fed::default();
+        }
     }
 
     // Whether every state the next frame reads is exactly 0: in each channel's spring the line, the

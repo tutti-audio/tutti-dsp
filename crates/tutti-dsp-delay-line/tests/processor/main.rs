@@ -6,7 +6,7 @@ use tutti_dsp_delay_line::{
     DelaySignals, DelayTime, ThiranAllPass, ThiranOrder,
 };
 use tutti_dsp_interpolation::{Modulation, Offset};
-use tutti_dsp_processor::check_stateful_processor;
+use tutti_dsp_processor::{StatefulProcessor, check_stateful_processor};
 use tutti_units::{
     AllPassCoefficient, Bipolar, Db, Feedback, SampleRate, SampleSpan, Samples, Seconds,
 };
@@ -185,4 +185,31 @@ fn nothing_heard_before_a_skip_sounds_again() {
     assert_eq!(run(&mut delay, 0.0, 48_000), 0.0);
     // What comes in after the skip is delayed as ever.
     assert_eq!(run(&mut delay, 1.0, 48_000), 1.0);
+}
+
+/// A node that skips calls `advance` alone, and the comb comes to rest by it.
+#[test]
+fn a_skipped_comb_bank_comes_to_rest() {
+    let mut comb = Comb::<f32>::new(
+        ChannelCount::MONO,
+        CombForm::Feedback,
+        100.try_into().expect("not zero"),
+        Bipolar::new(0.7).unwrap(),
+        Samples::new(16),
+    );
+    let run = |comb: &mut Comb<f32>, level: f32| {
+        let (input, mut output) = ([level; 64], [0.0f32; 64]);
+        comb.process(&mut mono(&input, &mut output)).expect("mono");
+    };
+    run(&mut comb, 0.5);
+    let tail = comb
+        .tail(Db::new(-120.0))
+        .samples()
+        .expect("a figure")
+        .get();
+    for _ in 0..tail.div_ceil(64) {
+        run(&mut comb, 0.0);
+    }
+    StatefulProcessor::advance(&mut comb, Samples::new(64 * 4_000));
+    assert!(comb.is_at_rest());
 }

@@ -136,8 +136,13 @@ impl<P> fmt::Debug for ProcessorCheck<'_, P> {
 /// - [`is_at_rest`](StatefulProcessor::is_at_rest) is `true` only when nothing is left;
 /// - [`reset`](StatefulProcessor::reset) gives what `resets_to` says, without moving positions in
 ///   time back;
-/// - [`advance`](StatefulProcessor::advance) does what processing silence does, once the
-///   processor is done with its input;
+/// - [`advance`](StatefulProcessor::advance) does what processing silence does to positions in
+///   time and ramps, once the processor is done with its input;
+/// - after `advance`, nothing heard before sounds again: with the settings then changed, the
+///   processor gives what one that heard only silence gives, also where processed silence would
+///   leave old sound to be read;
+/// - after `advance` of a second or more, [`is_at_rest`](StatefulProcessor::is_at_rest) is `true`
+///   where it is for one that heard only silence;
 /// - [`is_ramping`](StatefulProcessor::is_ramping) is `true` while a ramp is under way and `false`
 ///   within a second of frames, and [`jump_to_target`](StatefulProcessor::jump_to_target) ends
 ///   the ramp.
@@ -563,6 +568,48 @@ impl<P: StatefulProcessor> Harness<'_, P> {
                 "`tail` is too short",
             )?;
             self.quiet(past, &steps)?;
+            self.advanced(past, first, done)?;
+        }
+        Ok(())
+    }
+
+    /// Asserts what `advance` promises once the tail has run out: positions and ramps stand where
+    /// silence leaves them, nothing of before sounds again whatever is set after, and the
+    /// processor is at rest where one that heard only silence is.
+    fn advanced(&mut self, past: Past, first: &[Step], done: usize) -> Result<(), Failure> {
+        // One frame, and long enough for what counts its silent frames to have come to rest.
+        for frames in [1, self.listen] {
+            let skip = [Step::Silence(done), Step::Advance(frames), Step::Jump];
+            let skipped = [first, &skip].concat();
+            let run = [
+                first,
+                &[Step::Silence(done), Step::Silence(frames), Step::Jump],
+            ]
+            .concat();
+            self.agree(
+                (past, &run),
+                (past, &skipped),
+                "`advance` is not what processing silence is, after the tail",
+            )?;
+            require!(
+                frames == 1
+                    || self.after(past, &skipped).is_at_rest()
+                    || !self.after(Past::Silence, &skipped).is_at_rest(),
+                "`is_at_rest` is `false` after `advance` at the end of the tail, and `true` for a \
+                 processor that heard only silence: `advance` left something where it was"
+            );
+            if self.is_changed {
+                // A new setting can reach what silence never wrote over, as a longer delay does:
+                // so the one to compare with heard only silence.
+                for jumped in [&[][..], &[Step::Jump][..]] {
+                    let after_skip = [first, &skip, &[Step::Change], jumped].concat();
+                    self.agree(
+                        (Past::Silence, &after_skip),
+                        (past, &after_skip),
+                        "what was heard before `advance` sounds again after a change of settings",
+                    )?;
+                }
+            }
         }
         Ok(())
     }

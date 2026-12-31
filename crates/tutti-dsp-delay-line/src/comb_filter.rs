@@ -446,7 +446,7 @@ impl<F: Real> CombFilter<F> {
     #[inline]
     fn run<const MARKED: bool>(&mut self, block: &mut [F]) {
         for x in block {
-            let old = self.core.output();
+            let old = self.core.output_in::<MARKED>();
             let (stored, out) = self.recurrence(self.core.gain, *x, old);
             self.core.push_in::<MARKED>(stored);
             *x = out;

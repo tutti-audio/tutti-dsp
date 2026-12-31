@@ -617,8 +617,9 @@ impl<F: Float> Hysteresis<F> {
 
     /// Moves the glide on by `frames` of silence without processing them, in constant time.
     ///
-    /// Call it for skipped frames: [`reset`](Self::reset) and then this leave the stage as that
-    /// much silent input leaves one whose material is at rest.
+    /// Call it for skipped frames of a stage whose material is at rest: it does not demagnetize
+    /// one that is not. [`reset`](Self::reset) and then this leave the stage as that much silent
+    /// input leaves one at rest.
     ///
     /// # Examples
     ///

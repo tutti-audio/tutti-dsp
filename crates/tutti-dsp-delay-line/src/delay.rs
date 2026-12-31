@@ -86,6 +86,13 @@ struct Fed {
     /// The longest delay one could have read at: a pass of the echoes took up to this long, also
     /// where the delay has since been made shorter.
     longest: ReadPosition,
+    /// The silent input frames since the last that was not.
+    silent: usize,
+    /// The silent input frames from which every pass of the echoes takes up to `since_longest`,
+    /// set by the last block that had sound or a signal, or moved the delay: where `silent` stands
+    /// when that move ends, which may be still to come.
+    since: usize,
+    since_longest: ReadPosition,
 }
 
 /// An echo effect: plays its input again after a delay, and again, a little quieter each time.
@@ -451,6 +458,7 @@ impl<F: Float> Delay<F> {
     pub fn retarget(&mut self, controls: &DelayControls, tempo: Option<Bpm>) {
         self.sync = controls.sync;
         let width = self.lines.len();
+        let targets: [_; MAX_CHANNELS] = core::array::from_fn(|c| self.time[c].target());
         let slew = Steps::Rate(DELAY_SLEW);
         match (controls.sync, tempo) {
             (DelaySync::Free, _) => {
@@ -466,6 +474,12 @@ impl<F: Float> Delay<F> {
                 }
             }
             (DelaySync::Synced, None) => {}
+        }
+        // A new move starts from here: passes may take this long until it ends.
+        for (time, was) in self.time[..width].iter().zip(targets) {
+            if time.target() != was {
+                self.fed.since_longest = self.fed.since_longest.max(time.now().get());
+            }
         }
         let steps = Steps::Fixed(self.steps);
         let cross = if self.routing.is_none() {
@@ -500,8 +514,16 @@ impl<F: Float> Delay<F> {
     /// of where a gliding value is and where it is going.
     ///
     /// It also remembers the past. Until the delay is [at rest](Self::is_at_rest) or reset, a
-    /// higher feedback or a longer delay time used earlier still counts, and a delay time that has
-    /// moved is still treated as moving.
+    /// higher feedback used earlier still counts, and a delay time that has moved is still treated
+    /// as moving.
+    ///
+    /// Where the delay has been longer than it is now, by an earlier setting or a signal, the
+    /// figure is the smaller of two: every pass at the longest delay since the lines were silent;
+    /// or the silent frames up to the last block that had sound, a signal or a moving delay, and
+    /// then every pass at the delay as it is now. For a delay gliding in silence, those frames run
+    /// to the end of the glide and the passes are at its target, so the answer is the same from
+    /// the glide's first block to its last. It has silent frames in it: compare it with all the
+    /// silent frames since the last sound.
     ///
     /// Some settings make the figure much longer:
     ///
@@ -652,29 +674,54 @@ impl<F: Float> Delay<F> {
         } else {
             self.fed
         };
-        let longest = if sync == DelaySync::Synced {
+        let in_force = if sync == DelaySync::Synced {
             self.end
         } else {
             (0..self.lines.len())
                 .flat_map(|c| [self.time[c].now().get(), time_to(c)])
                 .max()
                 .unwrap_or(ReadPosition::ZERO)
-        }
-        .max(fed.longest);
-        let whole = longest.frames();
-        let frames = if ReadPosition::from_samples(whole) < longest {
-            whole.get() + 1
-        } else {
-            whole.get()
         };
         let gain = Feedback::clamped(feedback.get() + cross.get()).get();
         let gain = f64::max(gain, fed.gain);
         let moving = sync == DelaySync::Synced
             || fed.moved
             || (0..self.lines.len()).any(|c| self.time[c].now().get() != time_to(c));
-        let trip = (frames + self.interpolation.spread()) as f64;
         let taps = self.interpolation.taps();
-        echo_train_to_input_limited(trip, 2, taps, gain, moving, floor)
+        let train = |longest: ReadPosition| {
+            let whole = longest.frames();
+            let frames = if ReadPosition::from_samples(whole) < longest {
+                whole.get() + 1
+            } else {
+                whole.get()
+            };
+            let trip = (frames + self.interpolation.spread()) as f64;
+            echo_train_to_input_limited(trip, 2, taps, gain, moving, floor)
+        };
+        // Two figures that are long enough, and the shorter is taken: every pass as long as the
+        // longest since the lines were silent, or the frames up to the last that could have had a
+        // longer pass, and every pass from there on as the delay is now.
+        let whole = train(in_force.max(fed.longest));
+        // Where each delay goes, and where it is too for settings not yet given to the ramps,
+        // whose move would start there.
+        let coming = (0..self.lines.len())
+            .flat_map(|c| {
+                let (to, time) = (time_to(c), &self.time[c]);
+                let from = (to != time.target().get()).then(|| time.now().get());
+                [Some(to), from]
+            })
+            .flatten()
+            .fold(fed.since_longest, ReadPosition::max);
+        match (whole, train(coming)) {
+            // Silent lines carry nothing, and a delay still on its way bears on what comes next.
+            (Tail::Finite(whole), Tail::Finite(rest))
+                if sync != DelaySync::Synced && !self.is_at_rest() =>
+            {
+                let after = Samples::new(fed.since.saturating_add(rest.get()));
+                Tail::Finite(whole.min(after))
+            }
+            _ => whole,
+        }
     }
 
     /// Processes one block: writes the echoes of the block's input to its output.
@@ -724,6 +771,12 @@ impl<F: Float> Delay<F> {
             .map(|time| time.now().get())
             .max()
             .unwrap_or(ReadPosition::ZERO);
+        // The frames until the delays have arrived, from the start of the block.
+        let glide = self.time[..w]
+            .iter()
+            .map(|time| time.frames_left().get())
+            .max()
+            .unwrap_or(0);
         let times: [RampBlock<Position>; MAX_CHANNELS] =
             core::array::from_fn(|c| self.time[c].block(frames));
         let feedback = self.feedback.block(frames);
@@ -765,6 +818,29 @@ impl<F: Float> Delay<F> {
                 self.end
             };
             self.fed.longest = self.fed.longest.max(reached);
+            // The frames after the last sound, on any channel: none of a block a signal drives.
+            let heard = xs[..w]
+                .iter()
+                .filter_map(|x| x.iter().rposition(|&x| x != F::ZERO))
+                .max();
+            self.fed.silent = match heard {
+                _ if !at_zero => 0,
+                Some(last) => n - 1 - last,
+                None => self.fed.silent.saturating_add(n),
+            };
+            let to = self.time[..w]
+                .iter()
+                .map(|time| time.target().get())
+                .max()
+                .unwrap_or(ReadPosition::ZERO);
+            if heard.is_some() || !at_zero || !free || glide > 0 {
+                // Where the silent count stands as the delays arrive: the same at every block of
+                // a move made in silence, so the figure is too.
+                self.fed.since = self.fed.silent.saturating_add(glide).saturating_sub(n);
+                self.fed.since_longest = to;
+            } else {
+                self.fed.since_longest = self.fed.since_longest.max(to);
+            }
         }
         if at_zero && !moving {
             // Nothing moves and nothing is driven: every control is a constant of the loop.
@@ -842,8 +918,30 @@ impl<F: Float> Delay<F> {
 
     /// The block, `gain(i)` the bounded `(feedback, cross)` pair at frame `i` and `delay_at(c, i)`
     /// channel `c`'s delay. Constant closures compile down to constants.
+    ///
+    /// The lines' marks are looked at only while one still holds something from before a skip,
+    /// which is chosen here, once for the block.
     #[inline(always)]
     fn run(
+        &mut self,
+        xs: &[&[F]],
+        ys: &mut [&mut [F]],
+        coupled: bool,
+        gain: impl FnMut(usize) -> (F, F),
+        delay_at: impl FnMut(usize, usize) -> ReadPosition,
+    ) {
+        // The plain loop only if every line is whole, and then every line has been asked:
+        // `settle` puts the mark of a whole one where that loop leaves it.
+        if self.lines.iter_mut().all(FeedbackLine::settle) {
+            self.run_in::<false>(xs, ys, coupled, gain, delay_at);
+        } else {
+            self.run_in::<true>(xs, ys, coupled, gain, delay_at);
+        }
+    }
+
+    /// [`run`](Self::run), with the lines' marks looked at and kept up only if `MARKED`.
+    #[inline(always)]
+    fn run_in<const MARKED: bool>(
         &mut self,
         xs: &[&[F]],
         ys: &mut [&mut [F]],
@@ -857,7 +955,7 @@ impl<F: Float> Delay<F> {
             for (c, line) in self.lines.iter_mut().enumerate() {
                 for (i, (y, &x)) in ys[c].iter_mut().zip(xs[c]).enumerate() {
                     let (fb, _) = gain(i);
-                    *y = line.tick(x, delay_at(c, i), fb);
+                    *y = line.tick_in::<MARKED>(x, delay_at(c, i), fb);
                 }
             }
             return;
@@ -867,7 +965,7 @@ impl<F: Float> Delay<F> {
         for i in 0..ys[0].len() {
             let (fb, cf) = gain(i);
             for (c, line) in self.lines.iter().enumerate() {
-                self.taps[c] = line.loop_tap(delay_at(c, i), fb + cf);
+                self.taps[c] = line.loop_tap_in::<MARKED>(delay_at(c, i), fb + cf);
             }
             for (c, line) in self.lines.iter_mut().enumerate() {
                 let mut sum = xs[c][i] + self.taps[c] * fb;
@@ -879,10 +977,10 @@ impl<F: Float> Delay<F> {
                         sum += w * cf * tap;
                     }
                 }
-                line.push(sum);
+                line.push_in::<MARKED>(sum);
             }
             for (c, line) in self.lines.iter().enumerate() {
-                ys[c][i] = line.read(delay_at(c, i));
+                ys[c][i] = line.read_in::<MARKED>(delay_at(c, i));
             }
         }
     }
