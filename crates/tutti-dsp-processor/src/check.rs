@@ -126,7 +126,8 @@ impl<P> fmt::Debug for ProcessorCheck<'_, P> {
 /// `is_at_rest` also a single block of noise after as much silence. The probe is a moment
 /// of silence and then noise, for `longest` or a second, whichever is more, so that what the past
 /// has left inside comes out while it is heard. It is played twice, as it is and 40 dB quieter.
-/// The two must agree within the floor. This tests that:
+/// The two must agree within the floor. After a change of settings the silence is counted anew, as
+/// the trait [says](StatefulProcessor#a-change-of-settings). This tests that:
 ///
 /// - sound comes out of the past at all;
 /// - [`latency`](StatefulProcessor::latency) and [`tail`](StatefulProcessor::tail) frames after
@@ -149,6 +150,10 @@ impl<P> fmt::Debug for ProcessorCheck<'_, P> {
 ///
 /// # What it cannot test
 ///
+/// - [`changes`](ProcessorCheck::changes) is made one way, from what `build` gives. One way says
+///   little of the other: what a delay was while sound went in bears on the tail once it is
+///   shorter, and not once it is longer. Where the tail depends on a setting, run the check again
+///   with the two settings swapped.
 /// - Input that stays inside for longer than `longest` and a second is not seen: a `longest` that
 ///   is stated too short can pass a `tail` that is too short.
 /// - A tail that is [`Tail::Unknown`] is asked again as silence goes by, for up to ten seconds. A
@@ -573,9 +578,9 @@ impl<P: StatefulProcessor> Harness<'_, P> {
         Ok(())
     }
 
-    /// Asserts what `advance` promises once the tail has run out: positions and ramps stand where
-    /// silence leaves them, nothing of before sounds again whatever is set after, and the
-    /// processor is at rest where one that heard only silence is.
+    /// Asserts what `advance` promises once the processor is done, `done` silent frames after
+    /// `first`: positions and ramps stand where silence leaves them, nothing of before sounds again
+    /// whatever is set after, and the processor is at rest where one that heard only silence is.
     fn advanced(&mut self, past: Past, first: &[Step], done: usize) -> Result<(), Failure> {
         // One frame, and long enough for what counts its silent frames to have come to rest.
         for frames in [1, self.listen] {
@@ -589,13 +594,13 @@ impl<P: StatefulProcessor> Harness<'_, P> {
             self.agree(
                 (past, &run),
                 (past, &skipped),
-                "`advance` is not what processing silence is, after the tail",
+                "`advance` is not what processing silence is, once done",
             )?;
             require!(
                 frames == 1
                     || self.after(past, &skipped).is_at_rest()
                     || !self.after(Past::Silence, &skipped).is_at_rest(),
-                "`is_at_rest` is `false` after `advance` at the end of the tail, and `true` for a \
+                "`is_at_rest` is `false` after `advance` once done, and `true` for a \
                  processor that heard only silence: `advance` left something where it was"
             );
             if self.is_changed {
@@ -663,6 +668,9 @@ impl<P: StatefulProcessor> Harness<'_, P> {
                 "`is_at_rest` is `true` with something heard left",
             )?;
             self.quiet(past, &steps)?;
+            // At rest is done too, often long before the tail: what a skip from here leaves in a
+            // line, more silence has not yet written over.
+            self.advanced(past, first, silent)?;
         }
         Ok(())
     }

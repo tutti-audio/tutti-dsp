@@ -112,6 +112,9 @@ impl Carried {
 
     /// Returns the tail to `floor`, counted from the frame the input fell silent.
     ///
+    /// A skipper counts the silence from the last sound or change of settings, which is no earlier,
+    /// so the figure is long enough for it.
+    ///
     /// With no change since the states were zero, it is `design`'s own answer. Otherwise it is the
     /// longer of two, each at half the floor: `design`'s, and the answer `states` gives for an
     /// output level, which counts from the states as they are, after the silent frames so far.

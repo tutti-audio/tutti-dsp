@@ -521,9 +521,9 @@ impl<F: Float> Delay<F> {
     /// figure is the smaller of two: every pass at the longest delay since the lines were silent;
     /// or the silent frames up to the last block that had sound, a signal or a moving delay, and
     /// then every pass at the delay as it is now. For a delay gliding in silence, those frames run
-    /// to the end of the glide and the passes are at its target, so the answer is the same from
-    /// the glide's first block to its last. It has silent frames in it: compare it with all the
-    /// silent frames since the last sound.
+    /// to the end of the glide and the passes are at its target, so the answer holds still through
+    /// the glide. It can fall once the lines come to rest in the middle of one. It has silent
+    /// frames in it, counted from the last sound.
     ///
     /// Some settings make the figure much longer:
     ///

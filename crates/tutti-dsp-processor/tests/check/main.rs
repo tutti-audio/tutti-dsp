@@ -725,3 +725,88 @@ fn a_second_at_a_rate_that_is_not_whole_is_rounded_up() {
     .run()
     .unwrap();
 }
+
+/// A gain that is heard only once `opens` is called: of the last input, which silence writes over
+/// after `TAIL` frames, as it does a delay line. Its `advance` may skip a processor at rest and
+/// leave that in place.
+struct Line {
+    stale: f64,
+    is_open: bool,
+    silent: usize,
+    last: f64,
+    leaves_at_rest: bool,
+}
+
+impl Line {
+    const TAIL: usize = 2_000;
+
+    fn process(&mut self, input: &[f32], output: &mut [f32]) {
+        for (out, &x) in output.iter_mut().zip(input) {
+            if x == 0.0 {
+                self.silent += 1;
+                if self.silent >= Self::TAIL {
+                    self.stale = 0.0;
+                }
+            } else {
+                self.silent = 0;
+                self.stale = f64::from(x);
+            }
+            self.last = 0.9 * self.last + 0.1 * f64::from(x);
+            if self.last.abs() < 1e-6 {
+                self.last = 0.0;
+            }
+            let opened = if self.is_open { self.stale } else { 0.0 };
+            *out = (self.last + opened) as f32;
+        }
+    }
+}
+
+impl StatefulProcessor for Line {
+    fn latency(&self) -> Latency {
+        Latency::ZERO
+    }
+    fn tail(&self, _floor: Db) -> Tail {
+        Tail::Finite(Samples::new(Self::TAIL))
+    }
+    fn is_ramping(&self) -> bool {
+        false
+    }
+    fn jump_to_target(&mut self) {}
+    fn is_at_rest(&self) -> bool {
+        self.last == 0.0 && (!self.is_open || self.stale == 0.0)
+    }
+    fn advance(&mut self, frames: Samples) {
+        if frames == Samples::ZERO || (self.leaves_at_rest && self.is_at_rest()) {
+            return;
+        }
+        self.stale = 0.0;
+        self.last = 0.0;
+    }
+    fn reset(&mut self) {
+        self.stale = 0.0;
+        self.last = 0.0;
+    }
+}
+
+/// A processor may be at rest long before its tail has run out, and is skipped from there too.
+#[test]
+fn what_a_skip_at_rest_leaves_behind_is_found() {
+    let check = |leaves_at_rest| {
+        check_stateful_processor(
+            move || Line {
+                stale: 0.0,
+                is_open: false,
+                silent: 0,
+                last: 0.0,
+                leaves_at_rest,
+            },
+            Line::process,
+        )
+        .changes(|line| line.is_open = true)
+        .floor(Db::new(-60.0))
+        .run()
+    };
+    check(false).unwrap();
+    let message = failure(check(true));
+    assert!(message.contains("sounds again"), "{message}");
+}

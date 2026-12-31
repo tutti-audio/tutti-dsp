@@ -13,12 +13,20 @@ use tutti_units::{Db, Latency, Samples, Tail};
 /// every signal that moves a setting frame by frame. It is silent when all of them are zero.
 ///
 /// A processor is *done* with its input while [`is_at_rest`](Self::is_at_rest) says so, and after
-/// silent input for [`latency`](Self::latency) and [`tail`](Self::tail) frames together. After
+/// silent input for [`latency`](Self::latency) and [`tail`](Self::tail) frames together, counted
+/// as [a change of settings](#a-change-of-settings) says. After
 /// [`reset`](Self::reset) it is done too, unless `is_at_rest` is `false`: then it has something
 /// left to bring in, as an upward compressor its lift, and the silence is counted from the reset.
 /// Once done, more silence changes only positions in time and ramps, silent input gives silent
 /// output, and [`advance`](Self::advance) may stand for it. In most processors what was heard has
 /// then died away. Some keep a part of it through any silence, as a leveller keeps its gain.
+///
+/// # A change of settings
+///
+/// A tail describes the settings in force, and whoever skips by it counts the silence anew at every
+/// change of settings, as `SilenceSkipper` does: from the last sound or the last change, whichever
+/// is later. A processor may give a figure that also covers what earlier settings left, but need
+/// not.
 ///
 /// The trait is object safe, and a `Box` or a `&mut` of an implementation implements it. It has no
 /// default methods, so an implementation answers each question itself. `SilenceSkipper` asks them
@@ -77,10 +85,10 @@ pub trait StatefulProcessor: Send {
     /// that the difference stays under. It is for the settings in force and on their way. It may
     /// be longer than needed and must not be shorter.
     ///
-    /// It is the whole tail, counted from the frame at which the input fell silent, and not what
-    /// is left of it: a runner asks again as silence goes by and compares the answer with all the
-    /// silent frames since the last sound. This holds too for a figure given after
-    /// [`Tail::Unknown`].
+    /// It is the whole tail and not what is left of it: a runner asks again as silence goes by and
+    /// compares the answer with all the silent frames it has counted, from where
+    /// [a change of settings](Self#a-change-of-settings) says. This holds too for a figure given
+    /// after [`Tail::Unknown`].
     ///
     /// [`Tail::Unknown`] says that no count is true now. A processor that is still following what
     /// it heard answers so until it has arrived: ask again after more silence. One that keeps a
@@ -126,9 +134,9 @@ pub trait StatefulProcessor: Send {
     /// Call it only when the processor is done with its input (see [`StatefulProcessor`]). Called
     /// earlier it does not panic, but the past may then resume where it stopped, or be lost.
     ///
-    /// A new setting can move where a processor rests: the gain of an upward compressor after a
-    /// new range. The processor is then not done, and it says so: count the silence again from the
-    /// change, and ask again. `SilenceSkipper` does both.
+    /// After [a change of settings](Self#a-change-of-settings) the silence is counted anew and the
+    /// processor asked again. A new setting can also move where a processor rests, as the gain of
+    /// an upward compressor after a new range: it is then not done, and says so.
     fn advance(&mut self, frames: Samples);
 
     /// Forgets all that was heard, so that nothing of before is left, only the place in time.

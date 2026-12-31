@@ -566,8 +566,10 @@ impl<F: Float> ModulatedDelay<F> {
     /// since the lines were silent; or the silent frames up to the last block that had sound, a
     /// signal or a moving delay, and then every echo at the delay as it is now. For a delay gliding
     /// in silence, those frames run to the end of the glide and the echoes are at its target, so
-    /// the answer is the same from the glide's first block to its last. It has silent frames in
-    /// it: compare it with all the silent frames since the last sound.
+    /// the answer mostly holds still through the glide. Where the centre and the depth move in
+    /// opposite directions it can rise in the first silent block and fall later, and it can fall
+    /// once the lines come to rest in the middle of a glide. It has silent frames in it, counted
+    /// from the last sound.
     ///
     /// # Examples
     ///
