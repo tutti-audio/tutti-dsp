@@ -1975,8 +1975,26 @@ fn the_tail_after_a_delay_is_made_short_counts_the_silent_frames_and_short_passe
     let mut out = rig.run(&[vec![1.0; heard]]).remove(0);
     out.extend(rig.run(&[vec![0.0; 3_000]]).remove(0));
     rig.retarget(&short);
-    // The slew covers 4,000 frames at an eighth of a frame per frame.
-    out.extend(rig.run(&[vec![0.0; 40_000]]).remove(0));
+    // The slew covers 4,000 frames at an eighth of a frame per frame, and the figure is one figure
+    // from its first block on.
+    assert_eq!(
+        rig.delay.tail_at(&short, TAIL_FLOOR),
+        rig.delay.tail(TAIL_FLOOR)
+    );
+    let mut figures = Vec::new();
+    for _ in 0..625 {
+        out.extend(rig.run(&[vec![0.0; 64]]).remove(0));
+        figures.push(frames_of(rig.delay.tail(TAIL_FLOOR)));
+        // Settings not yet given: the figure for them is the one after giving them.
+        if figures.len() == 100 {
+            let other = controls(0.001, 0.9, 0.0);
+            let asked = rig.delay.tail_at(&other, TAIL_FLOOR);
+            let mut copy = rig.delay.clone();
+            copy.retarget(&other, None);
+            assert_eq!(copy.tail(TAIL_FLOOR), asked);
+        }
+    }
+    assert_eq!(figures, vec![figures[0]; figures.len()]);
     let tail = frames_of(rig.delay.tail(TAIL_FLOOR));
     let whole = frames_of(Rig::at_rest(&layout, &long, rate).delay.tail(TAIL_FLOOR));
     assert!(tail > 3_000 && tail < whole / 8, "{tail} against {whole}");

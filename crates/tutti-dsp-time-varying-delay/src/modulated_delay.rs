@@ -70,8 +70,9 @@ struct Fed {
     reach: f64,
     /// The silent input frames since the last that was not.
     silent: usize,
-    /// What `silent` was at the last block that had sound or a signal, or moved the delay: every
-    /// pass of the echoes since then took up to `since_reach` frames.
+    /// The silent input frames from which every pass of the echoes takes up to `since_reach`
+    /// frames, set by the last block that had sound or a signal, or moved the delay: where
+    /// `silent` stands when that move ends, which may be still to come.
     since: usize,
     since_reach: f64,
 }
@@ -293,12 +294,18 @@ impl<F: Float> ModulatedDelay<F> {
     /// delay.jump_to_target(); // or let it glide there
     /// ```
     pub fn retarget(&mut self, sweep: &Sweep) {
+        let was = (self.centre.target(), self.depth.target());
         if let Some(to) = self.centre_to(sweep) {
             self.centre
                 .retarget_by(Position::new(to), Steps::Rate(DELAY_SLEW));
         }
         if let Some(frames) = self.depth_to(sweep) {
             self.depth.retarget_by(frames, Steps::Rate(DELAY_SLEW));
+        }
+        // A new move starts from here: passes may take this long until it ends.
+        if (self.centre.target(), self.depth.target()) != was {
+            let now = self.centre.now().get().span().get() + self.depth.now();
+            self.fed.since_reach = self.fed.since_reach.max(now);
         }
         if sweep.rate.get().is_finite() {
             self.rate = in_domain(sweep.rate, self.sample_rate);
@@ -542,7 +549,8 @@ impl<F: Float> ModulatedDelay<F> {
     // trips or more, each no longer than the sweep's longest delay, so the bound of the moving read
     // holds at that feedback. The same argument holds from any later frame: the longest delay
     // since that frame bounds every trip after it, and the frames up to it are added. The frame
-    // taken is the end of the last block that had sound or an offset, or moved the delay.
+    // taken is the end of the last block that had sound or an offset, or, where the delay is moving,
+    // the frame at which it arrives.
     /// Returns how long the effect rings after its input stops, until it is `floor` below the
     /// input's peak.
     ///
@@ -556,10 +564,10 @@ impl<F: Float> ModulatedDelay<F> {
     /// Until the lines are silent, an earlier higher feedback counts too. Where the delay has been
     /// longer than it is now, the figure is the smaller of two: every echo at the longest delay
     /// since the lines were silent; or the silent frames up to the last block that had sound, a
-    /// signal or a moving delay, and then every echo at the delay as it is now. That second figure
-    /// has silent frames in it, so the answer can go up and down as silence goes on, as through a
-    /// glide to a shorter delay: compare each answer with all the silent frames since the last
-    /// sound.
+    /// signal or a moving delay, and then every echo at the delay as it is now. For a delay gliding
+    /// in silence, those frames run to the end of the glide and the echoes are at its target, so
+    /// the answer is the same from the glide's first block to its last. It has silent frames in
+    /// it: compare it with all the silent frames since the last sound.
     ///
     /// # Examples
     ///
@@ -657,15 +665,25 @@ impl<F: Float> ModulatedDelay<F> {
         // What a moving delay fed into the lines was not fed by a delay at rest.
         let moving = fed.moved || depth > 0.0 || self.centre.now().get() != centre_to;
         let train = |reach: f64| {
-            let reach = larger(centre + depth, reach).min(longest);
+            let reach = reach.min(longest);
             echo_train_to_input_limited(reach, SPREAD, self.mode.taps(), gain, moving, floor)
         };
         // Two figures that are long enough, and the shorter is taken: every pass as long as the
         // longest since the lines were silent, or the frames up to the last that could have had a
         // longer pass, and every pass from there on as the delay is now.
-        let whole = train(fed.reach);
-        match (whole, train(fed.since_reach)) {
-            (Tail::Finite(whole), Tail::Finite(rest)) => {
+        let whole = train(larger(centre + depth, fed.reach));
+        // Where the delay goes, and where it is too for settings not yet given to the ramps,
+        // whose move would start there.
+        let mut coming = larger(centre_to.span().get() + depth_to, fed.since_reach);
+        if centre_to != self.centre.target().get() || depth_to != self.depth.target() {
+            coming = larger(
+                coming,
+                self.centre.now().get().span().get() + self.depth.now(),
+            );
+        }
+        match (whole, train(coming)) {
+            // Silent lines carry nothing, and a delay still on its way bears on what comes next.
+            (Tail::Finite(whole), Tail::Finite(rest)) if !self.is_at_rest() => {
                 let after = Samples::new(fed.since.saturating_add(rest.get()));
                 Tail::Finite(whole.min(after))
             }
@@ -898,6 +916,12 @@ impl<F: Float> ModulatedDelay<F> {
         }
         let feedback: f64 = self.feedback.now().into();
         let (centre, depth) = (self.centre.now().get(), self.depth.now());
+        // The frames until the delay has arrived, from the start of the block.
+        let glide = self
+            .centre
+            .frames_left()
+            .get()
+            .max(self.depth.frames_left().get());
         let (input, mut output) = block.split();
         self.driving = driven.is_some();
         // The frames to the last sound of the block, on any channel.
@@ -929,13 +953,14 @@ impl<F: Float> ModulatedDelay<F> {
             Some(last) => n - 1 - last,
             None => self.fed.silent.saturating_add(n),
         };
-        let now = self.centre.now().get();
-        let now_reach = now.span().get() + self.depth.now();
-        if heard.is_some() || self.driving || centre != now || depth != self.depth.now() {
-            self.fed.since = self.fed.silent;
-            self.fed.since_reach = now_reach;
+        let to_reach = self.centre.target().get().span().get() + self.depth.target();
+        if heard.is_some() || self.driving || glide > 0 {
+            // Where the silent count stands as the delay arrives: the same at every block of a
+            // move made in silence, so the figure is too.
+            self.fed.since = self.fed.silent.saturating_add(glide).saturating_sub(n);
+            self.fed.since_reach = to_reach;
         } else {
-            self.fed.since_reach = self.fed.since_reach.max(now_reach);
+            self.fed.since_reach = self.fed.since_reach.max(to_reach);
         }
         for line in &mut self.lines {
             if !line.is_finite() {

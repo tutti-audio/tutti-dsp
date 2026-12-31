@@ -88,8 +88,9 @@ struct Fed {
     longest: ReadPosition,
     /// The silent input frames since the last that was not.
     silent: usize,
-    /// What `silent` was at the last block that had sound or a signal, or moved the delay: every
-    /// pass of the echoes since then took up to `since_longest`.
+    /// The silent input frames from which every pass of the echoes takes up to `since_longest`,
+    /// set by the last block that had sound or a signal, or moved the delay: where `silent` stands
+    /// when that move ends, which may be still to come.
     since: usize,
     since_longest: ReadPosition,
 }
@@ -457,6 +458,7 @@ impl<F: Float> Delay<F> {
     pub fn retarget(&mut self, controls: &DelayControls, tempo: Option<Bpm>) {
         self.sync = controls.sync;
         let width = self.lines.len();
+        let targets: [_; MAX_CHANNELS] = core::array::from_fn(|c| self.time[c].target());
         let slew = Steps::Rate(DELAY_SLEW);
         match (controls.sync, tempo) {
             (DelaySync::Free, _) => {
@@ -472,6 +474,12 @@ impl<F: Float> Delay<F> {
                 }
             }
             (DelaySync::Synced, None) => {}
+        }
+        // A new move starts from here: passes may take this long until it ends.
+        for (time, was) in self.time[..width].iter().zip(targets) {
+            if time.target() != was {
+                self.fed.since_longest = self.fed.since_longest.max(time.now().get());
+            }
         }
         let steps = Steps::Fixed(self.steps);
         let cross = if self.routing.is_none() {
@@ -512,9 +520,10 @@ impl<F: Float> Delay<F> {
     /// Where the delay has been longer than it is now, by an earlier setting or a signal, the
     /// figure is the smaller of two: every pass at the longest delay since the lines were silent;
     /// or the silent frames up to the last block that had sound, a signal or a moving delay, and
-    /// then every pass at the delay as it is now. That second figure has silent frames in it, so
-    /// the answer can go up and down as silence goes on, as through a glide to a shorter delay:
-    /// compare each answer with all the silent frames since the last sound.
+    /// then every pass at the delay as it is now. For a delay gliding in silence, those frames run
+    /// to the end of the glide and the passes are at its target, so the answer is the same from
+    /// the glide's first block to its last. It has silent frames in it: compare it with all the
+    /// silent frames since the last sound.
     ///
     /// Some settings make the figure much longer:
     ///
@@ -693,8 +702,21 @@ impl<F: Float> Delay<F> {
         // longest since the lines were silent, or the frames up to the last that could have had a
         // longer pass, and every pass from there on as the delay is now.
         let whole = train(in_force.max(fed.longest));
-        match (whole, train(in_force.max(fed.since_longest))) {
-            (Tail::Finite(whole), Tail::Finite(rest)) if sync != DelaySync::Synced => {
+        // Where each delay goes, and where it is too for settings not yet given to the ramps,
+        // whose move would start there.
+        let coming = (0..self.lines.len())
+            .flat_map(|c| {
+                let (to, time) = (time_to(c), &self.time[c]);
+                let from = (to != time.target().get()).then(|| time.now().get());
+                [Some(to), from]
+            })
+            .flatten()
+            .fold(fed.since_longest, ReadPosition::max);
+        match (whole, train(coming)) {
+            // Silent lines carry nothing, and a delay still on its way bears on what comes next.
+            (Tail::Finite(whole), Tail::Finite(rest))
+                if sync != DelaySync::Synced && !self.is_at_rest() =>
+            {
                 let after = Samples::new(fed.since.saturating_add(rest.get()));
                 Tail::Finite(whole.min(after))
             }
@@ -749,6 +771,12 @@ impl<F: Float> Delay<F> {
             .map(|time| time.now().get())
             .max()
             .unwrap_or(ReadPosition::ZERO);
+        // The frames until the delays have arrived, from the start of the block.
+        let glide = self.time[..w]
+            .iter()
+            .map(|time| time.frames_left().get())
+            .max()
+            .unwrap_or(0);
         let times: [RampBlock<Position>; MAX_CHANNELS] =
             core::array::from_fn(|c| self.time[c].block(frames));
         let feedback = self.feedback.block(frames);
@@ -800,20 +828,18 @@ impl<F: Float> Delay<F> {
                 Some(last) => n - 1 - last,
                 None => self.fed.silent.saturating_add(n),
             };
-            let now = self.time[..w]
+            let to = self.time[..w]
                 .iter()
-                .map(|time| time.now().get())
+                .map(|time| time.target().get())
                 .max()
                 .unwrap_or(ReadPosition::ZERO);
-            if heard.is_some()
-                || !at_zero
-                || !free
-                || times[..w].iter().any(|t| t.blended().get() > 0)
-            {
-                self.fed.since = self.fed.silent;
-                self.fed.since_longest = now;
+            if heard.is_some() || !at_zero || !free || glide > 0 {
+                // Where the silent count stands as the delays arrive: the same at every block of
+                // a move made in silence, so the figure is too.
+                self.fed.since = self.fed.silent.saturating_add(glide).saturating_sub(n);
+                self.fed.since_longest = to;
             } else {
-                self.fed.since_longest = self.fed.since_longest.max(now);
+                self.fed.since_longest = self.fed.since_longest.max(to);
             }
         }
         if at_zero && !moving {

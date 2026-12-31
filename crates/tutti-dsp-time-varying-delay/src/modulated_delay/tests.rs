@@ -2168,7 +2168,13 @@ fn the_tail_after_a_delay_is_made_short_counts_the_silent_frames_and_short_passe
     let mut out = run(&mut delay, &vec![1.0; heard], 64);
     out.extend(run(&mut delay, &[0.0; 300], 64));
     delay.retarget(&short);
-    out.extend(run(&mut delay, &[0.0; 5_000], 64));
+    // One figure from the slew's first block on.
+    let mut figures = Vec::new();
+    for _ in 0..80 {
+        out.extend(run(&mut delay, &[0.0; 64], 64));
+        figures.push(finite(delay.tail(TAIL_FLOOR)));
+    }
+    assert_eq!(figures, vec![figures[0]; figures.len()]);
     let tail = finite(delay.tail(TAIL_FLOOR));
     assert!(tail > 300 && tail < whole, "{tail} against {whole}");
     out.extend(run(&mut delay, &vec![0.0; tail + 1_000], 64));
