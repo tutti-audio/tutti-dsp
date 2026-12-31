@@ -100,8 +100,11 @@ pub trait StatefulProcessor: Send {
 
     /// Returns `true` while a setting is ramping to a new value.
     ///
-    /// Every ramp ends within a second of processed frames, at the rate the processor runs at. A
-    /// runner does not skip frames of a ramping processor if it wants the ramp to be heard.
+    /// A ramp of a level or a filter ends within a second of processed frames, at the rate the
+    /// processor runs at. A delay line's length moves at a limited speed, as the time of a delay or
+    /// the size of a feedback network does, and can take many seconds: the answer is `true` until
+    /// it has arrived. A runner does not skip frames of a ramping processor if it wants the ramp to
+    /// be heard.
     #[must_use]
     fn is_ramping(&self) -> bool;
 

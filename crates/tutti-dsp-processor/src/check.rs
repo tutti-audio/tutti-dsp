@@ -145,8 +145,9 @@ impl<P> fmt::Debug for ProcessorCheck<'_, P> {
 /// - after `advance` of a second or more, [`is_at_rest`](StatefulProcessor::is_at_rest) is `true`
 ///   where it is for one that heard only silence;
 /// - [`is_ramping`](StatefulProcessor::is_ramping) is `true` while a ramp is under way and `false`
-///   within a second of frames, and [`jump_to_target`](StatefulProcessor::jump_to_target) ends
-///   the ramp.
+///   a second of frames after the change the check is given, which therefore has to arrive within
+///   that time (a delay's time or a network's size can take many seconds for a large change), and
+///   [`jump_to_target`](StatefulProcessor::jump_to_target) ends the ramp.
 ///
 /// # What it cannot test
 ///

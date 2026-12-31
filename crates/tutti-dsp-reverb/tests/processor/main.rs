@@ -2,7 +2,7 @@
 
 use core::num::NonZeroUsize;
 use tutti_buffers::{Block, ChannelCount, ChannelIndex, Planes, PlanesMut};
-use tutti_dsp_processor::check_stateful_processor;
+use tutti_dsp_processor::{StatefulProcessor, check_stateful_processor};
 
 use tutti_dsp_reverb::{
     AllPass, Decorrelator, EarlyReflections, FdnControls, FdnLayout, FdnReverb, Freeverb,
@@ -78,7 +78,7 @@ fn lines() -> FdnLayout {
     FdnLayout::new(lengths.to_vec())
 }
 
-/// The settings of the FDNs below. The size stays, for a change of it is not a ramp.
+/// The settings of the FDNs below.
 fn fdn_controls(seconds: f64, diffusion: f64) -> FdnControls {
     FdnControls {
         low: Some(Seconds::new(seconds)),
@@ -104,7 +104,15 @@ fn fdn_reverb() {
             })
         },
     )
-    .changes(|reverb| reverb.retarget(&fdn_controls(0.5, 1.0)).expect("in range"))
+    .changes(|reverb| {
+        // A size near the first: the check wants every ramp over within a second.
+        let size = Mix::new(0.55).unwrap();
+        let controls = FdnControls {
+            size,
+            ..fdn_controls(0.5, 1.0)
+        };
+        reverb.retarget(&controls).expect("in range")
+    })
     .longest(Samples::new(1_000))
     .floor(FLOOR)
     .run()
@@ -357,5 +365,80 @@ fn a_skipped_shimmer_comes_to_rest() {
             shimmer.process(block).expect("stereo")
         });
         assert_eq!(output, [0.0; 64]);
+    }
+}
+
+/// A size on its way is a ramp, and the frames left are those the network takes.
+#[test]
+fn a_size_on_its_way_is_a_ramp_until_the_frames_left_have_run() {
+    let size = |size: f64| FdnControls {
+        size: Mix::new(size).unwrap(),
+        ..fdn_controls(0.3, 0.5)
+    };
+    let mut reverb = FdnReverb::<f32>::new(&lines(), RATE).expect("a layout");
+    reverb.retarget(&size(0.0)).expect("in range");
+    reverb.jump_to_target();
+    assert_eq!(reverb.ramp_frames_left(), Samples::ZERO);
+    let run = |reverb: &mut FdnReverb<f32>, frames: usize| {
+        let (input, mut output) = ([0.0f32; 64], [0.0f32; 64]);
+        for start in (0..frames).step_by(64) {
+            let n = 64.min(frames - start);
+            left(&input[..n], &mut output[..n], |block| {
+                reverb.process(block).expect("stereo")
+            });
+        }
+    };
+    // In the middle of a chunk, so that the next one is not at the next frame.
+    run(&mut reverb, 7);
+    reverb.retarget(&size(1.0)).expect("in range");
+    let frames = reverb.ramp_frames_left().get();
+    // Far longer than the 20 ms of the other ramps, which are 960 frames.
+    assert!(frames > 10_000, "{frames}");
+    let mut skipped = reverb.clone();
+    run(&mut reverb, frames - 1);
+    assert!(reverb.is_ramping());
+    assert_eq!(reverb.ramp_frames_left(), Samples::new(1));
+    run(&mut reverb, 1);
+    assert!(!reverb.is_ramping());
+    assert_eq!(reverb.ramp_frames_left(), Samples::ZERO);
+    skipped.advance(Samples::new(frames - 1));
+    assert!(skipped.is_ramping());
+    skipped.advance(Samples::new(1));
+    assert!(!skipped.is_ramping());
+}
+
+/// A shimmer counts its network's size and its own amount.
+#[cfg(feature = "fft")]
+#[test]
+fn a_shimmer_says_how_long_its_size_and_its_amount_are_on_their_way() {
+    use tutti_dsp_reverb::Shimmer;
+    use tutti_dsp_stft::{ColaGeometry, HopSize, PitchShift, StftGeometry, WindowLength};
+
+    let window = StftGeometry::new(
+        RATE,
+        WindowLength::new(Samples::new(1_024)).unwrap(),
+        HopSize::new(Samples::new(256)).unwrap(),
+    );
+    let geometry = ColaGeometry::try_from(window).expect("overlaps to a constant");
+    let mut shimmer =
+        Shimmer::<f32>::new(&lines(), RATE, PitchShift::new(1_200.0).unwrap(), geometry)
+            .expect("a layout");
+    shimmer.jump_to_target();
+    let larger = FdnControls {
+        size: Mix::new(1.0).unwrap(),
+        ..FdnControls::DEFAULT
+    };
+    for change in [
+        &(|s: &mut Shimmer<f32>| s.set_amount(Mix::new(0.9).unwrap()))
+            as &dyn Fn(&mut Shimmer<f32>),
+        &|s: &mut Shimmer<f32>| s.retarget(&larger).expect("in range"),
+    ] {
+        change(&mut shimmer);
+        let frames = shimmer.ramp_frames_left();
+        shimmer.advance(Samples::new(frames.get() - 1));
+        assert!(shimmer.is_ramping());
+        shimmer.advance(Samples::new(1));
+        assert!(!shimmer.is_ramping(), "{frames:?}");
+        assert_eq!(shimmer.ramp_frames_left(), Samples::ZERO);
     }
 }

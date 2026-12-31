@@ -490,8 +490,10 @@ struct Coefficients<F> {
 ///
 /// # Changing settings while it plays
 ///
-/// Settings glide over 20 ms in steps of 32 frames; size moves more slowly. A NaN or an infinity
-/// that reaches a line resets the whole network after that block.
+/// Settings glide over 20 ms in steps of 32 frames; size moves more slowly, over seconds for long
+/// lines. [`is_ramping`](StatefulProcessor::is_ramping) is `true` until all have arrived, and
+/// [`ramp_frames_left`](Self::ramp_frames_left) says how long that takes. A NaN or an infinity that
+/// reaches a line resets the whole network after that block.
 ///
 /// # Background
 ///
@@ -886,12 +888,61 @@ impl<F: Float> FdnReverb<F> {
         }
     }
 
-    /// Whether a ramp of the decay, the diffusion, the depth or the freeze is under way.
+    /// Whether a ramp of the decay, the diffusion, the depth or the freeze is under way, or a line
+    /// is on its way to the size's length.
     pub(crate) fn is_ramping(&self) -> bool {
-        self.decay.iter().any(Ramp::is_moving)
-            || [&self.diffusion, &self.depth, &self.gate]
-                .into_iter()
-                .any(Ramp::is_moving)
+        self.ramp_chunks_left() > 0
+    }
+
+    /// The chunks still to begin until every ramp has ended and every line has its length.
+    pub(crate) fn ramp_chunks_left(&self) -> usize {
+        let ramps = self
+            .decay
+            .iter()
+            .chain([&self.diffusion, &self.depth, &self.gate])
+            .map(chunks_left);
+        let lines = self.base.iter().enumerate().map(|(i, &base)| {
+            let to = self.length_at(i, self.taken.scale) as f64;
+            // Whole steps: a length is a whole number of half frames.
+            <f64 as Real>::ceil((to - base).abs() / SLEW) as usize
+        });
+        ramps.chain(lines).max().unwrap_or(0)
+    }
+
+    /// Returns how many frames of processing are left until
+    /// [`is_ramping`](StatefulProcessor::is_ramping) is `false`, if the settings stay.
+    ///
+    /// Most settings arrive within 20 ms. A new [`size`](FdnControls::size) takes far longer: every
+    /// line's length moves to it by half a frame each 32 frames. [`advance`](Self::advance) counts
+    /// as processing.
+    ///
+    /// The count ends as the last step of a size begins: over the 32 frames that follow, the lines
+    /// are still read on their way through that last half frame. Processing and
+    /// [`advance`](Self::advance) carry this through; only [`jump_to_target`](Self::jump_to_target)
+    /// and [`reset`](Self::reset) cut it short.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_processor::StatefulProcessor;
+    /// use tutti_dsp_reverb::{FdnControls, FdnLayout, FdnReverb};
+    /// use tutti_units::{Mix, SampleRate, Samples};
+    ///
+    /// let rate = SampleRate::HZ_48000;
+    /// let mut reverb = FdnReverb::<f32>::new(&FdnLayout::tuned(rate, 8), rate).unwrap();
+    /// let larger = FdnControls {
+    ///     size: Mix::new(1.0).unwrap(),
+    ///     ..FdnControls::DEFAULT
+    /// };
+    /// reverb.retarget(&larger).unwrap();
+    /// let left = reverb.ramp_frames_left();
+    /// assert!(left.get() > 48_000); // more than a second
+    /// reverb.advance(left);
+    /// assert!(!reverb.is_ramping());
+    /// ```
+    #[must_use]
+    pub fn ramp_frames_left(&self) -> Samples {
+        Samples::new(self.chunks.frames_until_start(self.ramp_chunks_left()))
     }
 
     /// Makes the settings and the size take effect at once, skipping the glide.
@@ -1056,6 +1107,12 @@ impl<F: Float> FdnReverb<F> {
     #[cfg(feature = "fft")]
     pub(crate) fn chunk_into(&self) -> usize {
         self.chunks.frames_run_of_chunk()
+    }
+
+    /// The frames to run until `chunks` more chunks have begun.
+    #[cfg(feature = "fft")]
+    pub(crate) fn frames_until_chunk(&self, chunks: usize) -> usize {
+        self.chunks.frames_until_start(chunks)
     }
 
     /// [`advance`](Self::advance), returning the chunk starts crossed.
@@ -1798,6 +1855,16 @@ impl<F: Float> FdnReverb<F> {
     }
 }
 
+/// The steps a ramp that is stepped once a chunk has still to take.
+pub(crate) fn chunks_left<F: Float>(ramp: &Ramp<F>) -> usize {
+    if ramp.is_moving() {
+        // A ramp that ends where it began has one step to take.
+        ramp.frames_left().get().max(1)
+    } else {
+        0
+    }
+}
+
 // How many times the figure was worked out on this thread.
 #[cfg(test)]
 thread_local! {
@@ -1814,8 +1881,6 @@ impl<F: Float> StatefulProcessor for FdnReverb<F> {
     }
 
     fn is_ramping(&self) -> bool {
-        // A change of size is not counted: the lines move to it over far longer than a ramp,
-        // and `advance` moves them as processing would.
         Self::is_ramping(self)
     }
 
