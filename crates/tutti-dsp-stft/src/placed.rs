@@ -209,8 +209,9 @@ struct Position {
 /// - Frames before are kept from reading into it, and frames after from going back. A slow path
 ///   waits there and a fast one jumps.
 ///
-/// Near one transient the path is left for up to `(window / 2 + hop) * |1 - speed|` frames of the
-/// recording. Near a group it is under `(window * 3 / 2 + hop) * |1 - speed|`. With
+/// At a constant speed, the path is left near one transient for up to
+/// `(window / 2 + hop) * |1 - speed|` frames of the recording, and near a group for under
+/// `(window * 3 / 2 + hop) * |1 - speed|`. With
 /// [`Transients::Off`] an attack can land anywhere within `window / (2 * speed) + window / 2` of
 /// where the path puts it.
 ///
@@ -299,18 +300,6 @@ impl<F: Float + FftFloat> PlacedVocoder<F> {
     #[must_use]
     pub fn width(&self) -> ChannelCount {
         self.stft.width()
-    }
-
-    /// Returns what it may read for a stretch of output, as it now treats transients.
-    ///
-    /// See [`PlacedReads`] for an example.
-    #[must_use]
-    pub fn reads(&self) -> PlacedReads {
-        PlacedReads {
-            length: self.stft.length() as i64,
-            hop: self.stft.hop() as i64,
-            transients: self.transients,
-        }
     }
 
     /// Returns the window length.

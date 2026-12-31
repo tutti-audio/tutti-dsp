@@ -2,6 +2,8 @@
 
 use std::ops::{Range, RangeInclusive};
 
+use tutti_units::Samples;
+
 use crate::{ColaGeometry, Transients};
 
 /// Says which samples of a recording a [`PlacedVocoder`](crate::PlacedVocoder) and its
@@ -13,6 +15,17 @@ use crate::{ColaGeometry, Transients};
 /// The frames that are read are not known before they are run: near an attack the vocoder leaves
 /// the path, and where the attacks are depends on the sound. So [`range`](Self::range) gives a
 /// bound that holds for any recording.
+///
+/// # A path whose speed changes
+///
+/// [`range`](Self::range) is for a stretch of one speed. What is read for some output frames also
+/// depends on the path just before and after them: a frame that overlaps the first or the last of
+/// them reaches past it, and so does what the detector reads. [`context`](Self::context) says how
+/// far that is.
+///
+/// Cut the path where its speed changes or it jumps. Ask `range` for each piece that has an output
+/// frame among the ones wanted, or within `context` before or after them, and read every answer.
+/// For a ramp, cut pieces of 512 frames and give each its fastest speed.
 ///
 /// # Examples
 ///
@@ -54,12 +67,51 @@ impl PlacedReads {
         }
     }
 
+    /// Returns how many output frames before a stretch, and how many after it, have a path that
+    /// bears on what is read for it.
+    ///
+    /// Ask [`range`](Self::range) for the path over those too, as under
+    /// [a path whose speed changes](Self#a-path-whose-speed-changes).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_stft::{ColaGeometry, HopSize, PlacedReads, StftGeometry, Transients, WindowLength};
+    /// use tutti_units::{SampleRate, Samples};
+    ///
+    /// let geometry = ColaGeometry::try_from(StftGeometry::new(
+    ///     SampleRate::HZ_48000,
+    ///     WindowLength::new(Samples::new(1_024)).unwrap(),
+    ///     HopSize::new(Samples::new(256)).unwrap(),
+    /// ))?;
+    /// // A path at a quarter speed for 8 192 output frames, then at speed 4.
+    /// let reads = PlacedReads::new(geometry, Transients::Off);
+    /// let context = reads.context().get() as i64;
+    /// let slow = reads.range(10_000..=10_000 + 8_191 / 4, 0.25);
+    /// // The frames after the stretch that bear on it are at speed 4.
+    /// let fast = reads.range(12_048..=12_048 + 4 * (context - 1), 4.0);
+    /// assert!(fast.end > slow.end);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    #[must_use]
+    pub fn context(self) -> Samples {
+        // A frame that overlaps the stretch is centred up to half a window outside it. A detector
+        // looks a window and two hops of output past that centre. A frame near an attack is read
+        // about it, which can be a window of attacks and two margins of half a window and a hop
+        // off.
+        let frames = match self.transients {
+            Transients::Preserve => 2 * (self.length + self.hop),
+            Transients::Off => self.length / 2,
+        };
+        Samples::new(frames as usize)
+    }
+
     /// Returns the samples that may be read to make the output frames that a path at `speed` puts
     /// on the samples `path`, from the first of them to the last.
     ///
     /// `speed` is the samples the path moves for each output frame. A negative or `NaN` speed
-    /// counts as 0. For a path whose speed changes, ask for each stretch of one speed and read all
-    /// the answers.
+    /// counts as 0. It takes the path to go on at that speed both ways: where the speed changes or
+    /// the path jumps within [`context`](Self::context) of these frames, ask for that piece too.
     ///
     /// The range holds the windows of every frame that overlaps those output frames, off the path
     /// near an attack included. A start at the first of them runs no others. It may reach before
@@ -71,10 +123,7 @@ impl PlacedReads {
     /// more than a hop past what that asks. Each attack is to be given with the output frame the
     /// path puts it on, to the nearest frame.
     ///
-    /// The bound assumes the path has had that one speed from a window before the first frame. A
-    /// frame never reads before the one ahead of it, so after a faster stretch the range of that
-    /// stretch counts too. A path the vocoder refuses, over a window and a frame in a hop, has
-    /// no bound here.
+    /// A path the vocoder refuses, over a window and a frame in a hop, has no bound here.
     ///
     /// See [`PlacedReads`] for an example.
     #[must_use]
