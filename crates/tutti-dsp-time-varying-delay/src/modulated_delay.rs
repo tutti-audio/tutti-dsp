@@ -68,6 +68,12 @@ struct Fed {
     /// The furthest back one could have read, in frames: a pass of the echoes took up to this
     /// long, also where the delay has since been made shorter.
     reach: f64,
+    /// The silent input frames since the last that was not.
+    silent: usize,
+    /// What `silent` was at the last block that had sound or a signal, or moved the delay: every
+    /// pass of the echoes since then took up to `since_reach` frames.
+    since: usize,
+    since_reach: f64,
 }
 
 // **A moving delay is a pitch change.** The delay the LFO sweeps is the effect, but a
@@ -639,10 +645,24 @@ impl<F: Float> ModulatedDelay<F> {
             self.fed
         };
         let gain = larger(gain, fed.gain);
-        let reach = larger(centre + depth, fed.reach).min(self.capacity.span().get());
+        let longest = self.capacity.span().get();
         // What a moving delay fed into the lines was not fed by a delay at rest.
         let moving = fed.moved || depth > 0.0 || self.centre.now().get() != centre_to;
-        echo_train_to_input_limited(reach, SPREAD, self.mode.taps(), gain, moving, floor)
+        let train = |reach: f64| {
+            let reach = larger(centre + depth, reach).min(longest);
+            echo_train_to_input_limited(reach, SPREAD, self.mode.taps(), gain, moving, floor)
+        };
+        // Two figures that are long enough, and the shorter is taken: every pass as long as the
+        // longest since the lines were silent, or the frames up to the last that could have had a
+        // longer pass, and every pass from there on as the delay is now.
+        let whole = train(fed.reach);
+        match (whole, train(fed.since_reach)) {
+            (Tail::Finite(whole), Tail::Finite(rest)) => {
+                let after = Samples::new(fed.since.saturating_add(rest.get()));
+                Tail::Finite(whole.min(after))
+            }
+            _ => whole,
+        }
     }
 
     // The centre and the depth are at the line (no sweep reaches further, the delay is clamped to it)
@@ -872,6 +892,10 @@ impl<F: Float> ModulatedDelay<F> {
         let (centre, depth) = (self.centre.now().get(), self.depth.now());
         let (input, mut output) = block.split();
         self.driving = driven.is_some();
+        // The frames to the last sound of the block, on any channel.
+        let heard = (0..self.lines.len())
+            .filter_map(|c| input.plane(c).iter().rposition(|&x| x != F::ZERO))
+            .max();
         match driven {
             Some(driven) => driven(self, &input, &mut output),
             None => self.run_controls(frames, &input, &mut output),
@@ -890,6 +914,21 @@ impl<F: Float> ModulatedDelay<F> {
             centre.max(now).span().get() + depth.max(self.depth.now())
         };
         self.fed.reach = self.fed.reach.max(reached);
+        let n = frames.get();
+        // None of a block a signal drives is silent.
+        self.fed.silent = match heard {
+            _ if self.driving => 0,
+            Some(last) => n - 1 - last,
+            None => self.fed.silent.saturating_add(n),
+        };
+        let now = self.centre.now().get();
+        let now_reach = now.span().get() + self.depth.now();
+        if heard.is_some() || self.driving || centre != now || depth != self.depth.now() {
+            self.fed.since = self.fed.silent;
+            self.fed.since_reach = now_reach;
+        } else {
+            self.fed.since_reach = self.fed.since_reach.max(now_reach);
+        }
         for line in &mut self.lines {
             if !line.is_finite() {
                 line.reset();

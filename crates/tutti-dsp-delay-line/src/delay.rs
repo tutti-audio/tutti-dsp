@@ -86,6 +86,12 @@ struct Fed {
     /// The longest delay one could have read at: a pass of the echoes took up to this long, also
     /// where the delay has since been made shorter.
     longest: ReadPosition,
+    /// The silent input frames since the last that was not.
+    silent: usize,
+    /// What `silent` was at the last block that had sound or a signal, or moved the delay: every
+    /// pass of the echoes since then took up to `since_longest`.
+    since: usize,
+    since_longest: ReadPosition,
 }
 
 /// An echo effect: plays its input again after a delay, and again, a little quieter each time.
@@ -652,29 +658,41 @@ impl<F: Float> Delay<F> {
         } else {
             self.fed
         };
-        let longest = if sync == DelaySync::Synced {
+        let in_force = if sync == DelaySync::Synced {
             self.end
         } else {
             (0..self.lines.len())
                 .flat_map(|c| [self.time[c].now().get(), time_to(c)])
                 .max()
                 .unwrap_or(ReadPosition::ZERO)
-        }
-        .max(fed.longest);
-        let whole = longest.frames();
-        let frames = if ReadPosition::from_samples(whole) < longest {
-            whole.get() + 1
-        } else {
-            whole.get()
         };
         let gain = Feedback::clamped(feedback.get() + cross.get()).get();
         let gain = f64::max(gain, fed.gain);
         let moving = sync == DelaySync::Synced
             || fed.moved
             || (0..self.lines.len()).any(|c| self.time[c].now().get() != time_to(c));
-        let trip = (frames + self.interpolation.spread()) as f64;
         let taps = self.interpolation.taps();
-        echo_train_to_input_limited(trip, 2, taps, gain, moving, floor)
+        let train = |longest: ReadPosition| {
+            let whole = longest.frames();
+            let frames = if ReadPosition::from_samples(whole) < longest {
+                whole.get() + 1
+            } else {
+                whole.get()
+            };
+            let trip = (frames + self.interpolation.spread()) as f64;
+            echo_train_to_input_limited(trip, 2, taps, gain, moving, floor)
+        };
+        // Two figures that are long enough, and the shorter is taken: every pass as long as the
+        // longest since the lines were silent, or the frames up to the last that could have had a
+        // longer pass, and every pass from there on as the delay is now.
+        let whole = train(in_force.max(fed.longest));
+        match (whole, train(in_force.max(fed.since_longest))) {
+            (Tail::Finite(whole), Tail::Finite(rest)) if sync != DelaySync::Synced => {
+                let after = Samples::new(fed.since.saturating_add(rest.get()));
+                Tail::Finite(whole.min(after))
+            }
+            _ => whole,
+        }
     }
 
     /// Processes one block: writes the echoes of the block's input to its output.
@@ -765,6 +783,31 @@ impl<F: Float> Delay<F> {
                 self.end
             };
             self.fed.longest = self.fed.longest.max(reached);
+            // The frames after the last sound, on any channel: none of a block a signal drives.
+            let heard = xs[..w]
+                .iter()
+                .filter_map(|x| x.iter().rposition(|&x| x != F::ZERO))
+                .max();
+            self.fed.silent = match heard {
+                _ if !at_zero => 0,
+                Some(last) => n - 1 - last,
+                None => self.fed.silent.saturating_add(n),
+            };
+            let now = self.time[..w]
+                .iter()
+                .map(|time| time.now().get())
+                .max()
+                .unwrap_or(ReadPosition::ZERO);
+            if heard.is_some()
+                || !at_zero
+                || !free
+                || times[..w].iter().any(|t| t.blended().get() > 0)
+            {
+                self.fed.since = self.fed.silent;
+                self.fed.since_longest = now;
+            } else {
+                self.fed.since_longest = self.fed.since_longest.max(now);
+            }
         }
         if at_zero && !moving {
             // Nothing moves and nothing is driven: every control is a constant of the loop.

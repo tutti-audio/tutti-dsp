@@ -1680,9 +1680,9 @@ fn the_tail_after_driven_frames_covers_what_they_fed_the_lines() {
 }
 
 /// A cubic read at rest at a low feedback is bounded through its response; after driven frames that
-/// fed its lines at a high one and took the delay to the line's 8 frames, the figure is the limit's
-/// at that feedback and trip until they are silent: by `reset`, by `advance`, or by running to exact
-/// rest.
+/// fed its lines at a high one, the figure is the limit's at that feedback until they are silent:
+/// by `reset`, by `advance`, or by running to exact rest. The trip is the 4 frames the delay is
+/// now, not the line's 8 that the signal reached.
 #[test]
 fn what_driven_frames_fed_is_forgotten_when_the_lines_are_silent() {
     let s = sweep(0.0005, 0.0, 1.0, 0.5);
@@ -1694,7 +1694,7 @@ fn what_driven_frames_fed_is_forgotten_when_the_lines_are_silent() {
         drive.feedback.1.fill(1.0);
         drive.run(&mut delay, &[0.5; 64], 64);
         run(&mut delay, &[0.0; 1], 1);
-        assert_eq!(delay.tail(TAIL_FLOOR), limited(8, 0.99, TAIL_FLOOR));
+        assert_eq!(delay.tail(TAIL_FLOOR), limited(4, 0.99, TAIL_FLOOR));
         assert_eq!(
             own,
             Tail::Finite(echo_train_to_input(4.0, 3, 4, 0.5, TAIL_FLOOR))
@@ -1706,7 +1706,7 @@ fn what_driven_frames_fed_is_forgotten_when_the_lines_are_silent() {
     assert_eq!(delay.tail(TAIL_FLOOR), own);
     let (mut delay, own) = driven();
     delay.advance(Samples::ZERO);
-    assert_eq!(delay.tail(TAIL_FLOOR), limited(8, 0.99, TAIL_FLOOR));
+    assert_eq!(delay.tail(TAIL_FLOOR), limited(4, 0.99, TAIL_FLOOR));
     delay.advance(Samples::new(1));
     assert_eq!(delay.tail(TAIL_FLOOR), own);
     let (mut delay, own) = driven();
@@ -2153,4 +2153,43 @@ fn the_tail_counts_a_delay_that_was_longer_for_a_while() {
         most <= TAIL_FLOOR.to_amplitude().get(),
         "{most} after {silent}"
     );
+}
+
+/// A long delay made short while its input is silent: the figure counts the silent frames up to the
+/// end of the slew and passes of the short delay, not passes of the long one.
+#[test]
+fn the_tail_after_a_delay_is_made_short_counts_the_silent_frames_and_short_passes() {
+    let (long, short) = (sweep(0.01, 0.0, 1.0, 0.5), sweep(0.000_5, 0.0, 1.0, 0.5));
+    let layout =
+        ModulatedDelayLayout::new(ChannelCount::MONO, RATE, longest(0.02), Samples::new(16));
+    let whole = finite(ModulatedDelay::<f64>::new(&layout, &long).tail(TAIL_FLOOR));
+    let mut delay = ModulatedDelay::<f64>::new(&layout, &long);
+    let heard = 64;
+    let mut out = run(&mut delay, &vec![1.0; heard], 64);
+    out.extend(run(&mut delay, &[0.0; 300], 64));
+    delay.retarget(&short);
+    out.extend(run(&mut delay, &[0.0; 5_000], 64));
+    let tail = finite(delay.tail(TAIL_FLOOR));
+    assert!(tail > 300 && tail < whole, "{tail} against {whole}");
+    out.extend(run(&mut delay, &vec![0.0; tail + 1_000], 64));
+    assert_tail_covers("made short", &vec![1.0; heard], tail, TAIL_FLOOR, &[&out]);
+}
+
+/// A long delay jumped to a short one, with no glide: once new sound has gone in, the figure is for
+/// echoes at the short delay.
+#[test]
+fn sound_after_a_jump_to_a_short_delay_has_the_figure_of_the_short_one() {
+    let (long, short) = (sweep(0.01, 0.0, 1.0, 0.5), sweep(0.000_5, 0.0, 1.0, 0.5));
+    let layout =
+        ModulatedDelayLayout::new(ChannelCount::MONO, RATE, longest(0.02), Samples::new(16));
+    let whole = finite(ModulatedDelay::<f64>::new(&layout, &long).tail(TAIL_FLOOR));
+    let mut delay = ModulatedDelay::<f64>::new(&layout, &long);
+    run(&mut delay, &[1.0; 64], 64);
+    delay.retarget(&short);
+    delay.jump_to_target();
+    let mut out = run(&mut delay, &[1.0; 64], 64);
+    let tail = finite(delay.tail(TAIL_FLOOR));
+    assert!(tail < whole / 4, "{tail} against {whole}");
+    out.extend(run(&mut delay, &vec![0.0; tail + 1_000], 64));
+    assert_tail_covers("jumped", &[1.0; 64], tail, TAIL_FLOOR, &[&out]);
 }

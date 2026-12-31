@@ -1624,6 +1624,10 @@ fn the_tail_covers_the_level_a_feedback_signal_drives() {
     let first = rig.run_in(&[silence[..8].to_vec()], [None, None], 8);
     let after = frames_of(rig.delay.tail(TAIL_FLOOR));
     assert!(after > 10 * quiet, "{after} against {quiet}");
+    assert!(
+        after < tail / 100,
+        "the passes are as long as the delay is now: {after} against {tail}"
+    );
     let rest = rig.run_in(&[silence], [None, None], 512);
     let out: Vec<f32> = vec![0.0; filled]
         .into_iter()
@@ -1955,4 +1959,47 @@ fn the_tail_counts_a_delay_that_was_longer_for_a_while() {
         f64::from(most) <= TAIL_FLOOR.to_amplitude().get(),
         "{most} after {silent}"
     );
+}
+
+/// A long delay made short while its input is silent: echoes still sound as the time slews, and go
+/// round from then on in passes of the short time. The figure counts the silent frames up to the end
+/// of the slew and those passes, not passes of the long time.
+#[test]
+fn the_tail_after_a_delay_is_made_short_counts_the_silent_frames_and_short_passes() {
+    let layout = mono(InterpolationMode::Linear);
+    let rate = rate_8_khz();
+    let long = controls(0.5, 0.9, 0.0);
+    let short = controls(0.000_5, 0.9, 0.0);
+    let mut rig = Rig::at_rest(&layout, &long, rate);
+    let heard = 64;
+    let mut out = rig.run(&[vec![1.0; heard]]).remove(0);
+    out.extend(rig.run(&[vec![0.0; 3_000]]).remove(0));
+    rig.retarget(&short);
+    // The slew covers 4,000 frames at an eighth of a frame per frame.
+    out.extend(rig.run(&[vec![0.0; 40_000]]).remove(0));
+    let tail = frames_of(rig.delay.tail(TAIL_FLOOR));
+    let whole = frames_of(Rig::at_rest(&layout, &long, rate).delay.tail(TAIL_FLOOR));
+    assert!(tail > 3_000 && tail < whole / 8, "{tail} against {whole}");
+    out.extend(rig.run(&[vec![0.0; tail + 100]]).remove(0));
+    assert_tail_covers("made short", &vec![1.0; heard], tail, TAIL_FLOOR, &[&out]);
+}
+
+/// A long delay jumped to a short one, with no glide: once new sound has gone in, its echoes go
+/// round in short passes, and the figure is for those.
+#[test]
+fn sound_after_a_jump_to_a_short_delay_has_the_figure_of_the_short_one() {
+    let layout = mono(InterpolationMode::Linear);
+    let rate = rate_8_khz();
+    let long = controls(0.5, 0.9, 0.0);
+    let short = controls(0.000_5, 0.9, 0.0);
+    let mut rig = Rig::at_rest(&layout, &long, rate);
+    rig.run(&[vec![1.0; 64]]);
+    rig.retarget(&short);
+    rig.delay.jump_to_target();
+    let mut out = rig.run(&[vec![1.0; 64]]).remove(0);
+    let tail = frames_of(rig.delay.tail(TAIL_FLOOR));
+    let whole = frames_of(Rig::at_rest(&layout, &long, rate).delay.tail(TAIL_FLOOR));
+    assert!(tail < whole / 8, "{tail} against {whole}");
+    out.extend(rig.run(&[vec![0.0; tail + 100]]).remove(0));
+    assert_tail_covers("jumped", &[1.0; 64], tail, TAIL_FLOOR, &[&out]);
 }
