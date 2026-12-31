@@ -14,6 +14,10 @@ pub(crate) struct LoopLine<F> {
     /// The greatest magnitude the loop was retargeted from while it rang: what it holds may have
     /// been fed round at up to that.
     earlier: f64,
+    /// Whether the line may still hold frames from before a [`skip`](Self::skip). Until it does
+    /// not, its pushes move the mark of [`DelayLine::forget`] on; then they need not, which is as
+    /// fast as a line that has none.
+    is_marked: bool,
 }
 
 impl<F: Real> LoopLine<F> {
@@ -23,6 +27,7 @@ impl<F: Real> LoopLine<F> {
             line: DelayLine::new(Samples::new(delay.get() - 1)),
             gain: F::from_design(gain),
             earlier: 0.0,
+            is_marked: false,
         }
     }
 
@@ -47,20 +52,47 @@ impl<F: Real> LoopLine<F> {
         )
     }
 
-    /// [`output`](Self::output) and [`push`](Self::push) for `N` frames at once, `N` the
-    /// delay: [`DelayLine::exchange`].
+    /// Returns whether a block is to run the marked loop: see [`push_in`](Self::push_in). Ask
+    /// once, before the block.
     #[inline]
-    pub(crate) fn exchange<const N: usize>(
+    pub(crate) fn is_marked(&mut self) -> bool {
+        if self.is_marked && self.line.settle() {
+            self.is_marked = false;
+        }
+        self.is_marked
+    }
+
+    /// [`output`](Self::output) and [`push_in`](Self::push_in) for `N` frames at once, `N` the
+    /// delay: [`DelayLine::exchange`]. `MARKED` is what [`is_marked`](Self::is_marked) gave.
+    #[inline]
+    pub(crate) fn exchange<const N: usize, const MARKED: bool>(
         &mut self,
         groups: &mut [[F; N]],
         step: impl Fn(F, F) -> (F, F),
     ) {
-        self.line.exchange(groups, step);
+        self.line.exchange::<N, MARKED>(groups, step);
     }
 
+    /// Pushes a frame of a block, `MARKED` being what [`is_marked`](Self::is_marked) gave before
+    /// the block: the line's mark is not looked at again.
+    #[inline]
+    pub(crate) fn push_in<const MARKED: bool>(&mut self, v: F) {
+        if MARKED {
+            self.line.push(v);
+        } else {
+            self.line.push_whole(v);
+        }
+    }
+
+    /// Pushes a single frame.
     #[inline]
     pub(crate) fn push(&mut self, v: F) {
-        self.line.push(v);
+        if self.is_marked {
+            self.line.push(v);
+            self.is_marked = !self.line.settle();
+        } else {
+            self.line.push_whole(v);
+        }
     }
 
     #[inline]
@@ -79,7 +111,15 @@ impl<F: Real> LoopLine<F> {
     }
 
     /// Forgets the coefficients left, for a loop found at rest.
-    pub(crate) fn forget(&mut self) {
+    pub(crate) fn forget_gains(&mut self) {
+        self.earlier = 0.0;
+    }
+
+    /// Forgets what the loop holds, for silent frames that are skipped, without writing to the
+    /// line.
+    pub(crate) fn skip(&mut self) {
+        self.line.forget();
+        self.is_marked = true;
         self.earlier = 0.0;
     }
 
@@ -91,6 +131,7 @@ impl<F: Real> LoopLine<F> {
 
     pub(crate) fn reset(&mut self) {
         self.line.reset();
+        self.is_marked = false;
         self.earlier = 0.0;
     }
 
@@ -102,3 +143,6 @@ impl<F: Real> LoopLine<F> {
         self.line.is_at_rest()
     }
 }
+
+#[cfg(test)]
+mod tests;

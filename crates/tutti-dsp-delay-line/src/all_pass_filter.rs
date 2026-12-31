@@ -243,18 +243,22 @@ impl<F: Real> AllPassFilter<F> {
     /// The frame of the recurrence, given the loop's `old` output `D` frames back.
     #[inline]
     fn step(&mut self, x: F, old: F) -> F {
+        let (stored, out) = self.recurrence(x, old);
+        self.core.push(stored);
+        out
+    }
+
+    /// What a frame stores in the loop and what it puts out.
+    #[inline]
+    fn recurrence(&self, x: F, old: F) -> (F, F) {
         let gain = self.core.gain;
         match self.form {
             // The rotation of the input and the line's output by `g`, `c`.
             AllPassForm::Lattice => {
                 let c = self.complement;
-                self.core.push(c * x + gain * old);
-                c * old - gain * x
+                (c * x + gain * old, c * old - gain * x)
             }
-            AllPassForm::Freeverb => {
-                self.core.push(x + gain * old);
-                old - x
-            }
+            AllPassForm::Freeverb => (x + gain * old, old - x),
         }
     }
 
@@ -308,29 +312,42 @@ impl<F: Real> AllPassFilter<F> {
     /// See the [type's example](AllPassFilter#examples).
     pub fn process(&mut self, block: &mut [F]) {
         if self.is_at_rest() {
-            self.core.forget();
+            self.core.forget_gains();
         }
+        if self.core.is_marked() {
+            self.run::<true>(block);
+        } else {
+            self.run::<false>(block);
+        }
+        if !self.is_finite() {
+            self.reset();
+        }
+    }
+
+    /// The frames of a block. `MARKED` is what [`LoopLine::is_marked`] gave.
+    #[inline]
+    fn run<const MARKED: bool>(&mut self, block: &mut [F]) {
         let rest = if self.delay().get() != SIDE_BY_SIDE {
             block
         } else {
             let (groups, rest) = block.as_chunks_mut::<SIDE_BY_SIDE>();
             let (gain, c) = (self.core.gain, self.complement);
-            // The steps of [`step`](Self::step), `SIDE_BY_SIDE` of them at once.
+            // The steps of [`recurrence`](Self::recurrence), `SIDE_BY_SIDE` of them at once.
             match self.form {
-                AllPassForm::Lattice => self
-                    .core
-                    .exchange(groups, |old, x| (c * x + gain * old, c * old - gain * x)),
+                AllPassForm::Lattice => self.core.exchange::<_, MARKED>(groups, |old, x| {
+                    (c * x + gain * old, c * old - gain * x)
+                }),
                 AllPassForm::Freeverb => self
                     .core
-                    .exchange(groups, |old, x| (x + gain * old, old - x)),
+                    .exchange::<_, MARKED>(groups, |old, x| (x + gain * old, old - x)),
             }
             rest
         };
         for x in rest {
-            *x = self.tick(*x);
-        }
-        if !self.is_finite() {
-            self.reset();
+            let old = self.core.output();
+            let (stored, out) = self.recurrence(*x, old);
+            self.core.push_in::<MARKED>(stored);
+            *x = out;
         }
     }
 
@@ -408,7 +425,11 @@ impl<F: Real> StatefulProcessor for AllPassFilter<F> {
         Self::is_at_rest(self)
     }
 
-    fn advance(&mut self, _frames: Samples) {}
+    fn advance(&mut self, frames: Samples) {
+        if frames != Samples::ZERO {
+            self.core.skip();
+        }
+    }
 
     fn reset(&mut self) {
         Self::reset(self);

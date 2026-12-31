@@ -369,11 +369,16 @@ impl<F: Real> CombFilter<F> {
     /// The frame of the recurrence, given the loop's `old` output `D` frames back.
     #[inline]
     fn step(&mut self, gain: F, x: F, old: F) -> F {
+        let (stored, out) = self.recurrence(gain, x, old);
+        self.core.push(stored);
+        out
+    }
+
+    /// What a frame stores in the loop and what it puts out.
+    #[inline]
+    fn recurrence(&mut self, gain: F, x: F, old: F) -> (F, F) {
         match self.form {
-            CombForm::Feedforward => {
-                self.core.push(x);
-                x + gain * old
-            }
+            CombForm::Feedforward => (x, x + gain * old),
             CombForm::Feedback => {
                 let written = if self.frozen {
                     let written = x + OnePole::INSTANT.step(&mut self.store, old);
@@ -383,8 +388,7 @@ impl<F: Real> CombFilter<F> {
                 } else {
                     x + gain * self.damping.step(&mut self.store, old)
                 };
-                self.core.push(written);
-                old
+                (written, old)
             }
         }
     }
@@ -425,14 +429,27 @@ impl<F: Real> CombFilter<F> {
     /// See the [type's example](CombFilter#examples).
     pub fn process(&mut self, block: &mut [F]) {
         if self.is_at_rest() {
-            self.core.forget();
+            self.core.forget_gains();
             self.forget_frozen();
         }
-        for x in &mut *block {
-            *x = self.tick(*x);
+        if self.core.is_marked() {
+            self.run::<true>(block);
+        } else {
+            self.run::<false>(block);
         }
         if !self.is_finite() {
             self.reset();
+        }
+    }
+
+    /// The frames of a block. `MARKED` is what [`LoopLine::is_marked`] gave.
+    #[inline]
+    fn run<const MARKED: bool>(&mut self, block: &mut [F]) {
+        for x in block {
+            let old = self.core.output();
+            let (stored, out) = self.recurrence(self.core.gain, *x, old);
+            self.core.push_in::<MARKED>(stored);
+            *x = out;
         }
     }
 
@@ -544,7 +561,13 @@ impl<F: Real> StatefulProcessor for CombFilter<F> {
         Self::is_at_rest(self)
     }
 
-    fn advance(&mut self, _frames: Samples) {}
+    fn advance(&mut self, frames: Samples) {
+        if frames != Samples::ZERO {
+            self.core.skip();
+            self.store = OnePoleState::ZERO;
+            self.forget_frozen();
+        }
+    }
 
     fn reset(&mut self) {
         Self::reset(self);
