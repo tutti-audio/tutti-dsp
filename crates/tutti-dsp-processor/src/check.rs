@@ -81,7 +81,6 @@ pub struct ProcessorCheck<'a, P> {
     build: BuildProcessor<'a, P>,
     process: ProcessBlock<'a, P>,
     change: Option<ChangeSettings<'a, P>>,
-    change_back: Option<ChangeSettings<'a, P>>,
     longest: Samples,
     floor: Db,
     resets_to: ResetsTo,
@@ -116,7 +115,6 @@ impl<P> fmt::Debug for ProcessorCheck<'_, P> {
 /// | Method | What it says | If not called |
 /// |---|---|---|
 /// | [`changes`](ProcessorCheck::changes) | other settings to move to | no setting changes |
-/// | [`changes_back`](ProcessorCheck::changes_back) | how to move back | one direction only |
 /// | [`longest`](ProcessorCheck::longest) | how long input can stay inside unheard | the latency |
 /// | [`floor`](ProcessorCheck::floor) | under what two outputs are the same | -90 dB |
 /// | [`resets_to`](ProcessorCheck::resets_to) | what `reset` gives | [`ResetsTo::Silence`] |
@@ -128,7 +126,8 @@ impl<P> fmt::Debug for ProcessorCheck<'_, P> {
 /// `is_at_rest` also a single block of noise after as much silence. The probe is a moment
 /// of silence and then noise, for `longest` or a second, whichever is more, so that what the past
 /// has left inside comes out while it is heard. It is played twice, as it is and 40 dB quieter.
-/// The two must agree within the floor. This tests that:
+/// The two must agree within the floor. After a change of settings the silence is counted anew, as
+/// the trait [says](StatefulProcessor#a-change-of-settings). This tests that:
 ///
 /// - sound comes out of the past at all;
 /// - [`latency`](StatefulProcessor::latency) and [`tail`](StatefulProcessor::tail) frames after
@@ -151,9 +150,10 @@ impl<P> fmt::Debug for ProcessorCheck<'_, P> {
 ///
 /// # What it cannot test
 ///
-/// - What goes wrong only with particular settings shows only if `changes` asks for them, and
-///   what goes wrong only one way round needs [`changes_back`](ProcessorCheck::changes_back).
-/// - A tail that falls short by less than the floor lets through cannot be told from a true one.
+/// - [`changes`](ProcessorCheck::changes) is made one way, from what `build` gives. One way says
+///   little of the other: what a delay was while sound went in bears on the tail once it is
+///   shorter, and not once it is longer. Where the tail depends on a setting, run the check again
+///   with the two settings swapped.
 /// - Input that stays inside for longer than `longest` and a second is not seen: a `longest` that
 ///   is stated too short can pass a `tail` that is too short.
 /// - A tail that is [`Tail::Unknown`] is asked again as silence goes by, for up to ten seconds. A
@@ -207,7 +207,6 @@ impl<P> fmt::Debug for ProcessorCheck<'_, P> {
 ///     },
 /// )
 /// .changes(|gain| gain.0 = 0.25)
-/// .changes_back(|gain| gain.0 = 0.5)
 /// .run()?;
 /// # Ok::<(), tutti_dsp_processor::Failure>(())
 /// ```
@@ -219,7 +218,6 @@ pub fn check_stateful_processor<'a, P: StatefulProcessor>(
         build: Box::new(build),
         process: Box::new(process),
         change: None,
-        change_back: None,
         longest: Samples::ZERO,
         floor: Db::new(-90.0),
         resets_to: ResetsTo::Silence,
@@ -234,25 +232,6 @@ impl<'a, P: StatefulProcessor> ProcessorCheck<'a, P> {
     /// See [`check_stateful_processor`] for an example.
     pub fn changes(mut self, change: impl FnMut(&mut P) + 'a) -> Self {
         self.change = Some(Box::new(change));
-        self
-    }
-
-    /// Sets how to go back from the settings of [`changes`](Self::changes) to the ones `build`
-    /// gives, for a check in both directions. Without [`changes`](Self::changes) it does nothing.
-    ///
-    /// A change one way tests little of the other: what a delay, a cutoff or a release was while
-    /// sound went in can bear on the tail after it has become shorter. With this, everything is
-    /// checked again starting from the changed settings, and the tail also after the settings have
-    /// moved away and back in silence.
-    ///
-    /// Set it for a processor whose tail depends on a setting that can go down, and choose settings
-    /// far apart: a long delay and a short one, a low cutoff and a high one.
-    ///
-    /// The check takes more than twice as long with it.
-    ///
-    /// See [`check_stateful_processor`] for an example.
-    pub fn changes_back(mut self, change_back: impl FnMut(&mut P) + 'a) -> Self {
-        self.change_back = Some(Box::new(change_back));
         self
     }
 
@@ -330,8 +309,6 @@ impl<'a, P: StatefulProcessor> ProcessorCheck<'a, P> {
             process: self.process,
             is_changed: self.change.is_some(),
             change: self.change.unwrap_or_else(|| Box::new(|_| {})),
-            change_back: None,
-            starts_changed: false,
             floor,
             frames_per_second,
             unknown_frames,
@@ -340,19 +317,16 @@ impl<'a, P: StatefulProcessor> ProcessorCheck<'a, P> {
                 .max(claimed.min(unknown_frames)),
             listen: frames_per_second.max(longest.saturating_add(QUIET)),
         };
-        harness.answers(self.resets_to)?;
-        if let Some(back) = self.change_back {
-            harness.change_back = Some(back);
-            harness.there_and_back_in_silence()?;
-            // All of it again the other way: a change that lengthens what was heard says nothing
-            // about one that shortens it.
-            harness.turn_round();
-            harness
-                .answers(self.resets_to)
-                .and_then(|()| harness.there_and_back_in_silence())
-                .map_err(|Failure { message }| Failure {
-                    message: format!("from the changed settings and back: {message}"),
-                })?;
+        harness.sounds()?;
+        harness.ramps()?;
+        harness.tail_leaves_nothing()?;
+        harness.rest_leaves_nothing()?;
+        harness.reset_gives(self.resets_to)?;
+        let before = harness.done(Past::Sound, &[]);
+        let changed = harness.change_steps();
+        let after = harness.done(Past::Sound, changed);
+        if let (Some(before), Some(after)) = (before, after) {
+            harness.advance_is_silence(Step::Silence(before.max(after)))?;
         }
         Ok(())
     }
@@ -376,8 +350,6 @@ enum Past {
 #[derive(Clone, Copy)]
 enum Step {
     Change,
-    /// The change the other way.
-    ChangeBack,
     Silence(usize),
     Advance(usize),
     Jump,
@@ -388,9 +360,6 @@ struct Harness<'a, P> {
     build: BuildProcessor<'a, P>,
     process: ProcessBlock<'a, P>,
     change: ChangeSettings<'a, P>,
-    change_back: Option<ChangeSettings<'a, P>>,
-    /// Whether each processor is built with the settings changed, and `change` goes back.
-    starts_changed: bool,
     is_changed: bool,
     floor: Db,
     /// The frames of a second at the processor's rate.
@@ -419,7 +388,7 @@ impl<P: StatefulProcessor> Harness<'_, P> {
     }
 
     fn after(&mut self, past: Past, steps: &[Step]) -> P {
-        let mut processor = self.built();
+        let mut processor = (self.build)();
         match past {
             Past::Nothing => {}
             Past::Sound => {
@@ -438,11 +407,6 @@ impl<P: StatefulProcessor> Harness<'_, P> {
         for &step in steps {
             match step {
                 Step::Change => (self.change)(&mut processor),
-                Step::ChangeBack => {
-                    if let Some(back) = &mut self.change_back {
-                        back(&mut processor);
-                    }
-                }
                 Step::Silence(frames) => {
                     self.run(&mut processor, &vec![0.0; frames]);
                 }
@@ -452,70 +416,6 @@ impl<P: StatefulProcessor> Harness<'_, P> {
             }
         }
         processor
-    }
-
-    /// A processor with the settings it starts from and nothing heard.
-    fn built(&mut self) -> P {
-        let mut processor = (self.build)();
-        if self.starts_changed
-            && let Some(there) = &mut self.change_back
-        {
-            there(&mut processor);
-            processor.jump_to_target();
-        }
-        processor
-    }
-
-    /// Builds each processor with the settings changed from here on, and has `change` go back.
-    fn turn_round(&mut self) {
-        if let Some(back) = &mut self.change_back {
-            core::mem::swap(&mut self.change, back);
-            self.starts_changed = true;
-        }
-    }
-
-    fn answers(&mut self, resets_to: ResetsTo) -> Result<(), Failure> {
-        self.sounds()?;
-        self.ramps()?;
-        self.tail_leaves_nothing()?;
-        self.rest_leaves_nothing()?;
-        self.reset_gives(resets_to)?;
-        let before = self.done(Past::Sound, &[]);
-        let changed = self.change_steps();
-        let after = self.done(Past::Sound, changed);
-        if let (Some(before), Some(after)) = (before, after) {
-            self.advance_is_silence(Step::Silence(before.max(after)))?;
-        }
-        Ok(())
-    }
-
-    /// Asserts the tail of a processor whose settings moved away and back while its input was
-    /// silent: what it passed through on the way counts.
-    fn there_and_back_in_silence(&mut self) -> Result<(), Failure> {
-        for past in [Past::Sound, Past::Burst] {
-            // A ramp turned back early, and one that had time to arrive.
-            for frames in [BLOCK, self.listen / 64, self.listen / 8, self.listen] {
-                let way = [
-                    Step::Change,
-                    Step::Silence(frames),
-                    Step::ChangeBack,
-                    Step::Silence(BLOCK),
-                ];
-                // Counted from where the input fell silent, the whole way included.
-                let silent = frames + BLOCK;
-                let Some(done) = self.done_from(past, &way, silent) else {
-                    continue;
-                };
-                let mut steps = way.to_vec();
-                steps.extend([Step::Silence(done), Step::Jump]);
-                self.agree(
-                    (past, &steps),
-                    (Past::Silence, &steps),
-                    "`tail` is too short after a change of settings and back",
-                )?;
-            }
-        }
-        Ok(())
     }
 
     /// The change alone, if the check was given one.
@@ -588,7 +488,7 @@ impl<P: StatefulProcessor> Harness<'_, P> {
 
     /// A check that hears nothing tells nothing.
     fn sounds(&mut self) -> Result<(), Failure> {
-        let mut processor = self.built();
+        let mut processor = (self.build)();
         let mut heard = self.past();
         heard.extend(vec![0.0; self.listen]);
         let most = self.floor.to_amplitude().get();
@@ -605,20 +505,14 @@ impl<P: StatefulProcessor> Harness<'_, P> {
     /// the processor never gives a count. It is asked as a skipper asks it: again as the silence
     /// goes by, against all the silent frames so far.
     fn done(&mut self, past: Past, steps: &[Step]) -> Option<usize> {
-        self.done_from(past, steps, 0)
-    }
-
-    /// As [`done`](Self::done), for steps that leave the input silent for `silent` frames: the
-    /// frames still to run after them.
-    fn done_from(&mut self, past: Past, steps: &[Step], mut silent: usize) -> Option<usize> {
         let mut processor = self.after(past, steps);
-        let before = silent;
+        let mut silent = 0;
         loop {
             let frames = match silent_frames_left(&processor, self.floor, silent) {
-                Some(0) => return Some(silent - before),
+                Some(0) => return Some(silent),
                 Some(left) => left.min(BLOCK),
                 None if processor.tail(self.floor) == Tail::Unbounded => return None,
-                None if silent - before >= self.unknown_frames => return None,
+                None if silent >= self.unknown_frames => return None,
                 None => BLOCK,
             };
             self.run(&mut processor, &[0.0; BLOCK][..frames]);

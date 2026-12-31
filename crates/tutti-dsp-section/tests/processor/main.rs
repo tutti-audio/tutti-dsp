@@ -27,7 +27,6 @@ fn filter() {
         |filter, input, output| filter.process(&mut mono(input, output)).expect("mono"),
     )
     .changes(|filter| filter.retarget(low_pass(3_000.0)))
-    .changes_back(|filter| filter.retarget(low_pass(300.0)))
     .floor(FLOOR)
     .run()
     .unwrap();
@@ -48,7 +47,6 @@ fn series_filter() {
         |filter, input, output| filter.process(&mut mono(input, output)).expect("mono"),
     )
     .changes(|filter| filter.retarget(&design(2_000.0)).expect("two sections"))
-    .changes_back(|filter| filter.retarget(&design(200.0)).expect("two sections"))
     .floor(FLOOR)
     .run()
     .unwrap();

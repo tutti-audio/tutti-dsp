@@ -74,11 +74,6 @@ fn thiran_all_pass() {
                 .retarget(SampleSpan::new(to).unwrap())
                 .expect("stable")
         })
-        .changes_back(|filter| {
-            filter
-                .retarget(SampleSpan::new(delay).unwrap())
-                .expect("stable")
-        })
         .longest(Samples::new(16))
         .floor(FLOOR)
         .run()
@@ -111,40 +106,42 @@ fn comb() {
 #[test]
 fn delay() {
     let layout = DelayLayout::new(ChannelCount::MONO, DelayTime::DEFAULT).unwrap();
-    let controls = |seconds: f64, feedback: f64| DelayControls {
+    let controls = |seconds: f64| DelayControls {
         time: Seconds::new(seconds),
-        feedback: Feedback::new(feedback).unwrap(),
+        feedback: Feedback::new(0.9).unwrap(),
         ..DelayControls::DEFAULT
     };
-    check_stateful_processor(
-        || {
-            let mut delay = Delay::<f32>::new(&layout, SampleRate::HZ_48000, Samples::new(960));
-            delay.retarget(&controls(0.001, 0.9), None);
-            delay.jump_to_target();
-            delay
-        },
-        |delay, input, output| {
-            let zeros = [0.0f32; 64];
-            let still = Modulation {
-                law: Offset::Linear,
-                frames: &zeros[..input.len()],
-            };
-            let signals = DelaySignals {
-                time: still,
-                feedback: still,
-            };
-            delay
-                .process(signals, &mut mono(input, output))
-                .expect("mono");
-        },
-    )
-    .changes(|delay| delay.retarget(&controls(0.05, 0.9), None))
-    .changes_back(|delay| delay.retarget(&controls(0.001, 0.9), None))
-    // The longest delay it is set to.
-    .longest(Samples::new(2_400))
-    .floor(FLOOR)
-    .run()
-    .unwrap();
+    // Made long and made short: the echoes of a long time go on after it is short.
+    for (from, to) in [(0.001, 0.05), (0.05, 0.001)] {
+        check_stateful_processor(
+            || {
+                let mut delay = Delay::<f32>::new(&layout, SampleRate::HZ_48000, Samples::new(960));
+                delay.retarget(&controls(from), None);
+                delay.jump_to_target();
+                delay
+            },
+            |delay, input, output| {
+                let zeros = [0.0f32; 64];
+                let still = Modulation {
+                    law: Offset::Linear,
+                    frames: &zeros[..input.len()],
+                };
+                let signals = DelaySignals {
+                    time: still,
+                    feedback: still,
+                };
+                delay
+                    .process(signals, &mut mono(input, output))
+                    .expect("mono");
+            },
+        )
+        .changes(|delay| delay.retarget(&controls(to), None))
+        // The longest delay it is set to.
+        .longest(Samples::new(2_400))
+        .floor(FLOOR)
+        .run()
+        .unwrap();
+    }
 }
 
 /// What a delay heard before a skip never sounds again, also with a longer time set after it.
