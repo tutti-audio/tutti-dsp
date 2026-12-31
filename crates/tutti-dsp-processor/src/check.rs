@@ -243,8 +243,10 @@ impl<'a, P: StatefulProcessor> ProcessorCheck<'a, P> {
     /// A change one way tests little of the other: what a delay, a cutoff or a release was while
     /// sound went in can bear on the tail after it has become shorter. With this, everything is
     /// checked again starting from the changed settings, and the tail also after the settings have
-    /// moved away and back in silence. Give it wherever a setting moves the tail, and choose
-    /// settings far apart: a long delay and a short one, a low cutoff and a high one.
+    /// moved away and back in silence.
+    ///
+    /// Set it for a processor whose tail depends on a setting that can go down, and choose settings
+    /// far apart: a long delay and a short one, a low cutoff and a high one.
     ///
     /// The check takes more than twice as long with it.
     ///
