@@ -236,8 +236,8 @@ fn the_tail_counts_what_modulation_left_in_the_states() {
     assert!(rung <= stated, "{rung} against {stated}");
 }
 
-/// A skipper compares the figure with all the silent frames since the last sound, so it is the whole
-/// of them: one that goes to sleep where it says leaves nothing over the floor.
+/// A skipper compares the figure with all the silent frames since the last sound or change, so it is
+/// the whole of them: one that goes to sleep where it says leaves nothing over the floor.
 #[test]
 fn the_tail_after_a_change_is_counted_from_the_last_sound() {
     let biquad = |f, q| SecondOrder::lowpass(hz(f), Q::new(q).unwrap(), RATE).unwrap();

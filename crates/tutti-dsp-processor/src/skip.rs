@@ -27,7 +27,7 @@ pub enum Ran {
 }
 
 /// The silent frames still to come until the tail of `processor` has run out, after `silent` of
-/// them since the last sound, or `None` where it gives no count.
+/// them since the last sound or change of settings, or `None` where it gives no count.
 ///
 /// [`SilenceSkipper`] and the check both ask this, so that they cannot differ.
 pub(crate) fn silent_frames_left<P: StatefulProcessor + ?Sized>(
