@@ -540,7 +540,9 @@ impl<F: Float> ModulatedDelay<F> {
     // a delay that moves. So once a call's offsets are all zero the figure is for the sweep again,
     // counted from the first frame of zero offsets and no input: the echoes still to come make `n`
     // trips or more, each no longer than the sweep's longest delay, so the bound of the moving read
-    // holds at that feedback.
+    // holds at that feedback. The same argument holds from any later frame: the longest delay
+    // since that frame bounds every trip after it, and the frames up to it are added. The frame
+    // taken is the end of the last block that had sound or an offset, or moved the delay.
     /// Returns how long the effect rings after its input stops, until it is `floor` below the
     /// input's peak.
     ///
@@ -551,7 +553,13 @@ impl<F: Float> ModulatedDelay<F> {
     /// the worst case is given, [`tail_ceiling`](Self::tail_ceiling) at full feedback. It is long,
     /// thousands of times the line.
     ///
-    /// Until the lines are silent, an earlier higher feedback or longer delay counts too.
+    /// Until the lines are silent, an earlier higher feedback counts too. Where the delay has been
+    /// longer than it is now, the figure is the smaller of two: every echo at the longest delay
+    /// since the lines were silent; or the silent frames up to the last block that had sound, a
+    /// signal or a moving delay, and then every echo at the delay as it is now. That second figure
+    /// has silent frames in it, so the answer can go up and down as silence goes on, as through a
+    /// glide to a shorter delay: compare each answer with all the silent frames since the last
+    /// sound.
     ///
     /// # Examples
     ///

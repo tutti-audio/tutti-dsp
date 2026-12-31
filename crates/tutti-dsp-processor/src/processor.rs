@@ -114,7 +114,10 @@ pub trait StatefulProcessor: Send {
     /// and its tail. `advance` then leaves it so that nothing it heard before the skip ever sounds
     /// again, whatever settings come after. What moves with time by itself (a modulator's phase, a
     /// ramp, a detector's release, a loudness window) stands where `frames` frames of silence
-    /// leave it: a ramp still under way goes on by `frames`, and what a filter holds is emptied.
+    /// leave it: a ramp still under way goes on by `frames`. What a processor done by its tail
+    /// still holds of its input, in a filter or a line, is emptied. One that no tail says is done,
+    /// as a leveller or a hysteresis stage, is skipped only at rest, and its filters and its
+    /// magnetization hold nothing then.
     ///
     /// So for what was heard, `advance` may differ from processing the silence: after processed
     /// silence a delay that is made longer can still read old sound, and after `advance` it reads

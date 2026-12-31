@@ -2003,3 +2003,24 @@ fn sound_after_a_jump_to_a_short_delay_has_the_figure_of_the_short_one() {
     out.extend(rig.run(&[vec![0.0; tail + 100]]).remove(0));
     assert_tail_covers("jumped", &[1.0; 64], tail, TAIL_FLOOR, &[&out]);
 }
+
+/// New sound starts the count of silent frames again: after much silence, a slew made with sound
+/// going in has the figure of one made after none.
+#[test]
+fn new_sound_starts_the_count_of_silent_frames_again() {
+    let layout = mono(InterpolationMode::Linear);
+    let rate = rate_8_khz();
+    let long = controls(0.5, 0.9, 0.0);
+    let short = controls(0.000_5, 0.9, 0.0);
+    let after_silence = |frames: usize| {
+        let mut rig = Rig::at_rest(&layout, &long, rate);
+        rig.run(&[vec![1.0; 64]]);
+        rig.run(&[vec![0.0; frames]]);
+        rig.run(&[vec![1.0; 64]]);
+        rig.retarget(&short);
+        rig.run(&[vec![1.0; 40_000]]);
+        rig.run(&[vec![0.0; 64]]);
+        frames_of(rig.delay.tail(TAIL_FLOOR))
+    };
+    assert_eq!(after_silence(3_200), after_silence(0));
+}
