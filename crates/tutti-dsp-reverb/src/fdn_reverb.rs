@@ -916,6 +916,11 @@ impl<F: Float> FdnReverb<F> {
     /// line's length moves to it by half a frame each 32 frames. [`advance`](Self::advance) counts
     /// as processing.
     ///
+    /// The count ends as the last step of a size begins: over the 32 frames that follow, the lines
+    /// are still read on their way through that last half frame. Processing and
+    /// [`advance`](Self::advance) carry this through; only [`jump_to_target`](Self::jump_to_target)
+    /// and [`reset`](Self::reset) cut it short.
+    ///
     /// # Examples
     ///
     /// ```
