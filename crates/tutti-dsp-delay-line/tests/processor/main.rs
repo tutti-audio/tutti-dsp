@@ -74,6 +74,11 @@ fn thiran_all_pass() {
                 .retarget(SampleSpan::new(to).unwrap())
                 .expect("stable")
         })
+        .changes_back(|filter| {
+            filter
+                .retarget(SampleSpan::new(delay).unwrap())
+                .expect("stable")
+        })
         .longest(Samples::new(16))
         .floor(FLOOR)
         .run()
@@ -114,7 +119,7 @@ fn delay() {
     check_stateful_processor(
         || {
             let mut delay = Delay::<f32>::new(&layout, SampleRate::HZ_48000, Samples::new(960));
-            delay.retarget(&controls(0.001, 0.5), None);
+            delay.retarget(&controls(0.001, 0.9), None);
             delay.jump_to_target();
             delay
         },
@@ -133,9 +138,10 @@ fn delay() {
                 .expect("mono");
         },
     )
-    .changes(|delay| delay.retarget(&controls(0.003, 0.8), None))
-    .longest(Samples::new(144))
-    // the longest delay it is set to
+    .changes(|delay| delay.retarget(&controls(0.05, 0.9), None))
+    .changes_back(|delay| delay.retarget(&controls(0.001, 0.9), None))
+    // The longest delay it is set to.
+    .longest(Samples::new(2_400))
     .floor(FLOOR)
     .run()
     .unwrap();

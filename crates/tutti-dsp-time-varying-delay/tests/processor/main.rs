@@ -58,6 +58,7 @@ fn modulated_delay() {
         },
     )
     .changes(|delay| delay.retarget(&sweep(0.009, 0.8)))
+    .changes_back(|delay| delay.retarget(&sweep(0.004, 0.5)))
     .longest(LINE)
     .floor(FLOOR)
     .run()
@@ -89,6 +90,7 @@ fn vibrato() {
         },
     )
     .changes(|vibrato| vibrato.retarget(Seconds::new(0.008), Cents::new(60.0), Hz::new(3.0)))
+    .changes_back(|vibrato| vibrato.retarget(Seconds::new(0.004), Cents::new(30.0), Hz::new(5.0)))
     .longest(LINE)
     .floor(FLOOR)
     .run()
@@ -111,6 +113,7 @@ fn phaser() {
         |phaser, input, output| phaser.process(&mut mono(input, output)).expect("mono"),
     )
     .changes(|phaser| phaser.retarget(&controls(1.0, 0.7)))
+    .changes_back(|phaser| phaser.retarget(&controls(0.5, 0.3)))
     .floor(FLOOR)
     .run()
     .unwrap();

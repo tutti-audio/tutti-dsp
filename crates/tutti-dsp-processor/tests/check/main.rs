@@ -725,3 +725,176 @@ fn a_second_at_a_rate_that_is_not_whole_is_rounded_up() {
     .run()
     .unwrap();
 }
+
+/// A one-pole whose pole can be moved. Its tail goes by the slowest pole since it was at rest,
+/// unless it `forgets` all but the one in force.
+struct Pole {
+    keep: f64,
+    slowest: f64,
+    last: f64,
+    forgets: bool,
+}
+
+impl Pole {
+    fn retarget(&mut self, keep: f64) {
+        self.keep = keep;
+        self.slowest = self.slowest.max(keep);
+    }
+
+    fn process(&mut self, input: &[f32], output: &mut [f32]) {
+        for (out, &x) in output.iter_mut().zip(input) {
+            self.last = self.keep * self.last + (1.0 - self.keep) * f64::from(x);
+            if self.last.abs() < 1e-12 {
+                self.last = 0.0;
+                self.slowest = self.keep;
+            }
+            *out = self.last as f32;
+        }
+    }
+}
+
+impl StatefulProcessor for Pole {
+    fn latency(&self) -> Latency {
+        Latency::ZERO
+    }
+    fn tail(&self, floor: Db) -> Tail {
+        let keep = if self.forgets {
+            self.keep
+        } else {
+            self.slowest
+        };
+        let frames = floor.to_amplitude().get().ln() / keep.ln();
+        Tail::Finite(Samples::new(frames.ceil() as usize))
+    }
+    fn is_ramping(&self) -> bool {
+        false
+    }
+    fn jump_to_target(&mut self) {}
+    fn is_at_rest(&self) -> bool {
+        self.last == 0.0
+    }
+    fn advance(&mut self, frames: Samples) {
+        if frames != Samples::ZERO {
+            self.last = 0.0;
+            self.slowest = self.keep;
+        }
+    }
+    fn reset(&mut self) {
+        self.last = 0.0;
+        self.slowest = self.keep;
+    }
+}
+
+/// The check of a `Pole` that moves from a fast pole to a slow one, and back if `goes_back`.
+fn check_pole(forgets: bool, goes_back: bool) -> Result<(), Failure> {
+    let check = check_stateful_processor(
+        move || Pole {
+            keep: 0.9,
+            slowest: 0.9,
+            last: 0.0,
+            forgets,
+        },
+        Pole::process,
+    )
+    .changes(|pole| pole.retarget(0.9999));
+    if goes_back {
+        check.changes_back(|pole| pole.retarget(0.9)).run()
+    } else {
+        check.run()
+    }
+}
+
+/// A tail that forgets a slower pole is true after every change one way: only the way back shows
+/// it.
+#[test]
+fn a_tail_that_forgets_a_slower_setting_shows_on_the_way_back() {
+    check_pole(false, true).unwrap();
+    check_pole(true, false).unwrap();
+    let message = failure(check_pole(true, true));
+    assert!(message.contains("`tail` is too short"), "{message}");
+}
+
+/// A gain that is heard only once `opens` is called: of the last input, which silence writes over
+/// after `TAIL` frames, as it does a delay line. Its `advance` may skip a processor at rest and
+/// leave that in place.
+struct Line {
+    stale: f64,
+    is_open: bool,
+    silent: usize,
+    last: f64,
+    leaves_at_rest: bool,
+}
+
+impl Line {
+    const TAIL: usize = 2_000;
+
+    fn process(&mut self, input: &[f32], output: &mut [f32]) {
+        for (out, &x) in output.iter_mut().zip(input) {
+            if x == 0.0 {
+                self.silent += 1;
+                if self.silent >= Self::TAIL {
+                    self.stale = 0.0;
+                }
+            } else {
+                self.silent = 0;
+                self.stale = f64::from(x);
+            }
+            self.last = 0.9 * self.last + 0.1 * f64::from(x);
+            if self.last.abs() < 1e-6 {
+                self.last = 0.0;
+            }
+            let opened = if self.is_open { self.stale } else { 0.0 };
+            *out = (self.last + opened) as f32;
+        }
+    }
+}
+
+impl StatefulProcessor for Line {
+    fn latency(&self) -> Latency {
+        Latency::ZERO
+    }
+    fn tail(&self, _floor: Db) -> Tail {
+        Tail::Finite(Samples::new(Self::TAIL))
+    }
+    fn is_ramping(&self) -> bool {
+        false
+    }
+    fn jump_to_target(&mut self) {}
+    fn is_at_rest(&self) -> bool {
+        self.last == 0.0 && (!self.is_open || self.stale == 0.0)
+    }
+    fn advance(&mut self, frames: Samples) {
+        if frames == Samples::ZERO || (self.leaves_at_rest && self.is_at_rest()) {
+            return;
+        }
+        self.stale = 0.0;
+        self.last = 0.0;
+    }
+    fn reset(&mut self) {
+        self.stale = 0.0;
+        self.last = 0.0;
+    }
+}
+
+/// A processor may be at rest long before its tail has run out, and is skipped from there too.
+#[test]
+fn what_a_skip_at_rest_leaves_behind_is_found() {
+    let check = |leaves_at_rest| {
+        check_stateful_processor(
+            move || Line {
+                stale: 0.0,
+                is_open: false,
+                silent: 0,
+                last: 0.0,
+                leaves_at_rest,
+            },
+            Line::process,
+        )
+        .changes(|line| line.is_open = true)
+        .floor(Db::new(-60.0))
+        .run()
+    };
+    check(false).unwrap();
+    let message = failure(check(true));
+    assert!(message.contains("sounds again"), "{message}");
+}
