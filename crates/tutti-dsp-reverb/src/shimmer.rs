@@ -8,6 +8,7 @@ use tutti_dsp_stft::{ColaGeometry, FftFloat, PitchShift, PitchShifter};
 use tutti_units::{Db, Latency, Mix, Real, SampleRate, Samples, StretchFactor, Tail};
 
 use crate::chunk::{CHUNK, ramp_chunks};
+use crate::fdn_reverb::chunks_left;
 use crate::{FdnControlError, FdnControls, FdnError, FdnLayout, FdnReverb};
 
 /// The most the four weights of a cubic Hermite read add to in absolute value, at the half frame.
@@ -453,6 +454,18 @@ impl<F: Float + FftFloat> Shimmer<F> {
     /// ```
     pub fn set_frozen(&mut self, frozen: bool) {
         self.reverb.set_frozen(frozen);
+    }
+
+    /// Returns how many frames of processing are left until
+    /// [`is_ramping`](StatefulProcessor::is_ramping) is `false`, if the settings stay: that of
+    /// [`FdnReverb::ramp_frames_left`], or of the amount's ramp if that is longer.
+    #[must_use]
+    pub fn ramp_frames_left(&self) -> Samples {
+        let chunks = self
+            .reverb
+            .ramp_chunks_left()
+            .max(chunks_left(&self.feedback.amount));
+        Samples::new(self.reverb.frames_until_chunk(chunks))
     }
 
     /// Makes every setting take effect at once, skipping the glide.

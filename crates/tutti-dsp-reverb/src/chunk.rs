@@ -49,6 +49,16 @@ impl Chunks {
         Self { into: 0 }
     }
 
+    /// The frames to run until `starts` more chunks have begun: 0 for none.
+    pub(crate) fn frames_until_start(&self, starts: usize) -> usize {
+        let Some(after_first) = starts.checked_sub(1) else {
+            return 0;
+        };
+        // A chunk begins with the first frame run in it.
+        let first = (CHUNK - self.into) % CHUNK + 1;
+        first.saturating_add(after_first.saturating_mul(CHUNK))
+    }
+
     /// The frames of the current chunk already run.
     #[cfg(feature = "fft")]
     pub(crate) fn frames_run_of_chunk(&self) -> usize {
