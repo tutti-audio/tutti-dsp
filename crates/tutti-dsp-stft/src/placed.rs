@@ -9,6 +9,10 @@ use crate::{ColaGeometry, FftFloat, Stft};
 /// The transients a vocoder can have ahead of it at once.
 const AHEAD: usize = 8;
 
+mod reads;
+
+pub use reads::PlacedReads;
+
 /// Whether a [`PlacedVocoder`] keeps a sharp attack whole.
 ///
 /// A transient is a sudden onset, such as a drum hit. A phase vocoder smears one unless it is told
@@ -205,10 +209,13 @@ struct Position {
 /// - Frames before are kept from reading into it, and frames after from going back. A slow path
 ///   waits there and a fast one jumps.
 ///
-/// Near one transient the path is left for up to `(window / 2 + hop) * |1 - speed|` frames of the
-/// recording. Near a group it is under `(window * 3 / 2 + hop) * |1 - speed|`. With
+/// At a constant speed, the path is left near one transient for up to
+/// `(window / 2 + hop) * |1 - speed|` frames of the recording, and near a group for under
+/// `(window * 3 / 2 + hop) * |1 - speed|`. With
 /// [`Transients::Off`] an attack can land anywhere within `window / (2 * speed) + window / 2` of
 /// where the path puts it.
+///
+/// To load what a stretch of output reads, ask [`PlacedReads`].
 ///
 /// # What if attacks are very close together?
 ///

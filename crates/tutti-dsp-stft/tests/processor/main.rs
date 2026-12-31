@@ -1,4 +1,6 @@
-//! The answers of each `StatefulProcessor` here are true.
+//! The answers of each `StatefulProcessor` here are true, and those of `PlacedReads`.
+
+mod reads;
 
 use tutti_buffers::{ChannelCount, Planes, PlanesMut};
 use tutti_dsp_processor::check_stateful_processor;
